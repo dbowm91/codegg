@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                                                       │ Session                    │
+│                                                        codegg                                                         │no session                  │
+│                                                                                                                       │                            │
+│                                                Type a prompt to begin                                                 │ Git                        │
+│                                                                                                                       │branch: master              │
+│                                  /new new session · Ctrl+L change model · /help help                                  │status: 1 untracked         │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Config                     │
+│                                                                                                                       │agent: build                │
+│                                                                                                                       │model:                      │
+│                                                                                                                       │                            │
+│                                                                                                                       │[-]  Todos (0)              │
+│                                                                                                                       │  No todos                  │
+│                                                                                                                       │                            │
+│                                                                                                                       │[-]  Subagents (0)          │
+│                                                                                                                       │  No subagents              │
+│                                                                                                                       │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                                                                                                                       │  MCP servers unavailable   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Skills                     │
+│                                                                                                                       │  Skills unavailable        │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Snippets (2)               │
+│                                                                                                                       │  E009 ambiguous title      │
+│                                                                                                                       │  E009 ambiguous title      │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│ ▌ Esc normal · type                                                                                                   │                            │
+│                                                           ┌ INFO ────────────────────────────────────────────────────┐│                            │
+│                                                           │2 snippets are titled E009 ambiguous title:               ││                            │
+│                                                           │abdb5c78-f166-4cb9-aa2e-27979ff872bb,                     ││                            │
+│                                                           │acb44162-6df2-4226-a4f5-35b3fd237848                      ││                            │
+│                                                           └──────────────────────────────────────────────────────────┘│                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   repo  build  default  interactive · workspace-write                                                      ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

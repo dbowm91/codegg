@@ -47,7 +47,7 @@ use codegg::protocol::dto::{ProjectDetailsDto, ProjectSummaryDto};
 pub struct ProjectTabId(String);
 
 impl ProjectTabId {
-    /// Generate a fresh tab id. UUIDv4 is used to guarantee uniqueness
+    /// Generate a fresh tab id. UUIDv4 guarantees uniqueness
     /// across the running TUI process and to keep IDs visually
     /// distinguishable from daemon-typed UUIDs (which are accepted as
     /// raw strings in the protocol layer).
@@ -163,12 +163,9 @@ impl ProjectCatalogState {
 
 /// The selection state of a single project tab.
 ///
-/// This struct is the canonical projection of one tab's effective
-/// project/workspace/session identity and lightweight presentation
-/// fields. It deliberately does NOT include the full session messages,
-/// history, or git sidebar — those remain on `App.session_state` (the
-/// compat surface) for now and will move behind tab scope in later
-/// milestones.
+/// Canonical projection of one tab's project/workspace/session identity and
+/// lightweight presentation fields. Full messages, history, and git sidebar
+/// remain on `App.session_state`.
 #[derive(Debug, Clone)]
 pub struct ProjectTabState {
     /// Stable tab id.

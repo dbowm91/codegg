@@ -1,0 +1,5 @@
+{"at": "2026-12-09T09:37:33.650217+00:00", "authorization": "Bearer alpha-lane-key", "event": "completion", "index": 1, "marker": "LANE_OK_t1", "model": "gpt-4o-mini"}
+{"at": "2026-12-09T09:37:34.298825+00:00", "authorization": "Bearer alpha-lane-key", "event": "completion", "index": 2, "marker": "LANE_OK_t1", "model": "gpt-4o-mini"}
+{"at": "2026-12-09T09:37:39.518711+00:00", "authorization": "Bearer beta-lane-key", "event": "completion", "index": 3, "marker": "LANE_OK_t2", "model": "gpt-4o-mini"}
+{"at": "2026-12-09T09:37:45.954910+00:00", "authorization": "Bearer alpha-lane-key", "event": "completion", "index": 4, "marker": "LANE_OK_t3", "model": "gpt-4o-mini"}
+{"at": "2026-12-09T09:37:51.932467+00:00", "authorization": "Bearer alpha-lane-key-2", "event": "completion", "index": 5, "marker": "LANE_OK_t4", "model": "gpt-4o-mini"}

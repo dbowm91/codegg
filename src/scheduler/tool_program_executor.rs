@@ -1,8 +1,4 @@
-//! Scheduler executor for Tool Programs (M005).
-//!
-//! Loads verified IR, creates a [`MeteredInterpreter`], and runs it
-//! through the scheduler's admission-controlled execution path with
-//! cancellation, heartbeat, and typed terminal results.
+//! Scheduler-owned Tool Program execution through the metered interpreter.
 
 use std::sync::Arc;
 
@@ -21,10 +17,8 @@ use crate::scheduler::executor::{
 use crate::tool::broker::{BrokerInvocationContext, ToolBroker};
 use crate::tool::ToolRegistry;
 
-/// In-process fixture broker — retained for backward-compat tests only.
-///
-/// Returns a deterministic `ToolResult` for any tool call. Production
-/// code should use [`BrokerAdapter`] with the real [`ToolBroker`].
+/// Deterministic test broker; production dispatch uses [`BrokerAdapter`].
+
 #[cfg(test)]
 pub struct FixtureBroker {
     heartbeat_count: std::sync::atomic::AtomicU32,
@@ -55,7 +49,6 @@ impl Default for FixtureBroker {
 #[async_trait]
 impl BrokerCallback for FixtureBroker {
     async fn execute_call(&self, request: &CallRequest) -> Result<CallResult, InterpreterError> {
-        // Return a deterministic result based on the tool name
         let output = serde_json::json!({
             "tool": request.tool_name,
             "status": "ok",
@@ -112,24 +105,11 @@ impl BrokerCallback for FixtureBroker {
     }
 }
 
-/// Scheduler executor for `JobKind::ToolProgram`.
-///
-/// Validates the program payload, loads and verifies IR, creates a
-/// [`MeteredInterpreter`], and runs it with cancellation support.
+/// Runs metered Tool Programs as scheduler jobs.
 pub struct ToolProgramExecutor {
-    /// Catalog supplied by an embedder through
-    /// [`ToolProgramExecutor::new`]. It may carry a bespoke tool set that
-    /// cannot be reconstructed from options, so when present it is used
-    /// verbatim for dispatch and the embedder owns its workspace binding.
-    /// Production constructs this executor with [`Default`] and leaves it
-    /// unset.
+    /// An embedder-supplied catalog is kept verbatim for dispatch.
     injected: Option<ToolCatalog>,
-    /// Static contract catalog used by `validate` and by frozen contract
-    /// snapshot resolution. Both only read [`ToolContract`] metadata through
-    /// `lookup_contract` and never dispatch a tool call, so the default
-    /// instance is materialized lazily instead of at daemon startup: the
-    /// daemon is routinely started with no frontend attached, so a registry
-    /// built then would be workspace-less by construction.
+    /// Lazily built for metadata lookup; dispatch binds a registry to the job workspace.
     catalog: std::sync::OnceLock<ToolCatalog>,
     submission: Option<Arc<crate::scheduler::submission::JobSubmissionService>>,
     notification_service:
@@ -137,21 +117,13 @@ pub struct ToolProgramExecutor {
     artifact_store: Option<Arc<dyn crate::context::ContextArtifactStore>>,
 }
 
-/// Broker/registry pair. `ToolBroker` copies the contract catalog out of the
-/// registry it is built from, so the registry is retained only to keep an
-/// embedder's bespoke tools dispatchable.
+/// Retain an embedder's registry so its bespoke tools remain dispatchable.
 struct ToolCatalog {
     broker: Arc<ToolBroker>,
     registry: Arc<ToolRegistry>,
 }
 
-/// Order-insensitive frozen-vs-live contract snapshot comparison (F1).
-///
-/// The frozen snapshot is canonical JSON (sorted by tool name via
-/// `canonical_contract_json`) while live resolution follows request order,
-/// so an order-sensitive `Vec` comparison reports drift when the digests
-/// agree. Sort clones by tool name before comparing; the digest
-/// triple-check at admission still guards content.
+/// Sort by tool name because frozen snapshots are canonical while live resolution follows request order.
 pub fn contract_snapshots_match(
     frozen: &[crate::tool::tool_program_context::ContractEntry],
     current: &[crate::tool::tool_program_context::ContractEntry],
@@ -163,8 +135,6 @@ pub fn contract_snapshots_match(
     frozen_sorted == current_sorted
 }
 
-/// First position where two snapshots diverge (both sorted by tool name),
-/// for drift diagnostics. Returns `None` when the snapshots match.
 pub fn first_contract_divergence(
     frozen: &[crate::tool::tool_program_context::ContractEntry],
     current: &[crate::tool::tool_program_context::ContractEntry],
@@ -204,7 +174,6 @@ impl ToolProgramExecutor {
         }
     }
 
-    /// Materialize the default contract catalog on first use.
     fn catalog(&self) -> &ToolCatalog {
         self.catalog.get_or_init(|| {
             let registry = Arc::new(ToolRegistry::with_defaults());
@@ -215,24 +184,7 @@ impl ToolProgramExecutor {
         })
     }
 
-    /// Build the registry and broker that dispatch one Tool Program job.
-    ///
-    /// The daemon owns this executor for its whole lifetime and is frequently
-    /// started with no frontend attached, so no session-derived workspace root
-    /// exists when the executor is constructed. Binding here — from the
-    /// scheduler-owned lease root that
-    /// [`JobExecutionContext`](crate::scheduler::executor::JobExecutionContext)
-    /// carries — keeps every workspace-bounded tool (`read`, `glob`, `grep`,
-    /// `list`) inside the job's own workspace instead of falling back to the
-    /// daemon process's working directory.
-    ///
-    /// `WorkspaceWrite` is the conservative ceiling the daemon applies to
-    /// scheduler-owned work, matching the subagent executor. It is never
-    /// chosen by the submitting frontend, and it cannot widen authority here
-    /// in any case: Tool Program manifests admit only read-only,
-    /// non-`DirectOnly` tools
-    /// ([`resolve_manifest`](crate::tool::program_manifest::resolve_manifest)),
-    /// so `bash` is unreachable through this registry.
+    /// Bind workspace-bounded tools to the scheduler lease root and daemon-selected profile.
     fn job_tool_context(
         &self,
         workspace_root: &std::path::Path,
@@ -280,11 +232,7 @@ impl ToolProgramExecutor {
 
 impl Default for ToolProgramExecutor {
     fn default() -> Self {
-        // Builds nothing eagerly. Production registers this executor during
-        // `CoreDaemon` construction, which happens before any frontend
-        // connects, so there is no session workspace root to bind against
-        // here. Dispatch-time binding lives in `job_tool_context`, and the
-        // contract catalog is materialized on first use by `catalog`.
+        // Build neither a workspace-bound registry nor the contract catalog until dispatch.
         Self {
             injected: None,
             catalog: std::sync::OnceLock::new(),
@@ -295,8 +243,6 @@ impl Default for ToolProgramExecutor {
     }
 }
 
-/// Adapter that bridges the interpreter's `BrokerCallback` to the
-/// real `ToolBroker` pipeline for programmatic tool calls.
 pub struct BrokerAdapter {
     broker: Arc<ToolBroker>,
     registry: Arc<ToolRegistry>,
@@ -316,32 +262,15 @@ pub struct BrokerAdapter {
     grant: Option<codegg_core::jobs::ToolAuthorityGrant>,
     deadline: Option<tokio::time::Instant>,
     artifact_store: Option<Arc<dyn crate::context::ContextArtifactStore>>,
-    /// M005/C002: the accepted filesystem profile ceiling that bounds every
-    /// job this program delegates.
-    ///
-    /// A delegated child job inherits it as a ceiling. The child may narrow
-    /// it; it can never widen it back to an uncontained launch.
+    /// Delegated children inherit this filesystem ceiling and may only narrow it.
     execution_ceiling_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// M005/C002: the accepted network intent that bounds every job this
-    /// program delegates.
-    ///
-    /// Network intent is an independent axis and is never implied by the
-    /// filesystem profile. A delegated child job inherits it and may narrow
-    /// it; it can never widen it back to `LegacyUnrestricted`.
+    /// Delegated children inherit network intent independently and may only narrow it.
     execution_ceiling_intent: codegg_core::approval::NetworkIntent,
-    /// M013-C-34: Track submitted child job results for artifact handles.
     child_results: std::sync::Mutex<Vec<ChildJobTracking>>,
-    /// M005 corrective C005: the process admission policy the Tool Program
-    /// inherits from the job's execution.
-    ///
-    /// A Tool Program is a **child execution**: it must never be handed a
-    /// wider profile than the execution that scheduled it. The policy is
-    /// the same authority the parent job's executor consulted.
+    /// Process policy inherited from the parent execution; never widen it.
     process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
 }
 
-/// M013-C-34: Tracking record for child jobs submitted during Tool Program
-/// execution. Used to build `ChildArtifactHandle` records after execution.
 #[derive(Debug, Clone)]
 struct ChildJobTracking {
     job_id: String,
@@ -352,9 +281,6 @@ struct ChildJobTracking {
     status: String,
     #[allow(dead_code)]
     success: bool,
-    /// M014-G1: SHA-256 digest of the child's terminal result for artifact
-    /// integrity verification. Computed from the child's completion summary
-    /// and status.
     artifact_id: Option<String>,
     artifact_digest: Option<String>,
     absence_reason: Option<String>,
@@ -369,10 +295,7 @@ impl BrokerAdapter {
             submission: None,
             workspace_id: None,
             allowed_tools: None,
-            // No process-CWD fallback: production construction must set
-            // the workspace root explicitly via `with_cwd`. Reading the
-            // process CWD here would silently bind execution to whatever
-            // directory the daemon was launched from.
+            // Never fall back to the process CWD; production binds the job workspace explicitly.
             cwd: std::path::PathBuf::from("."),
             ledger: None,
             cancellation: None,
@@ -392,12 +315,9 @@ impl BrokerAdapter {
         }
     }
 
-    /// M013-C-34: Return the tracked child job results for artifact handle
-    /// construction. Consumes the tracking vector.
     #[allow(private_interfaces)]
     pub fn take_child_results(&self) -> Vec<ChildJobTracking> {
-        // Short critical section never held across `.await`; poisoning is
-        // logged rather than silently defaulted.
+        // Keep this lock outside awaits; report poisoning instead of defaulting.
         match self.child_results.lock() {
             Ok(mut v) => std::mem::take(&mut *v),
             Err(p) => {
@@ -487,12 +407,7 @@ impl BrokerAdapter {
         self
     }
 
-    /// M005/C002: bind the accepted execution ceiling that bounds every job
-    /// this program delegates.
-    ///
-    /// The ceiling comes from the accepted invocation context, so it is
-    /// daemon-accepted authority rather than anything the program or the
-    /// model supplied.
+    /// Bind the daemon-accepted execution ceiling for delegated jobs.
     pub fn with_execution_ceiling(
         mut self,
         profile: Option<codegg_core::approval::SandboxProfile>,
@@ -503,8 +418,6 @@ impl BrokerAdapter {
         self
     }
 
-    /// M005 corrective C005: install the inherited process admission
-    /// policy.
     pub fn with_process_admission(
         mut self,
         policy: Option<crate::tool::process_admission::SharedProcessAdmission>,
@@ -514,15 +427,7 @@ impl BrokerAdapter {
     }
 }
 
-/// M005/C002: build the delegated child job's payload.
-///
-/// The child job inherits the parent's accepted execution ceiling. The child
-/// requests no policy of its own, so the effective policy is the parent's,
-/// narrowed (never widened) against whatever the child does request.
-///
-/// Before C002 this payload hard-coded `network_intent: LegacyUnrestricted`
-/// and `sandbox_profile: None`, so a principal that had accepted offline
-/// execution still got a delegated child job with host network.
+/// Build a child payload that cannot widen the parent's accepted ceiling.
 pub fn child_job_payload(
     config: &codegg_core::tool_program::child_job::ChildJobConfig,
     resolved_cwd: &Option<String>,
@@ -620,15 +525,7 @@ pub fn child_job_payload(
     }
 }
 
-/// M005/C002: narrow a delegated child job's requested execution policy
-/// against the parent's accepted ceiling.
-///
-/// The child never widens the parent. A child that asks for the wider
-/// network intent keeps only the parent's narrower one, and a child that
-/// asks for the wider filesystem profile keeps only the parent's more
-/// contained one. The two axes are narrowed independently: an offline
-/// intent is never satisfied by a narrower filesystem profile, and a
-/// narrower filesystem profile never implies an offline intent.
+/// Narrow filesystem and network policy independently; neither axis grants the other.
 fn narrow_child_ceiling(
     parent_profile: Option<codegg_core::approval::SandboxProfile>,
     parent_intent: codegg_core::approval::NetworkIntent,
@@ -644,8 +541,7 @@ fn narrow_child_ceiling(
         (Some(parent), None) => Some(parent),
         (None, child) => child,
     };
-    // Offline is the narrower intent, so the effective intent is offline when
-    // either side asks for it.
+    // Offline wins if either policy requires it.
     let intent = if parent_intent == NetworkIntent::OfflineRequired
         || child_intent == NetworkIntent::OfflineRequired
     {
@@ -679,7 +575,7 @@ impl BrokerCallback for BrokerAdapter {
         let ctx = BrokerInvocationContext {
             plan_mode: false,
             writer_fence: None,
-            // M005 corrective C005: the Tool Program inherits the narrow
+            // The Tool Program inherits the narrow
             // profile. A nested call cannot reach a process the parent
             // could not.
             // c005-denial: tool-program-executor
@@ -723,11 +619,11 @@ impl BrokerCallback for BrokerAdapter {
                 .as_ref()
                 .map(|s| s.iter().cloned().collect()),
             current_policy_revision: self.grant.as_ref().map(|g| g.policy_revision.clone()),
-            // M001: scheduler/program path has no daemon-threaded trusted
-            // audit context yet; M003 will inject the job-attributed
-            // context here. Never synthesize from grant strings.
+            // Scheduler/program path has no daemon-threaded trusted
+            // audit context yet; the job-attributed
+            // context is injected here. Never synthesize from grant strings.
             execution_audit: None,
-            // M002: shared bounded emitter travels with the trusted
+            // Shared bounded emitter travels with the trusted
             // context; tools emit only when both are present.
             audit_emitter: None,
             execution_authorization: None,
@@ -751,29 +647,25 @@ impl BrokerCallback for BrokerAdapter {
             )
             .await
         {
-            Ok(result) => {
-                // M012-F02: Classify the terminal status for programmatic consumers.
-                // Only Success becomes a completed call; all other statuses are errors.
-                match result.into_programmatic_outcome() {
-                    Ok(value) => {
-                        let program_value = match value.value {
-                            Some(v) => ProgramValue::ToolResult(v),
-                            None => ProgramValue::ToolResult(
-                                serde_json::json!({"display": value.display}),
-                            ),
-                        };
-                        Ok(CallResult {
-                            output: program_value,
-                            artifacts: value.artifacts.into_iter().map(|a| a.artifact_id).collect(),
-                            success: true,
-                        })
-                    }
-                    Err(outcome) => {
-                        let msg = format!("tool '{}' failed: {:?}", request.tool_name, outcome);
-                        Err(InterpreterError::BrokerError(msg))
-                    }
+            Ok(result) => match result.into_programmatic_outcome() {
+                Ok(value) => {
+                    let program_value = match value.value {
+                        Some(v) => ProgramValue::ToolResult(v),
+                        None => {
+                            ProgramValue::ToolResult(serde_json::json!({"display": value.display}))
+                        }
+                    };
+                    Ok(CallResult {
+                        output: program_value,
+                        artifacts: value.artifacts.into_iter().map(|a| a.artifact_id).collect(),
+                        success: true,
+                    })
                 }
-            }
+                Err(outcome) => {
+                    let msg = format!("tool '{}' failed: {:?}", request.tool_name, outcome);
+                    Err(InterpreterError::BrokerError(msg))
+                }
+            },
             Err(e) => Err(InterpreterError::BrokerError(e.to_string())),
         }
     }
@@ -803,7 +695,7 @@ impl BrokerCallback for BrokerAdapter {
             .resolve_cwd(&self.cwd)
             .map_err(InterpreterError::BrokerError)?;
 
-        // M005/C002: the delegated child job inherits the parent's accepted
+        // The delegated child job inherits the parent's accepted
         // execution ceiling. The child requests no policy of its own, so the
         // effective policy is the parent's, narrowed (never widened) against
         // whatever the child does request.
@@ -818,7 +710,6 @@ impl BrokerCallback for BrokerAdapter {
             self.execution_ceiling_intent,
         );
 
-        // Create submission key for idempotency
         let config_hash = {
             let mut hasher = Sha256::new();
             hasher.update(format!("{:?}", request.op).as_bytes());
@@ -1039,7 +930,6 @@ impl BrokerCallback for BrokerAdapter {
             }
         };
 
-        // Map ExecutorStatus to ChildJobResult
         let success = matches!(
             completion.status,
             crate::scheduler::executor::ExecutorStatus::Completed
@@ -1061,7 +951,6 @@ impl BrokerCallback for BrokerAdapter {
             crate::scheduler::executor::ExecutorStatus::TimedOut
         );
 
-        // Extract command string from config for result metadata
         let command_str = match &request.config {
             ChildJobConfig::Test(_) => Some("cargo test".into()),
             ChildJobConfig::Build(cfg) => cfg
@@ -1081,7 +970,6 @@ impl BrokerCallback for BrokerAdapter {
                 .or_else(|| Some("cargo fmt".into())),
         };
 
-        // Infer framework from command for test operations
         let framework = command_str.as_ref().and_then(|cmd| {
             if cmd.starts_with("cargo") {
                 Some("cargo".into())
@@ -1157,7 +1045,6 @@ impl BrokerCallback for BrokerAdapter {
             }),
         };
 
-        // M013-C-34: Track the child job result for artifact handle construction.
         let status_str = if success {
             "completed"
         } else if is_cancelled {
@@ -1407,13 +1294,11 @@ impl JobExecutor for ToolProgramExecutor {
     async fn execute(&self, ctx: JobExecutionContext) -> ExecutorCompletion {
         let started = std::time::Instant::now();
 
-        // Emit progress: starting
         let _ = ctx
             .progress
             .progress(ctx.job_id(), "tool_program: starting")
             .await;
 
-        // M012: Early cancellation check before validation.
         if ctx.cancellation.is_cancelled() {
             return ExecutorCompletion {
                 status: ExecutorStatus::Cancelled,
@@ -1427,7 +1312,6 @@ impl JobExecutor for ToolProgramExecutor {
             };
         }
 
-        // Extract payload
         let (
             program_id,
             invocation_key,
@@ -1480,7 +1364,6 @@ impl JobExecutor for ToolProgramExecutor {
             }
         };
 
-        // Emit progress: validating
         let _ = ctx
             .progress
             .progress(ctx.job_id(), "tool_program: validating")
@@ -1535,7 +1418,6 @@ impl JobExecutor for ToolProgramExecutor {
             };
         }
 
-        // Emit progress: loading IR
         let _ = ctx
             .progress
             .progress(ctx.job_id(), "tool_program: loading IR")
@@ -1606,7 +1488,6 @@ impl JobExecutor for ToolProgramExecutor {
             }
         };
 
-        // Verify IR integrity
         if let Err(e) = codegg_core::tool_program::verify_ir_integrity(&compilation.ir) {
             return ExecutorCompletion {
                 status: ExecutorStatus::Failed,
@@ -1633,25 +1514,20 @@ impl JobExecutor for ToolProgramExecutor {
             }
         }
 
-        // Emit progress: executing
         let _ = ctx
             .progress
             .progress(ctx.job_id(), "tool_program: executing")
             .await;
 
-        // Create runtime limits from IR bounds
         let mut limits = RuntimeLimits::from(&compilation.ir.bounds);
-        // Set sensible defaults for M005
         limits.max_stall_time_ms = 60_000; // 60s stall timeout
         limits.max_per_call_time_ms = 30_000; // 30s per-call timeout
         limits.max_retries = 2; // Up to 2 retries for transient errors
         limits.max_bytes = 16 * 1024 * 1024; // 16 MiB value growth for spill tests
         limits.max_value_growth = 16 * 1024 * 1024;
 
-        // Save per-call timeout before moving limits
         let per_call_timeout_ms = limits.max_per_call_time_ms;
 
-        // Compute wall deadline from job timeout or program limits
         let wall_deadline = ctx
             .job
             .deadline
@@ -1677,9 +1553,7 @@ impl JobExecutor for ToolProgramExecutor {
                 }
             });
 
-        // Create interpreter and restore durable completed calls before the
-        // first instruction. Replay then returns the stored typed result
-        // without invoking the broker again.
+        // Replay durable completed calls before executing the first instruction.
         let ledger = crate::tool::tool_program_ledger::ToolProgramLedger::new(&ctx.workspace_root);
         let mut interpreter = MeteredInterpreter::new(compilation.ir.clone(), limits);
         match ledger.load_completed_calls(&program_id) {
@@ -1697,10 +1571,7 @@ impl JobExecutor for ToolProgramExecutor {
             }
         }
 
-        // M014-C11/C-12: Load the latest valid checkpoint and restore
-        // interpreter state before resumed execution. This includes
-        // locals, stack, budgets, next call sequence, and pending child
-        // wait identity.
+        // Restore the latest valid checkpoint before resumed execution.
         let checkpoint = match ledger.load_latest_checkpoint_checked(&program_id) {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
@@ -1750,9 +1621,7 @@ impl JobExecutor for ToolProgramExecutor {
             }
         }
 
-        // M013 C-01/C-03: The authority grant is pre-computed at submission
-        // time and carried in the job payload. Deserialize and verify it.
-        // The executor must NOT fabricate a replacement grant.
+        // Verify the submission-time grant; never fabricate a replacement.
         let grant: codegg_core::jobs::ToolAuthorityGrant = match authority_grant_json
             .as_ref()
             .and_then(|json| serde_json::from_str(json).ok())
@@ -1792,10 +1661,7 @@ impl JobExecutor for ToolProgramExecutor {
                 },
             };
         }
-        // Bind this attempt's tool surface to the scheduler-owned lease root.
-        // Done once per job so the workspace-bounded tools dispatched below
-        // are confined to `ctx.workspace_root` rather than to whatever the
-        // daemon process happened to start in.
+        // Bind tools to the scheduler-owned workspace root, never process CWD.
         let (job_broker, job_registry) = self.job_tool_context(&ctx.workspace_root);
         let frozen_contracts: Vec<crate::tool::tool_program_context::ContractEntry> =
             match serde_json::from_str::<serde_json::Value>(&grant.contract_snapshot_json)
@@ -1837,10 +1703,7 @@ impl JobExecutor for ToolProgramExecutor {
             crate::tool::tool_program_context::canonical_contract_digest(&frozen_contracts);
         let current_digest =
             crate::tool::tool_program_context::canonical_contract_digest(&current_contracts);
-        // F1: the frozen snapshot is canonical (sorted by tool name) while
-        // live resolution follows request order, so compare sorted clones
-        // rather than the raw `Vec`s. The digest triple-check still guards
-        // content; the sorted entry check guards membership.
+        // Compare sorted snapshots: frozen catalogs are canonical, live resolution follows request order.
         let snapshots_match = contract_snapshots_match(&frozen_contracts, &current_contracts);
         if !snapshots_match
             || frozen_digest.as_deref() != Ok(grant.contract_digest.as_str())
@@ -1909,15 +1772,13 @@ impl JobExecutor for ToolProgramExecutor {
             original_deadline_millis: ctx.job.deadline.map(|d| d.timestamp_millis()),
         });
 
-        // Bind the immutable contract snapshot to this workspace's durable
-        // artifact store for the lifetime of the attempt.
+        // Bind the contract snapshot to this workspace's artifact store for the attempt.
         let canonical_artifact_store: Arc<dyn crate::context::ContextArtifactStore> =
             self.artifact_store.clone().unwrap_or_else(|| {
                 Arc::new(crate::context::FileArtifactStore::new(&ctx.workspace_root))
             });
         let workspace_broker = job_broker.for_workspace_artifacts(canonical_artifact_store.clone());
 
-        // Create real broker adapter
         let mut broker_adapter =
             BrokerAdapter::new(Arc::new(workspace_broker), job_registry, program_id.clone());
         if let Some(ref submission) = self.submission {
@@ -1925,7 +1786,7 @@ impl JobExecutor for ToolProgramExecutor {
         }
         broker_adapter = broker_adapter.with_workspace_id(ctx.workspace_id.clone());
         broker_adapter = broker_adapter.with_cwd(ctx.workspace_root.clone());
-        // M005 corrective C005: the Tool Program inherits the narrow
+        // The Tool Program inherits the narrow
         // profile of the execution that scheduled it. The policy is built
         // over the job's own daemon-resolved workspace root and answered
         // by the same authority the final executor consulted. A nested
@@ -1955,20 +1816,13 @@ impl JobExecutor for ToolProgramExecutor {
             )
             .with_grant(grant)
             .with_deadline(wall_deadline)
-            // M005/C002: bind the accepted execution ceiling so every job
-            // this program delegates inherits it. The ceiling travels in the
-            // accepted invocation context, so it survives a restart and a
-            // replay: a delegated child job cannot be widened after the
-            // fact.
+            // Delegated jobs inherit the accepted ceiling across restart and replay.
             .with_execution_ceiling(
                 execution_context.sandbox_profile,
                 execution_context.network_intent,
             );
 
-        // A terminal result is the commit point. If the daemon died after
-        // that commit but before the attempt/notification transition, a new
-        // generation must converge from the verified record without running
-        // the interpreter or nested calls again.
+        // A committed terminal result lets a new generation recover without rerunning the interpreter or nested calls.
         let result_store =
             crate::tool::tool_program_result::ToolProgramResultStore::new(&ctx.workspace_root);
         match result_store.load_async(&program_id).await {
@@ -2035,20 +1889,17 @@ impl JobExecutor for ToolProgramExecutor {
             }
         }
 
-        // Build run configuration
         let run_config = RunConfig {
             wall_deadline,
             per_call_timeout_ms: Some(per_call_timeout_ms),
-            result_schema: None, // No schema for M005 fixture programs
+            result_schema: None, // No schema for fixture programs
         };
 
-        // Run the interpreter with cancellation support and config
         let result = interpreter
             .run_with_config(&broker_adapter, Some(&ctx.cancellation), &run_config)
             .await;
 
-        // The public result must not become terminal before the redacted
-        // completion ledger has been durably updated.
+        // Persist the redacted completion ledger before exposing a terminal result.
         if let Err(error) =
             ledger.persist_completed_calls(&program_id, interpreter.completed_calls())
         {
@@ -2063,9 +1914,7 @@ impl JobExecutor for ToolProgramExecutor {
                 },
             };
         }
-        // M013-C-38: Only native backend is supported. The admission
-        // gate in tool_program.rs rejects hosted policies, but we
-        // enforce the invariant defensively here too.
+        // Enforce the native-only backend policy at dispatch as well as admission.
         let selected_backend = if execution_context.backend_policy == "native_only" {
             "native"
         } else {
@@ -2083,8 +1932,7 @@ impl JobExecutor for ToolProgramExecutor {
             };
         };
 
-        // M012-G / M013-C-33: Collect call artifacts from completed calls,
-        // including output digests from the ledger for integrity verification.
+        // Verify completed-call artifacts against ledger digests.
         let mut call_artifacts = Vec::new();
         for call in interpreter.completed_calls().values() {
             let preview = match &call.result.output {
@@ -2152,9 +2000,7 @@ impl JobExecutor for ToolProgramExecutor {
             });
         }
 
-        // M013-C-35: Output artifact spill. When the serialized output exceeds
-        // a threshold, write it to a file and replace the inline output with
-        // a bounded preview. The output_artifact handle points to the file.
+        // Spill large output to a durable artifact and retain a bounded preview.
         let mut output_artifact: Option<String> = None;
         let mut result = result;
         if let Some(ref output) = result.output {
@@ -2204,7 +2050,6 @@ impl JobExecutor for ToolProgramExecutor {
             }
         }
 
-        // M013-C-34: Collect child artifacts from tracked child job results.
         let child_artifacts: Vec<crate::tool::tool_program_result::ChildArtifactHandle> =
             broker_adapter
                 .take_child_results()
@@ -2267,10 +2112,7 @@ impl JobExecutor for ToolProgramExecutor {
             ProgramStatus::Recoverable => ExecutorStatus::Failed,
         };
 
-        // Build summary: success carries a bounded output preview plus the
-        // spilled artifact handle when the 256 KiB spill path fired, so
-        // success is as visible as failure. `program_artifacts` stay
-        // non-transcript handles by contract.
+        // Keep artifact handles outside the transcript; expose only bounded output previews.
         let mut summary = format!(
             "status={:?} steps={} iterations={} bytes={} calls={}",
             result.status,
@@ -2359,8 +2201,7 @@ mod tests {
 
     fn sample_tool_program_job(program_id: &str, source_digest: &str) -> JobRecord {
         let now = chrono::Utc::now();
-        // W001: a registry built with `workspace_root: None` registers
-        // fail-closed stubs, so contract snapshots need a real root.
+        // Contract snapshots need a root because unrooted registries fail closed.
         let registry = crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
             workspace_root: Some(std::env::temp_dir()),
             ..crate::tool::ToolRegistryOptions::default()
@@ -2457,11 +2298,7 @@ mod tests {
         assert_eq!(exec.kind(), ExecutorKind::ToolProgram);
     }
 
-    /// The daemon registers this executor before any frontend connects, so it
-    /// must not hold a workspace-bound registry built from startup state.
-    /// Regression guard for the daemon-startup warning
-    /// "sandbox profile requested without a workspace root": constructing the
-    /// executor used to build exactly such a registry.
+    /// The daemon registers this executor before a job workspace exists, so registry construction waits for dispatch.
     #[test]
     fn default_construction_defers_registry_building() {
         let exec = ToolProgramExecutor::default();
@@ -2471,9 +2308,7 @@ mod tests {
         );
     }
 
-    /// Dispatch-time binding: the registry handed to `BrokerAdapter` must
-    /// confine workspace-bounded tools to the job's own lease root rather than
-    /// the daemon process's working directory.
+    /// Dispatch binds workspace-bounded tools to the job lease root, not process CWD.
     #[tokio::test]
     async fn job_tool_context_confines_reads_to_the_job_workspace() {
         let workspace = tempfile::tempdir().unwrap();
@@ -2508,8 +2343,7 @@ mod tests {
         );
     }
 
-    /// A catalog-only registry answers `lookup_contract` for the static
-    /// tool catalog without ever being used to dispatch a call.
+    /// A catalog-only registry supports static contract lookup without tool dispatch.
     #[test]
     fn catalog_is_materialized_lazily_for_contract_lookup() {
         let exec = ToolProgramExecutor::default();
@@ -2522,14 +2356,15 @@ mod tests {
         assert_eq!(contract.name, "read");
     }
 
-    /// An embedder-injected catalog carries a bespoke tool set that cannot be
-    /// rebuilt from options, so dispatch must keep using it verbatim rather
-    /// than swapping in a default workspace-bound registry.
+    /// Dispatch preserves an embedder-injected catalog and its bespoke tool set.
     #[test]
     fn injected_catalog_is_dispatched_verbatim() {
         struct BespokeTool;
         #[async_trait::async_trait]
         impl crate::tool::Tool for BespokeTool {
+            fn remote_class(&self) -> crate::tool::RemoteToolClass {
+                crate::tool::RemoteToolClass::CoordinatorOnly
+            }
             fn name(&self) -> &str {
                 "bespoke_fixture_tool"
             }
@@ -2547,8 +2382,7 @@ mod tests {
             }
         }
 
-        // W001: a registry built with `workspace_root: None` registers
-        // fail-closed stubs, so contract snapshots need a real root.
+        // Contract snapshots need a root because unrooted registries fail closed.
         let mut registry =
             crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
                 workspace_root: Some(std::env::temp_dir()),

@@ -42,11 +42,9 @@
 //! *inside their own render body*, so the cache is overwritten on the frame
 //! that reads it and never goes stale.
 //!
-//! `keybind`, `tree`, `plan` and the theme picker read the seam's theme already.
-//! The picker's column legitimately paints each *candidate* theme's palette as
-//! a preview swatch, so it paints colours that are not the active theme's by
-//! design; it is excluded from the leak check for that reason and said so
-//! rather than quietly dropped.
+//! `keybind`, `tree`, `plan`, and the theme picker read the seam's active theme.
+//! The picker does not paint candidate palettes; candidates appear in the live
+//! preview instead.
 
 use std::sync::Arc;
 
@@ -75,9 +73,7 @@ fn light() -> Arc<Theme> {
 
 /// Every colour `Theme::dark()` defines.
 ///
-/// `link` is deliberately excluded: it is the one value `dark` and `light`
-/// share (`#3c8cf0`), so treating it as dark-only would fail a box that painted
-/// a link, which none of these widgets does and none of this milestone changes.
+/// `link` is excluded because dark and light share its value; these widgets do not paint links.
 ///
 /// `ratatui::style::Color` is not `Ord`, so these are plain `Vec`s with linear
 /// `contains` — the sets are a dozen entries at most.
@@ -188,13 +184,14 @@ fn mcp_dialog(_theme: &Arc<Theme>) -> Box<dyn Component> {
         name: "files".to_string(),
         status: "connected".to_string(),
         status_error: None,
-        server_type: "stdio".to_string(),
+        origin: "configured".to_string(),
+        tool_count: Some(1),
         tools: vec![McpToolInfo {
             name: "read_file".to_string(),
             description: "Read a file from disk".to_string(),
         }],
         resources: Vec::new(),
-        has_oauth: false,
+        has_oauth: Some(false),
     }]);
     Box::new(d)
 }
@@ -301,10 +298,6 @@ fn plan_dialog(_theme: &Arc<Theme>) -> Box<dyn Component> {
     Box::new(PlanDialog::new("plan-1".into(), "ship the thing".into()))
 }
 
-fn theme_dialog(theme: &Arc<Theme>) -> Box<dyn Component> {
-    Box::new(ThemePickerDialog::new(Arc::clone(theme)))
-}
-
 fn diff_dialog(_theme: &Arc<Theme>) -> Box<dyn Component> {
     Box::new(DiffDialog::new(
         "let old = 1;\nlet a = 2;\n".into(),
@@ -322,7 +315,7 @@ fn task_view_dialog(_theme: &Arc<Theme>) -> Box<dyn Component> {
 /// `mcp` carried 46 reads of a cached theme and was **not** stale, because
 /// `McpDialog::render` and `render_in_panel` both began
 /// `self.theme = Arc::clone(theme)` — a cache the render overwrites every frame.
-/// The M003 roadmap records this file as both "the exemplar of the correct
+/// The roadmap records this file as both "the exemplar of the correct
 /// pattern" and "the single worst instance of the defect"; the first is right,
 /// the second is false, and a source count cannot tell them apart. It now reads
 /// the theme it is handed, like every other box.
@@ -389,21 +382,27 @@ fn the_boxes_that_already_read_the_seam_theme_pass_this_check() {
     );
 }
 
-/// The picker is the one box that paints colours which are not the active
-/// theme's **on purpose**: `push_theme_row` draws each candidate theme's own
-/// palette so `/theme` shows what selecting it would give you. A leak check
-/// would flag it, so it is checked against its actual contract instead — the
-/// swatches must carry the *candidate* theme's colours, which is what makes the
-/// picker useful and what a "make everything follow the live theme" refactor
-/// would silently destroy.
+/// Candidate palettes appear in the live preview, not in picker rows. A
+/// sentinel colour verifies that candidate-only colours do not paint in the
+/// picker, independent of the current catalogue palette.
 #[test]
-fn the_theme_picker_shows_each_candidate_palette_rather_than_the_active_one() {
+fn the_theme_picker_paints_no_candidate_themes_own_colours() {
     let chrome = dark();
-    let mut picker = theme_dialog(&chrome);
+    let sentinel = ratatui::style::Color::Rgb(0x12, 0x34, 0x56);
+    let mut candidate = (*chrome).clone();
+    candidate.id = "sentinel".to_string();
+    candidate.name = "Sentinel".to_string();
+    candidate.success = sentinel;
+    candidate.warning = sentinel;
+    candidate.error = sentinel;
+    candidate.primary = sentinel;
+    candidate.secondary = sentinel;
+    let mut picker =
+        ThemePickerDialog::with_themes(Arc::clone(&chrome), vec![(*chrome).clone(), candidate]);
     let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 40, 16));
     let area = ratatui::layout::Rect::new(0, 0, 40, 16);
     render_hosted(
-        &mut *picker,
+        &mut picker,
         &mut buf,
         area,
         &chrome,
@@ -412,37 +411,31 @@ fn the_theme_picker_shows_each_candidate_palette_rather_than_the_active_one() {
     );
 
     let mut painted: Vec<ratatui::style::Color> = Vec::new();
-    let chrome_fills = [chrome.background, chrome.selection];
+    let mut text = String::new();
     for y in 0..area.height {
         for x in 0..area.width {
             let Some(cell) = buf.cell((x, y)) else {
                 continue;
             };
+            text.push_str(cell.symbol());
             if cell.symbol().trim().is_empty() {
                 continue;
             }
             if let Some(bg) = cell.style().bg {
-                if !chrome_fills.contains(&bg) && !painted.contains(&bg) {
-                    painted.push(bg);
-                }
+                painted.push(bg);
             }
             if let Some(fg) = cell.style().fg {
-                if !painted.contains(&fg) {
-                    painted.push(fg);
-                }
+                painted.push(fg);
             }
         }
     }
-
-    let catalog = codegg_tui::theme::all_themes();
-    let swatches = catalog
-        .iter()
-        .flat_map(|t| [t.success, t.warning, t.error, t.primary, t.secondary])
-        .collect::<Vec<_>>();
     assert!(
-        painted.iter().any(|c| swatches.contains(c)),
-        "the picker's column shows no candidate-theme swatch at all, so it is not \
-         previewing anything — if this fails the exclusion above is unfounded"
+        text.contains("Sentinel"),
+        "the candidate row must be on screen, or the assertion below checks nothing"
+    );
+    assert!(
+        !painted.contains(&sentinel),
+        "the picker painted a candidate theme's own colour: {painted:?}"
     );
 }
 
@@ -463,6 +456,11 @@ fn the_theme_picker_shows_each_candidate_palette_rather_than_the_active_one() {
 fn this_check_can_detect_a_widget_that_reads_a_stale_theme() {
     struct PaintsTheOldPrimary;
     impl Component for PaintsTheOldPrimary {
+        fn dialog_esc_disposition(
+            &self,
+        ) -> codegg_tui::components::component::DialogEscDisposition {
+            codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+        }
         fn handle_key(
             &mut self,
             _key: crossterm::event::KeyEvent,

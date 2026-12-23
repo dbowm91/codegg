@@ -228,7 +228,11 @@ fn definitions() -> &'static [AdapterDefinition] {
 
 fn provider_for(model: &str) -> &str {
     if let Some((provider, _)) = model.split_once('/') {
-        return provider;
+        // A qualified provider segment is `KIND`, `KIND:NAME` or the
+        // `other:KIND` storage form; adapter matching is keyed by the kind.
+        // Unqualified model strings keep the legacy heuristics below.
+        let segment = crate::session::qualified_model::provider_segment(provider);
+        return crate::session::qualified_model::kind_of_segment(segment);
     }
     let id = model.to_ascii_lowercase();
     if id.contains("gpt")
@@ -704,6 +708,74 @@ mod tests {
     fn an_opencode_go_deepseek_model_repairs_a_fenced_tool_call() {
         let resolved = resolve_adapter(None, "opencode_go/deepseek-v4.1-flash");
         assert_eq!(resolved.text_tool_repair.as_deref(), Some("fenced_code"));
+    }
+
+    #[test]
+    fn provider_for_normalises_named_and_storage_prefixed_segments() {
+        assert_eq!(
+            provider_for("openscale/deepseek/deepseek-v4.1-flash"),
+            "openscale"
+        );
+        assert_eq!(
+            provider_for("openscale:live/deepseek/deepseek-v4.1-flash"),
+            "openscale"
+        );
+        assert_eq!(
+            provider_for("other:openscale/deepseek/deepseek-v4.1-flash"),
+            "openscale"
+        );
+        // Unqualified legacy heuristics are unchanged.
+        assert_eq!(provider_for("deepseek-v4.1-flash"), "local");
+        assert_eq!(provider_for("gpt-4o-mini"), "openai");
+    }
+
+    #[test]
+    fn openscale_deepseek_declares_reasoning_capability_for_qualified_addresses() {
+        for model in [
+            "openscale/deepseek/deepseek-v4.1-flash",
+            "openscale:live/deepseek/deepseek-v4.1-flash",
+            "other:openscale/deepseek/deepseek-v4.1-flash",
+        ] {
+            let resolved = resolve_adapter(None, model);
+            assert_eq!(
+                resolved.adapter_id, "openscale-deepseek",
+                "{model} must resolve to the OpenScale adapter"
+            );
+            assert_eq!(resolved.profile.context_window, Some(1_048_568));
+            assert_eq!(resolved.profile.max_output_tokens, Some(384_000));
+            let capability = resolved
+                .profile
+                .reasoning_capability
+                .as_ref()
+                .expect("OpenScale DeepSeek capability must be declared");
+            assert_eq!(
+                capability.effort_status,
+                codegg_config::schema::ReasoningCapabilityStatus::Supported
+            );
+            assert_eq!(
+                capability.accepted_effort_labels.as_deref(),
+                Some(["low".to_string(), "high".to_string(), "max".to_string()].as_slice())
+            );
+            assert_eq!(
+                capability.disable_status,
+                codegg_config::schema::ReasoningCapabilityStatus::Supported
+            );
+            assert_eq!(
+                capability.budget_status,
+                codegg_config::schema::ReasoningCapabilityStatus::Unknown
+            );
+        }
+        let explicit = resolve_adapter(Some("openscale"), "deepseek/deepseek-v4.1-flash");
+        assert_eq!(explicit.adapter_id, "openscale-deepseek");
+        assert_eq!(explicit.profile.context_window, Some(1_048_568));
+        // Another model on the same provider and an unqualified model keep
+        // the generic behavior instead of inheriting the DeepSeek record.
+        let other = resolve_adapter(None, "openscale/other-model");
+        assert_eq!(other.adapter_id, "generic");
+        assert!(other.profile.reasoning_capability.is_none());
+        let unqualified = resolve_adapter(None, "deepseek-v4.1-flash");
+        assert_ne!(unqualified.adapter_id, "openscale-deepseek");
+        assert!(unqualified.profile.reasoning_capability.is_none());
     }
 
     #[test]

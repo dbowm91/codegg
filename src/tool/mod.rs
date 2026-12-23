@@ -41,6 +41,8 @@ pub mod mcp_resource;
 pub mod memory;
 pub mod patch_util;
 pub mod plan;
+#[path = "../plan_corpus_repository_binding.rs"]
+pub mod plan_corpus_repository_binding;
 pub mod plugin;
 pub mod present;
 pub mod process_admission;
@@ -49,6 +51,7 @@ pub mod program_cache;
 pub mod program_manifest;
 pub mod question;
 pub mod read;
+pub mod remote;
 pub mod replace;
 pub mod repo_fetch;
 pub mod repo_map;
@@ -88,17 +91,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub use crate::browser;
 use crate::error::ToolError;
 
-// Re-export the backend contract types from `tool::backend` so the
-// rest of the codebase (and downstream callers) can refer to them
-// via `tool::ToolBackendKind` / `tool::StructuredToolResult` etc.
 pub use backend::{
     BackendDomain, ExternalToolBackendConfig, StructuredToolResult, ToolBackendConfig,
     ToolBackendKind, ToolExecutionContext, ToolImplementationBackend, ToolProvenance, ToolTrust,
 };
 
-// Re-export broker types for convenience.
 pub use broker::{
     BrokerAuthority, BrokerError, BrokerInvocationContext, BrokerResult, ToolBroker,
     ToolBrokerConfig,
@@ -106,16 +106,18 @@ pub use broker::{
 
 pub mod retry;
 
-// Re-export contract types for convenience.
 pub use contract::{
     ContractValidationError, IdempotencyClass, ToolArtifactHandle, ToolCaller, ToolCallerPolicy,
     ToolContract, ToolContractCatalog, ToolEffectClass, ToolProjectionPolicy, ToolRetryPolicy,
     ToolTerminalStatus, ToolValue,
 };
+pub use remote::{
+    RemoteAttachment, RemoteAttachmentIdentity, RemoteProxyTool, RemoteRefusalTool,
+    RemoteRegistryError, RemoteToolClass,
+};
 
-/// Turn-local, explicitly owned preview registry shared by the model-facing
-/// LSP tool and a future sibling adapter. The handle is never global or
-/// persisted; dropping the owning tool registry drops the preview state.
+/// Turn-local, explicitly owned preview registry shared by model-facing LSP tools;
+/// dropping the owning registry drops preview state.
 pub type LspPreviewRegistryHandle =
     Arc<parking_lot::Mutex<egglsp::preview_registry::PreviewArtifactRegistry>>;
 
@@ -126,36 +128,25 @@ pub fn default_registry() -> &'static ToolRegistry {
     &DEFAULT_REGISTRY
 }
 
-/// Classification of a tool's safety properties.
-///
-/// Used by the permission system to short-circuit read-only and safe-mutating
-/// tools so they never produce a permission prompt. Bash is treated specially
-/// (see `is_destructive_bash_command`) because command-level safety depends
-/// on the actual command, not just the tool name.
+/// Classification of a tool's safety properties, used by the permission system to
+/// short-circuit read-only and safe-mutating tools so they never prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolCategory {
-    /// No side effects; never requires permission (read, glob, grep, list, webfetch, etc.).
     ReadOnly,
-    /// Mutates application state but considered safe (todowrite, question, invalid).
     SafeMutating,
-    /// Mutates filesystem or has external side effects (edit, write, git, commit, etc.).
     Mutating,
-    /// Executes shell commands. Permission is determined by command-level inspection.
     ShellExec,
 }
 
 impl ToolCategory {
-    /// Returns true if this category should never produce a permission prompt
-    /// (other than sensitive-path and security-policy escalation).
+    /// Whether this category should never produce a permission prompt (except policy escalation).
     pub fn is_permission_free(self) -> bool {
         matches!(self, ToolCategory::ReadOnly | ToolCategory::SafeMutating)
     }
 }
 
 #[async_trait]
-// Stable >=1.99 flags the #[must_use] injected by the async-trait expansion
-// (the desugared future is already must_use). Suppressed at the macro site;
-// no behavior change.
+// async-trait's desugared future is already `#[must_use]`; suppress the macro-injected lint (stable >=1.99).
 #[allow(clippy::double_must_use)]
 pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
@@ -163,102 +154,64 @@ pub trait Tool: Send + Sync {
     fn parameters(&self) -> serde_json::Value;
     async fn execute(&self, input: serde_json::Value) -> Result<String, ToolError>;
 
-    /// Tool's safety category. The default is `Mutating` (conservative).
-    /// Override in tools that have no side effects (`ReadOnly`) or only
-    /// mutate internal app state (`SafeMutating`).
+    /// How this tool behaves on a remote workspace (ADR-0072 D8). Every implementation
+    /// must declare exactly one class; `scripts/check_remote_tool_classification.py` verifies it.
+    fn remote_class(&self) -> RemoteToolClass;
+
+    /// Tool safety category; defaults to `Mutating` (conservative).
     fn category(&self) -> ToolCategory {
         ToolCategory::Mutating
     }
 
-    /// Set the list of tool names available for on-demand discovery.
-    /// Only relevant for the `tool_search` tool; default is no-op.
+    /// Set the list of tool names available for on-demand discovery; default is no-op.
     fn set_available_tools(&mut self, _tools: Vec<String>) {}
 
-    /// Whether this tool should be deferred (not sent to LLM on every request).
-    /// Deferred tools are only loaded on-demand via tool_search.
+    /// Whether this tool is deferred from every request and loaded on demand via `tool_search`.
     fn defer_loading(&self) -> bool {
         false
     }
 
-    /// Opt-in structured execution. The default implementation simply
-    /// delegates to `execute()` and wraps the result in a
-    /// `StructuredToolResult::legacy(...)` with no provenance beyond
-    /// the tool name. Tools with rich backend metadata (e.g. native
-    /// wrappers that delegate to MCP) should override this to attach
-    /// provenance, trust framing, and timing information.
-    ///
-    /// Callers that only need a string can keep using `execute()`.
+    /// Opt-in structured execution; the default delegates to `execute()` with a legacy provenance
+    /// record. Tools with backend metadata should override to attach provenance/trust/timing.
     async fn execute_structured(
         &self,
         input: serde_json::Value,
         ctx: Option<ToolExecutionContext>,
     ) -> Result<StructuredToolResult, ToolError> {
-        // M005 C005: the restricted shared-checkout profile refuses every
-        // unqualified process surface at the tool boundary, before the
-        // tool runs and before any process exists.
-        //
-        // The default implementation is the widest net: every tool that
-        // does not override this method is classified by the capability
-        // table, so a tool that starts a process cannot slip through by
-        // forgetting to consult the gate. A tool that overrides this
-        // method must perform the same check.
+        // Restricted shared-checkout profile refuses unqualified process surfaces at the
+        // tool boundary before any process exists. The default is the widest net; any
+        // override must perform the same check.
         // c005-denial: tool-boundary
         crate::tool::process_admission::admit_tool_process(self.name(), ctx.as_ref()).await?;
         let output = self.execute(input).await?;
         Ok(StructuredToolResult::legacy(self.name(), output))
     }
 
-    /// Whether this tool should appear in the model-facing tool
-    /// definitions (`ToolRegistry::definitions()` /
-    /// `AgentLoop::build_tool_definitions()`). Defaults to `true`.
-    /// Tools that exist only for diagnostics, placeholders, or
-    /// hidden state (e.g. `DisabledTool`) should override this to
-    /// `false` so they do not pollute the model's tool surface.
-    /// These tools can still be invoked by name (e.g. by tests or
-    /// `/tool-backends` diagnostics) — they just do not appear in
-    /// the catalog the model sees.
+    /// Whether the tool appears in model-facing definitions; defaults to `true` (can still be invoked by name).
     fn expose_in_definitions(&self) -> bool {
         true
     }
 
-    /// Whether the registered implementation has a functional execution
-    /// backend for this turn.  Most native tools are always callable; task
-    /// overrides this because its default store has no child spawner.
+    /// Whether the registered implementation has a functional execution backend for this turn.
     fn has_functional_backend(&self) -> bool {
         true
     }
 
-    /// Return the tool's contract metadata.
-    ///
-    /// The default implementation builds a conservative legacy
-    /// contract: direct-only, non-idempotent, no cache, no retry.
-    /// Tools that want to be program-callable, cacheable, or
-    /// retryable should override this.
+    /// Tool contract metadata; the default builds a conservative legacy contract
+    /// (direct-only, non-idempotent, no cache, no retry).
     fn contract(&self, tool_name: &str, input_schema: serde_json::Value) -> contract::ToolContract {
         contract::ToolContract::legacy(tool_name, input_schema)
     }
 
-    /// Return the tool's causal preconditions/effects contract, if any.
-    ///
-    /// Additive planning metadata for the causal-frontier experiment
-    /// (`crate::tool_advisor::causal_frontier`). The default is `None`:
-    /// a missing contract means "not causally classifiable", never
-    /// "forbidden", and changes no authorization, retry, cache, or
-    /// permission behavior. Pilot native tools override this with a
-    /// static contract from
-    /// `crate::tool_advisor::causal_frontier::native_causal_contract`.
+    /// Causal preconditions/effects contract for the causal-frontier experiment; `None`
+    /// means "not causally classifiable" and changes no authorization, retry, cache, or permission.
     fn causal_contract(&self) -> Option<crate::tool_advisor::causal_frontier::ToolCausalContract> {
         None
     }
 }
 
-/// Forwarding impl so a heterogeneous `Box<dyn Tool>` can itself be
-/// registered.
-///
-/// This exists for `ToolRegistry::with_options`' fail-closed arms: a refused
-/// workspace tool ([`crate::tool::disabled::UnrootedTool`]) and the real tool
-/// it replaces have unrelated concrete types, and the registry must be able to
-/// register whichever one applies without upcasting machinery at every site.
+/// Forwarding impl so a heterogeneous `Box<dyn Tool>` can be registered; used by
+/// `ToolRegistry::with_options` fail-closed arms.
 #[async_trait]
 impl Tool for Box<dyn Tool> {
     fn name(&self) -> &str {
@@ -279,6 +232,10 @@ impl Tool for Box<dyn Tool> {
 
     fn category(&self) -> ToolCategory {
         self.as_ref().category()
+    }
+
+    fn remote_class(&self) -> RemoteToolClass {
+        self.as_ref().remote_class()
     }
 
     fn set_available_tools(&mut self, tools: Vec<String>) {
@@ -314,16 +271,8 @@ impl Tool for Box<dyn Tool> {
     }
 }
 
-/// Refuse a workspace-scoped tool that has no resolved root.
-///
-/// The alternative — registering `inner` directly — would let it act inside
-/// the sentinel `allowed_root`, which `validate_path` rejects, but it would
-/// also keep offering the model a tool that cannot work, and it would report
-/// the refusal through whatever path the tool happened to validate first.
-/// Wrapping instead makes the missing root a typed, introspectable outcome
-/// while keeping the tool's contract (program callability, effect class,
-/// cache and retry policy) identical to the real tool's — see
-/// [`crate::tool::disabled::UnrootedTool`].
+/// Refuse a workspace-scoped tool with no resolved root rather than register it
+/// against the sentinel root; the wrapper preserves the tool's contract and is introspectable.
 pub(crate) fn unrooted(inner: Box<dyn Tool>) -> Box<dyn Tool> {
     Box::new(crate::tool::disabled::UnrootedTool::wrapping(inner))
 }
@@ -338,6 +287,7 @@ pub struct ToolResult {
 
 pub struct ToolRegistry {
     tools: HashMap<String, Box<dyn Tool>>,
+    todo_state: Arc<tokio::sync::Mutex<crate::task_state::TodoState>>,
     catalog: catalog::ToolCatalog,
     tool_backends: ToolBackendConfig,
     integrated_config: integrated_config::IntegratedToolRuntimeConfig,
@@ -348,14 +298,15 @@ pub struct ToolRegistry {
     decision_engine: Arc<dyn codegg_core::decision::DecisionEngine>,
     decision_backend: crate::tool_advisor::DecisionBackendResolution,
     advisor_mode: crate::tool_advisor::AdvisorMode,
-    /// M005 C005: the process admission policy for this registry's
-    /// execution scope.
-    ///
-    /// `None` means the execution is not under the restricted shared
-    /// profile — an ordinary session, a CLI run, a test harness. Such an
-    /// execution starts processes exactly as it did before C005.
+    /// The process admission policy for this registry's execution scope. `None` means
+    /// an ordinary profile, not the restricted shared profile.
     process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
     default_working_directory: Option<std::path::PathBuf>,
+    plan_corpus_binding:
+        Option<crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding>,
+    plan_corpus_pool: Option<sqlx::SqlitePool>,
+    /// Present only after `into_remote_registry` converts this registry to a remote proxy.
+    remote_attachment: Option<remote::RemoteAttachmentIdentity>,
 }
 
 impl Default for ToolRegistry {
@@ -364,105 +315,63 @@ impl Default for ToolRegistry {
     }
 }
 
-/// Options that configure how a `ToolRegistry` is built.
-///
-/// This is the single authoritative input for tool registration. All
-/// other constructors (`with_defaults`, `with_session_defaults`) are
-/// thin wrappers that build a `ToolRegistryOptions` and call
-/// `with_options`.
+/// Authoritative input for tool registration; other constructors wrap this and call `with_options`.
 #[derive(Default)]
 pub struct ToolRegistryOptions {
-    /// Optional local advisor configuration. `None` keeps tool discovery
-    /// behaviorally identical to the default-off path.
+    /// Optional local advisor configuration; `None` keeps default-off behavior.
     pub tool_advisor: Option<codegg_config::schema::ToolAdvisorConfig>,
-    /// Optional backend config resolved with the advisor policy as one
-    /// immutable per-turn DecisionEngine snapshot.
+    /// Optional backend config resolved with the advisor policy as one per-turn snapshot.
     pub decision_engine: Option<codegg_config::schema::DecisionEngineConfig>,
-    /// Optional shared todo state. When `None`, a `TodoWriteTool` with
-    /// default in-memory state and the explicit-todo policy is registered
-    /// (no session persistence).
+    /// Optional shared todo state; `None` registers a default in-memory `TodoWriteTool`.
     pub todo_state: Option<Arc<tokio::sync::Mutex<crate::task_state::TodoState>>>,
-    /// Optional task-state policy. When `None` and `todo_state` is
-    /// also `None`, the default todo tool is used. When both are
-    /// `Some`, the policy gates whether todowrite/todoread are
-    /// registered.
+    /// Optional task-state policy; with `todo_state`, gates whether todowrite/todoread register.
     pub todo_policy: Option<crate::model_profile::types::TaskStatePolicy>,
-    /// Optional SQLite pool, used to enable session-todo persistence
-    /// for `TodoWriteTool`.
+    /// Optional SQLite pool for session-todo persistence.
     pub pool: Option<sqlx::SqlitePool>,
-    /// Optional session id, used together with `pool` to enable
-    /// session-todo persistence.
+    /// Optional session id paired with `pool` for session-todo persistence.
     pub session_id: Option<String>,
-    /// Optional pre-built LSP service. When `None`, both LSP tools are
-    /// refused rather than creating a service outside the runtime owner.
+    /// Optional pre-built LSP service; `None` refuses both LSP tools rather than create one.
     pub lsp_service: Option<Arc<crate::lsp::service::LspService>>,
     /// Daemon-owned editor document authority for dirty-preview rejection.
     pub document_service: Option<Arc<crate::document_service::DocumentService>>,
-    /// Optional turn-local preview registry. When absent, the registry
-    /// creates one isolated handle for this tool registry.
+    /// Optional turn-local preview registry; creates an isolated handle when absent.
     pub lsp_preview_registry: Option<LspPreviewRegistryHandle>,
-    /// Resolved per-domain backend configuration. The registry does
-    /// not consume this directly today, but exposing it lets future
-    /// wrappers consult the resolved backend without re-parsing
-    /// config.
+    /// Resolved per-domain backend configuration exposed to wrappers without re-parsing.
     pub tool_backends: ToolBackendConfig,
-    /// Optional shared artifact store for context read recovery.
-    /// When `Some`, `context_read` is registered so the model can
-    /// expand compressed tool output via `ctx://` handles.
+    pub browser: Option<codegg_config::schema::BrowserConfig>,
+    /// Optional shared artifact store; with `context_session_id` enables `context_read`.
     pub context_artifact_store: Option<Arc<dyn crate::context::ContextArtifactStore>>,
-    /// Optional session id for context read registration.
-    /// Required alongside `context_artifact_store` to enable `context_read`.
+    /// Optional session id required alongside `context_artifact_store` for `context_read`.
     pub context_session_id: Option<String>,
     /// Whether the `context_read` tool should be registered.
-    /// Requires `context_artifact_store` and `context_session_id` to
-    /// also be `Some`.
     pub context_read_enabled: bool,
-    /// Optional cache config for the LSP semantic cache. When `None`,
-    /// `LspCacheConfig::default()` (disabled) is used.
+    /// Optional LSP semantic-cache config; `None` uses the disabled default.
     pub lsp_cache_config: Option<egglsp::cache::LspCacheConfig>,
-    /// Resolved evidence/search backend config. When `None`,
-    /// `EvidenceBackendRuntimeConfig::default()` is used.
+    /// Resolved evidence/search backend config; `None` uses the default.
     pub evidence_config: Option<integrated_config::EvidenceBackendRuntimeConfig>,
-    /// Resolved deterministic (eggsact) tool config. When `None`,
-    /// `DeterministicToolsRuntimeConfig::default()` is used.
+    /// Resolved deterministic (eggsact) config; `None` uses the default.
     pub deterministic_config: Option<integrated_config::DeterministicToolsRuntimeConfig>,
-    /// Resolved preflight config. When `None`,
-    /// `PreflightRuntimeConfig::default()` is used.
+    /// Resolved preflight config; `None` uses the default.
     pub preflight_config: Option<integrated_config::PreflightRuntimeConfig>,
-    /// Optional run store for persisting command/script execution records.
-    /// When `Some`, Python and Bash tools persist structured run manifests
-    /// with artifact handles to the filesystem index.
+    /// Optional run store; `Some` persists structured command/script records with artifact handles.
     pub run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
-    /// C007: the private index publication backend.
-    ///
-    /// When `Some`, the `Add` mutation publishes the repository index
-    /// through the private staging, compare-and-swap, and crash-recovery
-    /// path. When `None`, `Add` is **refused** rather than silently falling
-    /// back to the legacy in-place `git add` route, which cannot be made
-    /// compare-and-swap safe.
+    /// Private index publication backend. When `None`, `Add` is refused rather than
+    /// falling back to the unsafe in-place `git add` route.
     pub publication: Option<Arc<crate::git_publication::GitIndexPublisher>>,
     /// Daemon-owned scheduler submission facade for heavy work.
     pub submission: Option<Arc<crate::scheduler::JobSubmissionService>>,
-    /// Optional command-intent classification and routing configuration.
-    /// When `Some`, the Bash tool annotates commands and can actively route
-    /// enabled families to their canonical backends.
+    /// Optional command-intent classification/routing configuration for Bash.
     pub command_intent: Option<crate::config::schema::CommandIntentConfig>,
-    /// Explicit Windows shell selection for raw shell commands. `None`
-    /// selects the platform default; structured argv bypasses shell parsing.
+    /// Explicit Windows shell selection for raw shell commands; `None` uses the platform default.
     pub windows_shell: Option<crate::config::schema::WindowsShellKind>,
-    /// Canonical workspace root for filesystem tools; path authority must not derive
-    /// from process-global cwd. A missing root is represented explicitly and refused.
+    /// Canonical workspace root for filesystem tools; a missing root is explicit and refused.
     pub workspace_root: Option<std::path::PathBuf>,
-    /// Canonical per-turn session default directory. This is a default only;
-    /// `workspace_root` remains the path authorization and sandbox ceiling.
+    /// Canonical per-turn session default directory; `workspace_root` remains the authority and ceiling.
     pub working_directory: Option<std::path::PathBuf>,
     /// Restrict a child Git tool to local staging and commit operations.
     pub child_git_policy: Option<crate::tool::git::ChildGitPolicy>,
-    /// Restrict the Git tool to read-only invocations for the named agent.
-    ///
-    /// Distinct from `child_git_policy`: that one governs an *isolated child
-    /// worktree's* git authority, this one governs what a read-only agent may
-    /// run. Carries the agent name so a refusal names who was refused.
+    /// Restrict the Git tool to read-only invocations for the named agent; distinct from
+    /// `child_git_policy`, which governs an isolated child worktree's git authority.
     pub git_read_only: Option<String>,
     /// Immutable runtime-asset snapshot captured for the current turn.
     pub asset_snapshot: Option<Arc<crate::agent::asset_snapshot::ProjectAssetSnapshot>>,
@@ -471,87 +380,52 @@ pub struct ToolRegistryOptions {
     /// Optional notification service for background tool program completions.
     pub notification_service:
         Option<Arc<crate::scheduler::tool_program_notifications::ToolProgramNotificationService>>,
-    /// Optional daemon-owned generic job notification service
-    /// (async-background-jobs M001). When `Some`, `test` background mode
-    /// and the `job` control tool are enabled.
+    /// Optional job notification service; enables `test` background mode and the `job` control tool.
     pub job_notification_service:
         Option<Arc<crate::scheduler::job_notifications::JobNotificationService>>,
-    /// Optional daemon-owned GitHub Actions watch service (M004). When
-    /// `Some`, the `ci_watch` tool is enabled.
+    /// Optional GitHub Actions watch service; enables `ci_watch`.
     pub ci_watch_service: Option<Arc<crate::scheduler::ci_watch::CiWatchService>>,
-    /// Explicit runtime-owned search/MCP services for search/evidence
-    /// wrapper tools (M005). When `None`, wrappers receive an isolated
-    /// default context (default config, no shared service). Production
-    /// turn/session construction must pass the bootstrapped context so
-    /// tools never consult the deprecated process-global slots at
-    /// execution time.
+    /// Explicit runtime-owned search/MCP services for wrappers; production registries must
+    /// pass the bootstrapped context so tools never consult process-global slots.
     pub search_runtime: Option<crate::search_backend::SearchRuntimeContext>,
-    /// Turn-resolved provider handed to the `research` tool.
-    ///
-    /// Research only uses an LLM for three phases — evidence extraction,
-    /// claim construction, and semantic verification. Without this the
-    /// coordinator runs its deterministic fallbacks for all three, so a
-    /// production turn would collect sources and then synthesize an
-    /// answer with no model reasoning anywhere in the pipeline. Must be
-    /// paired with [`Self::research_model`].
+    /// Turn-resolved provider handed to `research`; paired with `research_model`, enables
+    /// the model-backed phases. Without it research uses deterministic fallbacks.
     pub research_provider: Option<Arc<dyn crate::provider::Provider>>,
-    /// Model id paired with [`Self::research_provider`].
-    ///
-    /// Both fields must be `Some` for the model-backed research path to
-    /// activate; either one alone leaves research on the deterministic
-    /// fallback (this mirrors the coordinator's own
-    /// `if let (Some(provider), Some(model))` guard).
+    /// Model id paired with `research_provider`; both must be `Some` for model-backed research.
     pub research_model: Option<String>,
-    /// M005 execution-reliability: resolved sandbox profile for shell
-    /// execution. `None` means the `WorkspaceWrite` default (M003); pass
-    /// `Some(FullHost)` only for an explicit user-selected FullHost turn.
-    /// Production turn/session construction must thread the daemon-resolved
-    /// profile here so `BashTool` receives the configured Landlock policy
-    /// instead of `BashTool::default()` without containment.
+    /// Resolved sandbox profile for shell execution; `None` means `WorkspaceWrite`. Pass
+    /// `FullHost` only for an explicit user-selected FullHost turn.
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
     /// Daemon-owned curated memory store used by the bounded read tools.
     pub memory_store: Option<Arc<codegg_core::memory::MemoryStore>>,
-    /// Host-resolved namespace set for bounded memory reads. Production
-    /// session construction supplies this from the durable project id and
-    /// execution workspace root; unscoped constructors remain user-only.
+    /// Host-resolved memory namespace set; unscoped constructors remain user-only.
     pub memory_read_scope: Option<codegg_core::memory::MemoryReadScope>,
+    /// Stable host-derived project identity for resolving the planning corpus read root;
+    /// distinct from `memory_read_scope`'s hashed namespace set.
+    pub project_identity: Option<String>,
     /// Host-owned resolved extension catalog used by read-only discovery.
     pub extension_catalog: Option<Arc<crate::plugin::marketplace::MarketplaceService>>,
-    /// M005 C005: the process admission policy for this execution scope.
-    ///
-    /// Set by the daemon when the execution's checkout is (or may become)
-    /// reserved by a live agent-run group. `None` leaves the execution on
-    /// the ordinary profile, where processes are unrestricted.
+    /// Process admission policy for this execution scope; `None` leaves the ordinary
+    /// profile where processes are unrestricted.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
 }
 
-/// Build the session's `research` tool.
-///
-/// Split out of [`ToolRegistry::with_options`] so the two independent
-/// decisions it makes — network authorization (from the search runtime)
-/// and model-backed phases (from the turn's provider) — are directly
-/// testable. The tool itself is the only place that knows whether the
-/// model-backed path actually took, because the registry stores tools
-/// as un-downcastable `Box<dyn Tool>`.
+/// Build the session's `research` tool, split out so network authorization and
+/// model-backed phase decisions are directly testable.
 pub(crate) fn build_research_tool(
     workspace_root: &std::path::Path,
     provider: Option<Arc<dyn crate::provider::Provider>>,
     model: Option<String>,
     search_runtime: crate::search_backend::SearchRuntimeContext,
 ) -> crate::tool::research::ResearchTool {
-    // W001: the research service is always rooted explicitly. Its
-    // process-cwd-rooted sibling is now test-only (see
-    // `ResearchTool::with_default_service` in the test module), because a
-    // registry without a root refuses the tool outright instead.
+    // The research service is always rooted explicitly; an unrooted registry refuses the tool.
     let tool = crate::tool::research::ResearchTool::new(std::sync::Arc::new(
         crate::research::service::ResearchService::new(workspace_root.to_path_buf()),
     ))
     .with_search_runtime(search_runtime);
     match (provider, model) {
         (Some(provider), Some(model)) => tool.with_model_backed_phases(provider, model),
-        // Either half alone leaves the coordinator's
-        // `if let (Some(provider), Some(model))` guard unsatisfied, so a
-        // lone provider is inert and there is nothing to warn about.
+        // Either half alone leaves the provider/model guard unsatisfied; a lone provider is inert.
         _ => tool,
     }
 }
@@ -560,6 +434,7 @@ impl ToolRegistry {
     pub fn new() -> Self {
         Self {
             tools: HashMap::new(),
+            todo_state: Arc::new(tokio::sync::Mutex::new(crate::task_state::TodoState::new())),
             catalog: catalog::ToolCatalog::new(),
             tool_backends: ToolBackendConfig::default(),
             integrated_config: integrated_config::IntegratedToolRuntimeConfig::default(),
@@ -578,16 +453,39 @@ impl ToolRegistry {
             advisor_mode: crate::tool_advisor::AdvisorMode::Off,
             process_admission: None,
             default_working_directory: None,
+            plan_corpus_binding: None,
+            plan_corpus_pool: None,
+            remote_attachment: None,
         }
     }
 
-    /// Single authoritative registration sequence.
-    ///
-    /// `with_defaults()` and `with_session_defaults()` are thin
-    /// wrappers that construct a `ToolRegistryOptions` and call this.
+    /// Single authoritative registration sequence; other constructors build options and call this.
     pub fn with_options(options: ToolRegistryOptions) -> Self {
         let mut registry = Self::new();
+        let todo_state = options
+            .todo_state
+            .clone()
+            .unwrap_or_else(|| Arc::clone(&registry.todo_state));
+        let todo_policy = options
+            .todo_policy
+            .clone()
+            .unwrap_or_else(crate::model_profile::types::TaskStatePolicy::explicit_todo);
+        registry.todo_state = Arc::clone(&todo_state);
         let workspace_root = options.workspace_root.clone();
+        let plan_corpus_binding = options.project_identity.as_deref().and_then(|identity| {
+            match crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding::resolve(
+                identity,
+                workspace_root.as_deref(),
+            ) {
+                Ok(binding) => Some(binding),
+                Err(error) => {
+                    tracing::warn!(%error, "planning corpus read root is unavailable");
+                    None
+                }
+            }
+        });
+        registry.plan_corpus_binding = plan_corpus_binding.clone();
+        registry.plan_corpus_pool = options.pool.clone();
         registry.default_working_directory = options.working_directory.clone();
         let (decision_engine, decision_backend) = crate::tool_advisor::decision_engine_from_config(
             options.tool_advisor.as_ref(),
@@ -617,21 +515,22 @@ impl ToolRegistry {
         } else {
             configured_mode
         };
-        // Explicit runtime-owned search/MCP services (M005). Every
-        // search/evidence wrapper below receives a clone of this
-        // context; none consults the deprecated process-global slots.
+        // Explicit runtime-owned search/MCP services; no wrapper consults process-global slots.
         let search_runtime = options.search_runtime.clone().unwrap_or_default();
 
-        // --- File-system / shell tools (always native) ---
+        registry.register(crate::tool::browser::tools::BrowserTool::new(
+            options.browser.clone(),
+        ));
+        registry.register(crate::tool::browser::tools::BrowserActTool::new(
+            options.browser.clone(),
+        ));
+
         let bash_tool = if let Some(ref store) = options.run_store {
             crate::tool::bash::BashTool::default().with_run_store(store.clone())
         } else {
             crate::tool::bash::BashTool::default()
         };
-        // C007: a bash-routed `git add` is an authorized `Add`, so the bash
-        // route reaches the same private-index publisher as the native `git`
-        // and `commit` tools. Without it the typed executor refuses the
-        // `Add` instead of falling back to the in-place route.
+        // A bash-routed `git add` reaches the same private-index publisher; without it `Add` refuses.
         let bash_tool = match options.publication.as_ref() {
             Some(publication) => bash_tool.with_publication(publication.clone()),
             None => bash_tool,
@@ -642,15 +541,8 @@ impl ToolRegistry {
         } else {
             bash_tool
         };
-        // `BashTool::workspace_root` is the authoritative workspace root for
-        // three independent concerns: the default `workdir` when the model
-        // omits one, the pre-spawn child-workspace command policy, and the
-        // command-intent classifier/planner context. Gating it on
-        // `child_git_policy` left all three unset in ordinary sessions, so a
-        // `bash` call that omitted `workdir` resolved to `None` and was then
-        // rejected by the `allowed_paths` check ("workdir must be specified
-        // when allowed_paths is set") even though `allowed_paths` had just
-        // been populated from this same root.
+        // `BashTool::workspace_root` is the default workdir, pre-spawn child-workspace policy,
+        // and command-intent context; leave it set independent of `child_git_policy`.
         let bash_tool = match workspace_root.clone() {
             Some(root) => bash_tool.with_workspace_root(root),
             None => bash_tool,
@@ -659,11 +551,8 @@ impl ToolRegistry {
             Some(directory) => bash_tool.with_default_workdir(directory),
             None => bash_tool,
         };
-        // The isolated child-Git worktree ceiling is a *separate* concept and
-        // stays keyed on the child Git policy, which is what activates it. It
-        // is a lexical "stay inside the child worktree" restriction, so it must
-        // not be inferred from the ordinary workspace root — doing so rejected
-        // every absolute path outside the workspace in normal sessions.
+        // The isolated child-Git worktree ceiling is separate and keyed on child Git policy;
+        // never infer it from the ordinary workspace root.
         let bash_tool = match (&options.child_git_policy, workspace_root.as_ref()) {
             (Some(_), Some(root)) => bash_tool.with_child_workspace_ceiling(root.clone()),
             _ => bash_tool,
@@ -688,12 +577,8 @@ impl ToolRegistry {
         } else {
             bash_tool
         };
-        // M005 production sandbox policy wiring: thread the resolved
-        // profile into BashTool Landlock configuration using the
-        // authoritative workspace root. Workspace cwd validation alone is
-        // not OS containment; constrained profiles must receive an enabled
-        // SandboxConfig on supported hosts, while FullHost intentionally
-        // carries no containment and is auditable.
+        // Thread the resolved sandbox profile into BashTool using the authoritative workspace
+        // root; FullHost intentionally carries no containment.
         let sandbox_profile = options
             .sandbox_profile
             .unwrap_or(codegg_core::approval::SandboxProfile::WorkspaceWrite);
@@ -721,14 +606,20 @@ impl ToolRegistry {
         let verify_bash = bash_tool.clone();
         registry.register(bash_tool);
         registry.register(crate::tool::verify::VerifyTool::new(verify_bash));
-        // W001: the `None` arms below refuse rather than defaulting. Every
-        // `X::default()` here seeds `allowed_root` from `std::env::current_dir()`.
-        registry.register_boxed(match workspace_root.as_ref() {
-            Some(root) => {
-                Box::new(crate::tool::read::ReadTool::default().with_allowed_root(root.clone()))
-                    as Box<dyn Tool>
+        // `None` arms refuse rather than default; every `X::default()` seeds `allowed_root` from cwd.
+        let read_tool = match workspace_root.as_ref() {
+            Some(root) => crate::tool::read::ReadTool::default().with_allowed_root(root.clone()),
+            None => crate::tool::read::ReadTool::default(),
+        };
+        let read_tool = match plan_corpus_binding.as_ref() {
+            Some(binding) if workspace_root.is_some() => {
+                read_tool.with_additional_read_root(binding.root.clone())
             }
-            None => unrooted(Box::new(crate::tool::read::ReadTool::default())),
+            _ => read_tool,
+        };
+        registry.register_boxed(match workspace_root.as_ref() {
+            Some(_) => Box::new(read_tool) as Box<dyn Tool>,
+            None => unrooted(Box::new(read_tool)),
         });
         registry.register_boxed(match workspace_root.as_ref() {
             Some(root) => {
@@ -773,10 +664,7 @@ impl ToolRegistry {
         registry.register(crate::tool::websearch::WebSearchTool::with_search_runtime(
             search_runtime.clone(),
         ));
-        // W001: `ResearchTool::with_default_service` is documented as "test/legacy
-        // … rooted at the process cwd" and must not leak into turn setup. With
-        // no resolved root there is nothing to root the research service at,
-        // so the tool is refused instead.
+        // No resolved root: refuse the research tool; the cwd-rooted default is test-only.
         let research_tool: Box<dyn Tool> = match options.workspace_root.as_ref() {
             Some(root) => Box::new(build_research_tool(
                 root,
@@ -792,8 +680,7 @@ impl ToolRegistry {
         };
         registry.register(research_tool);
 
-        // Evidence/search wrapper tools — only register when the evidence
-        // backend is enabled and configured for eggsearch.
+        // Evidence/search wrappers register only when the backend is enabled and configured.
         let evidence_cfg = options.evidence_config.as_ref();
         let evidence_enabled = evidence_cfg.is_none_or(|c| c.enabled);
         let evidence_is_eggsearch = evidence_cfg.is_none_or(|c| c.backend == "eggsearch");
@@ -867,45 +754,39 @@ impl ToolRegistry {
             ));
         }
 
-        // --- Todo tools (policy + persistence gated) ---
-        match (options.todo_state.as_ref(), options.todo_policy.as_ref()) {
-            (Some(state), Some(policy)) => {
-                use crate::model_profile::types::TodoMode;
-                if policy.mode != TodoMode::Disabled && policy.allow_model_todo_write {
-                    let tool = match (options.pool.clone(), options.session_id.clone()) {
-                        (Some(p), Some(sid)) => crate::tool::todo::TodoWriteTool::with_persistence(
-                            state.clone(),
-                            policy.clone(),
-                            p,
-                            sid,
-                        ),
-                        _ => crate::tool::todo::TodoWriteTool::new(state.clone(), policy.clone()),
-                    };
-                    registry.register(tool);
+        if todo_policy.mode != crate::model_profile::types::TodoMode::Disabled
+            && (todo_policy.allow_model_todo_read || todo_policy.allow_model_todo_write)
+        {
+            let write_tool = match (options.pool.clone(), options.session_id.clone()) {
+                (Some(pool), Some(session_id)) => {
+                    crate::tool::todo::TodoWriteTool::with_persistence(
+                        Arc::clone(&todo_state),
+                        todo_policy.clone(),
+                        pool,
+                        session_id,
+                    )
                 }
-                if policy.allow_model_todo_read {
-                    registry.register(crate::tool::todo::TodoReadTool::new(
-                        state.clone(),
-                        policy.clone(),
-                    ));
-                }
-            }
-            _ => {
-                // No session context: register the canonical write tool with
-                // default in-memory state (no session persistence).
-                registry.register(crate::tool::todo::TodoWriteTool::new(
-                    std::sync::Arc::new(tokio::sync::Mutex::new(
-                        crate::task_state::TodoState::new(),
-                    )),
-                    crate::model_profile::types::TaskStatePolicy::explicit_todo(),
-                ));
-            }
+                _ => crate::tool::todo::TodoWriteTool::new(
+                    Arc::clone(&todo_state),
+                    todo_policy.clone(),
+                ),
+            };
+            let write_tool = match plan_corpus_binding.as_ref() {
+                Some(binding) => write_tool.with_corpus_binding(binding.clone()),
+                None => write_tool,
+            };
+            registry.register(write_tool);
+            let read_tool =
+                crate::tool::todo::TodoReadTool::new(Arc::clone(&todo_state), todo_policy.clone());
+            let read_tool = match (options.pool.clone(), plan_corpus_binding.as_ref()) {
+                (Some(pool), Some(binding)) => read_tool.with_corpus(pool, binding.clone()),
+                (None, Some(binding)) => read_tool.with_binding(binding.clone()),
+                _ => read_tool,
+            };
+            registry.register(read_tool);
         }
 
-        // --- WorkPlan tools (M003, session persistence gated) ---
-        // Bounded model-facing plan reads/updates. Registered whenever a
-        // session pool is present so durable plans remain usable without a
-        // full plan-editor UI. Frontends stay read/projection consumers.
+        // --- WorkPlan tools: bounded reads/updates whenever a session pool is present. ---
         if let (Some(pool), Some(session_id)) = (options.pool.clone(), options.session_id.clone()) {
             registry.register(crate::tool::work_plan::WorkPlanGetTool::new(
                 pool.clone(),
@@ -982,10 +863,7 @@ impl ToolRegistry {
         } else {
             test_tool
         };
-        // The test workdir defaults to the session workspace root. Without
-        // this the tool had no workspace authority at all and fell back to the
-        // daemon process cwd, so a session's tests ran in whatever tree the
-        // daemon was launched from.
+        // Test workdir defaults to the session workspace root, never the daemon process cwd.
         let test_tool = match workspace_root.as_ref() {
             Some(root) => test_tool.with_workspace_root(root.clone()),
             None => test_tool,
@@ -995,9 +873,7 @@ impl ToolRegistry {
             None => test_tool,
         };
         registry.register(test_tool);
-        // M001: bounded job status/wait/cancel/output adapter. Same auth as
-        // CoreRequest::JobGet/JobWait/JobCancel plus exact-owner session
-        // scope; knowledge of a JobId alone confers no rights.
+        // Bounded job control; same auth as JobGet/JobWait/JobCancel plus exact-owner session scope.
         {
             let mut job_tool = crate::tool::job::JobTool::new();
             if let Some(submission) = options.submission.clone() {
@@ -1008,8 +884,7 @@ impl ToolRegistry {
             }
             registry.register(job_tool);
         }
-        // M004: one small discoverable GitHub Actions watcher. The model
-        // never polls GitHub itself; terminal delivery reuses M001/M003.
+        // Discoverable GitHub Actions watcher; the model never polls GitHub directly.
         {
             let mut watch_tool = crate::tool::ci_watch::CiWatchTool::new();
             if let Some(ref svc) = options.ci_watch_service {
@@ -1017,23 +892,22 @@ impl ToolRegistry {
             }
             registry.register(watch_tool);
         }
-        // Python execution is scheduler-owned like every other heavy surface.
-        // Without the submission service PythonScriptTool::execute fails
-        // closed with ToolError::Disabled, so omitting this made the tool
-        // permanently non-functional in production despite being advertised
-        // in the tool schema.
+        // Python execution is scheduler-owned; without the submission service it fails closed as Disabled.
         let python_tool = crate::python_script::tool::PythonScriptTool::with_scheduler(
             options.run_store.clone(),
             options.submission.clone(),
         );
-        // Same workspace authority as the test tool: the script runs in, and is
-        // contained to, the session's workspace rather than the daemon's cwd.
+        // Same workspace authority as the test tool; script runs contained to the session workspace.
         let python_tool = match workspace_root.as_ref() {
             Some(root) => python_tool.with_workspace_root(root.clone()),
             None => python_tool,
         };
         let python_tool = match options.working_directory.clone() {
             Some(directory) => python_tool.with_default_workdir(directory),
+            None => python_tool,
+        };
+        let python_tool = match options.session_id.clone() {
+            Some(session_id) => python_tool.with_session_id(session_id),
             None => python_tool,
         };
         registry.register(python_tool);
@@ -1048,10 +922,7 @@ impl ToolRegistry {
             crate::tool::tool_program::ToolProgramTool::new()
         };
         registry.register(tool_program_tool);
-        // W001: without a resolved root there is no worktree the tool could
-        // be bounded to, so it is refused rather than defaulting to the
-        // daemon's process cwd. The `None` case short-circuits before
-        // `GitTool::default()`, which would read that cwd.
+        // No resolved root: refuse rather than default to the daemon process cwd.
         let git_tool: Box<dyn Tool> = match options.workspace_root.clone() {
             Some(root) => {
                 let tool = crate::tool::git::GitTool::default().with_workdir(root);
@@ -1070,10 +941,7 @@ impl ToolRegistry {
                 } else {
                     tool
                 };
-                // C007: the `Add` mutation publishes the repository index
-                // through the private index publication backend. Without it,
-                // `Add` is refused rather than downgraded to the legacy
-                // in-place route.
+                // `Add` publishes through the private index backend; without it `Add` refuses.
                 let tool = if let Some(ref publication) = options.publication {
                     tool.with_publication(publication.clone())
                 } else {
@@ -1085,10 +953,8 @@ impl ToolRegistry {
         };
         registry.register_boxed(git_tool);
 
-        // --- M003: hidden program-only git read adapter. ---
-        // Operation-scoped `ProgrammaticOnly` reads delegating the
-        // canonical git execution service. Hidden from model
-        // definitions and `tool_search`; broker-callable by programs.
+        // Hidden program-only git read adapter: operation-scoped reads over the canonical
+        // git service, hidden from definitions and tool_search.
         registry.register_boxed(match workspace_root.as_ref() {
             Some(root) => Box::new(
                 crate::tool::git_read::GitReadTool::default().with_workdir(
@@ -1100,9 +966,7 @@ impl ToolRegistry {
             ) as Box<dyn Tool>,
             None => unrooted(Box::new(crate::tool::git_read::GitReadTool::default())),
         });
-        // M003: additive model-facing read facade. It delegates to the
-        // hidden program adapter's bounded implementation, while retaining
-        // a direct-only read contract and a deferred disclosure state.
+        // Model-facing read facade over the hidden adapter; direct-only and deferred.
         registry.register_boxed(match workspace_root.as_ref() {
             Some(root) => Box::new(
                 crate::tool::git_read::GitQueryTool::default().with_workdir(
@@ -1122,9 +986,7 @@ impl ToolRegistry {
         });
         let lsp_service_refusal =
             if sandbox_profile.requires_filesystem_containment() && scoped_m004_lsp.is_none() {
-                // Never attach the daemon-wide FullHost client map to a
-                // constrained turn. Only the daemon-created scope for this exact
-                // profile and canonical workspace can enable LSP.
+                // Never attach the daemon-wide FullHost client map to a constrained turn.
                 Some("LSP process isolation is unavailable for constrained profiles")
             } else if options.lsp_service.is_none() {
                 Some("LSP service is not attached to this turn")
@@ -1132,8 +994,7 @@ impl ToolRegistry {
                 None
             };
         if let Some(reason) = lsp_service_refusal {
-            // Both adapters refuse together: a turn either gets the verified
-            // service identity shared by lsp and lsp_read, or neither tool.
+            // Both adapters refuse together: the turn gets the shared verified service identity or neither tool.
             registry.register(crate::tool::disabled::DisabledTool::new(
                 "lsp",
                 "Query a language server for code intelligence.",
@@ -1145,7 +1006,6 @@ impl ToolRegistry {
                 reason,
             ));
         } else {
-            // --- LSP: consult resolved backend config. ---
             let lsp_backend = options
                 .tool_backends
                 .backend_for(crate::tool::backend::BackendDomain::Lsp);
@@ -1155,9 +1015,7 @@ impl ToolRegistry {
                 .as_ref()
                 .map(|c| c.fallback_to_native())
                 .unwrap_or(true);
-            // M003: one shared service for the model-facing `lsp` tool and
-            // the hidden program-only `lsp_read` adapter so both observe
-            // identical server state.
+            // One shared service for `lsp` and hidden `lsp_read` so both observe identical state.
             let lsp_service_shared = if sandbox_profile.requires_filesystem_containment() {
                 scoped_m004_lsp
                     .expect("constrained branch checked M004 LSP scope")
@@ -1195,9 +1053,7 @@ impl ToolRegistry {
                 }
                 ToolImplementationBackend::Mcp => {
                     if lsp_fallback {
-                        // MCP-configured but no live server: keep the
-                        // native wrapper as the active path. Diagnostics
-                        // report this row as `fallback-native`.
+                        // MCP configured without a live server: keep the native wrapper (`fallback-native`).
                         let tool = crate::tool::lsp::LspTool::with_cache_config(
                             lsp_service_shared.clone(),
                             options.lsp_cache_config,
@@ -1208,10 +1064,7 @@ impl ToolRegistry {
                             None => tool,
                         });
                     } else {
-                        // MCP configured, no fallback. Don't register a
-                        // model-visible tool. The diagnostic
-                        // `backend_report` reports this as
-                        // `unavailable` (ConfiguredButUnavailable).
+                        // MCP configured, no fallback: hide the model-visible tool; diagnostic is `unavailable`.
                         registry.register(crate::tool::disabled::DisabledTool::new(
                         "lsp",
                         "Experimental: Query LSP server for code intelligence.",
@@ -1220,12 +1073,8 @@ impl ToolRegistry {
                     }
                 }
             }
-            // --- M003: hidden program-only LSP read adapter. ---
-            // Always registered (even when the model-facing `lsp` tool is
-            // a disabled stub): without a live server its reads fail
-            // closed as typed execution errors, exactly like the M002
-            // `repo_search` unavailable-backend behavior. Hidden from
-            // model definitions and `tool_search`.
+            // Hidden program-only LSP read adapter: always registered, fails closed as typed
+            // errors without a live server, hidden from definitions and tool_search.
             {
                 let tool = crate::tool::lsp_read::LspReadTool::new(lsp_service_shared);
                 registry.register(match workspace_root.as_ref() {
@@ -1245,30 +1094,20 @@ impl ToolRegistry {
         } else {
             commit_tool
         };
-        // C007: the commit tool stages through the same private index
-        // publication backend as the `git` tool.
+        // The commit tool stages through the same private index publication backend.
         let commit_tool = if let Some(ref publication) = options.publication {
             commit_tool.with_publication(publication.clone())
         } else {
             commit_tool
         };
-        // M005 corrective C009: `commit` is a mutating workspace tool, so it
-        // takes the same fail-closed `None` arm as the fourteen workspace tools
-        // above it. Registered directly, it kept the sentinel workdir
-        // `\0codegg:no-workspace-root`, which `canonicalize_existing_prefix`
-        // resolves *under* the checkout root — lexically contained, so the
-        // fence's containment check passed and the tool took the checkout's
-        // writer permit before failing with a raw Git error and reporting
-        // `Unproven`, which parks the checkout instead of releasing it.
-        // Wrapping makes the missing root a typed refusal instead, and
-        // `register_boxed` keeps the wrapper from being flattened away.
+        // `Commit` takes the same fail-closed `None` arm as other workspace tools; registering
+        // it directly kept the sentinel workdir and could take the writer permit before failing.
         let commit_tool: Box<dyn Tool> = match workspace_root.as_ref() {
             Some(_) => Box::new(commit_tool),
             None => unrooted(Box::new(commit_tool)),
         };
         registry.register_boxed(commit_tool);
 
-        // --- Security: consult resolved backend config. ---
         let sec_backend = options
             .tool_backends
             .backend_for(crate::tool::backend::BackendDomain::Security);
@@ -1291,15 +1130,10 @@ impl ToolRegistry {
             }
             ToolImplementationBackend::Mcp => {
                 if sec_fallback {
-                    // MCP-configured but no live server: keep the
-                    // native wrapper as the active path. Diagnostics
-                    // report this row as `fallback-native`.
+                    // MCP configured without a live server: keep the native wrapper (`fallback-native`).
                     registry.register(crate::tool::security::SecurityTool);
                 } else {
-                    // MCP configured, no fallback. Don't register a
-                    // model-visible tool. The diagnostic
-                    // `backend_report` reports this as
-                    // `unavailable` (ConfiguredButUnavailable).
+                    // MCP configured, no fallback: hide the model-visible tool; diagnostic is `unavailable`.
                     registry.register(crate::tool::disabled::DisabledTool::new(
                         "security",
                         "Deterministic security scanning tool.",
@@ -1311,7 +1145,6 @@ impl ToolRegistry {
         registry.register(crate::tool::plan::PlanEnterTool);
         registry.register(crate::tool::plan::PlanExitTool);
 
-        // --- Deterministic tools (eggsact-backed) ---
         let det_cfg = options.deterministic_config.clone().unwrap_or_default();
         if det_cfg.enabled && det_cfg.backend != "disabled" {
             let eggsact_config = crate::eggsact::adapter::EggsactConfig {
@@ -1343,7 +1176,6 @@ impl ToolRegistry {
 
         registry.register(crate::tool::invalid::InvalidTool);
 
-        // Register tool_search with catalog for on-demand tool discovery.
         let mut search_tool =
             crate::tool::tool_search::ToolSearchTool::new(Arc::new(registry.catalog().clone()));
         if let Some(config) = options.tool_advisor.as_ref() {
@@ -1366,9 +1198,7 @@ impl ToolRegistry {
         }
         registry.register(search_tool);
 
-        // Stash the resolved backend configuration for diagnostics
-        // (`backend_report`) and any wrapper that wants to consult
-        // the runtime-resolved backend at call time.
+        // Stash resolved backend config for diagnostics and wrappers that consult it at call time.
         registry.tool_backends = options.tool_backends;
         registry.integrated_config = integrated_config::IntegratedToolRuntimeConfig {
             evidence: options.evidence_config,
@@ -1377,12 +1207,9 @@ impl ToolRegistry {
         };
         registry.search_runtime = search_runtime;
         registry.sandbox_profile = sandbox_profile;
-        // M005 C005: carry the process admission policy into the registry so
-        // the broker's final dispatch and every tool's pre-spawn check see
-        // the same authority.
+        // Carry the process admission policy so broker and tool pre-spawn checks see the same authority.
         registry.process_admission = options.process_admission.clone();
 
-        // --- Context read tool (artifact expansion) ---
         if options.context_read_enabled {
             if let (Some(store), Some(session_id)) =
                 (options.context_artifact_store, options.context_session_id)
@@ -1410,10 +1237,7 @@ impl ToolRegistry {
         Self::with_options(ToolRegistryOptions::default())
     }
 
-    /// Build a registry from a loaded `Config`. The resolved
-    /// per-domain backend configuration is passed through to
-    /// `ToolRegistryOptions::tool_backends` so individual wrappers
-    /// can consult it.
+    /// Build a registry from a loaded `Config`; resolved backend config flows to `tool_backends`.
     pub fn with_config(config: &crate::config::schema::Config) -> Self {
         let tool_backends = ToolBackendConfig::from_config(config);
         let integrated = integrated_config::resolve_integrated_config(config);
@@ -1422,6 +1246,7 @@ impl ToolRegistry {
             tool_advisor: config.tool_advisor.clone(),
             decision_engine: config.decision_engine.clone(),
             tool_backends,
+            browser: config.browser.clone(),
             lsp_cache_config: convert_lsp_cache_config(&config.lsp_semantic_cache),
             evidence_config: integrated.evidence,
             deterministic_config: integrated.deterministic,
@@ -1435,14 +1260,8 @@ impl ToolRegistry {
         })
     }
 
-    /// Build a registry from a loaded `Config` plus an already
-    /// bootstrapped search/MCP runtime context (M005).
-    ///
-    /// This is the constructor production startup paths (exec, run,
-    /// doctor-adjacent flows) must use after
-    /// `bootstrap_search_runtime`: the wrappers receive the live
-    /// daemon-owned MCP handle instead of a disconnected default
-    /// context. `with_config` remains for config-only/test callers.
+    /// Build a registry from a loaded `Config` plus a bootstrapped search/MCP runtime context;
+    /// production startup must use this so wrappers receive the live MCP handle.
     pub fn with_config_and_search_runtime(
         config: &crate::config::schema::Config,
         search_runtime: crate::search_backend::SearchRuntimeContext,
@@ -1463,6 +1282,7 @@ impl ToolRegistry {
             tool_advisor: config.tool_advisor.clone(),
             decision_engine: config.decision_engine.clone(),
             tool_backends,
+            browser: config.browser.clone(),
             lsp_cache_config: convert_lsp_cache_config(&config.lsp_semantic_cache),
             evidence_config: integrated.evidence,
             deterministic_config: integrated.deterministic,
@@ -1478,21 +1298,15 @@ impl ToolRegistry {
         self.register_boxed(Box::new(tool));
     }
 
-    /// Register an already-boxed tool.
-    ///
-    /// Needed where the tool is selected between two unrelated concrete
-    /// types at runtime — a fail-closed
-    /// [`crate::tool::disabled::UnrootedTool`] standing in for a
-    /// workspace-scoped tool that had no resolved root, versus the real tool.
+    /// Register an already-boxed tool, for runtime choice between unrelated concrete
+    /// types (e.g. `UnrootedTool` standing in for a workspace tool).
     pub fn register_boxed(&mut self, tool: Box<dyn Tool>) {
         let name = tool.name().to_string();
         self.catalog.register(&tool);
         self.tools.insert(name, tool);
     }
 
-    /// Resolve relative path inputs against this turn's captured session
-    /// directory. The individual tool still validates the resulting absolute
-    /// path against its independent workspace authorization ceiling.
+    /// Resolve relative path inputs against this turn's session directory; the tool validates the rest.
     pub(crate) fn apply_working_directory_defaults(
         &self,
         tool_name: &str,
@@ -1551,6 +1365,27 @@ impl ToolRegistry {
         }
     }
 
+    /// Return the one checklist state shared by registered todo tools and the agent loop.
+    pub fn todo_state(&self) -> Arc<tokio::sync::Mutex<crate::task_state::TodoState>> {
+        Arc::clone(&self.todo_state)
+    }
+
+    pub async fn commit_plan_corpus_on_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<crate::tool::plan_corpus_repository_binding::CorpusLifecycleStatus>, String>
+    {
+        let (Some(binding), Some(pool)) = (&self.plan_corpus_binding, &self.plan_corpus_pool)
+        else {
+            return Ok(None);
+        };
+        binding
+            .commit_if_dirty(pool, session_id, turn_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
         self.tools.get(name).map(|t| t.as_ref())
     }
@@ -1563,7 +1398,6 @@ impl ToolRegistry {
         &mut self.catalog
     }
 
-    /// Set the search mode on the catalog.
     pub fn set_search_mode(&mut self, mode: catalog::SearchMode) {
         self.catalog.set_search_mode(mode);
     }
@@ -1576,7 +1410,6 @@ impl ToolRegistry {
         self.tools.values().map(|t| t.as_ref()).collect()
     }
 
-    /// Iterator over all registered tool names.
     pub fn tool_names(&self) -> impl Iterator<Item = &str> {
         self.tools.keys().map(|s| s.as_str())
     }
@@ -1584,7 +1417,6 @@ impl ToolRegistry {
     pub fn filter_out(&mut self, denied_tools: &[String]) {
         for tool_name in denied_tools {
             if tool_name.contains('*') || tool_name.contains('?') {
-                // Glob pattern matching for dynamic tool names (e.g., mcp__*)
                 if let Ok(glob) = globset::Glob::new(tool_name) {
                     let matcher = glob.compile_matcher();
                     let to_remove: Vec<String> = self
@@ -1604,9 +1436,7 @@ impl ToolRegistry {
         }
     }
 
-    /// Keep only a closed set of tool names. This is used for delegated
-    /// profiles whose safety contract is an allowlist: a newly registered
-    /// tool remains unavailable until it is deliberately reviewed and added.
+    /// Keep only a closed allowlist set so newly registered tools stay unavailable until deliberately added.
     pub fn retain_only(&mut self, allowed_tools: &[&str]) {
         self.tools
             .retain(|_, tool| allowed_tools.iter().any(|allowed| *allowed == tool.name()));
@@ -1626,14 +1456,8 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// Build a session registry using the loaded `Config`'s
-    /// resolved `[tool_backends]` config.
-    ///
-    /// **This is the constructor that production session paths
-    /// (the agent loop, the daemon) must use.** It preserves the
-    /// user's resolved backend configuration so that
-    /// `backend_report`, `definitions`, and the per-domain
-    /// registration branches all agree with what was configured.
+    /// Build a session registry using the loaded `Config`'s resolved `[tool_backends]` config;
+    /// production session paths must use this so registration agrees with configuration.
     pub fn with_session_config_defaults(
         config: &crate::config::schema::Config,
         todo_state: std::sync::Arc<tokio::sync::Mutex<crate::task_state::TodoState>>,
@@ -1650,10 +1474,12 @@ impl ToolRegistry {
             todo_policy: Some(policy),
             pool,
             session_id,
+            project_identity: None,
             lsp_service: None,
             document_service: None,
             lsp_preview_registry: None,
             tool_backends: ToolBackendConfig::from_config(config),
+            browser: config.browser.clone(),
             context_artifact_store: None,
             context_session_id: None,
             context_read_enabled: false,
@@ -1687,15 +1513,8 @@ impl ToolRegistry {
         })
     }
 
-    /// Session registry with all-native backend defaults.
-    ///
-    /// **WARNING: This constructor drops the loaded
-    /// `[tool_backends]` config.** It exists for tests and
-    /// non-config-aware callers that only care about session-aware
-    /// todo wiring. Production code that has access to a loaded
-    /// `Config` must use [`Self::with_session_config_defaults`]
-    /// (or build a `ToolRegistryOptions` directly) so that backend
-    /// config is preserved.
+    /// Session registry with all-native backend defaults; **drops `[tool_backends]` config**.
+    /// Tests/non-config-aware callers only; production must use `with_session_config_defaults`.
     pub fn with_session_defaults(
         todo_state: std::sync::Arc<tokio::sync::Mutex<crate::task_state::TodoState>>,
         policy: crate::model_profile::types::TaskStatePolicy,
@@ -1710,10 +1529,12 @@ impl ToolRegistry {
             todo_policy: Some(policy),
             pool,
             session_id,
+            project_identity: None,
             lsp_service: None,
             document_service: None,
             lsp_preview_registry: None,
             tool_backends: ToolBackendConfig::default(),
+            browser: None,
             context_artifact_store: None,
             context_session_id: None,
             context_read_enabled: false,
@@ -1751,16 +1572,12 @@ impl ToolRegistry {
         }
     }
 
-    /// Resolved backend configuration captured at construction.
-    /// Used by `backend_report` and by wrapper tools that want to
-    /// consult the runtime-resolved backend at call time.
+    /// Resolved backend configuration captured at construction for diagnostics and wrappers.
     pub fn tool_backends(&self) -> &ToolBackendConfig {
         &self.tool_backends
     }
 
-    /// Identity of the daemon-resolved LSP service used by this registry.
-    /// This is diagnostic evidence for service reuse, not an authority
-    /// locator and not a process-global service slot.
+    /// Identity of the daemon-resolved LSP service used by this registry (diagnostic evidence, not authority).
     pub fn lsp_service_identity(&self) -> Option<usize> {
         self.lsp_service
             .as_ref()
@@ -1772,50 +1589,35 @@ impl ToolRegistry {
         self.lsp_preview_registry.clone()
     }
 
-    /// Resolved integrated tool backend config (evidence, deterministic,
-    /// preflight) captured at construction. Used by diagnostics.
+    /// Resolved integrated tool backend config (evidence, deterministic, preflight) for diagnostics.
     pub fn integrated_config(&self) -> &integrated_config::IntegratedToolRuntimeConfig {
         &self.integrated_config
     }
 
-    /// Explicit runtime-owned search/MCP context captured at
-    /// construction (M005). Agent-loop code that needs the resolved
-    /// search backend (capability gates, MCP exposure policy) reads
-    /// this instead of the deprecated process-global slots.
+    /// Explicit runtime-owned search/MCP context captured at construction.
     pub fn search_runtime(&self) -> &crate::search_backend::SearchRuntimeContext {
         &self.search_runtime
     }
 
-    /// M005 execution-reliability: resolved sandbox profile captured at
-    /// construction. Production registries carry the daemon-resolved
-    /// profile; `WorkspaceWrite` default applies when the builder passed
-    /// `None`.
+    /// Resolved sandbox profile captured at construction (`WorkspaceWrite` when builder passed `None`).
     pub fn sandbox_profile(&self) -> codegg_core::approval::SandboxProfile {
         self.sandbox_profile
     }
 
-    /// M005 C005: the process admission policy for this registry's scope.
-    ///
-    /// `None` means the execution is not under the restricted shared
-    /// profile.
+    /// The process admission policy for this registry's scope. `None` means an
+    /// ordinary profile, not the restricted shared profile.
     pub fn process_admission(
         &self,
     ) -> Option<&crate::tool::process_admission::SharedProcessAdmission> {
         self.process_admission.as_ref()
     }
 
-    /// Whether a tool with the given name is currently registered.
     pub fn contains(&self, name: &str) -> bool {
         self.tools.contains_key(name)
     }
 
-    /// Registry-owned causal-contract seam for the causal-frontier
-    /// experiment (`crate::tool_advisor::causal_frontier`).
-    ///
-    /// Returns the registered tool's static causal contract, if any.
-    /// `None` means "not causally classifiable" and implies nothing
-    /// about authorization or discoverability. This never affects
-    /// broker, permission, retry, cache, or disclosure behavior.
+    /// Registered tool's static causal contract for the causal-frontier experiment;
+    /// `None` means unclassifiable and never affects broker, permission, retry, cache, or disclosure.
     pub fn causal_contract_of(
         &self,
         name: &str,
@@ -1825,12 +1627,7 @@ impl ToolRegistry {
             .or_else(|| crate::tool_advisor::causal_frontier::native_causal_contract(name))
     }
 
-    /// Run a tool by name, preferring `execute_structured` so that
-    /// provenance/trust metadata can be recorded. The model-facing
-    /// string output is identical to `execute()`. Tools that do not
-    /// override `execute_structured` get a legacy provenance record
-    /// so call sites that read provenance still get *something*
-    /// useful.
+    /// Run a tool by name, preferring `execute_structured` so provenance/trust metadata is recorded.
     pub async fn execute_capture(
         &self,
         name: &str,
@@ -1865,14 +1662,8 @@ impl ToolRegistry {
         }
     }
 
-    /// Build a runtime status report for the three configurable
-    /// backends (lsp, security, context). The report is derived
-    /// from the **actually registered** tools plus the resolved
-    /// backend config, not from hardcoded assumptions.
-    ///
-    /// `mcp_server_names` is the list of MCP server names currently
-    /// connected to `McpService`. When `None`, the report cannot
-    /// tell whether an MCP-configured domain has a live server.
+    /// Build a runtime status report for the configurable backends from actually registered
+    /// tools plus resolved config; `mcp_server_names` supplies live MCP server names.
     pub fn backend_report(
         &self,
         mcp_server_names: Option<&[String]>,
@@ -1880,8 +1671,7 @@ impl ToolRegistry {
         use crate::tool::backend::{BackendDomain, ToolImplementationBackend};
         use RegistryBackendStatusKind as Kind;
 
-        // Helper: classify a registered tool as "native" (real
-        // wrapper), "disabled" (DisabledTool stub), or absent.
+        // Classify a registered tool as "native", "disabled" (stub), or absent.
         let classify_registered = |name: &str| -> RegisteredKind {
             match self.tools.get(name) {
                 None => RegisteredKind::Absent,
@@ -1917,26 +1707,13 @@ impl ToolRegistry {
                     };
                     let fallback = cfg.map(|c| c.fallback_to_native()).unwrap_or(true);
                     match (fallback, connected, registered) {
-                        // MCP configured, no fallback, no live
-                        // server: tool is hidden from model.
+                        // MCP configured, no fallback, no live server: tool hidden from model.
                         (false, false, _) => (Kind::ConfiguredButUnavailable, "mcp".to_string()),
-                        // MCP configured, no fallback, live server:
-                        // a disabled stub is still registered so
-                        // diagnostics are honest. Real execution
-                        // is not possible because the native
-                        // wrapper is *not* registered in this
-                        // mode.
+                        // MCP configured, no fallback, live server: hidden disabled stub keeps diagnostics honest.
                         (false, true, _) => (Kind::ConfiguredButUnavailable, "mcp".to_string()),
-                        // MCP configured, fallback enabled, live
-                        // server: the native wrapper is the live
-                        // path (we never delegate from
-                        // `LspTool`/`SecurityTool` to an MCP
-                        // server), so we still report
-                        // `fallback-native`.
+                        // MCP configured, fallback enabled, live server: native wrapper is the live path.
                         (true, true, _) => (Kind::FallbackToNative, "mcp".to_string()),
-                        // MCP configured, fallback enabled, no
-                        // live server: native wrapper is the
-                        // active path.
+                        // MCP configured, fallback enabled, no live server: native wrapper active.
                         (true, false, _) => (Kind::FallbackToNative, "mcp".to_string()),
                     }
                 }
@@ -1965,8 +1742,7 @@ impl ToolRegistry {
     }
 }
 
-/// Runtime status of a single configurable tool backend, derived
-/// from the resolved config plus the actual registered tools.
+/// Runtime status of a single configurable tool backend, derived from config and registered tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryBackendStatus {
     pub domain: &'static str,
@@ -1977,29 +1753,18 @@ pub struct RegistryBackendStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryBackendStatusKind {
-    /// Tool is registered and ready.
     Active,
-    /// Tool is intentionally not registered because the backend
-    /// is configured as `disabled`.
     Disabled,
-    /// Tool is configured to use a backend that is not currently
-    /// available (e.g. MCP server not connected, no fallback).
     ConfiguredButUnavailable,
-    /// Backend is unavailable but `fallback_to_native = true`,
-    /// so the native wrapper is the live path.
+    /// Backend unavailable but `fallback_to_native` keeps the native wrapper live.
     FallbackToNative,
 }
 
-/// Internal helper for [`ToolRegistry::backend_report`]: what kind
-/// of tool, if any, is registered under a configurable domain.
+/// Internal classification for `backend_report`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegisteredKind {
-    /// The real native wrapper is registered.
     Native,
-    /// A non-model-visible [`crate::tool::disabled::DisabledTool`]
-    /// stub is registered.
     DisabledStub,
-    /// No tool is registered under this name.
     Absent,
 }
 
@@ -2016,8 +1781,7 @@ impl std::fmt::Display for RegistryBackendStatusKind {
     }
 }
 
-/// Convert the optional config-layer `LspSemanticCacheConfig` into
-/// the egglsp `LspCacheConfig` used by `LspSemanticCache::new()`.
+/// Convert config-layer semantic cache config into the egglsp cache config.
 pub fn convert_lsp_cache_config(
     cfg: &Option<crate::config::schema::LspSemanticCacheConfig>,
 ) -> Option<egglsp::cache::LspCacheConfig> {
@@ -2270,9 +2034,7 @@ mod python_submission_wiring_tests {
         ProductionWorkspaceServicesFactory, WorkspaceServicePolicy, WorkspaceServiceRegistry,
     };
 
-    /// Build a real `JobSubmissionService` so the test exercises the same
-    /// wiring production uses (`src/core/daemon_turns.rs` threads
-    /// `deps.submission` into `ToolRegistryOptions`).
+    /// Build a real `JobSubmissionService` matching production wiring in `src/core/daemon_turns.rs`.
     async fn submission_service_for_test() -> Arc<crate::scheduler::JobSubmissionService> {
         use codegg_core::jobs::{DaemonGeneration, InMemoryJobStore, JobStore};
 
@@ -2304,19 +2066,12 @@ mod python_submission_wiring_tests {
         )
     }
 
-    /// The daemon threads `deps.submission` into `ToolRegistryOptions`.
-    /// Without that service, `execute` fails closed as `Disabled`. This
-    /// harness starts no worker, so waiting for completion always sits on
-    /// the tool's `timeout + 30s` bound. A queued Python job is the wiring
-    /// proof; that wait is not.
+    /// Harness starts no worker; a queued Python job is the wiring proof, not the wait.
     #[tokio::test]
     async fn python_tool_is_constructed_with_submission_service() {
         use codegg_core::jobs::{JobKind, JobState, JobStoreQuery};
 
-        // Both halves share a workspace root so the submission service stays
-        // the only variable: the tool refuses an omitted `workdir` when it has
-        // no workspace authority, and that refusal would otherwise pre-empt
-        // the scheduler-admission signature this control exists to pin.
+        // Both halves share a workspace root so the submission service stays the only variable.
         let root = tempfile::tempdir().expect("workspace fixture");
         let workspace_root = Some(root.path().to_path_buf());
 
@@ -2406,9 +2161,7 @@ mod python_submission_wiring_tests {
         }
     }
 
-    /// The permission layer must classify `python_script` as `ShellExec`, the
-    /// same authority tier as `bash`. It previously fell through to the
-    /// catch-all `Mutating` arm while the tool itself reported `ShellExec`.
+    /// The permission layer must classify `python_script` as `ShellExec`, the same tier as `bash`.
     #[test]
     fn python_script_is_classified_as_shell_exec() {
         assert_eq!(
@@ -2417,9 +2170,7 @@ mod python_submission_wiring_tests {
         );
     }
 
-    /// The tool's own reported category must agree with the permission
-    /// layer's name-based map, or the approval prompt renders the wrong
-    /// authority tier.
+    /// The tool's reported category must agree with the permission layer's name-based map.
     #[test]
     fn python_script_category_agrees_with_permission_map() {
         let declared = crate::python_script::tool::PythonScriptTool::new().category();
@@ -2436,18 +2187,8 @@ mod bash_workdir_wiring_tests {
     use super::*;
     use codegg_core::approval::SandboxProfile;
 
-    /// `BashTool::workspace_root` used to be populated only when
-    /// `child_git_policy` was configured, while `allowed_paths` was populated
-    /// from the same root for every registry. A `bash` call that omitted
-    /// `workdir` — the normal case, since models rarely pass one — therefore
-    /// resolved to `None` and was rejected by the `allowed_paths` check before
-    /// spawning anything:
-    ///
-    ///     workdir must be specified when allowed_paths is set
-    ///
-    /// The approval handshake completed normally, the tool never ran, and the
-    /// turn ended. `FullHost` is used only so the assertion is about workdir
-    /// resolution rather than the platform containment helper.
+    /// `BashTool::workspace_root` is populated independently of `child_git_policy`; an omitted
+    /// `workdir` resolves from it rather than failing the `allowed_paths` check.
     #[tokio::test]
     async fn bash_without_workdir_runs_in_the_configured_workspace_root() {
         let root = tempfile::tempdir().expect("workspace tempdir");
@@ -2480,10 +2221,7 @@ mod bash_workdir_wiring_tests {
         );
     }
 
-    /// The reported defect, end to end through the registry a real turn uses:
-    /// a session rooted at one repository asked to read a relative path, and
-    /// the tool resolved it against the daemon process cwd instead. The
-    /// workspace root here is a tempdir, so any cwd-based resolution misses.
+    /// A session rooted at one repo resolves relative paths against it, never the daemon cwd.
     #[tokio::test]
     async fn a_relative_read_resolves_under_the_workspace_root() {
         let root = tempfile::tempdir().expect("workspace tempdir");
@@ -2513,10 +2251,7 @@ mod bash_workdir_wiring_tests {
         );
     }
 
-    /// The same rule covers every tool that validates an existing path through
-    /// the shared helper. `glob`/`list`/`grep` all took the `allowed_root` but
-    /// resolved a relative path against the process cwd, so a model working in
-    /// one repository could not search it.
+    /// `glob`/`list`/`grep` resolve relative paths against `allowed_root`, not the process cwd.
     #[tokio::test]
     async fn relative_search_paths_resolve_under_the_workspace_root() {
         let root = tempfile::tempdir().expect("workspace tempdir");
@@ -2552,12 +2287,8 @@ mod bash_workdir_wiring_tests {
         );
     }
 
-    /// `glob` validated the search root against the workspace but then walked
-    /// the *raw* request path — `.` when `path` is omitted. The walk therefore
-    /// started at the process cwd and every canonical match was discarded by the
-    /// containment filter, so the tool answered "No files matching ..." for a
-    /// workspace full of matches. The old validate-against-cwd behavior had
-    /// been rejecting that walk outright, which masked the split entirely.
+    /// `glob` walks the validated request path (`.` when omitted), not the process cwd,
+    /// so canonical matches under the workspace are kept.
     #[tokio::test]
     async fn a_glob_with_no_path_searches_the_workspace_root() {
         let root = tempfile::tempdir().expect("workspace tempdir");
@@ -2583,9 +2314,7 @@ mod bash_workdir_wiring_tests {
         );
     }
 
-    /// `list` had the same split plus a cwd default: an omitted `path` listed
-    /// `std::env::current_dir()`, and even an explicit relative `path` was
-    /// validated and then discarded in favour of the raw directory.
+    /// `list` validates a relative path instead of discarding it in favor of cwd.
     #[tokio::test]
     async fn a_list_with_no_path_lists_the_workspace_root() {
         let root = tempfile::tempdir().expect("workspace tempdir");
@@ -2611,8 +2340,7 @@ mod bash_workdir_wiring_tests {
         );
     }
 
-    /// Negative control: the join must not have weakened containment. An
-    /// absolute path outside the workspace is still a permission error.
+    /// Negative control: absolute paths outside the workspace remain a permission error.
     #[tokio::test]
     async fn a_relative_read_still_cannot_escape_the_workspace_root() {
         let root = tempfile::tempdir().expect("workspace tempdir");
@@ -2644,9 +2372,7 @@ mod bash_workdir_wiring_tests {
         );
     }
 
-    /// Negative control pinning the exact failure signature the regression
-    /// above guards against: `allowed_paths` set with no resolvable
-    /// `workspace_root` rejects an unqualified `workdir` instead of running.
+    /// Negative control: `allowed_paths` without a resolvable `workspace_root` rejects an unqualified `workdir`.
     #[tokio::test]
     async fn allowed_paths_without_any_workdir_authority_is_rejected() {
         let tool = crate::tool::bash::BashTool::new()
@@ -2661,14 +2387,8 @@ mod bash_workdir_wiring_tests {
         );
     }
 
-    /// Negative control for the child-Git worktree ceiling: it is a
-    /// child-Git-only lexical restriction, so an ordinary session that merely
-    /// has a workspace root must still accept an absolute path outside it.
-    /// Deriving the ceiling from `workspace_root` made every such session
-    /// reject `/dev/null`, which tokenizes to an out-of-worktree absolute path
-    /// and failed the run with
-    ///
-    ///     isolated child shell path is outside worktree: /dev/null
+    /// Negative control: the child-Git worktree ceiling is child-Git-only; an ordinary session
+    /// with a workspace root still accepts an absolute path outside it (e.g. `/dev/null`).
     #[tokio::test]
     async fn dev_null_redirect_is_not_treated_as_a_child_worktree_escape() {
         let root = tempfile::tempdir().expect("workspace tempdir");
@@ -2749,12 +2469,8 @@ mod backend_report_tests {
         });
         let report = registry.backend_report(None);
         assert_eq!(report.len(), 3);
-        // lsp and security are real tools; context is not a wrapper
-        // tool today, so it lands in the ConfiguredButUnavailable arm
-        // for the default registry. That is the intended honest
-        // signal: the backend is "native" but no tool is registered
-        // because `context` helpers are inlined into the prompt
-        // builder / compaction.
+        // `lsp` and `security` are real tools; `context` has no wrapper tool, so it reports
+        // `ConfiguredButUnavailable` (its helpers are inlined into prompt/compaction).
         for r in &report {
             if r.domain == "lsp" || r.domain == "security" {
                 assert_eq!(
@@ -2819,12 +2535,7 @@ mod backend_report_tests {
 
     #[test]
     fn mcp_with_connected_server_reports_fallback_native() {
-        // When the MCP server is connected but the native wrapper
-        // is registered (fallback_to_native = true, default), the
-        // live path is the native wrapper. The diagnostic is
-        // honest about this: `fallback-native` with the live
-        // implementation being the native LspTool, not the
-        // (non-existent) MCP dispatcher.
+        // With a connected MCP server and fallback enabled, the live path is the native wrapper (`fallback-native`).
         let mut backends = ToolBackendConfig::all_native();
         backends.lsp = Some(ExternalToolBackendConfig {
             backend: Some(ToolImplementationBackend::Mcp),
@@ -2842,9 +2553,7 @@ mod backend_report_tests {
 
     #[test]
     fn mcp_with_connected_server_no_fallback_reports_unavailable() {
-        // With fallback disabled, the live path is not registered
-        // (only a hidden disabled stub). Even with a connected
-        // server, the wrapper is unavailable.
+        // With fallback disabled, only a hidden disabled stub is registered even with a connected server.
         let mut backends = ToolBackendConfig::all_native();
         backends.lsp = Some(ExternalToolBackendConfig {
             backend: Some(ToolImplementationBackend::Mcp),
@@ -2926,14 +2635,11 @@ mod backend_report_tests {
             ..Default::default()
         });
         let registry = build_with_backends(backends);
-        // With fallback_to_native = true the native wrapper is
-        // registered (not a disabled stub). It is the live path
-        // even though MCP is configured.
+        // With fallback enabled the native wrapper is registered and is the live path.
         let lsp = registry
             .get("lsp")
             .expect("native lsp wrapper should be registered when fallback is on");
         assert_eq!(lsp.name(), "lsp");
-        // The native wrapper is exposed in definitions.
         let defs = registry.definitions();
         assert!(
             defs.iter().any(|d| d.name == "lsp"),
@@ -2951,8 +2657,7 @@ mod backend_report_tests {
             ..Default::default()
         });
         let registry = build_with_backends(backends);
-        // A disabled stub is registered for diagnostics but is
-        // hidden from the model.
+        // Disabled stub is registered for diagnostics but hidden from the model.
         let lsp = registry
             .get("lsp")
             .expect("disabled lsp stub should be registered");
@@ -3034,7 +2739,6 @@ mod backend_report_tests {
         let lsp = registry
             .get("lsp")
             .expect("real lsp tool should be registered");
-        // The description should match the real LspTool description.
         assert!(lsp.description().contains("LSP server"));
     }
 }
@@ -3065,20 +2769,73 @@ mod compatibility_surface_tests {
 
     #[test]
     fn default_registry_serves_canonical_todo_write_without_legacy_duplicate() {
-        // M001: the `TodoTool` duplicate is gone. The no-session-context
-        // fallback registers the canonical `TodoWriteTool`.
+        // The no-session-context fallback registers the canonical `TodoWriteTool`.
         let registry = ToolRegistry::with_options(ToolRegistryOptions::default());
         let tool = registry
             .get("todowrite")
             .expect("todowrite should be registered without session context");
         assert_eq!(tool.name(), "todowrite");
+        let read = registry
+            .get("todoread")
+            .expect("todoread should be paired with todowrite");
+        assert_eq!(read.name(), "todoread");
+        assert_eq!(read.category(), crate::tool::ToolCategory::ReadOnly);
+        assert_eq!(
+            read.category(),
+            crate::permission::tool_category_for_name("todoread")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn registry_todoread_returns_empty_page_without_custom_state() {
+        let registry = ToolRegistry::with_options(ToolRegistryOptions::default());
+        let output = registry
+            .get("todoread")
+            .expect("todoread should be registered")
+            .execute(serde_json::json!({}))
+            .await
+            .expect("empty checklist is a valid read");
+        let page: serde_json::Value = serde_json::from_str(&output).expect("JSON page");
+
+        assert_eq!(page["items"], serde_json::json!([]));
+        assert_eq!(page["total"], 0);
+        assert_eq!(page["has_more"], false);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn registry_todoread_uses_custom_shared_state() {
+        let mut state = crate::task_state::TodoState::new();
+        state.items.push(crate::task_state::TodoItem {
+            id: "registry-todo".to_string(),
+            content: "shared item".to_string(),
+            status: crate::task_state::TodoStatus::Pending,
+            priority: crate::task_state::TodoPriority::Medium,
+            blocker: None,
+            plan_ref: None,
+            plan_digest: None,
+        });
+        let shared = Arc::new(tokio::sync::Mutex::new(state));
+        let registry = ToolRegistry::with_options(ToolRegistryOptions {
+            todo_state: Some(Arc::clone(&shared)),
+            ..ToolRegistryOptions::default()
+        });
+        let output = registry
+            .get("todoread")
+            .expect("todoread should be registered")
+            .execute(serde_json::json!({}))
+            .await
+            .expect("read shared checklist");
+        let page: serde_json::Value = serde_json::from_str(&output).expect("JSON page");
+
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["id"], "registry-todo");
+        assert_eq!(page["items"][0]["content"], "shared item");
+        assert!(Arc::ptr_eq(&shared, &registry.todo_state));
     }
 
     #[test]
     fn removed_multiedit_has_no_registry_path() {
-        // M001: `multiedit` was deleted. Neither the default registry nor a
-        // session registry may resolve it, so no alternate registration path
-        // can bypass the canonical edit/apply_patch permission contracts.
+        // Neither default nor session registry resolves `Multiedit`.
         let registry = ToolRegistry::with_defaults();
         assert!(registry.get("multiedit").is_none());
         let session_registry = ToolRegistry::with_options(ToolRegistryOptions::default());
@@ -3087,9 +2844,7 @@ mod compatibility_surface_tests {
 
     #[test]
     fn retained_codesearch_alias_delegates_to_canonical_repo_search() {
-        // M001: `codesearch` is retained as a thin coding-profile alias.
-        // Both names must resolve through the default registry with the
-        // same read-only category.
+        // `Codesearch` is a coding-profile alias with the same read-only category as its canonical name.
         let registry = ToolRegistry::with_defaults();
         let alias = registry
             .get("codesearch")
@@ -3103,9 +2858,7 @@ mod compatibility_surface_tests {
 
     #[test]
     fn build_research_tool_enables_model_backed_phases_when_a_provider_is_supplied() {
-        // Regression: `ResearchService::with_provider` had no production
-        // callers, so the turn's provider never reached research and every
-        // run silently degraded to deterministic extraction/claims.
+        // The turn's provider reaches research; without it runs use deterministic fallbacks.
         use crate::config::schema::{SearchBackendConfig, SearchConfig};
 
         let root = std::path::PathBuf::from("/tmp/research-wiring");
@@ -3124,8 +2877,7 @@ mod compatibility_surface_tests {
 
     #[test]
     fn build_research_tool_without_a_provider_stays_deterministic() {
-        // The default registry path passes no provider; research must remain
-        // on its fallbacks rather than borrowing an ambient one.
+        // Default registry passes no provider; research stays on its fallbacks rather than borrowing ambient state.
         let root = std::path::PathBuf::from("/tmp/research-wiring");
         let tool = build_research_tool(
             &root,
@@ -3138,10 +2890,7 @@ mod compatibility_surface_tests {
 
     #[test]
     fn build_research_tool_ignores_a_provider_without_a_model() {
-        // The coordinator gates every model-backed phase on
-        // `if let (Some(provider), Some(model))`, so a lone provider is
-        // inert. Guarding here keeps that invariant local instead of
-        // relying on the coordinator's fall-through.
+        // A lone provider is inert; the registry guards locally instead of relying on coordinator gating.
         let root = std::path::PathBuf::from("/tmp/research-wiring");
         let tool = build_research_tool(
             &root,

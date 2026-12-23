@@ -1,0 +1,5 @@
+surface=task
+bootstrap_tui_pid=69488
+bootstrap_started_from=anchor workspace /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/w/anchor-task with fresh action HOME /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/ta and daemon /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/td
+bootstrap_state=anchor trust accepted; Ask anything displayed; one anchor tab in memory; no tab_manifest.json written yet
+setup_transition=two Ctrl+C presses exit the bootstrap TUI through prepare_shutdown(), which flushes the anchor-only manifest; a second action TUI process then restores that manifest from the same action HOME and daemon before the before/action/after captures

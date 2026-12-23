@@ -39,6 +39,23 @@ async fn run_git_blame(
     crate::process::run(&args, &root).await
 }
 
+fn parse_porcelain_header(line: &str) -> Option<(&str, u32)> {
+    if line.as_bytes().get(40) != Some(&b' ') {
+        return None;
+    }
+    let commit = line.get(..40)?;
+    if !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut fields = line.split_ascii_whitespace();
+    if fields.next()? != commit {
+        return None;
+    }
+    let orig_lineno = fields.next()?.parse().ok()?;
+    fields.next()?.parse::<u32>().ok()?;
+    Some((commit, orig_lineno))
+}
+
 fn parse_porcelain(stdout: &str) -> Vec<BlameEntry> {
     let mut entries = Vec::new();
     let mut current_commit = String::new();
@@ -48,36 +65,23 @@ fn parse_porcelain(stdout: &str) -> Vec<BlameEntry> {
     let mut current_orig_lineno: Option<u32> = None;
 
     for line in stdout.lines() {
-        // Header line: <40-sha> <orig_lineno> <lineno> [<num_lines>]
-        // e.g. "0000000000000000000000000000000000000000 1 1 2"
-        if line.len() >= 41 && line.as_bytes()[40] == b' ' {
-            let parts: Vec<&str> = line.splitn(4, ' ').collect();
-            if parts.len() >= 3 {
-                current_commit = parts[0].to_string();
-                current_short = current_commit.chars().take(7).collect();
-                current_orig_lineno = parts[1].parse().ok();
-                // Reset per-line metadata for new hunk
+        if let Some((commit, orig_lineno)) = parse_porcelain_header(line) {
+            if current_commit != commit {
                 current_author.clear();
                 current_author_time = 0;
             }
+            current_commit = commit.to_string();
+            current_short = current_commit.chars().take(7).collect();
+            current_orig_lineno = Some(orig_lineno);
             continue;
         }
 
-        // Metadata lines inside a hunk
         if let Some(val) = line.strip_prefix("author ") {
             current_author = val.to_string();
         } else if let Some(val) = line.strip_prefix("author-time ") {
             current_author_time = val.parse().unwrap_or(0);
-        } else if line == "filename"
-            || line == "summary"
-            || line.starts_with("filename ")
-            || line.starts_with("summary ")
-            || line.starts_with("previous ")
-        {
-            // skip metadata lines we don't need
         }
 
-        // Content line starts with a tab
         if let Some(content) = line.strip_prefix('\t') {
             let lineno = u32::try_from(entries.len())
                 .unwrap_or(u32::MAX)
@@ -256,6 +260,40 @@ mod tests {
             "a blame read must report a generation-consistent class, got {}",
             result.class()
         );
+    }
+
+    #[test]
+    fn blame_porcelain_preserves_metadata_across_a_commit_group() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let stdout = format!(
+            "{commit} 1 1 3\nauthor Tester\nauthor-time 1234\nfilename a.txt\n\tone\n{commit} 2 2\n\ttwo\n{commit} 3 3\n\tthree\n"
+        );
+
+        let entries = parse_porcelain(&stdout);
+        assert_eq!(entries.len(), 3);
+        for (index, entry) in entries.iter().enumerate() {
+            assert_eq!(entry.lineno, index as u32 + 1);
+            assert_eq!(entry.commit, commit);
+            assert_eq!(entry.author, "Tester");
+            assert_eq!(entry.author_time, 1234);
+        }
+    }
+
+    #[test]
+    fn blame_porcelain_keeps_long_tab_indented_content() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let long_content = format!("{} tail", "y".repeat(39));
+        let stdout = format!(
+            "{commit} 1 1 2\nauthor Tester\nauthor-time 1234\nfilename a.txt\n\t{long_content}\n{commit} 2 2\n\tlast line\n"
+        );
+
+        let entries = parse_porcelain(&stdout);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].content, long_content);
+        assert_eq!(entries[1].content, "last line");
+        assert!(entries.iter().all(|entry| {
+            entry.author == "Tester" && entry.author_time == 1234 && entry.commit == commit
+        }));
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -1,4 +1,4 @@
-//! Managed scratch measurement: bounded wire DTOs (M006).
+//! Managed scratch measurement: bounded wire DTOs.
 //!
 //! This module owns only data contracts for the daemon-owned, disposable
 //! scratch tree: the read-only usage census and its per-tree report. It owns

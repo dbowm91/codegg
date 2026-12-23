@@ -1,4 +1,4 @@
-//! Regression: `python_script` tool calls must not stall for their wait bound.
+//! `python_script` completion wakes waiters without waiting for the timeout bound.
 //!
 //! Two independent defects made a `python_script` call hang until its
 //! `timeout + 30s` bound elapsed and then report a bogus

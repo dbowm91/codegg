@@ -1,4 +1,4 @@
-//! Provider reasoning control (M004): the `/reasoning` option surface and
+//! Provider reasoning control: the `/reasoning` option surface and
 //! its daemon write path.
 //!
 //! The daemon owns the selection. `/reasoning` derives the options the
@@ -9,11 +9,10 @@
 //! frontend changed the selection first, the daemon's value wins and the
 //! local display is corrected.
 //!
-//! The option set comes from the daemon's model-resolution response, which
-//! carries the model's effective capability. A model with no published
-//! capability — and a peer that predates the capability entirely — yields
-//! the known-label fallback, and the command says that it is a fallback
-//! rather than presenting the ladder as the model's full option set.
+//! The option set comes from the model-resolution response's effective
+//! capability. A model that publishes none — or a peer that predates the
+//! capability — yields the known-label fallback, which the command reports
+//! as a fallback rather than as the model's full option set.
 
 use codegg_protocol::core::{ReasoningMode, ReasoningOverride, RuntimePreferenceDto};
 
@@ -32,16 +31,13 @@ pub fn option_set(app: &App) -> ReasoningOptionSet {
     reasoning_options(app.current_reasoning_capability())
 }
 
-/// Advance the cycle to the next option the model accepts.
+/// Advance the cycle to the next option the **model** accepts, not a static
+/// ladder: a model that accepts no disable is never offered one, and one that
+/// always reasons has no off.
 ///
-/// The cycle moves through the **model's** options rather than a static
-/// ladder. A model that accepts no disable is never offered one, and a
-/// model that always reasons has no off to cycle to.
-///
-/// A selection that is not one of the model's options — the model changed
-/// under it, or another frontend wrote a selection this model does not
-/// accept — restarts the cycle at the model's first option rather than
-/// inventing a neighbouring level.
+/// A selection that is not among the model's options — the model changed under
+/// it, or another frontend wrote one this model does not accept — restarts at
+/// the model's first option rather than inventing a neighbouring level.
 pub fn next_mode(current: &ReasoningMode, options: &ReasoningOptionSet) -> ReasoningMode {
     if options.options.is_empty() {
         return ReasoningMode::Inherit;
@@ -88,12 +84,9 @@ pub fn option_note(options: &ReasoningOptionSet) -> Option<String> {
     None
 }
 
-/// A readable message for a daemon refusal.
-///
-/// The typed refusals are surfaced, not swallowed: a user who asked for a
-/// reasoning control needs to know whether the daemon refused the
-/// vocabulary, the model's capability, the selection's shape, or a
-/// concurrent write.
+/// A readable message for a daemon refusal. Every typed refusal is surfaced,
+/// so the user learns which of vocabulary, capability, shape or a concurrent
+/// write was refused.
 pub fn refusal_message(code: &str, message: &str) -> String {
     match code {
         "preference_conflict" => format!(
@@ -115,6 +108,13 @@ pub fn refusal_message(code: &str, message: &str) -> String {
     }
 }
 
+fn report_preference_unavailable(app: &mut App) {
+    app.messages_state.toasts.error(
+        "Extended thinking unavailable: this frontend has no daemon connection, so the \
+         selection cannot be stored",
+    );
+}
+
 /// Write one selection through the daemon.
 ///
 /// The completion lands as `TuiCommand::ReasoningPreferenceUpdated`; the
@@ -126,10 +126,7 @@ pub(crate) fn start_preference_update(
     previous: ReasoningMode,
 ) {
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state.toasts.error(
-            "Extended thinking unavailable: this frontend has no daemon connection, so the \
-             selection cannot be stored",
-        );
+        report_preference_unavailable(app);
         return;
     };
     let request_id = app.ui_state.reasoning_request.begin();
@@ -228,7 +225,7 @@ pub(crate) fn apply_preference_updated(
     if !app.ui_state.reasoning_request.finish(request_id) {
         return;
     }
-    app.ui_state.reasoning_preference_revision = Some(preference.revision);
+    app.adopt_runtime_preference_revision(preference.revision);
     let daemon_mode = ReasoningMode::from(preference.reasoning_selection.clone());
     let corrected = daemon_mode != app.ui_state.reasoning_mode;
     app.ui_state.reasoning_mode = daemon_mode.clone();
@@ -255,7 +252,7 @@ pub(crate) fn start_preference_refresh(app: &mut App) {
     };
     let request_id = app.ui_state.reasoning_request.begin();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The selection is the catalog's
+    // The daemon owns the effect. The selection is the catalog's
     // `reasoning` command; its request is a unit variant, so the scope
     // names where the reading is made and nothing more.
     let scope = crate::command_route::scope_for(app);
@@ -339,38 +336,35 @@ pub(crate) fn apply_preference_loaded(
     if !app.ui_state.reasoning_request.finish(request_id) {
         return;
     }
-    app.ui_state.reasoning_preference_revision = Some(preference.revision);
+    app.adopt_runtime_preference_revision(preference.revision);
     app.ui_state.reasoning_mode = ReasoningMode::from(preference.reasoning_selection.clone());
 }
 
 pub(crate) fn dispatch_reasoning(app: &mut App) {
-    // The option set is the **model's**, not a static ladder:
-    // the labels the capability publishes, in its own order, a
-    // disable only when the model permits one, and a budget only
-    // when it lies inside the model's bounds. Distinct from
-    // `/thinking`, which only toggles whether reasoning text is
-    // rendered; this one changes what the model is asked to do.
+    // The option set is the **model's**, not a static ladder: the labels the
+    // capability publishes, in its own order, a disable only when the model
+    // permits one, a budget only inside its bounds. Distinct from `/thinking`,
+    // which only toggles whether reasoning text is rendered.
     //
     // The daemon owns the selection, so it needs somewhere to store it.
     if app.core_client.is_none() {
-        app.messages_state.toasts.error(
-            "Extended thinking unavailable: this frontend has no daemon connection, so \
-             the selection cannot be stored",
-        );
+        report_preference_unavailable(app);
         return;
+    }
+    // Ask again: the startup probe can run before a session exists.
+    if app.current_reasoning_capability().is_none() && app.active_session_id().is_some() {
+        app.ui_state.capability_requested_for = None;
+        app.ensure_current_model_capability();
     }
     let options = crate::commands::reasoning::option_set(app);
     let previous = app.ui_state.reasoning_mode.clone();
     let next = crate::commands::reasoning::next_mode(&previous, &options);
-    // The display moves immediately so the command feels
-    // responsive; the daemon's response corrects it when the two
-    // differ, and a refusal puts the daemon's last known value
-    // back.
+    // The display moves immediately; the daemon's response corrects it when
+    // the two differ, and a refusal puts the daemon's last known value back.
     app.ui_state.reasoning_mode = next.clone();
     let detail = next.detail();
-    // Selecting an effort or budget on a provider whose adapter
-    // deletes `reasoning_effort` is silently ignored. Warn instead
-    // of letting the control look broken.
+    // An effort on a provider whose adapter deletes `reasoning_effort` is
+    // silently ignored; warn instead of letting the control look broken.
     let strips = next.requests_reasoning() && app.selected_provider_strips_reasoning();
     let mut message = format!("Extended thinking: {detail}");
     if let Some(note) = crate::commands::reasoning::option_note(&options) {
@@ -387,8 +381,6 @@ pub(crate) fn dispatch_reasoning(app: &mut App) {
                 .unwrap_or("this provider")
         ));
         app.messages_state.toasts.warning(&message);
-    } else {
-        app.messages_state.toasts.info(&message);
     }
     crate::commands::reasoning::start_preference_update(
         app,
@@ -413,19 +405,52 @@ mod tests {
     /// with a canned answer.
     struct ReasoningDaemon {
         writes: RecordedWrites,
+        expected_revisions: Arc<Mutex<Vec<Option<u64>>>>,
         reply: Arc<Mutex<CoreResponse>>,
+        /// How many catalog refreshes it was asked for.
+        model_refreshes: Arc<Mutex<u32>>,
+        /// Whether the catalog publishes a level, as the Zen gateway does.
+        publish_capability: bool,
     }
 
     impl ReasoningDaemon {
         fn new(reply: CoreResponse) -> (Arc<Self>, RecordedWrites) {
+            Self::publishing(reply, true)
+        }
+
+        fn publishing(
+            reply: CoreResponse,
+            publish_capability: bool,
+        ) -> (Arc<Self>, RecordedWrites) {
             let writes = Arc::new(Mutex::new(Vec::new()));
             (
                 Arc::new(Self {
                     writes: Arc::clone(&writes),
+                    expected_revisions: Arc::new(Mutex::new(Vec::new())),
                     reply: Arc::new(Mutex::new(reply)),
+                    model_refreshes: Arc::new(Mutex::new(0)),
+                    publish_capability,
                 }),
                 writes,
             )
+        }
+
+        fn catalog(&self) -> CoreResponse {
+            let model = "opencode_go/deepseek-v4.1-flash";
+            let capabilities = if self.publish_capability {
+                serde_json::json!({
+                    model: capability(
+                        ReasoningCapabilityAxis::Supported,
+                        &["low", "high", "max"],
+                        ReasoningCapabilityAxis::Supported,
+                    )
+                })
+            } else {
+                serde_json::json!({})
+            };
+            CoreResponse::Json {
+                data: serde_json::json!({ "models": [model], "capabilities": capabilities }),
+            }
         }
     }
 
@@ -436,9 +461,20 @@ mod tests {
             request: RequestEnvelope<CoreRequest>,
         ) -> Result<CoreResponse, AppError> {
             match request.payload {
-                CoreRequest::ReasoningPreferenceSet { selection, .. } => {
+                CoreRequest::ReasoningPreferenceSet {
+                    selection,
+                    expected_revision,
+                } => {
                     self.writes.lock().expect("writes lock").push(selection);
+                    self.expected_revisions
+                        .lock()
+                        .expect("revisions lock")
+                        .push(expected_revision);
                     Ok(self.reply.lock().expect("reply lock").clone())
+                }
+                CoreRequest::CommandExecute { request } if request.command_id == "models" => {
+                    *self.model_refreshes.lock().expect("refresh lock") += 1;
+                    Ok(self.catalog())
                 }
                 _ => Ok(CoreResponse::Ack),
             }
@@ -552,6 +588,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_policy_update_refreshes_the_expected_revision_for_the_next_reasoning_write() {
+        let mut reply_preference = preference(Some(ReasoningOverride::Effort {
+            level: "max".to_string(),
+        }));
+        reply_preference.revision = 12;
+        let (daemon, _writes) = ReasoningDaemon::new(CoreResponse::ReasoningPreference {
+            preference: reply_preference,
+        });
+        let expected_revisions = Arc::clone(&daemon.expected_revisions);
+        let (mut app, mut rx) = app_with_daemon(daemon);
+        app.agent_state.current_model = "minimax/minimax-m3".to_string();
+        app.record_reasoning_capability(
+            "minimax-m3",
+            Some(capability(
+                ReasoningCapabilityAxis::Supported,
+                &["low", "medium", "high"],
+                ReasoningCapabilityAxis::Supported,
+            )),
+        );
+
+        let request_id = app.policy_ui.request.begin();
+        let mut policy_preference = preference(None);
+        policy_preference.revision = 11;
+        policy_preference.approval_mode = codegg::protocol::core::ApprovalModeDto::Yolo;
+        crate::commands::policy::apply_policy_updated(
+            &mut app,
+            request_id,
+            Some(policy_preference),
+            None,
+            None,
+        );
+        assert_eq!(
+            app.policy_ui.cached.as_ref().and_then(|view| view.revision),
+            Some(11)
+        );
+        assert_eq!(app.ui_state.reasoning_preference_revision, Some(11));
+
+        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
+        let command = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a completion arrives")
+            .expect("the channel is open");
+        let TuiCommand::ReasoningPreferenceUpdated {
+            request_id,
+            preference,
+            previous,
+            error,
+        } = command
+        else {
+            panic!("expected a reasoning preference completion");
+        };
+        assert!(error.is_none(), "the write was refused: {error:?}");
+        assert_eq!(
+            expected_revisions
+                .lock()
+                .expect("revisions lock")
+                .as_slice(),
+            &[Some(11)],
+            "the reasoning write must carry the revision the policy update returned"
+        );
+
+        apply_preference_updated(&mut app, request_id, preference, previous, None);
+        assert_eq!(app.ui_state.reasoning_preference_revision, Some(12));
+        assert_eq!(
+            app.policy_ui.cached.as_ref().and_then(|view| view.revision),
+            Some(12),
+            "the reasoning update's revision must reach the policy cache"
+        );
+    }
+
+    #[tokio::test]
     async fn a_daemon_side_selection_wins_over_a_stale_local_display() {
         let (daemon, _writes) = ReasoningDaemon::new(CoreResponse::ReasoningPreference {
             preference: preference(Some(ReasoningOverride::Effort {
@@ -645,26 +752,27 @@ mod tests {
         }
     }
 
-    /// The frontend's fallback for an absent capability offers the
-    /// known-label ladder and does not present it as the model's full option
-    /// set.
+    /// An absent capability record leaves effort unknown, so it offers no
+    /// effort levels; the fallback bit records that provenance only.
     #[test]
-    fn an_absent_capability_falls_back_to_the_known_label_ladder() {
+    fn an_absent_capability_offers_no_effort_options() {
         let app = App::new_for_testing("/tmp".to_string());
         let options = option_set(&app);
-        assert!(options.fallback, "an absent payload is a fallback");
-        for label in codegg::protocol::core::KNOWN_REASONING_EFFORT_LABELS {
-            assert!(
-                options
-                    .options
-                    .contains(&ReasoningMode::Effort(label.to_string())),
-                "the fallback offers the known label '{label}'"
-            );
-        }
-        let note = option_note(&options).expect("the fallback is stated");
         assert!(
-            note.contains("known labels"),
-            "the fallback must say it is a fallback, got {note:?}"
+            options.fallback,
+            "an absent payload records unknown provenance"
+        );
+        assert!(
+            !options
+                .options
+                .iter()
+                .any(|option| matches!(option, ReasoningMode::Effort(_))),
+            "an absent capability cannot offer an effort label"
+        );
+        assert_eq!(
+            next_mode(&ReasoningMode::Inherit, &options),
+            ReasoningMode::Off,
+            "the cycle reaches the available disable without inventing an effort level"
         );
     }
 
@@ -748,6 +856,130 @@ mod tests {
             next_mode(&ReasoningMode::Effort("high".to_string()), &options),
             ReasoningMode::Inherit,
             "the cycle wraps"
+        );
+    }
+
+    #[test]
+    fn an_openscale_model_cycles_its_published_ladder_including_disable() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.agent_state.current_model = "openscale/deepseek/deepseek-v4.1-flash".to_string();
+        app.record_reasoning_capability(
+            "deepseek/deepseek-v4.1-flash",
+            Some(capability(
+                ReasoningCapabilityAxis::Supported,
+                &["low", "high", "max"],
+                ReasoningCapabilityAxis::Supported,
+            )),
+        );
+        let options = option_set(&app);
+        assert_eq!(
+            options.options,
+            vec![
+                ReasoningMode::Inherit,
+                ReasoningMode::Effort("low".to_string()),
+                ReasoningMode::Effort("high".to_string()),
+                ReasoningMode::Effort("max".to_string()),
+                ReasoningMode::Off,
+            ]
+        );
+        assert!(
+            !app.selected_provider_strips_reasoning(),
+            "OpenScale forwards reasoning_effort on the wire"
+        );
+        assert_eq!(
+            next_mode(&ReasoningMode::Effort("max".to_string()), &options),
+            ReasoningMode::Off
+        );
+    }
+
+    /// The catalog's ladder must reach the cycle without opening `/models`.
+    #[tokio::test]
+    async fn the_level_is_offered_without_opening_the_model_dialog() {
+        let (daemon, _writes) = ReasoningDaemon::new(CoreResponse::Ack);
+        let (mut app, mut rx) = app_with_daemon(daemon);
+
+        app.set_models(vec!["opencode_go/deepseek-v4.1-flash".to_string()]);
+        assert_eq!(
+            app.agent_state.current_model, "opencode_go/deepseek-v4.1-flash",
+            "the catalog's entry is adopted when nothing is selected"
+        );
+        let completion = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the adopted model's capability is requested")
+            .expect("the channel is open");
+        crate::runtime::command_dispatch::dispatch_tui_command(&mut app, completion).await;
+
+        let options = option_set(&app);
+        assert!(
+            options
+                .options
+                .contains(&ReasoningMode::Effort("max".to_string())),
+            "the published ladder must be offered without opening /models: {:?}",
+            options.options
+        );
+        assert_eq!(
+            next_mode(&ReasoningMode::Inherit, &options),
+            ReasoningMode::Effort("low".to_string()),
+            "the cycle starts at the model's own first label"
+        );
+    }
+
+    /// A press asks for a ladder it does not have, once a session can answer.
+    #[tokio::test]
+    async fn a_press_asks_about_an_unknown_ladder_when_a_session_is_bound() {
+        let (daemon, _writes) = ReasoningDaemon::new(CoreResponse::Ack);
+        let (mut app, _rx) = app_with_daemon(Arc::clone(&daemon));
+        app.agent_state.current_model = "opencode_go/deepseek-v4.1-flash".to_string();
+        app.project_tabs.set_active_identities(
+            Some("project-a".to_string()),
+            Some("workspace-a".to_string()),
+            Some("session-a".to_string()),
+        );
+        // The startup probe already spent its one ask.
+        app.ui_state.capability_requested_for = Some("deepseek-v4.1-flash".to_string());
+
+        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
+
+        for _ in 0..200 {
+            if *daemon.model_refreshes.lock().expect("refresh lock") == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            *daemon.model_refreshes.lock().expect("refresh lock"),
+            1,
+            "the press must re-ask for a ladder it does not have"
+        );
+    }
+    /// A model that publishes nothing is asked about once: re-asking would
+    /// repeat forever, since the answer is the same absence.
+    #[tokio::test]
+    async fn a_model_that_publishes_nothing_is_asked_about_once() {
+        let (daemon, _writes) = ReasoningDaemon::publishing(CoreResponse::Ack, false);
+        let (mut app, mut rx) = app_with_daemon(Arc::clone(&daemon));
+
+        app.set_models(vec!["opencode_go/deepseek-v4.1-flash".to_string()]);
+        let completion = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the first catalog asks for the level")
+            .expect("the channel is open");
+        crate::runtime::command_dispatch::dispatch_tui_command(&mut app, completion).await;
+
+        // The same catalog arrives twice more; neither may re-ask.
+        app.set_models(vec!["opencode_go/deepseek-v4.1-flash".to_string()]);
+        app.set_models(vec!["opencode_go/deepseek-v4.1-flash".to_string()]);
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv())
+                .await
+                .is_err(),
+            "a model already asked about must not be requested again"
+        );
+        assert_eq!(
+            *daemon.model_refreshes.lock().expect("refresh lock"),
+            1,
+            "the catalog was fetched once, not once per response"
         );
     }
 }

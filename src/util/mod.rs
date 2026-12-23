@@ -1,3 +1,4 @@
+pub(crate) mod canonical_json;
 pub mod clipboard;
 pub mod fuzzy;
 pub mod interner;

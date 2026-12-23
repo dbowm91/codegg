@@ -1,4 +1,4 @@
-//! M006 — the daemon-side session launch service.
+//! The daemon-side session launch service.
 //!
 //! # What the service owns
 //!
@@ -15,7 +15,7 @@
 //! * **Authorization.** The caller authorizes the request; the service
 //!   executes it. The service never decides whether a principal may
 //!   launch.
-//! * **Shared checkout execution.** M006 is about *isolated* checkouts.
+//! * **Shared checkout execution.** This service places *isolated* checkouts.
 //!   Nothing here enables a shared checkout.
 //! * **Cleanup.** A launch that fails leaves its artefacts and a durable
 //!   `needs_attention` record. Silently deleting a checkout or a
@@ -331,10 +331,10 @@ impl SessionLaunchService {
                     ));
                 }
                 // A checkout another run currently holds is a *shared*
-                // working tree. M006 places a session in an **isolated**
-                // checkout; letting a second session into a checkout that
-                // is in use would be shared-checkout execution, which this
-                // milestone does not enable.
+                // working tree. This service places a session in an
+                // **isolated** checkout; letting a second session into a
+                // checkout that is in use would be shared-checkout
+                // execution, which it does not enable.
                 //
                 // This check comes before the readiness check, because a
                 // held checkout is in `in_use` and would otherwise be
@@ -385,7 +385,7 @@ impl SessionLaunchService {
         // the project the caller named.
         //
         // The binding is explicit rather than auto-provisioned: the
-        // catalog gives every previously unseen root its own logical
+        // catalog gives every new root its own logical
         // project, and a checkout is not a new project — it is a second
         // working directory of the project the launch names.
         let workspace = self
@@ -433,6 +433,7 @@ impl SessionLaunchService {
                         &context.project_id,
                         &workspace.id,
                         "session_launch",
+                        codegg_protocol::core::SessionOrigin::Explicit,
                     )
                     .await
                     .map_err(|error| SessionLaunchError::Session(error.to_string()))?,

@@ -1,4 +1,4 @@
-//! C004: the task tool advertises the continuation capability.
+//! The task tool advertises the continuation capability.
 //!
 //! A capability the model cannot see is a capability the model cannot use.
 //! The `task` tool's action enum and its description are the only places the

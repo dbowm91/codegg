@@ -1,15 +1,19 @@
 # docs/tui-render-invariant-baseline.toml
 #
-# The recorded failures of the three render invariants that cannot pass yet.
+# The recorded failures of the two render invariants that cannot pass yet.
 # `plans/subsystems/tui-modularity-and-render-invariants-roadmap.md` §2 names
 # six presentation invariants; I1, I2 and I3a assert and pass as tests in
-# `tests/tui_render/invariants/`, and the three below are measured there and
+# `tests/tui_render/invariants/`, and the two below are measured there and
 # recorded here:
 #
 #   I4  every advertised key is handled                     (opened by M001;
 #       the advertised-keys corrective drove it to its residue, see below)
 #   I5  every rendered foreground clears the contrast bar    (closed by M007)
-#   I6  a hint line never loses its exit key                 (closed by M005)
+#
+# I6 (a hint line never loses its exit key) was banked empty and closed after
+# M005. Its measured producer, `App::composer_hint_text_bounded`, was deleted
+# with the composer hint row (ADR-0100), so the section is retired rather than
+# re-pointed at a different surface.
 #
 # ## This file is a ratchet, not a snapshot
 #
@@ -23,7 +27,7 @@
 # Two layers enforce that, and they are not interchangeable:
 #
 #   * the harness — `cargo test --test tui_render -- invariants` — recomputes
-#     all three sets and requires them to equal this file, entry for entry, in
+#     both sets and requires them to equal this file, entry for entry, in
 #     both directions. That is the layer that can tell that a recorded failure
 #     still reproduces, because it renders the frame.
 #   * the guard — `scripts/check_tui_render_invariant_baseline.py`, run by
@@ -41,9 +45,6 @@
 #   `panel:ShellShow`    a `SidePanelId` variant
 #   `app:100x32`         a whole `App` frame at that size
 #
-# `[hint_truncation]` names a hint producer instead, because the failure is a
-# budget on one row rather than a property of a surface.
-
 # ## How the set was measured
 #
 # * `[advertised_keys]` — every dialog fixture rendered at 100×30, its
@@ -61,33 +62,44 @@
 #   the shipped column state) and one whole `App` frame at 100×32, over all
 #   bundled themes. A pair is recorded once per surface, theme and colour
 #   pair, not once per painted cell.
-# * `[hint_truncation]` — `App::composer_hint_text_bounded` at the budgets in
-#   `HINT_BUDGETS`, in Insert mode.
+
 #
 # Re-banking: `cargo test --test tui_render -- invariants` prints the measured
-# section, ready to paste, in the failure of each of the three recorded tests.
+# section, ready to paste, in the failure of each of the two recorded tests.
 # Do not hand-edit a count; paste the measurement and read the diff.
 #
 # ## The recorded I4 set: the residue of a decision, and nothing else
 #
-# Four rows and two reasons, neither of which this milestone can decide.
+# Two rows and two reasons, neither of which this milestone can decide.
 #
-# **`Model` and `WorkspaceDashboard` advertise `Tab`.** `FocusManager` owns
-# `Tab` for every dialog: `handle_tab`
+# **`WorkspaceDashboard` advertises `Tab`.** `FocusManager` owns `Tab` for
+# every dialog: `handle_tab`
 # (`src/tui/components/component/focus.rs`) intercepts the key before the top
-# component sees it and rotates a focus index, and `set_focused`'s default is a
-# no-op — so the dialogs' own `Tab` arms (`model.rs`, `workspace_dashboard.rs`)
-# are unreachable through production dispatch and the frame does not change.
+# component sees it and rotates a focus index, and `set_focused`'s default is
+# a no-op — so the dialog's own `Tab` arm (`workspace_dashboard.rs`) is
+# unreachable through production dispatch and the frame does not change.
 # Reaching zero requires an ADR-0042 amendment (letting one dialog pre-empt
-# `Tab`) or de-advertising both verbs.
+# `Tab`) or de-advertising the verb. `Model`'s `Tab` row was re-banked away:
+# the key now changes the frame, so it no longer reproduces.
 #
-# **`SecurityReview` advertises `h` and `H`.** Both acts on the *hunk* of the
-# selected item, and arming a hunk would also arm `H`'s
-# `copy_to_clipboard` call. A render measurement must not write the operator's
-# clipboard — it is a side effect on the host, and it is not a frame the
-# invariant can read — so the I4 receipt carries findings without hunk
-# context, where both keys are correct no-ops. Making them measurable is a
-# decision about whether an invariant may perform that write.
+# **`SecurityReview` advertises `h`.** `h` acts on the *hunk* of the selected
+# item, and arming a hunk would also arm `H`'s `copy_to_clipboard` call. A
+# render measurement must not write the operator's clipboard — it is a side
+# effect on the host, and it is not a frame the invariant can read — so the I4
+# receipt carries findings without hunk context, where the key is a correct
+# no-op. Making it measurable is a decision about whether an invariant may
+# perform that write.
+#
+# `H` was recorded here beside `h` and is gone: **the row is gone, not the
+# defect.** Every modal paints its verbs on its bottom edge now, and that edge
+# carries a budget of `width - 4` — 96 columns at the measurement size — so
+# `H copy hunk` is the item that no longer fits (`security_review.rs` records
+# the drop in its own test: "at a 96-column budget `H copy hunk` no longer
+# fits and must be dropped whole"). A key the surface does not advertise is
+# not measured, so the failure stopped being observable at this width. The
+# defect is unchanged and still visible through `h`; and `H` was never in the
+# box's *declared* hint, because a hosted column claims the bare uppercase
+# key as a direction and the arm is unreachable there.
 #
 # Every other row this section used to hold was one of five things, and each
 # was repaired rather than re-banked:
@@ -153,9 +165,8 @@
 [totals]
 # The banked entry counts. A count here that disagrees with the number of
 # entries below is an error, in either direction.
-advertised_keys = 4
+advertised_keys = 2
 contrast = 0
-hint_truncation = 0
 
 # [[advertised_keys]]: a key a surface advertises and does not act on
 #
@@ -164,34 +175,13 @@ hint_truncation = 0
 # without one.
 
 [[advertised_keys]]
-surface = "Model"
-key = "Tab"
-reason = "FocusManager owns Tab for every dialog (ADR-0042); the dialog's own arm is unreachable through production dispatch"
-
-[[advertised_keys]]
 surface = "WorkspaceDashboard"
 key = "Tab"
 reason = "FocusManager owns Tab for every dialog (ADR-0042); the dialog's own arm is unreachable through production dispatch"
 
-[[advertised_keys]]
-surface = "SecurityReview"
-key = "H"
-reason = "H copies the selected hunk to the system clipboard, which a render measurement must not do; with no hunk context in the fixture there is nothing to copy and no frame to change"
 
 [[advertised_keys]]
 surface = "SecurityReview"
 key = "h"
 reason = "h jumps the detail pane to the selected item's hunk; arming a hunk would also arm H's clipboard write, so the fixture carries no hunk context and h is a correct no-op"
 
-# # [[hint_truncation]]: a budget that drops the exit key
-#
-# Empty at this bank. `composer_insert` used to list `type` before `Esc normal`,
-# so a tight budget truncated the exit key away; the exit key is now first, so a
-# budget that shows any part shows it and a budget too small for it renders an
-# empty row. The detector is still proven by
-# `invariants::baseline::the_i6_measurement_detects_a_lost_exit_key`.
-#
-# This section measures the composer row only. A zero here is not "no row
-# truncates anywhere": the per-surface rows are measured at the surface's own
-# geometry, e.g. `/security-review`'s footer at 60x15 in
-# `security_review::tests::the_row_is_clipped_at_an_item_boundary_not_mid_item`.

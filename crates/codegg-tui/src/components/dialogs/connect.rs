@@ -2,23 +2,28 @@ use crossterm::event::KeyEvent;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph, Widget, Wrap};
+use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 use std::sync::Arc;
 
 use super::super::component::{Component, DialogType};
 use super::super::section::Section;
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
+use crate::components::list_filter::{KeyOutcome, ListFilter};
+use crate::input::InputMode;
 use crate::theme::Theme;
-use codegg_protocol::provider::{EggpoolTlsPolicy, ProviderCredentialKind, ProviderSetupEntryDto};
+use codegg_protocol::provider::{
+    EggpoolTlsPolicy, OAuthFlowStateDto, ProviderCredentialKind, ProviderOAuthFlowDto,
+    ProviderSetupEntryDto,
+};
 
-/// Auth modes a provider can support. The first pass keeps all providers
-/// in `ApiKey` mode; `OAuthDevice` and `ExternalCommand` are reserved for
-/// future, officially-supported flows.
+/// Auth modes a provider can support. `OAuthDevice` and `ExternalCommand`
+/// are reserved for future, officially-supported flows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderAuthMode {
     ApiKey,
     OAuthDevice,
+    OAuthLoopback,
     ExternalCommand,
     None,
 }
@@ -43,13 +48,17 @@ pub struct ProviderInfo {
     /// Accepted credential kinds from the setup catalog
     /// (`api_key` and/or `bearer`).
     pub credential_kinds: Vec<String>,
-    /// Whether the catalog requires an endpoint for this provider.
+    /// Setup-catalog auth flow: `credential`, `oauth_device`, or
+    /// `oauth_loopback`. OAuth entries skip the static credential
+    /// steps and run a daemon-owned sign-in flow instead.
+    pub auth_flow: String,
     pub requires_endpoint: bool,
     /// Non-secret default endpoint/origin when the catalog pins one.
     pub default_endpoint: Option<String>,
-    /// Whether the catalog marks this provider as onboardable with the
-    /// current safe form. Non-connectable rows render disabled.
     pub connectable: bool,
+    /// Whether provisioning requires a credential. Local and custom
+    /// endpoints accept a blank credential.
+    pub credential_required: bool,
 }
 
 /// Typed `/connect` form selected from the daemon-owned setup catalog.
@@ -73,13 +82,21 @@ impl ProviderInfo {
     /// The DTO is the authority; the TUI never hard-codes provider names.
     pub fn from_setup_dto(dto: &ProviderSetupEntryDto) -> Self {
         let requires_api_key = dto.credential_kinds.iter().any(|kind| kind == "api_key");
-        let auth_modes = if dto.credential_kinds.is_empty() || requires_api_key {
-            vec![ProviderAuthMode::ApiKey]
+        let auth_flow = if dto.auth_flow.is_empty() {
+            "credential".to_string()
         } else {
+            dto.auth_flow.clone()
+        };
+        let auth_modes = match auth_flow.as_str() {
+            "oauth_device" => vec![ProviderAuthMode::OAuthDevice],
+            "oauth_loopback" => vec![ProviderAuthMode::OAuthLoopback],
+            _ if dto.credential_kinds.is_empty() || requires_api_key => {
+                vec![ProviderAuthMode::ApiKey]
+            }
             // Credential kinds without API key (e.g. bearer-only): the typed
             // credential-kind flow carries the secret, so legacy metadata
             // stays consistent with `requires_api_key == false`.
-            vec![ProviderAuthMode::None]
+            _ => vec![ProviderAuthMode::None],
         };
         Self {
             id: dto.id.clone(),
@@ -91,9 +108,11 @@ impl ProviderInfo {
             base_url_example: dto.default_endpoint.clone(),
             endpoint_policy: dto.endpoint_policy.clone(),
             credential_kinds: dto.credential_kinds.clone(),
+            auth_flow,
             requires_endpoint: dto.requires_endpoint,
             default_endpoint: dto.default_endpoint.clone(),
             connectable: dto.connectable,
+            credential_required: dto.credential_required,
         }
     }
 
@@ -109,7 +128,6 @@ impl ProviderInfo {
         }
     }
 
-    /// Whether the row is selectable in `/connect`.
     pub fn is_selectable(&self) -> bool {
         self.connectable
     }
@@ -134,7 +152,6 @@ impl ProviderInfo {
 }
 
 impl ProviderInfo {
-    /// Build a provider that supports the API-key flow.
     pub fn api_key(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -151,13 +168,14 @@ impl ProviderInfo {
             base_url_example: None,
             endpoint_policy: "fixed".to_string(),
             credential_kinds: vec!["api_key".to_string()],
+            auth_flow: "credential".to_string(),
             requires_endpoint: false,
             default_endpoint: None,
             connectable: true,
+            credential_required: true,
         }
     }
 
-    /// Build a provider that does not require auth (e.g. local).
     pub fn no_auth(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -173,17 +191,30 @@ impl ProviderInfo {
             base_url_example: None,
             endpoint_policy: "fixed".to_string(),
             credential_kinds: Vec::new(),
+            auth_flow: "credential".to_string(),
             requires_endpoint: false,
             default_endpoint: None,
             connectable: true,
+            credential_required: false,
         }
     }
 
-    /// True if the provider's auth modes include API-key entry.
     pub fn supports_api_key(&self) -> bool {
         self.auth_modes
             .iter()
             .any(|m| matches!(m, ProviderAuthMode::ApiKey))
+    }
+
+    /// Whether `/connect` runs a daemon-owned OAuth sign-in for this
+    /// provider instead of collecting a static credential.
+    pub fn is_oauth(&self) -> bool {
+        matches!(self.auth_flow.as_str(), "oauth_device" | "oauth_loopback")
+    }
+
+    /// Whether the OAuth sign-in redirects back to a localhost listener
+    /// (browser authorization-code) rather than a device code.
+    pub fn oauth_loopback(&self) -> bool {
+        self.auth_flow == "oauth_loopback"
     }
 }
 
@@ -209,6 +240,10 @@ pub struct ConnectDialog {
     pub tls_policy: EggpoolTlsPolicy,
     pub scope_personal: bool,
     pub operation_id: Option<String>,
+    /// Active (or last reported) daemon-owned OAuth sign-in flow. Present
+    /// while the dialog is on `ConnectStep::OAuthWaiting`; carries only
+    /// non-secret presentation state.
+    pub oauth_flow: Option<ProviderOAuthFlowDto>,
     /// When true the dialog is waiting for the daemon-owned setup catalog.
     /// The provider list stays empty until the response populates it; the
     /// dialog never falls back to an Eggpool-only list.
@@ -221,6 +256,7 @@ pub struct ConnectDialog {
     pub cursor_pos: usize,
     pub error_message: Option<String>,
     pub list_state: ListState,
+    filter: ListFilter,
 }
 
 impl Clone for ConnectDialog {
@@ -242,12 +278,14 @@ impl Clone for ConnectDialog {
             tls_policy: self.tls_policy,
             scope_personal: self.scope_personal,
             operation_id: self.operation_id.clone(),
+            oauth_flow: self.oauth_flow.clone(),
             loading: self.loading,
             load_error: self.load_error.clone(),
             rotation_target: self.rotation_target.clone(),
             cursor_pos: self.cursor_pos,
             error_message: self.error_message.clone(),
             list_state: self.list_state,
+            filter: self.filter.clone(),
         }
     }
 }
@@ -264,6 +302,8 @@ pub enum ConnectStep {
     EnterDisplayName,
     SelectScope,
     Review,
+    /// Started OAuth sign-in awaiting the browser or device approval.
+    OAuthWaiting,
 }
 
 impl ConnectDialog {
@@ -286,18 +326,17 @@ impl ConnectDialog {
             tls_policy: EggpoolTlsPolicy::Optional,
             scope_personal: true,
             operation_id: None,
+            oauth_flow: None,
             loading: false,
             load_error: None,
             rotation_target: None,
             cursor_pos: 0,
             error_message: None,
             list_state,
+            filter: ListFilter::new(),
         }
     }
 
-    /// Loading-state dialog for `/connect`. The provider list stays empty
-    /// until the daemon-owned setup catalog populates it; there is no
-    /// Eggpool-only fallback.
     pub fn new_loading(theme: Arc<Theme>) -> Self {
         let mut dialog = Self::new(Vec::new(), theme);
         dialog.loading = true;
@@ -310,6 +349,7 @@ impl ConnectDialog {
     /// Catalog order is preserved; selection resets to the first row.
     pub fn set_setup_entries(&mut self, dtos: &[ProviderSetupEntryDto]) {
         self.providers = dtos.iter().map(ProviderInfo::from_setup_dto).collect();
+        self.filter = ListFilter::new();
         self.loading = false;
         self.load_error = None;
         self.selected = 0;
@@ -355,33 +395,82 @@ impl ConnectDialog {
         }
     }
 
+    /// Whether a blank credential is admissible for the selected provider.
+    /// Rotation editors always edit an existing credential and stay required.
+    fn credential_is_optional(&self) -> bool {
+        self.rotation_target.is_none()
+            && self
+                .selected_entry()
+                .is_some_and(|entry| !entry.credential_required)
+    }
+
     pub fn set_theme(&mut self, theme: &Arc<Theme>) {
         self.theme = Arc::clone(theme);
     }
 
     pub fn cursor_up(&mut self) {
-        if self.selected > 0 {
-            self.selected -= 1;
-            self.list_state.select(Some(self.selected));
-            self.clamp_scroll();
+        let visible = self.visible_provider_indices();
+        let Some(position) = visible.iter().position(|index| *index == self.selected) else {
+            return;
+        };
+        if position > 0 {
+            let next_position = position - 1;
+            self.selected = visible[next_position];
+            self.list_state.select(Some(next_position));
+            self.clamp_scroll(next_position);
         }
     }
 
     pub fn cursor_down(&mut self) {
-        if self.selected < self.providers.len().saturating_sub(1) {
-            self.selected += 1;
-            self.list_state.select(Some(self.selected));
-            self.clamp_scroll();
+        let visible = self.visible_provider_indices();
+        let Some(position) = visible.iter().position(|index| *index == self.selected) else {
+            return;
+        };
+        if position + 1 < visible.len() {
+            let next_position = position + 1;
+            self.selected = visible[next_position];
+            self.list_state.select(Some(next_position));
+            self.clamp_scroll(next_position);
         }
     }
 
-    fn clamp_scroll(&mut self) {
-        let max_visible = 10usize;
-        if self.selected >= self.scroll + max_visible {
-            self.scroll = self.selected.saturating_sub(max_visible.saturating_sub(1));
+    fn visible_provider_indices(&self) -> Vec<usize> {
+        self.providers
+            .iter()
+            .enumerate()
+            .filter(|(_, provider)| {
+                self.filter.matches(&[
+                    provider.name.as_str(),
+                    provider.id.as_str(),
+                    provider.description.as_str(),
+                ])
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn sync_provider_selection(&mut self) {
+        let visible = self.visible_provider_indices();
+        if let Some(position) = visible.iter().position(|index| *index == self.selected) {
+            self.list_state.select(Some(position));
+            self.clamp_scroll(position);
+        } else if let Some(first) = visible.first().copied() {
+            self.selected = first;
+            self.list_state.select(Some(0));
+            self.scroll = 0;
+        } else {
+            self.list_state.select(None);
+            self.scroll = 0;
         }
-        if self.selected < self.scroll {
-            self.scroll = self.selected;
+    }
+
+    fn clamp_scroll(&mut self, selected_visible: usize) {
+        let max_visible = 10usize;
+        if selected_visible >= self.scroll.saturating_add(max_visible) {
+            self.scroll = selected_visible.saturating_sub(max_visible.saturating_sub(1));
+        }
+        if selected_visible < self.scroll {
+            self.scroll = selected_visible;
         }
     }
 
@@ -453,6 +542,14 @@ impl ConnectDialog {
             return false;
         }
         self.error_message = None;
+        if entry.is_oauth() {
+            // OAuth entries collect no static credential and no endpoint;
+            // go straight to the optional display label.
+            self.form_input = self.display_name.clone();
+            self.cursor_pos = self.form_input.len();
+            self.step = ConnectStep::EnterDisplayName;
+            return true;
+        }
         match entry.form_kind() {
             ConnectFormKind::EggpoolProxy => {
                 self.move_to_host_step();
@@ -534,7 +631,6 @@ impl ConnectDialog {
         if !entry.needs_credential_choice() {
             return;
         }
-        // Two options only; direction just toggles.
         let _ = forward;
         self.credential_kind = match self.credential_kind {
             ProviderCredentialKind::ApiKey => ProviderCredentialKind::Bearer,
@@ -618,7 +714,11 @@ impl ConnectDialog {
                 true
             }
             ConnectStep::EnterDisplayName => {
-                self.step = ConnectStep::EnterApiKey;
+                if self.selected_entry().is_some_and(|entry| entry.is_oauth()) {
+                    self.step = ConnectStep::SelectProvider;
+                } else {
+                    self.step = ConnectStep::EnterApiKey;
+                }
                 self.form_input.clear();
                 self.cursor_pos = 0;
                 true
@@ -633,6 +733,7 @@ impl ConnectDialog {
                 self.step = ConnectStep::SelectScope;
                 true
             }
+            ConnectStep::OAuthWaiting => false,
         }
     }
 
@@ -658,32 +759,33 @@ impl ConnectDialog {
         self.credential_kind = ProviderCredentialKind::ApiKey;
         self.display_name.clear();
         self.api_key_input.clear();
+        self.oauth_flow = None;
         self.cursor_pos = 0;
         self.error_message = None;
     }
 
-    /// Mouse hit-test row for one provider entry. Each entry renders three
-    /// content rows (name, description, credential status); content row 0 is
-    /// the first entry's name line. Returns the provider index honoring the
-    /// current scroll offset.
+    /// Mouse hit-test row for one visible provider. The filter occupies the
+    /// first body row, followed by each provider's name, optional description
+    /// and credential status.
     pub fn hit_test_provider_row(&self, rel_y: usize) -> Option<usize> {
-        if self.step != ConnectStep::SelectProvider || self.loading {
+        if self.step != ConnectStep::SelectProvider || self.loading || self.load_error.is_some() {
             return None;
         }
-        if self.load_error.is_some() || self.providers.is_empty() {
-            return None;
+        // rel_y is dialog-relative, including the top border and filter row.
+        let mut content_row = rel_y.checked_sub(2)?;
+        for index in self
+            .visible_provider_indices()
+            .into_iter()
+            .skip(self.scroll)
+        {
+            let provider = self.providers.get(index)?;
+            let row_count = 2 + usize::from(!provider.description.is_empty());
+            if content_row < row_count {
+                return Some(index);
+            }
+            content_row -= row_count;
         }
-        // rel_y is dialog-relative including the top border.
-        if rel_y < 1 {
-            return None;
-        }
-        let content_row = rel_y - 1;
-        let idx = self.scroll + content_row / 3;
-        if idx < self.providers.len() {
-            Some(idx)
-        } else {
-            None
-        }
+        None
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -778,6 +880,229 @@ impl ConnectDialog {
         self.error_message = None;
     }
 
+    /// Enter the OAuth waiting state with the non-secret flow snapshot.
+    pub fn move_to_oauth_waiting(&mut self, flow: ProviderOAuthFlowDto) {
+        self.oauth_flow = Some(flow);
+        self.step = ConnectStep::OAuthWaiting;
+        self.cursor_pos = 0;
+        self.error_message = None;
+    }
+
+    /// Apply a daemon-reported flow snapshot to this dialog. Ignore snapshots
+    /// for another flow or when the dialog is not waiting.
+    pub fn apply_oauth_flow(&mut self, flow: ProviderOAuthFlowDto) {
+        if self.step != ConnectStep::OAuthWaiting {
+            return;
+        }
+        if self
+            .oauth_flow
+            .as_ref()
+            .is_none_or(|current| current.flow_id != flow.flow_id)
+        {
+            return;
+        }
+        self.oauth_flow = Some(flow);
+        self.error_message = None;
+    }
+
+    /// Whether the OAuth flow is still awaiting user approval.
+    pub fn oauth_flow_pending(&self) -> bool {
+        self.oauth_flow.as_ref().is_some_and(|flow| {
+            matches!(
+                flow.state,
+                OAuthFlowStateDto::Starting | OAuthFlowStateDto::Pending
+            )
+        })
+    }
+
+    /// Reflect a user cancellation immediately; the daemon is asked to
+    /// cancel the flow through TuiMsg::CancelOAuthConnect.
+    pub fn cancel_oauth(&mut self) {
+        if let Some(flow) = self.oauth_flow.as_mut() {
+            if matches!(
+                flow.state,
+                OAuthFlowStateDto::Starting | OAuthFlowStateDto::Pending
+            ) {
+                flow.state = OAuthFlowStateDto::Cancelled;
+                flow.error_code = None;
+                flow.error_message = None;
+            }
+        }
+    }
+
+    fn oauth_waiting_lines(&self, theme: &Theme) -> Vec<Line<'static>> {
+        let mut lines: Vec<Line<'static>> = vec![Line::from("")];
+        let Some(flow) = self.oauth_flow.as_ref() else {
+            lines.push(Line::from(Span::styled(
+                "Waiting for sign-in…".to_string(),
+                Style::default().fg(theme.foreground),
+            )));
+            return lines;
+        };
+        let mut push = |text: String, style: Style| {
+            lines.push(Line::from(Span::styled(text, style)));
+        };
+        match flow.state {
+            OAuthFlowStateDto::Starting => {
+                push(
+                    "Starting sign-in with the provider…".to_string(),
+                    Style::default().fg(theme.foreground),
+                );
+            }
+            OAuthFlowStateDto::Pending => {
+                if let Some(url) = flow.authorization_url.as_ref() {
+                    push(
+                        "Open this URL in your browser to finish signing in:".to_string(),
+                        Style::default().fg(theme.foreground),
+                    );
+                    push(url.clone(), Style::default().fg(theme.primary));
+                }
+                if let Some(uri) = flow.verification_uri.as_ref() {
+                    if flow.authorization_url.as_deref() != Some(uri.as_str()) {
+                        push(
+                            format!("Verification URL: {uri}"),
+                            Style::default().fg(theme.primary),
+                        );
+                    }
+                }
+                if let Some(code) = flow.user_code.as_ref() {
+                    push(
+                        format!("Code: {code}"),
+                        Style::default().fg(theme.foreground),
+                    );
+                }
+                if let Some(instructions) = flow.instructions.as_ref() {
+                    push(String::new(), Style::default());
+                    push(instructions.clone(), Style::default().fg(theme.muted));
+                }
+                push(String::new(), Style::default());
+                push(
+                    "Waiting for sign-in to complete…".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+            }
+            OAuthFlowStateDto::Completed => {
+                push(
+                    "Sign-in complete. The provider connection is ready.".to_string(),
+                    Style::default().fg(theme.foreground),
+                );
+                if let Some(connection_id) = flow.connection_id.as_ref() {
+                    push(
+                        format!("Connection: {connection_id}"),
+                        Style::default().fg(theme.muted),
+                    );
+                }
+                push(String::new(), Style::default());
+                push(
+                    "Press Esc to close.".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+            }
+            OAuthFlowStateDto::Failed => {
+                push(
+                    "Sign-in failed.".to_string(),
+                    Style::default().fg(theme.error),
+                );
+                if let Some(message) = flow.error_message.as_ref() {
+                    push(message.clone(), Style::default().fg(theme.error));
+                }
+                if let Some(code) = flow.error_code.as_ref() {
+                    push(format!("Code: {code}"), Style::default().fg(theme.muted));
+                }
+                push(String::new(), Style::default());
+                push(
+                    "Press Esc to close, then start /connect again.".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+            }
+            OAuthFlowStateDto::Cancelled => {
+                push(
+                    "Sign-in cancelled. No connection was created.".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+                push(String::new(), Style::default());
+                push(
+                    "Press Esc to close.".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+            }
+            OAuthFlowStateDto::Expired => {
+                push(
+                    "Sign-in expired. Start a new sign-in from /connect.".to_string(),
+                    Style::default().fg(theme.error),
+                );
+                if let Some(message) = flow.error_message.as_ref() {
+                    push(message.clone(), Style::default().fg(theme.muted));
+                }
+                push(String::new(), Style::default());
+                push(
+                    "Press Esc to close.".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+            }
+        }
+        lines
+    }
+    fn handle_oauth_waiting_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
+        if key.code != crossterm::event::KeyCode::Esc {
+            return None;
+        }
+        if self.oauth_flow_pending() {
+            let flow_id = self
+                .oauth_flow
+                .as_ref()
+                .map(|flow| flow.flow_id.clone())
+                .unwrap_or_default();
+            self.cancel_oauth();
+            return Some(TuiMsg::CancelOAuthConnect { flow_id });
+        }
+        Some(TuiMsg::CloseDialog)
+    }
+
+    /// Provider filter keys and selection; Enter confirms only in Normal.
+    fn handle_provider_list_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
+        use crossterm::event::KeyCode;
+
+        if self.loading && key.code != KeyCode::Esc {
+            return None;
+        }
+        if self.filter.mode() == InputMode::Normal && key.code == KeyCode::Enter {
+            if self.load_error.is_some() {
+                return None;
+            }
+            if self.filter.filtering() && self.visible_provider_indices().is_empty() {
+                self.set_error("No providers match the filter".to_string());
+            } else {
+                self.advance_from_provider_selection();
+            }
+            return None;
+        }
+
+        let previous_query = self.filter.query().to_string();
+        let outcome = self.filter.handle_key(key);
+        if self.filter.query() != previous_query {
+            self.error_message = None;
+        }
+        self.sync_provider_selection();
+        match outcome {
+            KeyOutcome::Handled => None,
+            KeyOutcome::Step(direction) => {
+                self.navigate(direction > 0);
+                None
+            }
+            KeyOutcome::Page(direction) => {
+                for _ in 0..10 {
+                    self.navigate(direction > 0);
+                }
+                None
+            }
+            KeyOutcome::Exit => {
+                self.clear_secret();
+                Some(TuiMsg::CloseDialog)
+            }
+        }
+    }
+
     /// Move the active selection one row on the list/choice steps. Steps
     /// with no selection — every text-input step, and `Review` — leave
     /// state untouched.
@@ -798,369 +1123,55 @@ impl ConnectDialog {
     }
 }
 
-impl Widget for &ConnectDialog {
-    fn render(self, area: Rect, buf: &mut ratatui::prelude::Buffer) {
+impl ConnectDialog {
+    /// The verbs this step advertises, as the one row the frame paints.
+    ///
+    /// Chrome, not a body row: the border owns it, so no step can paint it over
+    /// the form and no clipped body line can swallow it. The two steps that
+    /// only wait for the daemon keep the exit alone.
+    fn step_hint(&self) -> HintLine {
         match self.step {
-            ConnectStep::SelectProvider => {
-                let inner_area = Section::new("Connect to Provider", &self.theme)
-                    .focused(true)
-                    .draw(area, buf);
-
-                if self.loading {
-                    let loading = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            "Loading providers from daemon…",
-                            Style::default().fg(self.theme.foreground),
-                        )),
-                    ])
-                    .alignment(Alignment::Left)
-                    .wrap(Wrap { trim: true });
-                    loading.render(inner_area, buf);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(self.theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    footer.render(area, buf);
-                    return;
-                }
-
-                if let Some(error) = self.load_error.as_ref() {
-                    let failed = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            format!("Failed to load providers: {error}"),
-                            Style::default().fg(self.theme.error),
-                        )),
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            "Press Esc and retry /connect.",
-                            Style::default().fg(self.theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Left)
-                    .wrap(Wrap { trim: true });
-                    failed.render(inner_area, buf);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(self.theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    footer.render(area, buf);
-                    return;
-                }
-
-                let mut list_items: Vec<ListItem> = Vec::new();
-                for (i, provider) in self.providers.iter().enumerate() {
-                    let is_selected = i == self.selected;
-                    let style = if is_selected {
-                        Style::default()
-                            .fg(self.theme.background)
-                            .bg(self.theme.primary)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(self.theme.foreground)
-                    };
-
-                    let name = if provider.is_selectable() {
-                        provider.name.clone()
-                    } else {
-                        format!("{} (not supported)", provider.name)
-                    };
-                    let mut lines = vec![Line::from(Span::styled(name, style))];
-
-                    if !provider.description.is_empty() {
-                        lines.push(Line::from(Span::styled(
-                            &provider.description,
-                            Style::default().fg(self.theme.muted),
-                        )));
-                    }
-
-                    let api_key_status = if !provider.is_selectable() {
-                        "Not yet supported in /connect".to_string()
-                    } else if provider.credential_kinds.iter().any(|k| k == "bearer")
-                        && provider.credential_kinds.iter().any(|k| k == "api_key")
-                    {
-                        if let Some(env_var) = &provider.env_var_name {
-                            format!("Credential: API key or bearer (or {env_var})")
-                        } else {
-                            "Credential: API key or bearer".to_string()
-                        }
-                    } else if provider.requires_api_key {
-                        if let Some(env_var) = &provider.env_var_name {
-                            format!("API Key: {} environment variable", env_var)
-                        } else {
-                            "API Key: Required".to_string()
-                        }
-                    } else {
-                        "API Key: Not required".to_string()
-                    };
-
-                    lines.push(Line::from(Span::styled(
-                        api_key_status,
-                        Style::default().fg(self.theme.muted),
-                    )));
-
-                    list_items.push(ListItem::new(lines));
-                }
-
-                let list = List::new(list_items);
-                list.render(inner_area, buf);
-
-                let mut footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "close"),
-                            ("j/k/↑/↓", "select"),
-                            ("Enter", "choose"),
-                        ])
-                        .render(0),
-                        Style::default().fg(self.theme.muted),
-                    )),
-                ];
-                // `Enter` with no selectable provider sets `error_message` and
-                // returns, and this branch used to be the one render path that
-                // never read it: the press left the frame identical, so a key
-                // whose effect exists looked broken. The string is the one
-                // `advance_from_provider_selection` already stores; only the
-                // paint is new.
-                if let Some(error) = self.error_message.as_ref() {
-                    footer_text.push(Line::from(Span::styled(
-                        format!(" Error: {error} "),
-                        Style::default().fg(self.theme.error),
-                    )));
-                }
-
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                footer.render(area, buf);
+            ConnectStep::OAuthWaiting if self.oauth_flow_pending() => {
+                HintLine::from_items(&[("Esc", "cancel sign-in")])
             }
-            ConnectStep::EnterEndpoint
-            | ConnectStep::SelectCredentialKind
-            | ConnectStep::EnterHost
-            | ConnectStep::EnterPort
-            | ConnectStep::SelectTls
-            | ConnectStep::EnterApiKey
-            | ConnectStep::EnterDisplayName
-            | ConnectStep::SelectScope
-            | ConnectStep::Review => {
-                let Some(provider) = self.providers.get(self.selected) else {
-                    let inner_area = Section::new("Connect", &self.theme)
-                        .focused(true)
-                        .draw(area, buf);
-                    let msg = Paragraph::new("Selected provider is invalid. Press Esc to go back.")
-                        .alignment(Alignment::Center)
-                        .wrap(Wrap { trim: true });
-                    msg.render(inner_area, buf);
-                    return;
-                };
-
-                let title = format!("Connect to {}", provider.name);
-                let inner_area = Section::verbatim(&title, &self.theme)
-                    .focused(true)
-                    .draw(area, buf);
-
-                let mut lines = vec![];
-
-                let (label, value) = match self.step {
-                    ConnectStep::EnterHost => {
-                        ("Eggpool host or HTTP(S) origin:", self.form_input.as_str())
-                    }
-                    ConnectStep::EnterPort => ("Port (default 11300):", self.form_input.as_str()),
-                    ConnectStep::EnterEndpoint => {
-                        let label = if provider.requires_endpoint {
-                            "Endpoint (required, full base URL):"
-                        } else {
-                            "Endpoint override (optional, blank for default):"
-                        };
-                        (label, self.form_input.as_str())
-                    }
-                    ConnectStep::SelectCredentialKind => {
-                        ("Credential kind: choose with ↑/↓, press Enter", "")
-                    }
-                    ConnectStep::EnterApiKey => {
-                        let label = match self.credential_kind {
-                            ProviderCredentialKind::Bearer => "Bearer token (masked):",
-                            ProviderCredentialKind::ApiKey => "API key (masked):",
-                        };
-                        (label, self.api_key_input.as_str())
-                    }
-                    ConnectStep::EnterDisplayName => {
-                        ("Display name (optional):", self.form_input.as_str())
-                    }
-                    ConnectStep::SelectTls => {
-                        ("TLS policy: choose with ↑/↓, press Enter to continue", "")
-                    }
-                    ConnectStep::SelectScope => (
-                        "Scope: Personal (project scope requires explicit context)",
-                        "",
-                    ),
-                    ConnectStep::Review => ("Review and press Enter to connect:", ""),
-                    ConnectStep::SelectProvider => ("Select a provider:", ""),
-                };
-
-                lines.push(Line::from(""));
-                lines.push(Line::from(Span::styled(
-                    label.to_string(),
-                    Style::default().fg(self.theme.foreground),
-                )));
-
-                if let Some(env_var) = &provider.env_var_name {
-                    lines.push(Line::from(""));
-                    lines.push(Line::from(Span::styled(
-                        format!("Or set {} environment variable", env_var),
-                        Style::default().fg(self.theme.muted),
-                    )));
-                }
-
-                if self.step == ConnectStep::EnterEndpoint {
-                    if let Some(default) = provider.default_endpoint.as_ref() {
-                        if !default.is_empty() {
-                            lines.push(Line::from(""));
-                            lines.push(Line::from(Span::styled(
-                                format!("Default: {default}"),
-                                Style::default().fg(self.theme.muted),
-                            )));
-                        }
-                    }
-                }
-
-                if self.step == ConnectStep::Review {
-                    lines.push(Line::from(""));
-                    lines.push(Line::from(Span::styled(
-                        format!("Provider: {}", provider.name),
-                        Style::default().fg(self.theme.muted),
-                    )));
-                    match provider.form_kind() {
-                        ConnectFormKind::EggpoolProxy => {
-                            lines.push(Line::from(Span::styled(
-                                format!("Host: {} Port: {}", self.host, self.port),
-                                Style::default().fg(self.theme.muted),
-                            )));
-                        }
-                        ConnectFormKind::RequiredEndpoint | ConnectFormKind::OptionalOverride => {
-                            let endpoint = if self.endpoint.trim().is_empty() {
-                                provider.default_endpoint.clone().unwrap_or_default()
-                            } else {
-                                self.endpoint.clone()
-                            };
-                            if !endpoint.is_empty() {
-                                lines.push(Line::from(Span::styled(
-                                    format!("Endpoint: {endpoint}"),
-                                    Style::default().fg(self.theme.muted),
-                                )));
-                            }
-                        }
-                        ConnectFormKind::Fixed => {}
-                    }
-                    lines.push(Line::from(Span::styled(
-                        format!("Credential: {}", self.credential_kind_label()),
-                        Style::default().fg(self.theme.muted),
-                    )));
-                    if !self.display_name.trim().is_empty() {
-                        lines.push(Line::from(Span::styled(
-                            format!("Display name: {}", self.display_name.trim()),
-                            Style::default().fg(self.theme.muted),
-                        )));
-                    }
-                }
-
-                lines.push(Line::from(""));
-
-                let input_text = if matches!(
-                    self.step,
-                    ConnectStep::SelectTls
-                        | ConnectStep::SelectCredentialKind
-                        | ConnectStep::SelectScope
-                        | ConnectStep::Review
-                ) {
-                    format!(
-                        "> {}",
-                        match self.step {
-                            ConnectStep::SelectTls => match self.tls_policy {
-                                EggpoolTlsPolicy::Required => "Required TLS; press Enter",
-                                EggpoolTlsPolicy::Optional => "Optional TLS; press Enter",
-                                EggpoolTlsPolicy::Disabled => "TLS disabled; press Enter",
-                            },
-                            ConnectStep::SelectCredentialKind => match self.credential_kind {
-                                ProviderCredentialKind::ApiKey => "API key; press Enter",
-                                ProviderCredentialKind::Bearer => "Bearer token; press Enter",
-                            },
-                            ConnectStep::SelectScope => "Personal; press Enter",
-                            ConnectStep::Review => "submit",
-                            _ => "continue",
-                        }
-                    )
-                } else if value.is_empty() {
-                    format!("> {}_", " ".repeat(60))
-                } else {
-                    // Never display the secret in plaintext. Render a fixed
-                    // mask while typing, plus a non-secret length hint.
-                    if self.step == ConnectStep::EnterApiKey {
-                        let mask = codegg::auth::mask_secret(value);
-                        let length_hint = format!(" ({} chars)", value.chars().count());
-                        format!("> {}{}{}", mask, length_hint, " ".repeat(8))
-                    } else {
-                        format!("> {}_", value)
-                    }
-                };
-
-                lines.push(Line::from(Span::styled(
-                    input_text,
-                    Style::default().fg(self.theme.foreground),
-                )));
-
-                lines.push(Line::from(""));
-
-                if let Some(ref error) = self.error_message {
-                    lines.push(Line::from(Span::styled(
-                        format!("Error: {}", error),
-                        Style::default().fg(self.theme.error),
-                    )));
-                }
-
-                let paragraph = Paragraph::new(lines)
-                    .alignment(Alignment::Left)
-                    .wrap(Wrap { trim: true });
-                paragraph.render(inner_area, buf);
-
-                let footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "back"),
-                            ("Enter", "continue"),
-                            ("Backspace", "delete"),
-                        ])
-                        .render(0),
-                        Style::default().fg(self.theme.muted),
-                    )),
-                ];
-
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                footer.render(area, buf);
+            ConnectStep::OAuthWaiting => HintLine::from_items(&[("Esc", "close")]),
+            ConnectStep::SelectProvider if self.filter.mode() == InputMode::Insert => {
+                HintLine::from_items(&[("Esc", "normal"), ("Backspace", "delete")])
             }
+            ConnectStep::SelectProvider => HintLine::from_items(&[
+                ("Esc", "close"),
+                ("i", "filter"),
+                ("j/k/↑/↓", "select"),
+                ("Enter", "choose"),
+            ]),
+            _ => HintLine::from_items(&[
+                ("Esc", "back"),
+                ("Enter", "continue"),
+                ("Backspace", "delete"),
+            ]),
         }
     }
 }
 
 impl Component for ConnectDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.step == ConnectStep::OAuthWaiting
+            || self.is_text_input_step()
+            || (self.step == ConnectStep::SelectProvider && self.filter.mode() == InputMode::Insert)
+        {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
-        // While the setup catalog loads, only Esc dismisses. The list stays
-        // empty; there is no Eggpool-only fallback to interact with.
+        if self.step == ConnectStep::OAuthWaiting {
+            return self.handle_oauth_waiting_key(key);
+        }
+        if self.step == ConnectStep::SelectProvider {
+            return self.handle_provider_list_key(key);
+        }
         if self.loading && !matches!(key.code, crossterm::event::KeyCode::Esc) {
             return None;
         }
@@ -1252,7 +1263,7 @@ impl Component for ConnectDialog {
                 }
                 ConnectStep::EnterApiKey => {
                     let api_key = self.get_api_key();
-                    if api_key.trim().is_empty() {
+                    if api_key.trim().is_empty() && !self.credential_is_optional() {
                         let label = match self.credential_kind {
                             ProviderCredentialKind::Bearer => "Bearer token",
                             ProviderCredentialKind::ApiKey => "API key",
@@ -1277,6 +1288,7 @@ impl Component for ConnectDialog {
                     None
                 }
                 ConnectStep::Review => Some(TuiMsg::SubmitConnect),
+                ConnectStep::OAuthWaiting => None,
             },
             crossterm::event::KeyCode::Backspace => {
                 if self.is_text_input_step() {
@@ -1322,26 +1334,24 @@ impl Component for ConnectDialog {
     }
 
     fn set_selected(&mut self, idx: usize) {
-        if idx < self.providers.len() {
+        let visible = self.visible_provider_indices();
+        if let Some(position) = visible
+            .iter()
+            .position(|provider_index| *provider_index == idx)
+        {
             self.selected = idx;
-            self.list_state.select(Some(idx));
-            self.clamp_scroll();
+            self.list_state.select(Some(position));
+            self.clamp_scroll(position);
         }
     }
 
     fn render(&mut self, frame: &mut ratatui::Frame, area: Rect, theme: &Arc<Theme>) {
-        use ratatui::layout::{Constraint, Layout};
-
         match self.step {
             ConnectStep::SelectProvider => {
-                let chunks = Layout::default()
-                    .direction(ratatui::layout::Direction::Vertical)
-                    .constraints([Constraint::Min(0), Constraint::Length(3)])
-                    .split(area);
-
                 let inner_area = Section::new("Connect to Provider", theme)
                     .focused(true)
-                    .draw(chunks[0], frame.buffer_mut());
+                    .hint(&self.step_hint().render(0))
+                    .draw(area, frame.buffer_mut());
 
                 if self.loading {
                     let loading = Paragraph::new(vec![
@@ -1354,16 +1364,6 @@ impl Component for ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                     frame.render_widget(loading, inner_area);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    frame.render_widget(footer, chunks[1]);
                     return;
                 }
 
@@ -1383,21 +1383,35 @@ impl Component for ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                     frame.render_widget(failed, inner_area);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    frame.render_widget(footer, chunks[1]);
                     return;
                 }
 
+                let filter_area = Rect::new(
+                    inner_area.x,
+                    inner_area.y,
+                    inner_area.width,
+                    inner_area.height.min(1),
+                );
+                let list_area = Rect::new(
+                    inner_area.x,
+                    inner_area.y.saturating_add(1),
+                    inner_area.width,
+                    inner_area.height.saturating_sub(1),
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::from(self.filter.filter_row(theme, "providers"))),
+                    filter_area,
+                );
+
+                let visible = self.visible_provider_indices();
+                self.list_state.select(
+                    visible
+                        .iter()
+                        .position(|provider_index| *provider_index == self.selected),
+                );
                 let mut list_items: Vec<ListItem> = Vec::new();
-                for (i, provider) in self.providers.iter().enumerate() {
+                for i in visible.iter().copied() {
+                    let provider = &self.providers[i];
                     let is_selected = i == self.selected;
                     let style = if is_selected {
                         Style::default()
@@ -1424,16 +1438,27 @@ impl Component for ConnectDialog {
 
                     let api_key_status = if !provider.is_selectable() {
                         "Not yet supported in /connect".to_string()
+                    } else if provider.auth_flow == "oauth_loopback" {
+                        "OAuth: browser sign-in".to_string()
+                    } else if provider.auth_flow == "oauth_device" {
+                        "OAuth: device code".to_string()
                     } else if provider.credential_kinds.iter().any(|k| k == "bearer")
                         && provider.credential_kinds.iter().any(|k| k == "api_key")
                     {
-                        if let Some(env_var) = &provider.env_var_name {
-                            format!("Credential: API key or bearer (or {env_var})")
+                        let optional = if provider.credential_required {
+                            ""
                         } else {
-                            "Credential: API key or bearer".to_string()
+                            " (optional)"
+                        };
+                        if let Some(env_var) = &provider.env_var_name {
+                            format!("Credential: API key or bearer{optional} (or {env_var})")
+                        } else {
+                            format!("Credential: API key or bearer{optional}")
                         }
                     } else if provider.requires_api_key {
-                        if let Some(env_var) = &provider.env_var_name {
+                        if !provider.credential_required {
+                            "API Key: Optional".to_string()
+                        } else if let Some(env_var) = &provider.env_var_name {
                             format!("API Key: {} environment variable", env_var)
                         } else {
                             "API Key: Required".to_string()
@@ -1450,26 +1475,45 @@ impl Component for ConnectDialog {
                     list_items.push(ListItem::new(lines));
                 }
 
-                let list = List::new(list_items);
-                frame.render_stateful_widget(list, inner_area, &mut self.list_state);
-
-                let footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "close"),
-                            ("j/k/↑/↓", "select"),
-                            ("Enter", "choose"),
-                        ])
-                        .render(0),
+                if visible.is_empty() {
+                    let empty_message = if self.filter.filtering() {
+                        "No providers match this filter"
+                    } else {
+                        "No providers available"
+                    };
+                    list_items.push(ListItem::new(Line::from(Span::styled(
+                        empty_message,
                         Style::default().fg(theme.muted),
-                    )),
-                ];
+                    ))));
+                }
 
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                frame.render_widget(footer, chunks[1]);
+                // A refused `Enter` has no other visible effect, so its reason is
+                // a row of the list rather than a line the frame never draws.
+                if let Some(error) = self.error_message.as_ref() {
+                    list_items.push(ListItem::new(Line::from(Span::styled(
+                        format!(" Error: {error} "),
+                        Style::default().fg(theme.error),
+                    ))));
+                }
+
+                let list = List::new(list_items);
+                frame.render_stateful_widget(list, list_area, &mut self.list_state);
+            }
+            ConnectStep::OAuthWaiting => {
+                let provider_name = self
+                    .providers
+                    .get(self.selected)
+                    .map(|provider| provider.name.clone())
+                    .unwrap_or_else(|| "Provider".to_string());
+                let title = format!("Connect to {provider_name}");
+                let inner_area = Section::verbatim(&title, theme)
+                    .focused(true)
+                    .hint(&self.step_hint().render(0))
+                    .draw(area, frame.buffer_mut());
+                let paragraph = Paragraph::new(self.oauth_waiting_lines(theme))
+                    .alignment(Alignment::Left)
+                    .wrap(Wrap { trim: false });
+                frame.render_widget(paragraph, inner_area);
             }
             ConnectStep::EnterEndpoint
             | ConnectStep::SelectCredentialKind
@@ -1483,6 +1527,7 @@ impl Component for ConnectDialog {
                 let Some(provider) = self.providers.get(self.selected) else {
                     Section::new("Connect", theme)
                         .focused(true)
+                        .hint(&self.step_hint().render(0))
                         .draw(area, frame.buffer_mut());
                     let msg = Paragraph::new("Selected provider is invalid. Press Esc to go back.")
                         .alignment(Alignment::Center)
@@ -1494,6 +1539,7 @@ impl Component for ConnectDialog {
                 let title = format!("Connect to {}", provider.name);
                 let inner_area = Section::verbatim(&title, theme)
                     .focused(true)
+                    .hint(&self.step_hint().render(0))
                     .draw(area, frame.buffer_mut());
 
                 let mut lines = vec![];
@@ -1514,12 +1560,21 @@ impl Component for ConnectDialog {
                         ("Credential kind: choose with ↑/↓, press Enter", "")
                     }
                     ConnectStep::EnterApiKey => {
+                        let optional = self.credential_is_optional();
                         let label = match self.credential_kind {
                             codegg_protocol::provider::ProviderCredentialKind::Bearer => {
-                                "Bearer token (masked):"
+                                if optional {
+                                    "Bearer token (masked, optional):"
+                                } else {
+                                    "Bearer token (masked):"
+                                }
                             }
                             codegg_protocol::provider::ProviderCredentialKind::ApiKey => {
-                                "API key (masked):"
+                                if optional {
+                                    "API key (masked, optional):"
+                                } else {
+                                    "API key (masked):"
+                                }
                             }
                         };
                         (label, self.api_key_input.as_str())
@@ -1535,6 +1590,7 @@ impl Component for ConnectDialog {
                         "",
                     ),
                     ConnectStep::Review => ("Review and press Enter to connect:", ""),
+                    ConnectStep::OAuthWaiting => ("", ""),
                     ConnectStep::SelectProvider => ("Select a provider:", ""),
                 };
 
@@ -1565,6 +1621,14 @@ impl Component for ConnectDialog {
                 }
 
                 if self.step == ConnectStep::Review {
+                    if self.rotation_target.is_some() && self.operation_id.is_some() {
+                        // Same state as the buffer renderer above: the wait
+                        // for the daemon is carried by the dialog, not a toast.
+                        lines.push(Line::from(Span::styled(
+                            format!("Rotating {} credential (probe in progress)…", provider.name),
+                            Style::default().fg(theme.muted),
+                        )));
+                    }
                     lines.push(Line::from(""));
                     lines.push(Line::from(Span::styled(
                         format!("Provider: {}", provider.name),
@@ -1592,10 +1656,29 @@ impl Component for ConnectDialog {
                         }
                         ConnectFormKind::Fixed => {}
                     }
-                    lines.push(Line::from(Span::styled(
-                        format!("Credential: {}", self.credential_kind_label()),
-                        Style::default().fg(theme.muted),
-                    )));
+                    if provider.is_oauth() {
+                        let flow_label = if provider.oauth_loopback() {
+                            "OAuth (browser sign-in)"
+                        } else {
+                            "OAuth (device code)"
+                        };
+                        lines.push(Line::from(Span::styled(
+                            format!("Auth: {flow_label}"),
+                            Style::default().fg(theme.muted),
+                        )));
+                    } else {
+                        let credential_label = if self.credential_is_optional()
+                            && self.api_key_input.trim().is_empty()
+                        {
+                            "none (optional)".to_string()
+                        } else {
+                            self.credential_kind_label().to_string()
+                        };
+                        lines.push(Line::from(Span::styled(
+                            format!("Credential: {credential_label}"),
+                            Style::default().fg(theme.muted),
+                        )));
+                    }
                     if !self.display_name.trim().is_empty() {
                         lines.push(Line::from(Span::styled(
                             format!("Display name: {}", self.display_name.trim()),
@@ -1662,25 +1745,6 @@ impl Component for ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                 frame.render_widget(paragraph, inner_area);
-
-                let footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "back"),
-                            ("Enter", "continue"),
-                            ("Backspace", "delete"),
-                        ])
-                        .render(0),
-                        Style::default().fg(theme.muted),
-                    )),
-                ];
-
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                let footer_area = Rect::new(area.x, area.y + area.height - 2, area.width, 2);
-                frame.render_widget(footer, footer_area);
             }
         }
     }
@@ -1693,7 +1757,7 @@ impl Component for ConnectDialog {
 /// Build the operator-visible completion message for a freshly provisioned
 /// provider connection.
 ///
-/// M010: a single unqualified "connected" message asserts credential validity
+/// A single unqualified "connected" message asserts credential validity
 /// that catalog discovery never established. The message therefore states
 /// which of the two independent facts actually holds — the catalog is usable,
 /// and whether an *authenticated* operation accepted the credential. For most
@@ -1797,6 +1861,8 @@ mod connect_restoration_tests {
             default_endpoint: None,
             requires_endpoint,
             env_var: None,
+            credential_required: true,
+            auth_flow: "credential".to_string(),
         }
     }
 
@@ -1805,6 +1871,23 @@ mod connect_restoration_tests {
         let mut dialog = ConnectDialog::new_loading(Arc::clone(&theme));
         dialog.set_setup_entries(dtos);
         dialog
+    }
+
+    fn rendered_text(dialog: &mut ConnectDialog, height: u16) -> String {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let theme = Arc::clone(&dialog.theme);
+        let mut terminal = Terminal::new(TestBackend::new(120, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw connect dialog");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect()
     }
 
     #[test]
@@ -1834,6 +1917,82 @@ mod connect_restoration_tests {
         assert_eq!(
             dialog.providers[1].form_kind(),
             ConnectFormKind::EggpoolProxy
+        );
+
+        let mut new_entries = vec![
+            dto("orcarouter", "fixed", &["api_key", "bearer"], false),
+            dto("openscale", "fixed", &["api_key", "bearer"], false),
+            dto("fireworks", "fixed", &["api_key", "bearer"], false),
+            dto("neuralwatt", "fixed", &["api_key", "bearer"], false),
+            dto("ollama", "optional_override", &["api_key", "bearer"], false),
+            dto(
+                "lm_studio",
+                "optional_override",
+                &["api_key", "bearer"],
+                false,
+            ),
+            dto("custom", "required", &["api_key", "bearer"], true),
+        ];
+        let names = [
+            ("orcarouter", "OrcaRouter"),
+            ("openscale", "OpenScale"),
+            ("fireworks", "Fireworks"),
+            ("neuralwatt", "Neuralwatt"),
+            ("ollama", "Ollama"),
+            ("lm_studio", "LM Studio"),
+            ("custom", "Custom OpenAI-compatible"),
+        ];
+        for (entry, (id, display)) in new_entries.iter_mut().zip(names) {
+            assert_eq!(entry.id, id);
+            entry.display_name = display.to_string();
+            entry.description = format!("{display} description");
+            if id == "orcarouter" {
+                entry.env_var = Some("ORCAROUTER_API_KEY".to_string());
+            }
+        }
+        for entry in new_entries.iter_mut().skip(4) {
+            entry.credential_required = false;
+        }
+        let optional_ids = ["ollama", "lm_studio", "custom"];
+        for (entry, id) in new_entries.iter().zip([
+            "orcarouter",
+            "openscale",
+            "fireworks",
+            "neuralwatt",
+            "ollama",
+            "lm_studio",
+            "custom",
+        ]) {
+            assert_eq!(
+                entry.credential_required,
+                !optional_ids.contains(&id),
+                "credential requirement mapping for {id}"
+            );
+        }
+        let mut catalog_dialog = dialog_with(&new_entries);
+        assert_eq!(
+            catalog_dialog.providers[4].form_kind(),
+            ConnectFormKind::OptionalOverride
+        );
+        assert_eq!(
+            catalog_dialog.providers[5].form_kind(),
+            ConnectFormKind::OptionalOverride
+        );
+        assert_eq!(
+            catalog_dialog.providers[6].form_kind(),
+            ConnectFormKind::RequiredEndpoint
+        );
+        let text = rendered_text(&mut catalog_dialog, 44);
+        for (_, display) in names {
+            assert!(text.contains(display), "provider {display} renders: {text}");
+        }
+        assert!(
+            text.contains("Credential: API key or bearer (or ORCAROUTER_API_KEY)"),
+            "cloud provider renders its env-var hint: {text}"
+        );
+        assert!(
+            text.contains("Credential: API key or bearer (optional)"),
+            "local/custom providers render optional credentials: {text}"
         );
     }
 
@@ -1869,13 +2028,22 @@ mod connect_restoration_tests {
         let mut dialog = dialog_with(&dtos);
         assert!(dialog.advance_from_provider_selection());
         assert_eq!(dialog.step, ConnectStep::EnterEndpoint);
-        // Empty endpoint is rejected for required providers.
         assert!(!dialog.next_after_endpoint());
         assert_eq!(dialog.step, ConnectStep::EnterEndpoint);
         dialog.form_input = "https://models.example/v1".to_string();
         dialog.cursor_pos = dialog.form_input.len();
         assert!(dialog.next_after_endpoint());
         assert_eq!(dialog.step, ConnectStep::SelectCredentialKind);
+
+        // The custom endpoint admits optional credentials: choosing the
+        // default kind and pressing Enter on an empty key advances.
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        dialog.providers[0].credential_required = false;
+        dialog.next_after_credential_kind();
+        assert_eq!(dialog.step, ConnectStep::EnterApiKey);
+        dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(dialog.step, ConnectStep::EnterDisplayName);
+        assert_eq!(dialog.error_message, None);
     }
 
     #[test]
@@ -1887,6 +2055,53 @@ mod connect_restoration_tests {
         assert!(dialog.next_after_endpoint());
         assert_eq!(dialog.step, ConnectStep::EnterApiKey);
         assert!(dialog.endpoint.is_empty());
+
+        // A local provider entry needs no credential: a blank key advances
+        // the form instead of refusing it, and the review names the absence.
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut local = dto("ollama", "optional_override", &["api_key", "bearer"], false);
+        local.credential_required = false;
+        local.display_name = "Ollama".to_string();
+        local.default_endpoint = Some("http://127.0.0.1:11434/v1".to_string());
+        let mut local_dialog = dialog_with(&[local]);
+        assert!(local_dialog.advance_from_provider_selection());
+        assert_eq!(local_dialog.step, ConnectStep::EnterEndpoint);
+        assert!(local_dialog.next_after_endpoint());
+        assert_eq!(local_dialog.step, ConnectStep::SelectCredentialKind);
+        local_dialog.next_after_credential_kind();
+        assert_eq!(local_dialog.step, ConnectStep::EnterApiKey);
+        let key_text = rendered_text(&mut local_dialog, 30);
+        assert!(
+            key_text.contains("API key (masked, optional):"),
+            "the optional label is visible: {key_text}"
+        );
+        local_dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            local_dialog.step,
+            ConnectStep::EnterDisplayName,
+            "a blank credential advances for an optional provider"
+        );
+        assert_eq!(local_dialog.error_message, None);
+        local_dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(local_dialog.step, ConnectStep::SelectScope);
+        local_dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(local_dialog.step, ConnectStep::Review);
+        let review_text = rendered_text(&mut local_dialog, 30);
+        assert!(
+            review_text.contains("Credential: none (optional)"),
+            "the review states the credential is absent: {review_text}"
+        );
+
+        // A required provider still refuses a blank credential.
+        let mut required = dialog_with(&[dto("openai", "fixed", &["api_key"], false)]);
+        assert!(required.advance_from_provider_selection());
+        assert_eq!(required.step, ConnectStep::EnterApiKey);
+        required.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(required.step, ConnectStep::EnterApiKey);
+        assert_eq!(
+            required.error_message.as_deref(),
+            Some("API key cannot be empty")
+        );
     }
 
     #[test]
@@ -1904,7 +2119,6 @@ mod connect_restoration_tests {
         dialog.commit_form_input();
         assert_eq!(dialog.host, "127.0.0.1");
         assert_eq!(dialog.port, "11300");
-        // Back from host returns to provider selection.
         dialog.step = ConnectStep::EnterHost;
         assert!(dialog.back_step());
         assert_eq!(dialog.step, ConnectStep::SelectProvider);
@@ -1930,13 +2144,13 @@ mod connect_restoration_tests {
     fn enter_with_no_provider_paints_why_it_did_nothing() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         use ratatui::backend::TestBackend;
-        use ratatui::widgets::Widget;
         use ratatui::Terminal;
 
-        fn frame_text(dialog: &ConnectDialog) -> String {
+        fn frame_text(dialog: &mut ConnectDialog) -> String {
+            let theme = Arc::clone(&dialog.theme);
             let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
             terminal
-                .draw(|frame| dialog.render(frame.area(), frame.buffer_mut()))
+                .draw(|frame| dialog.render(frame, frame.area(), &theme))
                 .expect("draw connect dialog");
             terminal
                 .backend()
@@ -1948,8 +2162,8 @@ mod connect_restoration_tests {
         }
 
         let theme = Arc::new(Theme::dark());
-        let mut dialog = ConnectDialog::new(Vec::new(), theme);
-        let before = frame_text(&dialog);
+        let mut dialog = ConnectDialog::new(Vec::new(), Arc::clone(&theme));
+        let before = frame_text(&mut dialog);
         assert!(
             !before.contains("Select a provider"),
             "nothing has been refused yet, so nothing should be explained: {before}"
@@ -1960,7 +2174,7 @@ mod connect_restoration_tests {
             None
         );
         assert_eq!(dialog.error_message.as_deref(), Some("Select a provider"));
-        let after = frame_text(&dialog);
+        let after = frame_text(&mut dialog);
         assert!(
             after.contains("Select a provider"),
             "the refused press changed nothing a user can see: {after}"
@@ -1983,7 +2197,6 @@ mod connect_restoration_tests {
             dialog.insert_char(ch);
         }
         assert_eq!(dialog.get_api_key(), secret);
-        // Focus/render clones never receive the plaintext.
         let clone = dialog.clone();
         assert!(clone.api_key_input.is_empty());
         // Rendered output masks the secret and never contains it.
@@ -1991,8 +2204,8 @@ mod connect_restoration_tests {
         let mut terminal = Terminal::new(backend).expect("test terminal");
         terminal
             .draw(|frame| {
-                use ratatui::widgets::Widget;
-                (&dialog).render(frame.area(), frame.buffer_mut());
+                let theme = Arc::clone(&dialog.theme);
+                dialog.render(frame, frame.area(), &theme);
             })
             .expect("draw connect dialog");
         let content: String = terminal
@@ -2006,9 +2219,110 @@ mod connect_restoration_tests {
             !content.contains(secret),
             "rendered dialog must not contain the secret"
         );
-        // Cancellation forgets the secret.
         dialog.clear_secret();
         assert!(dialog.get_api_key().is_empty());
+    }
+
+    #[test]
+    fn provider_filter_types_in_insert_and_selects_only_in_normal() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        fn press(dialog: &mut ConnectDialog, code: KeyCode) {
+            dialog.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        }
+
+        fn rendered_text(dialog: &mut ConnectDialog) -> String {
+            let theme = Arc::clone(&dialog.theme);
+            let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("test terminal");
+            terminal
+                .draw(|frame| dialog.render(frame, frame.area(), &theme))
+                .expect("draw connect dialog");
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol().to_string())
+                .collect()
+        }
+
+        let dtos = vec![
+            dto("openai", "fixed", &["api_key"], false),
+            dto("mistral", "fixed", &["api_key"], false),
+            dto("anthropic", "fixed", &["api_key"], false),
+        ];
+        let mut dialog = dialog_with(&dtos);
+        assert_eq!(dialog.filter.mode(), InputMode::Normal);
+        let normal_text = rendered_text(&mut dialog);
+        assert!(
+            normal_text.contains("i to filter providers"),
+            "{normal_text}"
+        );
+        assert!(normal_text.contains("NOR"), "{normal_text}");
+
+        press(&mut dialog, KeyCode::Char('i'));
+        for ch in "mis".chars() {
+            press(&mut dialog, KeyCode::Char(ch));
+        }
+        assert_eq!(dialog.filter.mode(), InputMode::Insert);
+        assert_eq!(dialog.filter.query(), "mis");
+        assert_eq!(dialog.visible_provider_indices(), vec![1]);
+        assert_eq!(dialog.selected, 1);
+        let insert_text = rendered_text(&mut dialog);
+        assert!(insert_text.contains("search mis_"), "{insert_text}");
+        assert!(insert_text.contains("INS"), "{insert_text}");
+        assert!(insert_text.contains("mistral display"), "{insert_text}");
+        assert!(!insert_text.contains("openai display"), "{insert_text}");
+
+        press(&mut dialog, KeyCode::Enter);
+        assert_eq!(
+            dialog.step,
+            ConnectStep::SelectProvider,
+            "Enter in INS is not confirmation"
+        );
+        assert_eq!(
+            dialog.dialog_esc_disposition(),
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        );
+        press(&mut dialog, KeyCode::Esc);
+        assert_eq!(dialog.filter.mode(), InputMode::Normal);
+        assert_eq!(dialog.filter.query(), "mis", "Esc keeps the filter");
+        assert_eq!(dialog.selected, 1);
+        let normal_text = rendered_text(&mut dialog);
+        assert!(normal_text.contains("NOR"), "{normal_text}");
+
+        press(&mut dialog, KeyCode::Enter);
+        assert_eq!(dialog.step, ConnectStep::EnterApiKey);
+        assert_eq!(
+            dialog.selected_entry().map(|entry| entry.id.as_str()),
+            Some("mistral")
+        );
+    }
+
+    #[test]
+    fn empty_provider_filter_cannot_confirm_the_hidden_selection() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let dtos = vec![dto("openai", "fixed", &["api_key"], false)];
+        let mut dialog = dialog_with(&dtos);
+        for key in [
+            KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE),
+        ] {
+            dialog.handle_key(key);
+        }
+        assert!(dialog.visible_provider_indices().is_empty());
+        dialog.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(dialog.step, ConnectStep::SelectProvider);
+        assert_eq!(
+            dialog.error_message.as_deref(),
+            Some("No providers match the filter")
+        );
     }
 
     #[test]
@@ -2019,15 +2333,14 @@ mod connect_restoration_tests {
             dto("eggpool", "proxy_preset", &["api_key", "bearer"], true),
         ];
         let dialog = dialog_with(&dtos);
-        // Three content rows per entry: rows 1-3 map to entry 0.
-        assert_eq!(dialog.hit_test_provider_row(1), Some(0));
-        assert_eq!(dialog.hit_test_provider_row(3), Some(0));
-        assert_eq!(dialog.hit_test_provider_row(4), Some(1));
-        assert_eq!(dialog.hit_test_provider_row(7), Some(2));
-        assert_eq!(dialog.hit_test_provider_row(0), None);
+        // The first body row is now the filter; provider rows begin at row 2.
+        assert_eq!(dialog.hit_test_provider_row(2), Some(0));
+        assert_eq!(dialog.hit_test_provider_row(4), Some(0));
+        assert_eq!(dialog.hit_test_provider_row(5), Some(1));
+        assert_eq!(dialog.hit_test_provider_row(8), Some(2));
+        assert_eq!(dialog.hit_test_provider_row(1), None);
         assert_eq!(dialog.hit_test_provider_row(100), None);
-        // Component-trait path agrees.
-        assert_eq!(Component::hit_test(&dialog, 4), Some(1));
+        assert_eq!(Component::hit_test(&dialog, 5), Some(1));
     }
 
     #[test]
@@ -2043,5 +2356,396 @@ mod connect_restoration_tests {
         // provisioning TLS flow.
         assert!(!dialog.back_step());
         assert!(dialog.get_api_key().is_empty());
+
+        // Rotation always edits an existing credential, so a blank key is
+        // refused even when the provider's create form accepts none.
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let theme = Arc::new(Theme::dark());
+        let mut optional = ConnectDialog::new(
+            vec![ProviderInfo {
+                credential_required: false,
+                ..ProviderInfo::api_key("ollama", "Ollama", "Local", None)
+            }],
+            theme,
+        );
+        optional.set_rotation_target("connection-2".to_string(), 1);
+        optional.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(optional.step, ConnectStep::EnterApiKey);
+        assert_eq!(
+            optional.error_message.as_deref(),
+            Some("API key cannot be empty")
+        );
+    }
+}
+
+#[cfg(test)]
+mod connect_oauth_tests {
+    use super::*;
+    use crate::components::component::Component;
+    use codegg_protocol::provider::ProviderSetupEntryDto;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn oauth_dto(id: &str, name: &str, auth_flow: &str) -> ProviderSetupEntryDto {
+        ProviderSetupEntryDto {
+            id: id.to_string(),
+            display_name: name.to_string(),
+            description: format!("{name} sign-in"),
+            connectable: true,
+            credential_kinds: vec!["bearer".to_string()],
+            endpoint_policy: "fixed".to_string(),
+            default_endpoint: None,
+            requires_endpoint: false,
+            env_var: None,
+            credential_required: true,
+            auth_flow: auth_flow.to_string(),
+        }
+    }
+
+    fn oauth_dialog(auth_flow: &str) -> ConnectDialog {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = ConnectDialog::new_loading(Arc::clone(&theme));
+        dialog.set_setup_entries(&[
+            oauth_dto("chatgpt_oauth", "ChatGPT (OAuth)", "oauth_loopback"),
+            oauth_dto("xai_oauth", "x.ai (OAuth)", "oauth_device"),
+        ]);
+        dialog.selected = dialog
+            .providers
+            .iter()
+            .position(|provider| provider.auth_flow == auth_flow)
+            .expect("oauth entry present");
+        dialog
+    }
+
+    fn flow(state: OAuthFlowStateDto, provider_id: &str) -> ProviderOAuthFlowDto {
+        ProviderOAuthFlowDto {
+            flow_id: "oauth-flow-1".to_string(),
+            provider_id: provider_id.to_string(),
+            state,
+            authorization_url: None,
+            verification_uri: None,
+            user_code: None,
+            instructions: None,
+            connection_id: None,
+            error_code: None,
+            error_message: None,
+        }
+    }
+
+    fn rendered_text(dialog: &mut ConnectDialog, height: u16) -> String {
+        let theme = Arc::clone(&dialog.theme);
+        let mut terminal = Terminal::new(TestBackend::new(140, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw connect dialog");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn oauth_entries_skip_static_fields_and_review_shows_oauth_flow() {
+        let enter = || KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
+        let mut session = oauth_dialog("oauth_loopback");
+        let listed = rendered_text(&mut session, 30);
+        assert!(listed.contains("OAuth: browser sign-in"), "{listed}");
+        assert!(!listed.contains("API Key: Required"), "{listed}");
+
+        assert!(session.advance_from_provider_selection());
+        assert_eq!(session.step, ConnectStep::EnterDisplayName);
+        assert_eq!(session.handle_key(enter()), None);
+        assert_eq!(session.step, ConnectStep::SelectScope);
+        assert_eq!(session.handle_key(enter()), None);
+        assert_eq!(session.step, ConnectStep::Review);
+        let review = rendered_text(&mut session, 30);
+        assert!(review.contains("Auth: OAuth (browser sign-in)"), "{review}");
+        assert!(!review.contains("Credential:"), "{review}");
+        assert_eq!(session.handle_key(enter()), Some(TuiMsg::SubmitConnect));
+
+        let mut device = oauth_dialog("oauth_device");
+        let listed = rendered_text(&mut device, 30);
+        assert!(listed.contains("OAuth: device code"), "{listed}");
+        assert!(!listed.contains("API Key: Required"), "{listed}");
+        assert!(device.advance_from_provider_selection());
+        assert_eq!(device.step, ConnectStep::EnterDisplayName);
+        device.handle_key(enter());
+        device.handle_key(enter());
+        assert_eq!(device.step, ConnectStep::Review);
+        let review = rendered_text(&mut device, 30);
+        assert!(review.contains("Auth: OAuth (device code)"), "{review}");
+        assert!(!review.contains("Credential:"), "{review}");
+    }
+
+    #[test]
+    fn pending_loopback_flow_renders_url_instructions_and_cancel_hint() {
+        let mut dialog = oauth_dialog("oauth_loopback");
+        let mut pending = flow(OAuthFlowStateDto::Pending, "chatgpt_oauth");
+        pending.authorization_url = Some("https://auth.openai.com/oauth/authorize".to_string());
+        pending.instructions = Some("Finish signing in in your browser.".to_string());
+        dialog.move_to_oauth_waiting(pending);
+        let text = rendered_text(&mut dialog, 30);
+        assert!(text.contains("Connect to ChatGPT (OAuth)"), "{text}");
+        assert!(
+            text.contains("Open this URL in your browser to finish signing in:"),
+            "{text}"
+        );
+        assert!(
+            text.contains("https://auth.openai.com/oauth/authorize"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Finish signing in in your browser."),
+            "{text}"
+        );
+        assert!(text.contains("Waiting for sign-in to complete…"), "{text}");
+        assert!(text.contains("cancel sign-in"), "{text}");
+    }
+
+    #[test]
+    fn pending_device_flow_renders_verification_uri_code_and_instructions() {
+        let mut dialog = oauth_dialog("oauth_device");
+        let mut pending = flow(OAuthFlowStateDto::Pending, "xai_oauth");
+        pending.verification_uri = Some("https://accounts.x.ai/device".to_string());
+        pending.user_code = Some("ABCD-1234".to_string());
+        pending.instructions = Some("Enter the code on the x.ai device page.".to_string());
+        dialog.move_to_oauth_waiting(pending);
+        let text = rendered_text(&mut dialog, 30);
+        assert!(text.contains("Connect to x.ai (OAuth)"), "{text}");
+        assert!(
+            text.contains("Verification URL: https://accounts.x.ai/device"),
+            "{text}"
+        );
+        assert!(text.contains("Code: ABCD-1234"), "{text}");
+        assert!(
+            text.contains("Enter the code on the x.ai device page."),
+            "{text}"
+        );
+        assert!(text.contains("Waiting for sign-in to complete…"), "{text}");
+    }
+
+    #[test]
+    fn completed_flow_renders_ready_connection_and_closes_on_escape() {
+        let mut dialog = oauth_dialog("oauth_loopback");
+        let mut completed = flow(OAuthFlowStateDto::Completed, "chatgpt_oauth");
+        completed.connection_id = Some("conn-chatgpt-1".to_string());
+        dialog.move_to_oauth_waiting(completed);
+        assert!(!dialog.oauth_flow_pending());
+        let text = rendered_text(&mut dialog, 30);
+        assert!(
+            text.contains("Sign-in complete. The provider connection is ready."),
+            "{text}"
+        );
+        assert!(text.contains("Connection: conn-chatgpt-1"), "{text}");
+        assert!(text.contains("Press Esc to close."), "{text}");
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Some(TuiMsg::CloseDialog)
+        );
+    }
+
+    #[test]
+    fn failed_cancelled_and_expired_flows_are_visible_terminal_states() {
+        let esc = || KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+        let mut failed_dialog = oauth_dialog("oauth_device");
+        let mut failed = flow(OAuthFlowStateDto::Failed, "xai_oauth");
+        failed.error_code = Some("invalid_grant".to_string());
+        failed.error_message = Some("OAuth endpoint returned HTTP 400 (invalid_grant)".to_string());
+        failed_dialog.move_to_oauth_waiting(failed);
+        assert!(!failed_dialog.oauth_flow_pending());
+        let text = rendered_text(&mut failed_dialog, 30);
+        assert!(text.contains("Sign-in failed."), "{text}");
+        assert!(
+            text.contains("OAuth endpoint returned HTTP 400 (invalid_grant)"),
+            "{text}"
+        );
+        assert!(text.contains("Code: invalid_grant"), "{text}");
+        assert!(
+            text.contains("Press Esc to close, then start /connect again."),
+            "{text}"
+        );
+        assert_eq!(failed_dialog.handle_key(esc()), Some(TuiMsg::CloseDialog));
+
+        let mut cancelled_dialog = oauth_dialog("oauth_loopback");
+        cancelled_dialog.move_to_oauth_waiting(flow(OAuthFlowStateDto::Cancelled, "chatgpt_oauth"));
+        let text = rendered_text(&mut cancelled_dialog, 30);
+        assert!(
+            text.contains("Sign-in cancelled. No connection was created."),
+            "{text}"
+        );
+        assert!(text.contains("Press Esc to close."), "{text}");
+        assert_eq!(
+            cancelled_dialog.handle_key(esc()),
+            Some(TuiMsg::CloseDialog)
+        );
+
+        let mut expired_dialog = oauth_dialog("oauth_device");
+        let mut expired = flow(OAuthFlowStateDto::Expired, "xai_oauth");
+        expired.error_message = Some("Device code expired".to_string());
+        expired_dialog.move_to_oauth_waiting(expired);
+        assert!(!expired_dialog.oauth_flow_pending());
+        let text = rendered_text(&mut expired_dialog, 30);
+        assert!(
+            text.contains("Sign-in expired. Start a new sign-in from /connect."),
+            "{text}"
+        );
+        assert!(text.contains("Device code expired"), "{text}");
+        assert_eq!(expired_dialog.handle_key(esc()), Some(TuiMsg::CloseDialog));
+    }
+
+    #[test]
+    fn escape_cancels_a_pending_flow_immediately_then_closes() {
+        let esc = || KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+        let mut dialog = oauth_dialog("oauth_device");
+        dialog.move_to_oauth_waiting(flow(OAuthFlowStateDto::Starting, "xai_oauth"));
+        assert_eq!(
+            dialog.handle_key(esc()),
+            Some(TuiMsg::CancelOAuthConnect {
+                flow_id: "oauth-flow-1".to_string()
+            })
+        );
+        assert_eq!(
+            dialog.oauth_flow.as_ref().map(|flow| flow.state),
+            Some(OAuthFlowStateDto::Cancelled)
+        );
+        assert!(!dialog.oauth_flow_pending());
+        let text = rendered_text(&mut dialog, 30);
+        assert!(
+            text.contains("Sign-in cancelled. No connection was created."),
+            "{text}"
+        );
+        assert!(text.contains("Press Esc to close."), "{text}");
+        assert_eq!(dialog.handle_key(esc()), Some(TuiMsg::CloseDialog));
+
+        let mut pending_dialog = oauth_dialog("oauth_loopback");
+        pending_dialog.move_to_oauth_waiting(flow(OAuthFlowStateDto::Pending, "chatgpt_oauth"));
+        assert_eq!(
+            pending_dialog.handle_key(esc()),
+            Some(TuiMsg::CancelOAuthConnect {
+                flow_id: "oauth-flow-1".to_string()
+            })
+        );
+        assert!(
+            !pending_dialog.back_step(),
+            "a pending OAuth sign-in never navigates back"
+        );
+        assert_eq!(pending_dialog.step, ConnectStep::OAuthWaiting);
+    }
+
+    #[test]
+    fn flow_snapshots_apply_only_to_the_matching_waiting_flow() {
+        let mut dialog = oauth_dialog("oauth_device");
+        let mut pending = flow(OAuthFlowStateDto::Pending, "xai_oauth");
+        pending.authorization_url = Some("https://auth.x.ai/device".to_string());
+        dialog.apply_oauth_flow(pending.clone());
+        assert_eq!(dialog.step, ConnectStep::SelectProvider, "not waiting yet");
+        assert!(dialog.oauth_flow.is_none());
+
+        dialog.move_to_oauth_waiting(flow(OAuthFlowStateDto::Starting, "xai_oauth"));
+        let mut foreign = pending.clone();
+        foreign.flow_id = "other-flow".to_string();
+        dialog.apply_oauth_flow(foreign);
+        assert_eq!(
+            dialog.oauth_flow.as_ref().map(|flow| flow.state),
+            Some(OAuthFlowStateDto::Starting),
+            "a snapshot for another flow is ignored"
+        );
+
+        dialog.apply_oauth_flow(pending);
+        assert_eq!(
+            dialog.oauth_flow.as_ref().map(|flow| flow.state),
+            Some(OAuthFlowStateDto::Pending)
+        );
+        assert_eq!(
+            dialog
+                .oauth_flow
+                .as_ref()
+                .and_then(|flow| flow.authorization_url.as_deref()),
+            Some("https://auth.x.ai/device")
+        );
+
+        let mut completed = flow(OAuthFlowStateDto::Completed, "xai_oauth");
+        completed.connection_id = Some("conn-xai-9".to_string());
+        dialog.apply_oauth_flow(completed);
+        assert!(!dialog.oauth_flow_pending());
+        dialog.cancel_oauth();
+        assert_eq!(
+            dialog.oauth_flow.as_ref().map(|flow| flow.state),
+            Some(OAuthFlowStateDto::Completed),
+            "cancelling a terminal flow leaves the completed result visible"
+        );
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn frame_rows(dialog: &mut ConnectDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_connect_step_carries_its_verbs_on_the_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = ConnectDialog::new(Vec::new(), Arc::clone(&theme));
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = frame_rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Enter choose"),
+            "the provider step's verbs must be on the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter choose")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
+
+        dialog.step = ConnectStep::EnterDisplayName;
+        let form_rows = frame_rows(&mut dialog, rect, &theme);
+        let last = form_rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Backspace delete"),
+            "the form step's verbs must reach the bottom edge: {last:?}"
+        );
+        assert!(
+            form_rows[..form_rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Backspace delete")),
+            "a form body row still carries the verbs: {form_rows:#?}"
+        );
     }
 }

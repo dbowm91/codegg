@@ -24,9 +24,11 @@ pub use codegg_core::{
 };
 
 pub mod acp;
+pub(crate) mod advisor;
 pub mod agent;
 pub mod auth;
 pub mod background_task_migration;
+pub mod browser;
 pub mod command;
 pub mod command_intent;
 pub mod command_outcome;
@@ -34,6 +36,7 @@ pub mod command_planner;
 pub mod command_routing;
 pub mod context;
 pub mod core;
+pub mod debug;
 pub mod decision;
 #[cfg(feature = "decision-runtime-sdm")]
 pub mod decision_sdm;
@@ -71,12 +74,14 @@ pub mod live_execution_audit;
 pub mod lsp;
 pub mod managed_process;
 pub mod mcp;
+pub mod node;
 pub mod permission;
 pub mod plugin;
 pub mod policy_surface;
 pub mod preflight;
 pub mod protocol_conversions;
 pub mod python_script;
+pub mod remote;
 pub mod research;
 pub mod run_rerun;
 pub mod scheduler;
@@ -98,6 +103,7 @@ pub mod work_plan_eggplan;
 pub mod work_plan_evidence;
 pub mod work_plan_repository_binding;
 pub mod work_plan_todo_sync;
+pub mod workspace_cache;
 
 pub use tts::TtsEngine;
 

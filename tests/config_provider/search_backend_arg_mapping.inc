@@ -17,7 +17,7 @@
 //! - `webfetch` always sends `extract_mode = "text"` and
 //!   `include_links = false` to keep output bounded.
 //!
-//! ## Test isolation (M005)
+//! ## Test isolation
 //!
 //! Each test builds its own explicit `SearchRuntimeContext` holding an
 //! owned config snapshot plus a fresh mock `McpService`. No

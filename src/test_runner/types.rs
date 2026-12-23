@@ -32,6 +32,8 @@ pub enum TestStatus {
     TimedOut,
     Cancelled,
     Error,
+    #[serde(rename = "no_tests")]
+    NoTests,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

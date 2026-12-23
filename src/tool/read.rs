@@ -3,6 +3,8 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 use crate::error::ToolError;
+use crate::provider::MediaKind;
+use crate::tool::backend::ToolAttachment;
 use crate::tool::contract::{
     IdempotencyClass, ToolCachePolicy, ToolCallerPolicy, ToolContract, ToolEffectClass,
 };
@@ -20,6 +22,57 @@ fn is_image_extension(ext: &str) -> bool {
 
 fn is_pdf_extension(ext: &str) -> bool {
     PDF_EXTENSIONS.contains(&ext)
+}
+
+fn media_type_for_extension(ext: &str) -> &'static str {
+    match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "tiff" => "image/tiff",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+fn attachment_for_path(
+    path: &Path,
+    allowed_root: &Path,
+    unrestricted: bool,
+) -> Result<Option<ToolAttachment>, ToolError> {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if !is_image_extension(&ext) && !is_pdf_extension(&ext) {
+        return Ok(None);
+    }
+    let validated = if unrestricted {
+        canonicalize_path(path)
+    } else {
+        validate_path(path, allowed_root)
+    }?;
+    let bytes =
+        std::fs::read(&validated).map_err(|error| ToolError::Execution(error.to_string()))?;
+    let media_type = media_type_for_extension(&ext).to_owned();
+    let kind = if is_pdf_extension(&ext) {
+        MediaKind::Document
+    } else {
+        MediaKind::Image
+    };
+    Ok(Some(ToolAttachment {
+        kind,
+        media_type,
+        bytes,
+        name: validated
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+    }))
 }
 
 fn path_for_display(path: &Path, root: &Path) -> String {
@@ -239,6 +292,7 @@ fn symlink_escape_message(requested: &Path, allowed_root: &Path) -> Option<Strin
 
 pub struct ReadTool {
     allowed_root: PathBuf,
+    additional_read_roots: Vec<PathBuf>,
     unrestricted: bool,
 }
 
@@ -246,6 +300,7 @@ impl ReadTool {
     pub fn new() -> Self {
         Self {
             allowed_root: crate::tool::util::unresolved_workspace_root(),
+            additional_read_roots: Vec::new(),
             unrestricted: false,
         }
     }
@@ -260,6 +315,15 @@ impl ReadTool {
         self.allowed_root = root;
         self.unrestricted = false;
     }
+
+    /// Add a narrowly scoped read-only root. The tool never forwards this
+    /// allowance to writers, process tools, or sandbox grants.
+    pub fn with_additional_read_root(mut self, root: PathBuf) -> Self {
+        if !self.additional_read_roots.contains(&root) {
+            self.additional_read_roots.push(root);
+        }
+        self
+    }
 }
 
 impl Default for ReadTool {
@@ -270,6 +334,10 @@ impl Default for ReadTool {
 
 #[async_trait]
 impl Tool for ReadTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "read"
     }
@@ -279,7 +347,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read the contents of a file with line numbers. Images and PDFs are returned as base64."
+        "Read UTF-8 file contents with line numbers, or return image and PDF attachments with a concise text summary. Non-UTF-8 data reports the first invalid byte offset; use the `file` utility to identify the format, then inspect it with a byte-oriented reader."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -338,39 +406,52 @@ impl Tool for ReadTool {
             .as_str()
             .ok_or_else(|| ToolError::Execution("missing 'path' parameter".to_string()))?
             .to_string();
-
-        let offset = input["offset"]
-            .as_f64()
-            .map(|v| v.max(1.0) as usize)
-            .unwrap_or(1);
-        // A1: default limit fits the ~8 KiB transport budget (~48 B/line
-        // → ~160 lines). 2000 lines never survived transport, so the
-        // tool's own `truncated` was never set while the transport cut at
-        // 167 lines.
+        let offset = match input["offset"].as_f64() {
+            Some(value) if value < 1.0 => {
+                return Err(ToolError::Execution(format!(
+                    "offset must be >= 1 (got {value})"
+                )));
+            }
+            Some(value) => value as usize,
+            None => 1,
+        };
+        // A1: the default limit reflects the transport's ~167-line cutoff.
         let limit = input["limit"]
             .as_f64()
             .map(|v| v.max(1.0) as usize)
             .unwrap_or(300);
 
         let allowed_root = self.allowed_root.clone();
+        let additional_read_roots = self.additional_read_roots.clone();
         let unrestricted = self.unrestricted;
 
         let result = tokio::task::spawn_blocking(move || {
             let original_path = Path::new(&path_str);
+            // Relative paths retain the established workspace-root meaning.
+            // Additional roots are available only through absolute paths.
+            let read_root = if original_path.is_absolute() {
+                additional_read_roots
+                    .iter()
+                    .find(|root| original_path.starts_with(root))
+                    .cloned()
+                    .unwrap_or_else(|| allowed_root.clone())
+            } else {
+                allowed_root.clone()
+            };
             let validated_path = match if unrestricted {
                 canonicalize_path(original_path)
             } else {
-                validate_path(original_path, &allowed_root)
+                validate_path(original_path, &read_root)
             } {
                 Ok(path) => path,
                 Err(err) => {
                     if !unrestricted {
-                        if let Some(escape) = symlink_escape_message(original_path, &allowed_root) {
+                        if let Some(escape) = symlink_escape_message(original_path, &read_root) {
                             return Err(ToolError::Execution(escape));
                         }
                     }
                     if let Some(hint) =
-                        missing_path_hint(original_path, &allowed_root, unrestricted)
+                        missing_path_hint(original_path, &read_root, unrestricted)
                     {
                         return Err(ToolError::Execution(hint));
                     }
@@ -411,25 +492,25 @@ impl Tool for ReadTool {
             if is_image_extension(&ext) || is_pdf_extension(&ext) {
                 let data = std::fs::read(&validated_path)
                     .map_err(|e| ToolError::Execution(e.to_string()))?;
-                let encoded =
-                    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &data);
-                let mime = match ext.as_str() {
-                    "png" => "image/png",
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "gif" => "image/gif",
-                    "webp" => "image/webp",
-                    "svg" => "image/svg+xml",
-                    "bmp" => "image/bmp",
-                    "ico" => "image/x-icon",
-                    "tiff" => "image/tiff",
-                    "pdf" => "application/pdf",
-                    _ => "application/octet-stream",
-                };
-                return Ok(format!("[{mime} base64 attachment]\n{encoded}"));
+                let mime = media_type_for_extension(&ext);
+                if is_pdf_extension(&ext) {
+                    return Ok(format!("[document {mime} {} bytes]", data.len()));
+                }
+                let dimensions = image::load_from_memory(&data)
+                    .ok()
+                    .map(|image| format!(" {}x{}", image.width(), image.height()))
+                    .unwrap_or_default();
+                return Ok(format!("[image {mime}{dimensions} {} bytes]", data.len()));
             }
 
-            let content = std::fs::read_to_string(&validated_path)
-                .map_err(|e| ToolError::Execution(e.to_string()))?;
+            let bytes = std::fs::read(&validated_path)
+                .map_err(|error| ToolError::Execution(error.to_string()))?;
+            let content = String::from_utf8(bytes).map_err(|error| {
+                let offset = error.utf8_error().valid_up_to();
+                ToolError::Execution(format!(
+                    "stream did not contain valid UTF-8 at byte offset {offset}; use the `file` utility to identify the format, then inspect it with a byte-oriented reader"
+                ))
+            })?;
 
             let lines: Vec<&str> = content.lines().collect();
             let start = offset.saturating_sub(1);
@@ -546,36 +627,204 @@ impl Tool for ReadTool {
             .flat_map(|scope| scope.shared.iter().map(|root| root.path.clone()))
             .collect::<Vec<_>>();
         let requested = input["path"].as_str().map(Path::new);
-        let output = if let (Some(path), Some(scratch)) = (requested, scratch) {
-            let root = std::iter::once(scratch)
-                .chain(shared_roots)
-                .find(|root| path.is_absolute() && path.starts_with(root));
-            if let Some(root) = root {
-                Self::new().with_allowed_root(root).execute(input).await?
-            } else {
-                self.execute(input).await?
-            }
+        let scoped_root = requested.and_then(|path| {
+            std::iter::once(scratch.clone())
+                .flatten()
+                .chain(shared_roots.iter().cloned())
+                .find(|root| path.is_absolute() && path.starts_with(root))
+        });
+        let output = if let Some(root) = scoped_root.as_ref() {
+            Self::new()
+                .with_allowed_root(root.clone())
+                .execute(input.clone())
+                .await?
         } else {
-            self.execute(input).await?
+            self.execute(input.clone()).await?
+        };
+        let attachment = if let Some(path) = input["path"].as_str() {
+            let path = PathBuf::from(path);
+            let is_scoped = scoped_root.is_some();
+            let root = scoped_root.unwrap_or_else(|| {
+                if path.is_absolute() {
+                    self.additional_read_roots
+                        .iter()
+                        .find(|root| path.starts_with(root))
+                        .cloned()
+                        .unwrap_or_else(|| self.allowed_root.clone())
+                } else {
+                    self.allowed_root.clone()
+                }
+            });
+            let unrestricted = self.unrestricted && !is_scoped;
+            tokio::task::spawn_blocking(move || attachment_for_path(&path, &root, unrestricted))
+                .await
+                .map_err(|error| ToolError::Execution(format!("join error: {error}")))??
+        } else {
+            None
         };
         // A1: `truncated` was never set — transport cut at 8 KiB while the
         // schema promised the field. Detect our own markers.
         let truncated = output.contains("truncated: true") || output.contains("more lines of");
-        if truncated {
+        let mut result = if truncated {
             let mut provenance = crate::tool::backend::ToolProvenance::legacy("read");
             provenance.truncated = true;
-            Ok(crate::tool::StructuredToolResult::with_provenance(
-                output, true, provenance,
-            ))
+            crate::tool::StructuredToolResult::with_provenance(output, true, provenance)
         } else {
-            Ok(crate::tool::StructuredToolResult::legacy("read", output))
-        }
+            crate::tool::StructuredToolResult::legacy("read", output)
+        };
+        result.attachments.extend(attachment);
+        Ok(result)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn non_utf8_read_error_names_byte_offset_and_binary_remedy() {
+        let root = tempfile::tempdir().expect("read fixture");
+        std::fs::write(root.path().join("binary.dat"), [b'a', 0xff]).expect("write bytes");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+        let error = tool
+            .execute(serde_json::json!({"path": "binary.dat"}))
+            .await
+            .expect_err("non-UTF-8 data must be refused as text")
+            .to_string();
+        assert!(
+            error.contains("byte offset 1"),
+            "must report the invalid byte: {error}"
+        );
+        assert!(
+            error.contains("file` utility to identify the format"),
+            "must name the binary-inspection remedy: {error}"
+        );
+        assert!(
+            tool.description().contains("first invalid byte offset"),
+            "description must document the same remedy"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_png_and_pdf_return_typed_attachments_without_base64_text() {
+        use image::ImageEncoder;
+
+        let root = tempfile::tempdir().expect("read fixture");
+        let png = root.path().join("small.png");
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(&[255, 0, 0, 255], 1, 1, image::ColorType::Rgba8.into())
+            .expect("encode PNG");
+        std::fs::write(&png, bytes).expect("write PNG");
+        std::fs::write(root.path().join("sample.pdf"), b"%PDF-1.7 sample").expect("write PDF");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+
+        let image = tool
+            .execute_structured(serde_json::json!({"path": "small.png"}), None)
+            .await
+            .expect("read image");
+        assert_eq!(image.attachments.len(), 1);
+        assert_eq!(image.attachments[0].kind, MediaKind::Image);
+        assert!(image.output.contains("1x1"));
+        assert!(!image.output.to_ascii_lowercase().contains("base64"));
+
+        let pdf = tool
+            .execute_structured(serde_json::json!({"path": "sample.pdf"}), None)
+            .await
+            .expect("read PDF");
+        assert_eq!(pdf.attachments.len(), 1);
+        assert_eq!(pdf.attachments[0].kind, MediaKind::Document);
+        assert!(pdf.output.contains("application/pdf"));
+        assert!(!pdf.output.to_ascii_lowercase().contains("base64"));
+    }
+
+    #[tokio::test]
+    async fn read_tool_preparation_persists_real_attachment_handle_and_attribution() {
+        use crate::context::{ContextArtifactStore, InMemoryArtifactStore};
+        use crate::provider::{ContentPart, MediaCapabilities, MediaSupport};
+
+        let root = tempfile::tempdir().expect("read fixture");
+        let bytes = b"%PDF-1.7\nreal read attachment\n";
+        std::fs::write(root.path().join("guide.pdf"), bytes).expect("write PDF");
+        let session_id = "read-media-integration";
+        let tool_call_id = "read-call-integration";
+        let mut execution =
+            crate::tool::ToolExecutionContext::with_backend(crate::tool::ToolBackendKind::Native);
+        execution.cwd = root.path().to_path_buf();
+        execution.session_id = Some(session_id.to_owned());
+        execution.turn_id = Some("read-turn-integration".to_owned());
+        execution.invocation_key = Some(tool_call_id.to_owned());
+
+        let result = ReadTool::new()
+            .with_allowed_root(root.path().to_path_buf())
+            .execute_structured(serde_json::json!({"path": "guide.pdf"}), Some(execution))
+            .await
+            .expect("invoke actual read tool");
+        assert_eq!(
+            result
+                .provenance
+                .as_ref()
+                .map(|provenance| provenance.implementation.as_str()),
+            Some("read")
+        );
+        assert_eq!(result.attachments.len(), 1);
+        assert_eq!(result.attachments[0].kind, MediaKind::Document);
+        assert_eq!(result.attachments[0].media_type, "application/pdf");
+        assert_eq!(result.attachments[0].bytes, bytes);
+        assert!(result.output.contains("application/pdf"));
+
+        let store = InMemoryArtifactStore::new();
+        let mut budget = crate::agent::media::MediaBudget::default();
+        let capabilities = MediaCapabilities {
+            document: MediaSupport::Supported,
+            ..MediaCapabilities::default()
+        };
+        let (provider_parts, withheld) = crate::agent::media::prepare_tool_attachments(
+            result.attachments,
+            capabilities,
+            &mut budget,
+            &store,
+            true,
+            crate::agent::media::AttachmentOrigin {
+                session_id,
+                turn_index: 2,
+                tool_call_id,
+                tool_name: "read",
+            },
+        )
+        .await;
+        assert!(withheld.is_empty(), "unexpected withholding: {withheld:?}");
+        assert_eq!(provider_parts.len(), 2);
+        assert!(matches!(
+            provider_parts.get(1),
+            Some(ContentPart::Document { .. })
+        ));
+        assert_eq!(budget.transcript_media.len(), 1);
+        let (attributed_call, media) = &budget.transcript_media[0];
+        assert_eq!(attributed_call, tool_call_id);
+        assert_eq!(media.media_type, "application/pdf");
+        assert_eq!(media.name.as_deref(), Some("guide.pdf"));
+        assert!(!media.handle.is_empty());
+
+        let metadata = store
+            .get(&media.handle)
+            .await
+            .expect("read stored artifact metadata")
+            .expect("artifact metadata exists");
+        assert_eq!(metadata.handle, media.handle);
+        assert_eq!(metadata.kind, crate::context::ArtifactKind::Document);
+        assert_eq!(metadata.tool_name.as_deref(), Some("read"));
+        assert_eq!(metadata.tool_call_id.as_deref(), Some(tool_call_id));
+        assert_eq!(metadata.raw_bytes_len, bytes.len());
+        assert_eq!(
+            store
+                .get_media_bytes(&media.handle)
+                .await
+                .expect("read stored media bytes")
+                .as_deref(),
+            Some(bytes.as_slice())
+        );
+    }
 
     #[test]
     fn missing_file_at_root_names_dot_instead_of_blank_parent() {
@@ -595,6 +844,23 @@ mod tests {
             hint.contains("Parent directory exists: ."),
             "root-level parent must render as '.', got: {hint}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_negative_offset_is_refused_before_the_path_is_resolved() {
+        let root = tempfile::tempdir().expect("read fixture");
+        std::fs::write(root.path().join("f.txt"), "first\nsecond\n").expect("write file");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+        for path in ["f.txt", "absent.txt"] {
+            let error = tool
+                .execute(serde_json::json!({"path": path, "offset": -5}))
+                .await
+                .expect_err("a negative offset is outside the contract");
+            assert!(
+                error.to_string().contains("offset must be >= 1"),
+                "the refusal must name the bound for {path}, got: {error}"
+            );
+        }
     }
 
     /// A7: a single-line file over the byte budget carries a byte-anchored
@@ -619,5 +885,76 @@ mod tests {
             "single-line cut must name a byte offset, got: {}",
             &out[..out.len().min(600)]
         );
+    }
+
+    #[tokio::test]
+    async fn additional_root_allows_corpus_read_without_widening_workspace() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let external = tempfile::tempdir().expect("corpus");
+        let outsider = tempfile::tempdir().expect("ungranted path");
+        let corpus_doc = external.path().join("plan.md");
+        std::fs::write(
+            &corpus_doc,
+            "# Corpus
+readable body
+",
+        )
+        .expect("corpus document");
+        let outside_doc = outsider.path().join("secret.md");
+        std::fs::write(
+            &outside_doc,
+            "not granted
+",
+        )
+        .expect("outside document");
+
+        let tool = ReadTool::new()
+            .with_allowed_root(workspace.path().to_path_buf())
+            .with_additional_read_root(external.path().to_path_buf());
+        let corpus_output = tool
+            .execute(serde_json::json!({"path": corpus_doc}))
+            .await
+            .expect("additional read root is available");
+        assert!(corpus_output.contains("readable body"));
+        let outside_result = tool.execute(serde_json::json!({"path": outside_doc})).await;
+        assert!(
+            outside_result.is_err(),
+            "an unrelated root must remain denied"
+        );
+    }
+
+    #[tokio::test]
+    async fn additional_root_rejects_traversal_and_symlink_escape() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let parent = tempfile::tempdir().expect("corpus parent");
+        let external = parent.path().join("corpus");
+        std::fs::create_dir(&external).expect("corpus root");
+        let outside_doc = parent.path().join("outside.md");
+        std::fs::write(
+            &outside_doc,
+            "outside
+",
+        )
+        .expect("outside document");
+        let linked_doc = external.join("linked.md");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside_doc, &linked_doc).expect("external symlink");
+
+        let tool = ReadTool::new()
+            .with_allowed_root(workspace.path().to_path_buf())
+            .with_additional_read_root(external.clone());
+        let traversal = tool
+            .execute(serde_json::json!({"path": external.join("../outside.md")}))
+            .await;
+        assert!(
+            traversal.is_err(),
+            "parent traversal must not escape the corpus root"
+        );
+
+        #[cfg(unix)]
+        {
+            let symlink = tool.execute(serde_json::json!({"path": linked_doc})).await;
+            assert!(symlink.is_err(), "a symlink escape must be refused");
+        }
     }
 }

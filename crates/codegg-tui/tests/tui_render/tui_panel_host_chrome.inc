@@ -49,12 +49,9 @@
 //!
 //! ## Which of these are guards rather than signals
 //!
-//! `no_second_box` passes before this change for any widget whose modal layout
-//! is a single full-rect block, because the second border lands exactly on the
-//! first one and leaves no interior corner behind. Those tests are a
-//! regression net against a *partial* fix — a widget that drops its outer
-//! border but leaves an inner one still fails — and are recorded as such rather
-//! than claimed as evidence that the work happened.
+//! For a single full-rect modal block, a second border can overlap the host
+//! border, so `no_second_box` alone cannot prove that the outer border remains.
+//! The checks also require the host title and focus dot to stay visible.
 //!
 //! See `architecture/tui.md` for the full contract.
 
@@ -139,9 +136,7 @@ fn assert_host_chrome(rows: &[String], needle: &str, who: &str) {
 
 /// No box corners inside the host's box.
 ///
-/// Only the four corners are checked, not `│`: content is entitled to draw a
-/// vertical rule (`tree` draws `├─`), but nothing in this milestone's content
-/// draws a corner.
+/// Content may draw vertical rules, but no widget should add a nested box corner.
 fn assert_no_second_box(rows: &[String], who: &str) {
     // Rows 0 and `height - 1` are the host's own top and bottom borders, so
     // their corners are expected; only the interior is searched.
@@ -272,12 +267,8 @@ fn diff_leaves_the_panel_chrome_alone() {
 #[test]
 fn diff_advertises_only_the_verbs_a_column_can_deliver() {
     let dialog = DiffDialog::new("a\n".into(), "b\n".into(), "t".into());
-    // `enter` and `Esc` both return `CloseDialog`, so this box has no close
-    // verb at all once hosted; everything else it dispatches is paging, and
-    // the page keys are the two `handle_key` answers (`PgUp`/`PgDn`). The
-    // hint named `^d`/`^u` for three milestones, and this list carried them
-    // too, so the check could not see that neither handler has a `CONTROL`
-    // arm.
+    // `enter` and `Esc` both return `CloseDialog`; the remaining dispatched
+    // keys are paging, as listed here.
     hint_matches(
         &dialog.keymap_hint(),
         &["j", "k", "PgUp", "PgDn", "s", "Home", "End"],
@@ -391,7 +382,7 @@ fn research_advertises_only_the_verbs_its_current_mode_delivers() {
     );
 }
 
-/// The §3.3 hazard, caught in the one widget that has the exact shape M002a
+/// The hazard, caught in the one widget that has the exact shape M002a
 /// found in `InfoDialog`: an unbounded scroll whose render pass never clamps.
 ///
 /// `Home` sets `content_scroll` to `usize::MAX`, which reaches ratatui as
@@ -445,8 +436,7 @@ fn security_review_advertises_only_the_verbs_a_column_can_deliver() {
     let dialog = SecurityReviewDialog::new();
     // No `H`: bare uppercase `H` is `InputAction::DirectionLeft`. No `n`/`p`
     // confusion — both remain, they are only ever set here by their own arms.
-    // The page keys are the two the handler answers; `^d`/`^u` were named by
-    // the hint and listed here for three milestones while no arm saw them.
+    // No handler arm accepts the legacy `^d`/`^u` hints.
     hint_matches(
         &dialog.keymap_hint(),
         &[
@@ -478,7 +468,7 @@ fn plugin_advertises_only_the_verbs_a_column_can_deliver() {
 }
 
 /// The plugin body is the one widget whose footer carried a *scroll indicator*
-/// (`"12-30/30"`), so it is the §14 case: retiring the footer must not take the
+/// (`"12-30/30"`), so it is the case: retiring the footer must not take the
 /// only end-of-content signal with it. The indicator is content, not a keymap,
 /// and it has to survive into the column.
 #[test]

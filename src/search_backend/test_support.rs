@@ -1,6 +1,6 @@
 //! Shared test support for `search_backend` bootstrap compat tests.
 //!
-//! M005 migrated execution-path tests to isolated
+//! Migrated execution-path tests to isolated
 //! `SearchRuntimeContext` values, which need no serialization. Only the
 //! bootstrap tests (which assert on the legacy process-global install
 //! slots retained for daemon connection reuse) still mutate global

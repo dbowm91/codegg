@@ -1,4 +1,4 @@
-//! Team Collaboration Corrective M004 — shared-session controller lease.
+//! Shared-session controller lease.
 //!
 //! Boundary proof for ADR-0007: the principal that successfully submits
 //! a turn controls steer/cancel and permission/question responses for
@@ -572,7 +572,7 @@ async fn controller_transfer_hands_off_control() {
         }
         other => panic!("expected transfer ack, got {other:?}"),
     }
-    // Bob steers; Alice no longer can.
+    // Bob steers after transfer; Alice's steering request is refused.
     assert!(matches!(
         steer_as(
             &fixture.daemon,
@@ -1010,7 +1010,7 @@ async fn reaper_releases_on_turn_completed_event() {
     assert!(cleared, "reaper must release the lease on TurnCompleted");
 }
 
-// C002 WP2: immediate terminal publication after `spawn_turn_reaper`
+// WP2: immediate terminal publication after `spawn_turn_reaper`
 // returns must not be lost. The subscription is synchronous, so no
 // readiness sleep/yield appears between spawn and publish; the bounded
 // poll below is only a deadlock/failure bound for the async release.
@@ -1132,7 +1132,7 @@ async fn reaper_ignores_unrelated_terminal_events() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn reaper_immediate_publish_is_stable_across_repetitions() {
-    // Under the pre-C002 ordering each iteration raced subscribe against
+    // Under the older ordering each iteration raced subscribe against
     // publish; repeating the immediate-publish sequence makes a lost
     // event near-certain. Post-fix every iteration passes deterministically.
     for i in 0..25 {
@@ -1226,6 +1226,7 @@ async fn turn_submit_atomically_acquires_controller() {
     team.create_membership(&project, &alice_record.id, ProjectRole::Contributor)
         .await
         .unwrap();
+    crate::common::agent_trust::allow_agents(&daemon, &workspace_root).await;
     let session_id = match Box::pin(daemon.handle_request_for_client(
         new_request(
             "req-create-submit".to_string(),
@@ -1234,6 +1235,7 @@ async fn turn_submit_atomically_acquires_controller() {
                 title: None,
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         ),
         "client-alice",
@@ -1370,6 +1372,7 @@ async fn concurrent_submits_converge_on_one_controller() {
             .unwrap();
         register_client(&daemon, client, principal);
     }
+    crate::common::agent_trust::allow_agents(&daemon, &workspace_root).await;
     let session_id = match Box::pin(daemon.handle_request_for_client(
         new_request(
             "req-create-race".to_string(),
@@ -1378,6 +1381,7 @@ async fn concurrent_submits_converge_on_one_controller() {
                 title: None,
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         ),
         "client-alice",

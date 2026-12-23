@@ -1,4 +1,4 @@
-//! M002: `goals` request family for `CoreDaemon`.
+//! `Goals` request family for `CoreDaemon`.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use super::daemon::CoreDaemon;
 
 /// The daemon's under-lock checkout-reservation re-check.
 ///
-/// M005 corrective C008 §6.5. The LSP applier takes the repository lock
+/// The LSP applier takes the repository lock
 /// itself, so the re-check that closes the lock-wait window runs **inside**
 /// it. The daemon owns the authority and the refusal context, so the daemon
 /// supplies the check and the applier calls it while it holds the lock.
@@ -32,7 +32,7 @@ impl crate::lsp::mutation::UnderLockReservationCheck for DaemonUnderLockReservat
             )
             .await
             .map_err(|conflict| crate::lsp::mutation::CheckoutRefusal {
-                // M005 corrective C008 (implementation review): the refusal's
+                // The refusal's
                 // own code travels with it. A refusal raised because the
                 // authority could not be reached is not "another group holds
                 // this checkout", and saying so points the client at a group
@@ -53,7 +53,7 @@ impl CoreDaemon {
         authz_decision: codegg_core::authorization::AuthorizationDecision,
     ) -> Result<CoreResponse, AppError> {
         let _ = trusted_client_id;
-        // M005 corrective C008: the under-lock re-check records the refusal
+        // The under-lock re-check records the refusal
         // against the request that asked for the write, so the audit chain
         // keeps its session attribution.
         let audit_request = request.clone();
@@ -550,7 +550,7 @@ impl CoreDaemon {
                     }),
                 }
             }
-            // Eggplan M003: explicit, host-authorized repository Plan
+            // Explicit, host-authorized repository Plan
             // binding. No state-root path, URL, or provider policy is
             // accepted; the repository-local `.eggplan` root under the
             // canonical workspace is the only state location.
@@ -587,7 +587,7 @@ impl CoreDaemon {
                     }),
                 }
             }
-            // Eggplan M003: bounded binding status. Never exposes an
+            // Bounded binding status. Never exposes an
             // absolute state-root path.
             CoreRequest::WorkPlanRepositoryBinding { session_id } => {
                 let Some(pool) = self.pool.clone() else {
@@ -860,7 +860,7 @@ impl CoreDaemon {
                     .acquire_repository(&record.canonical_root)
                     .await;
 
-                // M005 corrective C008: the gate's answer is a fast
+                // The gate's answer is a fast
                 // pre-filter; the answer that counts is the one taken with
                 // the repository lock held.
                 if let Err(conflict) = self
@@ -932,7 +932,7 @@ impl CoreDaemon {
                     .acquire_repository(&record.canonical_root)
                     .await;
 
-                // M005 corrective C008: the gate's answer is a fast
+                // The gate's answer is a fast
                 // pre-filter; the answer that counts is the one taken with
                 // the repository lock held.
                 if let Err(conflict) = self
@@ -1005,7 +1005,7 @@ impl CoreDaemon {
                     .acquire_repository(&record.canonical_root)
                     .await;
 
-                // M005 corrective C008: the gate's answer is a fast
+                // The gate's answer is a fast
                 // pre-filter; the answer that counts is the one taken with
                 // the repository lock held.
                 if let Err(conflict) = self
@@ -1077,7 +1077,7 @@ impl CoreDaemon {
                     .acquire_repository(&record.canonical_root)
                     .await;
 
-                // M005 corrective C008: the gate's answer is a fast
+                // The gate's answer is a fast
                 // pre-filter; the answer that counts is the one taken with
                 // the repository lock held.
                 if let Err(conflict) = self
@@ -1175,7 +1175,7 @@ impl CoreDaemon {
                         })
                     }
                 };
-                // M005 corrective C008: the LSP applier takes the repository
+                // The LSP applier takes the repository
                 // lock itself, inside `crate::lsp::mutation::apply_preview`,
                 // so the under-lock re-check belongs there. The applier calls
                 // back into the daemon **while it holds the lock**, the only
@@ -1201,7 +1201,7 @@ impl CoreDaemon {
                 .await
                 {
                     Ok(result) => Ok(CoreResponse::LspPreviewApplyResult { result }),
-                    // M005 corrective C008: a reservation refusal is a
+                    // A reservation refusal is a
                     // **conflict**, not an authorization failure — the same
                     // disposition every other mediated sink gives it. The
                     // refusal's own code travels with it, so a refusal raised
@@ -1285,7 +1285,7 @@ impl CoreDaemon {
                 });
                 let store = self.security_reviews.clone();
                 tokio::spawn(async move {
-                    // M007-H: the cancel arrives through `TurnCancel`.
+                    // The cancel arrives through `TurnCancel`.
                     let outcome = tokio::select! {
                         outcome = crate::security::workflow::report::run_security_review_background(
                             root, args, lsp_tool,

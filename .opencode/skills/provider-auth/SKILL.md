@@ -21,47 +21,45 @@ to violate.
 | Layer | Location | Role |
 |-------|----------|------|
 | Trait + registry | `crates/codegg-providers/src/provider_core.rs` | `Provider` trait, `ProviderRegistry`, `register_builtin`, `register_builtin_with_config`, `credential_capability_for`; derive current provider totals from the registry rather than pinning them here |
-| Setup catalog + durable builders | `crates/codegg-providers/src/setup_catalog.rs` | Pre-credential `ProviderDefinition` catalog (endpoint policy, capability, construction/probe strategy); `build_durable_provider` shared by `ProviderConnectionFactory` and the generic provisioner; Eggpool is a `ProxyPreset`, `custom` the generic compatible entry |
+| Setup catalog + durable builders | `crates/codegg-providers/src/setup_catalog.rs` | Pre-credential `ProviderDefinition` catalog (endpoint policy, capability, construction/probe strategy); `build_durable_provider` shared by `ProviderConnectionFactory` and the provisioner; Eggpool is a `ProxyPreset`, `custom` the compatible entry |
 | Backends | `anthropic.rs`, `openai.rs`, `google.rs`, `openrouter.rs`, `opencode_zen.rs`, `opencode_go.rs`, `provider_profile.rs`, `additional.rs`, `openai_compatible.rs`, `azure.rs`, `vertex.rs`, `bedrock.rs`, `copilot.rs`, `cloudflare.rs`, `gitlab.rs`, `eggpool.rs` | Per-provider request/stream/models mapping; `provider_profile.rs` owns the shared-profile adapter and `opencode_go.rs` the multi-surface dispatch |
-| Auth types | `crates/codegg-providers/src/auth_types.rs` | `AuthConfig`, `Credential`, `CredentialKind`, `CredentialCapability`, `CredentialStore`, `AuthResolver`, `AuthError`; `ExternalCommand` unsupported |
-| Auth CLI | `src/auth/cli.rs`, `src/auth/mod.rs` | `codegg auth set-key/status/logout`; the clap `AuthSubcommand` enum lives in `src/main.rs:582`, the handlers are `AuthCli` (`status`/`set_key`/`logout`, `cli.rs:106`,`:137`,`:174`) in `src/auth/cli.rs`; `src/auth` re-exports providers types |
+| Auth types | `crates/codegg-providers/src/auth_types.rs` | `AuthConfig`, `Credential`, `CredentialKind`, `CredentialCapability`, `CredentialStore`, `AuthResolver`, `AuthError`; `ExternalCommand` unsupported; `Credential.oauth`, `CredentialCapability::BearerOnly`, `put_oauth`/`load_oauth_credentials`/`oauth_host_id` |
+| Embedded OAuth bindings + ChatGPT adapter | `crates/codegg-providers/src/oauth.rs`, `crates/codegg-providers/src/chatgpt.rs` | `OAuthProviderKind`, `OAuthBinding` (shared `TokenManager`), `StoreOAuthBridge`, envelope codec; `ChatGptProvider` (Responses-only around `eggpass-provider` `REQUEST_POLICY`, `chat_request_to_responses`, `ResponsesToChat`, `normalize_catalogue`); upstream `eggpass-auth`/`eggpass-provider` pinned in `Cargo.toml` |
+| Daemon OAuth flows | `src/auth/oauth.rs`, `src/core/daemon_providers.rs`, `src/core/eggpool.rs` | `OAuthFlowService` (start/status/cancel/cancel_pending_for_provider/revoke_credentials), loopback listener `127.0.0.1:0` exact callback path, `ProviderOAuthBegin`/`Status`/`Cancel`, `create_oauth_connection`, deletion cancel+revoke |
+| Auth CLI | `src/auth/cli.rs`, `src/auth/mod.rs` | `codegg auth set-key/status/logout`; the clap `AuthSubcommand` enum lives in `crates/codegg-cli/src/main.rs`, the handlers are `AuthCli` (`status`/`set_key`/`logout`); `src/auth` re-exports providers types |
 | Crypto | `crates/codegg-providers/src/crypto.rs`, `codegg_config::encryption` | AES-256-GCM + Argon2id; master key via `get_master_key()` (`CODEGG_MASTER_KEY`) |
-| Resilience | `circuit.rs`, `fallback.rs`, `cache.rs`, `discovery.rs`, `provider_profile.rs` | `CircuitBreaker`, `FallbackProvider`, response cache, SQLite discovery cache, profile-driven models endpoint. **No shipped model catalog** — `models.rs`/`catalog.rs` were removed; see `architecture/provider.md` "Model discovery authority" |
+| Resilience | `circuit.rs`, `fallback.rs`, `cache.rs`, `discovery.rs`, `provider_profile.rs` | `CircuitBreaker`, `FallbackProvider`, response cache, SQLite discovery cache, profile-driven models endpoint. **No shipped model catalog**; see `architecture/provider.md` "Model discovery authority" |
 | Streaming | `wire.rs`, `responses_api.rs`, `text_tool_parser.rs` | Shared `eggpool-wire` kernel bridge (canonical request encode + stream decode), Responses API adapter, bounded textual tool-call repair |
+| Media encoding | `crates/codegg-providers/src/media_bounds.rs`, `wire.rs`, `bedrock.rs`, `google.rs` | Family media bounds and validation, canonical request mapping, provider-family media codecs |
 | Connection qualification | `crates/codegg-providers/src/qualification.rs`, `src/core/provider_qualification.rs`, `src/agent/provider_qualification.rs` | `CatalogOutcome` (transport/catalog axis) vs `CredentialVerification` (credential axis); `SetupProbeStrategy::credential_evidence()`; revision-scoped inference-feedback writer |
 
 ## Hard Rules
 
 1. **Three registration entry points, one implementation.** `register_builtin`
-   (`provider_core.rs`) is the pure env-var sweep over 15 providers
+   (`provider_core.rs`) is the pure env-var sweep
    (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …); `register_builtin_with_config`
    is the non-turn production path and explicitly calls
    `register_config_provider`/`register_api_key_provider`/`register_credential_provider`
-   for all 17 built-ins
-   (`builtin_registration_order()`). Each of those
-   helpers resolves that provider's own config entry first, then its
+   for every built-in
+   (`builtin_registration_order()`). Each resolves that provider's own config entry first, then its
    conventional env var. **Declaring one provider in config does NOT disable
    env-var auto-registration for the others** — resolution is per-provider
    and independent. The trailing
    `if registry.list().is_empty() { register_builtin(registry) }`
-   is a redundant safety net that only fires when
-   config-based registration produced zero results; do not treat it as the
-   mechanism that supplies the other providers. Do not "fix" registration by
-   registering providers ad hoc.
+   is only a zero-result safety net; never treat it as the registration
+   mechanism or register ad hoc.
    `register_builtin_with_config_for_turn` is the **turn** entry point: same
    pass, plus the connection pin and a typed error for an unresolvable
    credential (rule 4a). `register_builtin_with_config_connections` is the
    **process-wide** entry point (`codegg exec`, `codegg models`, `/models`,
-   the pickers): it pins *every* provider that has exactly one `Active`
-   connection with a secret binding, via
+   the pickers): it pins *every* provider with exactly one `Active` connection
+   carrying a secret binding, via
    `session_selection::connection_credential_locators`, because those surfaces
    have no session and no turn and would otherwise refuse any provider whose
    rotation left an orphan record. Both delegate to
    `register_builtins_with_store(registry, config, store, pins)`, which every
    other entry point shares — add a built-in through the three helpers, never
    a fourth path, so a new provider inherits the pin automatically.
-   Exact totals are `builtin_registration_order()` / the catalog, not this
-   contract.
 2. **`ExternalCommand` auth is unsupported.** Never add it as a production
    credential source.
 3. **Never log secrets.** `codegg auth status` never prints stored secrets;
@@ -72,38 +70,86 @@ to violate.
    config → user store → legacy fields via `AuthResolver`, then the
    provider-id store fallback. No parallel lookup chains.
 4a. **A turn authenticates with its connection's credential, and nothing
-   else.** The store is unsorted, so a first-match pick over a provider's
-   records authenticates with whatever was stored first — after a rotation,
-   the key the user replaced. A turn bound to a durable connection therefore
-   resolves that connection's `secret_binding` account by **exact**
-   `(provider_ref, account_ref)` and pins it, ahead of config, env, and the
-   store: rotation exists precisely so the connection's key changes while
-   those still hold the old one. Plumb the locator through
+   else.** The store is unsorted, so a first-match pick authenticates with
+   whatever was stored first — the key a rotation replaced.
+   A turn bound to a durable connection therefore resolves that connection's
+   `secret_binding` account by **exact** `(provider_ref, account_ref)` and
+   pins it, ahead of config, env, and the store. Plumb the locator through
    `TurnRunInput::credential_locator` (never plaintext) and build the turn's
-   registry with `register_builtin_with_config_for_turn`.
-   With no connection, several usable records for the turn's provider are
+   registry with `register_builtin_with_config_for_turn`. The registry
+   `provider_id` comes from **the same pinned row** — one connection, one
+   authority — and is never re-resolved from the client-supplied model
+   string: a second connection of one kind makes that ambiguous
+   (`ambiguous_provider`) and stops every turn for a session that already
+   chose. The client string is still resolved for **existence** — an unknown
+   provider keeps its own code, an ambiguous kind is not a refusal — and the
+   process-wide paths keep the exactly-one rule unchanged.
+   With no connection, several usable records are
    `AuthError::AmbiguousCredential` / `TurnCredentialError::Ambiguous`, naming
    every candidate account; one record is unchanged; expired records are not
    candidates. A bound-but-missing record is a hard
-   `TurnCredentialError::Missing`, never a fallback to another record for the
-   same provider. Never add a "pick the first/most recent record" shortcut,
-   and never let a turn fall back to `register_builtin_with_config`.
+   `TurnCredentialError::Missing`, never a fallback to another record.
+   Never add a "pick the first/most recent record" shortcut, and never let a
+   turn fall back to `register_builtin_with_config`.
 4c. **Every persisted catalog is wire-qualified.** Provision discovers through
    `Provider::models()` (already filtered by `qualify_models`); refresh and
    rotate discover through the provider-neutral `CompatibleProbe` and must
-   apply `qualify_routable_models` themselves. An unqualified catalog
-   advertises models that fail closed at `wire_unresolved` before any request
-   is built, and alphabetical order puts the worst offenders first — on OpenCode
-   Go, `cat-jam-free` sorts first with no reviewed mapping, so the very first
-   row a user lands on could never work. Scope the filter to providers
-   `shared_provider_id` adapts; leave every other upstream untouched. Digest
+   apply `qualify_routable_models` themselves. An unqualified model fails
+   closed at `wire_unresolved` before any request is built. Scope the filter
+   to providers `shared_provider_id` adapts; leave every other upstream untouched. Digest
    the *stored* rows so "catalog changed" means what a user can select changed.
 4b. **Setup catalog owns onboarding metadata.** New built-in providers need
    a `setup_catalog` definition (explicit connectable disposition) plus a
    durable-builder arm — never a second name list, and never a fake
    API-key coercion for OAuth/signing/multi-field auth. The
    `catalog_covers_builtin_registration_order_with_explicit_disposition`
-   test enforces this.
+   test enforces this. OAuth entries carry `SetupAuthFlow::OAuthDevice`
+   (x.ai) or `OAuthLoopback` (ChatGPT), `CredentialCapability::BearerOnly`,
+   fixed base URLs and `SetupConstruction::{XaiOAuth,ChatGptOAuth}`; the DTO
+   exposes `auth_flow` and the TUI derives the flow from it, never from
+   provider ids.
+4b-1. **OAuth follows the pinned upstream crates, not a local rewrite.**
+   `eggpass-auth`/`eggpass-provider` own PKCE/state, device polling, token
+   exchange/refresh/revocation and ChatGPT Responses shaping; call their APIs,
+   never a parallel implementation. `src/auth/oauth.rs` owns daemon flow state,
+   the `127.0.0.1:0` loopback listener, cancellation/expiry, `Drop` cleanup
+   and `create_oauth_connection`; static create for an OAuth entry returns
+   `oauth_flow_required`. Flow DTOs carry no tokens/codes/verifiers/client
+   secrets; `CredentialStore::put_oauth` is additive (`encrypted_oauth` +
+   host id), static records stay unchanged, and refreshable OAuth records never
+   fail as `Expired`. Full contract: `architecture/auth.md` and
+   `architecture/provider.md`.
+4d. **Declared connection auth is a reconcile-time projection.**
+   `reconcile_once` resolves declarations in the global layer with
+   `LOCAL_OWNER_PRINCIPAL_ID` and routes auth through `AuthResolver`. Persist a
+   resolved non-empty credential in `CredentialStore`, writing only when
+   changed, then bind it. Enabled unresolved rows stay unbound
+   `CredentialMissing` (`Disabled` stays disabled); retract a config-materialized
+   binding when auth changes or stops resolving. A rotated connection is retired
+   in place: its row, lifecycle row, tombstone, audit history and repointed
+   sessions are kept, its declaration leaves the file, and the audit pair
+   `replace:superseded` without `transition:tombstoned` is what keeps the
+   reconcile pass from purging it. Never add turn-time config reads
+   or parallel env/decryption paths; full contract: `architecture/provider.md`.
+4e. **The import is an explicit command, never a startup side effect.**
+   `codegg connections import [--dry-run]` sends `CoreRequest::ProviderConnectionImport`,
+   and the daemon owns both the rows and the file. A candidate is a row with no
+   `config:materialized` event whose state is `active` or `credential_missing`; a
+   declaration already in the file wins and the row is adopted, and a vanished
+   declaration is a removal, never an import. The ownership marker is written
+   after the file, never before, and every declaration lands in one atomic
+   multi-delta write. A dry run writes nothing at all. Never turn this into a
+   daemon-startup rewrite: an automatic edit of the user's configuration file is
+   the silent escalation C001 exists to stop.
+4f. **A rotation writes the declaration, then projects the row.** The file
+   is the authority for a connection's definition, so a rotation that changed
+   only the row would be undone by the next reconcile. `rotate_transaction`
+   resolves the declaration it commits with `ConnectionDeclaration::resolve`,
+   writes it through the configuration write authority, and projects the row
+   through `apply_definition`, the one write of the definition columns. A
+   declaration the file would refuse is a refusal (`declaration_invalid`), and
+   the ownership marker is written after the file, never before. Full
+   contract: `architecture/provider.md`.
 5. **MCP OAuth stays separate from `CredentialStore`.** A `TokenSet` is a
    server-scoped multi-field lifecycle (access/refresh/expiry/type/scope)
    with its own versioned whole-store envelope; it reuses only the
@@ -121,15 +167,17 @@ to violate.
    A `Blocked` outcome must be reported with its concrete blockers and must
    leave the tombstone so `p` can finish; `purge` stays revision-checked and
    transactional.
-6b-1. **Session references never block a delete.** `delete_permanently` calls
-   `detach_sessions` first, clearing `session.provider_connection_id` and the
-   matching `selected_session` reference rows in one transaction. A session
-   pinned to a connection is history, not a live handle, and treating it as a
-   blocker makes a connection permanently undeletable with no operator action
-   that can clear it. Only `active_runtime` and `provisioning_operation`
-   describe in-flight work and must still block; do not widen detachment to
-   those. `purge_eligibility` still reports session counts for callers that ask
-   before deleting.
+6b-1. **Session references never block a delete; the session's pin survives
+   it.** `delete_permanently` calls `release_session_references` first, which
+   drops the matching `selected_session` reference rows. A session pinned to a
+   connection is history, not a live handle, and treating it as a blocker makes
+   a connection permanently undeletable with no operator action that can clear
+   it. Only `active_runtime` and `provisioning_operation` describe in-flight
+   work and must still block; do not widen the release to those. The removal
+   does **not** clear `session.provider_connection_id`: the pin stays, the row
+   behind it is gone, and the turn refuses with `connection_missing` rather
+   than falling back to the ambient store. Only an explicit re-selection clears
+   the pin.
 6c. **Rotation prunes only what it can prove is dead.**
    `prune_superseded_credential` removes a rotation's own superseded record,
    and only when no other `provider_connections` row shares its
@@ -144,9 +192,8 @@ to violate.
    `Provider::models()` call proves only that the catalog is usable — several
    built-ins return local/static arrays with no network I/O, generic
    compatible discovery falls back rather than proving auth, and some
-   provider `/models` endpoints are publicly readable (the real OpenCode Go
-   gateway answers `200` to `GET /models` with *no* `Authorization` header at
-   all). `CredentialVerification::from_probe` is the only place a **catalog
+   provider `/models` endpoints are publicly readable (OpenCode Go's gateway
+   answers `200` with no `Authorization` header). `CredentialVerification::from_probe` is the only place a **catalog
    probe** may derive a verdict, and every strategy now lands on `Unverified`
    from it.
    **Only a real completion produces `Verified`.** `CompatibleCredentialProbe`
@@ -156,8 +203,7 @@ to violate.
    shared profile resolved for that model rather than hardcoding Chat. A typed
    401/403 fails the probe so a dead key can never be committed; an empty
    catalog, an unresolved wire mapping, a timeout, a cancellation, or any
-   non-authentication status yields `Unverified`, never a promotion and never a
-   rejection. Never derive a verdict from a probe result, a model count, or a
+   non-authentication status yields `Unverified`. Never derive a verdict from a probe result, a model count, or a
    `healthy` health row.
    `scripts/check_provider_qualification.py` enforces the naming and the
    typed write path.
@@ -199,33 +245,67 @@ to violate.
     per-model capability record answers that, and it has four independent
     dimensions — the accepted effort labels, whether reasoning can be
     disabled, whether a fixed thinking budget is accepted (and its bounds),
-    and whether the model always reasons — each carrying a status in the
-    kernel's vocabulary (`Supported | Unsupported | Unknown | Mixed |
-    Conflicting`). An **undeclared** dimension is `Unknown`, never
-    `Unsupported`: "nobody published a contract for this" is not the same
-    claim as "the model refuses this". Never fabricate a label, never turn
+    and whether the model always reasons — each with a kernel status
+    (`Supported | Unsupported | Unknown | Mixed | Conflicting`). An **undeclared** dimension is `Unknown`, never
+    `Unsupported`: "nobody published a contract for this" is not "the model
+    refuses this". Never fabricate a label, never turn
     a depth label into a token budget, and never mark a dimension
     `Unsupported` because it is simply unknown. The effective capability is
     resolved in the order **operator/config override ▸ adapter baseline ▸
-    discovery overlay ▸ unknown**, and every source may only **narrow**:
-    the merged accepted-label set is the intersection of the declared sets,
+    discovery overlay ▸ unknown**, and every source may only **narrow**: the
+    merged set is the intersection of the declared sets,
     and an overlay that introduces a label, a bound, or an always-reasons
-    value the effective record does not carry is rejected in full and the
-    rejection is reported. The admission policy is the kernel's
-    **fail-closed** default (`unsupported → Reject`, `unknown → Reject`,
-    `mixed → WarnDrop`): a selection the model does not accept is refused
-    at turn admission with a typed error naming the model and the
-    dimension, and no provider request is dispatched. A dropped dimension
-    is recorded as a notice that says what was dropped — a silently dropped
-    dimension is the defect this contract exists to remove. The kernel's
+    value the effective record does not carry is rejected in full and reported. `local_admission_policy` disposes as
+    `unsupported → WarnDrop`, `mixed → WarnDrop`, `unknown → Allow`: an
+    unestablished dimension is forwarded, because no contract is not
+    evidence of refusal, and a dropped one is recorded as a notice — a
+    silently dropped dimension is the defect this contract removes. The kernel's
     neutral capability type is status-only: it never validates a label, so
-    the accepted-label set stays in CodeGG's record.
+    the accepted-label set stays in CodeGG's record. Publish it on **every**
+    surface that lists models: the selection response is connection-scoped,
+    so a capability carried only there reaches no session on a configured
+    provider and the picker offers no level; `ModelInfo` carries it too.
+13. **Media encoding is not model capability.** `media_bounds::validate_request_media`
+    checks resolved `ProviderWirePolicy.media` and family limits before serialization;
+    per-part limits are min(P002 cap, family cap). Video remains a `video/*` document.
+    Unsupported kinds return typed errors, never silent drops. The matrix and limits
+    live in `architecture/provider.md` under *Provider media encoding*.
+14. **A pre-output canonical stream `error` is transient.** `wire.rs::push_event`
+    maps `CanonicalEventType::Error` to `ProviderError::Stream`
+    (`stream_interrupted`), retried within the attempt bound only before visible
+    output; after output the attempt is superseded, never replayed. Framing/decode,
+    malformed arguments, invalid tool-call state and post-terminal errors stay
+    permanent `provider_stream` API errors.
+
+## Model addressing and the registration key
+
+- A model string names exactly one connection. `KIND:NAME/MODEL` is the named
+  form; `KIND/MODEL` and `other:ID/MODEL` keep their legacy meaning. The
+  grammar and its store-backed resolver live in
+  `crates/codegg-core/src/session/qualified_model.rs` (`ModelAddress::parse`,
+  `resolve_qualified_model`). A surface that accepts a model string calls that
+  resolver; do not add a second split of your own.
+- `ProviderRegistry` keys on a **registration key**, not `Provider::id()`: the
+  bare kind for a single active connection, `KIND:NAME` when a kind has
+  several. `get` refuses an ambiguous `id()` scan on purpose, because the
+  credential lives inside each instance. Use `get_any_of_kind` only where the
+  provider is not used to build a request.
+- `connection_credential_locators` emits one locator per active connection.
+  Dropping a kind because it has more than one connection is the defect this
+  line repaired; never restore it.
+- A rotation under an existing name re-points the pinned sessions inside
+  `EggpoolProvisioner::finalize`, in the transaction that publishes the
+  replacement. Never re-point a pin outside it, and never substitute a
+  sibling connection for a refused pin.
+
+Full contract: `architecture/provider.md`.
 
 ## Static Guards
 
 ```bash
 bash scripts/check_provider_connections_m4_coverage.sh      # connection lifecycle coverage
 bash scripts/check_provider_connections_tombstone_compat.sh  # tombstone compat
+python3 scripts/check_provider_connection_definition_authority.py  # one write of the definition columns
 python3 scripts/check_provider_qualification.py             # catalog != credential verification
 python3 scripts/check_provider_wire_boundary.py             # only neutral eggpool contracts
 python3 scripts/check_provider_multi_surface_dispatch.py    # one surface per request, fails closed
@@ -244,19 +324,17 @@ codegg providers          # against real config, not a static list
 codegg models -p openai
 ```
 
-The root package's integration tests are **families** — one cargo executable
-per subject area, under `tests/<family>/`. `cargo test --test <member>` names
-no target, selects zero tests, and still exits 0. The OpenCode Go trajectory
-is a member of the `agent_loop` family, so the correct form is
-`cargo test --test agent_loop -- opencode_go_connection_trajectory`.
+Integration tests are **families** under `tests/<family>/`; `--test <member>`
+selects zero tests. The OpenCode Go trajectory lives in the `agent_loop`
+family: `cargo test --test agent_loop -- opencode_go_connection_trajectory`.
 
 The cross-layer trajectory redirects the OpenCode Go **origin** onto a loopback
-capture server so a real inference request can be observed. That redirect lives
-behind the `codegg-providers` `capture-test-support` feature, which the root
-crate enables through a **dev-dependency only**. If you touch endpoint ownership,
-keep it that way: path, per-surface auth shape, and the surface decision must
-still come from the shared provider profile. Never add a config- or
-env-reachable endpoint override to make a test pass.
+capture server so a real inference request can be observed, behind the
+`codegg-providers` `capture-test-support` feature that the root crate enables
+through a **dev-dependency only**. If you touch endpoint ownership, keep it
+that way: path, per-surface auth shape, and the surface decision must still
+come from the shared provider profile. Never add a config- or env-reachable
+endpoint override to make a test pass.
 
 ## See Also
 
@@ -270,122 +348,4 @@ env-reachable endpoint override to make a test pass.
 
 ## Source verification
 
-Verified 2026-10-06 against `architecture/provider.md`,
-`architecture/auth.md`, `architecture/crypto.md`,
-`crates/codegg-providers/src/provider_core.rs`,
-`crates/codegg-providers/src/auth_types.rs`,
-`crates/codegg-providers/src/setup_catalog.rs`,
-`crates/codegg-providers/src/wire.rs`, `crates/codegg-providers/src/circuit.rs`,
-`crates/codegg-providers/src/fallback.rs`, `crates/codegg-providers/src/cache.rs`,
-`crates/codegg-providers/src/discovery.rs`,
-`crates/codegg-providers/src/provider_profile.rs`,
-`crates/codegg-config/src/encryption.rs`, `src/auth/cli.rs`, `src/auth/mod.rs`,
-`src/main.rs`, and `scripts/`. Corrected the streaming row (`sse_parser.rs`
-was retired; the shared `eggpool-wire` kernel bridge `wire.rs` now owns
-canonical encode and stream decode), the `CredentialCapability` attribution
-(defined in `auth_types.rs:102` and re-exported from `provider_core.rs:16` as
-`ProviderCredentialCapability`; `credential_capability_for` is the
-provider-side entry point), and the truncated test name
-`catalog_covers_builtin_registration_order` →
-`catalog_covers_builtin_registration_order_with_explicit_disposition`.
-
-**Corrected a materially wrong invariant.** The skill previously claimed
-that one config-declared provider suppresses the whole env-var sweep.
-Disproved by `provider_core.rs:1023-1317`: the config-first path makes 17
-explicit per-provider registration calls (each config-then-env-var), and the
-`if registry.list().is_empty()` guard at `provider_core.rs:1317` is a
-redundant fallback. `architecture/provider.md:82-86` and `:471-477` already
-stated the correct per-provider independence; the skill now matches both the
-source and that doc. Counts confirmed empirically: 17 entries in
-`builtin_registration_order()` (`provider_core.rs:627`) and 17 registration
-calls in `register_builtin_with_config`, versus 15 env vars in
-`register_builtin` (`provider_core.rs:533-626`).
-Claims without a traceable source were removed rather than guessed.
-
-**Added the per-model reasoning capability contract (2026-10-21).** Rule 12
-is new. Verified against `crates/codegg-config/src/schema.rs`
-(`ReasoningCapabilityRecord`, `ReasoningCapabilityStatus`),
-`crates/codegg-core/src/model_profile/capability.rs` (the merge rule, the
-resolution order, and `evaluate_reasoning_selection`),
-`crates/codegg-core/build.rs` (the `Profile` and `ReasoningCapability`
-mirrors), `crates/codegg-providers/src/capability.rs` (the kernel's
-capability machinery reached through the single `eggpool-wire`
-declaration), `src/core/daemon_turns.rs` (`admit_reasoning_capability`),
-the shipped adapter assets under
-`crates/codegg-core/assets/model-adapters/`, and
-`scripts/check_model_profile_capability_mirror.py`. The rule,
-`architecture/provider.md`, `architecture/config.md` and
-`architecture/model-adapters.md` were updated in the same change, because
-the provider doc previously described no per-model capability contract at
-all — an unsupported selection was forwarded and came back as silence.
-
-**Added the open reasoning vocabulary contract (2026-10-21).** Rule 11 is new.
-Verified against `crates/codegg-protocol/src/core.rs`
-(`KNOWN_REASONING_EFFORT_LABELS`, `ReasoningOverride::Effort { level: String }`,
-`ReasoningCapabilitiesDto`), `crates/codegg-providers/src/wire.rs`
-(`reasoning_intent` carries the label verbatim),
-`crates/codegg-core/src/approval.rs` (the durable selection and its
-validation), `src/core/daemon_turns.rs`
-(`resolve_reasoning_selection`, `check_reasoning_label`), and
-`scripts/check_reasoning_vocabulary_open.py`. The rule and
-`architecture/provider.md` were updated in the same change, because the
-provider doc previously described the per-turn field as frontend-local and
-never persisted, which stopped being true once the daemon took ownership of
-the selection.
-
-**Added the turn credential-authority and pruning contracts (2026-10-15).**
-Rules 1, 4a, and 6c are new; `architecture/provider.md` was corrected in the
-same change, because its "provider resolution picks a single record per
-provider" phrasing described the file-order bug this work removed. Verified
-against `crates/codegg-providers/src/provider_core.rs`
-(`register_builtin_with_config_for_turn`, `resolve_provider_credential`,
-`RegistrationScope`), `crates/codegg-providers/src/auth_types.rs`
-(`AuthError::AmbiguousCredential`, `ResolvedAuthSource::ConnectionBinding`,
-`CredentialStore::records_for_provider`), `src/agent/turn_runtime.rs`
-(`TurnRunInput::credential_locator`), `src/core/daemon_turns.rs` (locator
-derivation from the selected connection), and `src/core/eggpool.rs`
-(`prune_superseded_credential`, `credential_account_referenced`). The
-`provider_core.rs` line numbers in rules 1, 4 and in the older verification
-note below were dropped rather than re-pinned, since this change moved them.
-
-Second pass (2026-10-23): re-verified against
-`crates/codegg-providers/src/{provider_core,auth_types,setup_catalog,wire,circuit,fallback,cache,discovery,provider_profile,qualification}.rs`,
-`crates/codegg-config/src/encryption.rs`, `src/auth/{cli,mod}.rs`,
-`src/main.rs`, `src/core/{eggpool,daemon_turns,provider_qualification}.rs`,
-`src/agent/{turn_runtime,provider_qualification}.rs`, `scripts/`, and the
-`agent_loop` test family.
-
-Confirmed unchanged: the **17** built-ins in `builtin_registration_order()`
-(`crates/codegg-providers/src/provider_core.rs:627` — anthropic, openai,
-google, openrouter, opencode_zen, mistral, groq, deepinfra, cerebras, cohere,
-together, perplexity, xai, venice, minimax, opencode_go, generalcompute) and
-the **15** env vars in the `register_builtin` sweep
-(`provider_core.rs:533-626` — `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `OPENCODE_ZEN_API_KEY`,
-`MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPINFRA_API_KEY`, `CEREBRAS_API_KEY`,
-`COHERE_API_KEY`, `TOGETHERAI_API_KEY`, `PERPLEXITY_API_KEY`, `XAI_API_KEY`,
-`VENICE_API_KEY`, `MINIMAX_API_KEY`); the redundant
-`if registry.list().is_empty()` fallback; `models.rs` and `catalog.rs` being
-absent from `crates/codegg-providers/src/`; `CredentialCapability` living in
-`auth_types.rs` and re-exported from `provider_core.rs`; `ExternalCommand`
-being unsupported; `TurnRunInput::credential_locator`
-(`src/agent/turn_runtime.rs:190`) and the locator derivation in
-`src/core/daemon_turns.rs:261`; `prune_superseded_credential`
-(`src/core/eggpool.rs:1814`) and `credential_account_referenced` (`:1850`);
-and the five provider guard scripts.
-
-Corrected: the `AuthSubcommand` enum was cited at `src/main.rs:508` (actually
-`:582`), and the `AuthCli` handlers at `src/auth/cli.rs:93`/`:124`/`:161`
-(actually `status` `:106`, `set_key` `:137`, `logout` `:174`). The
-`provider_core.rs` line numbers in the 2026-10-06 note had drifted —
-`builtin_registration_order()` `:592` → `:627`, `register_builtin`
-`:498-563` → `:533-626`, `register_builtin_with_config` `:890-1091` →
-`:1023-1317`, the empty-registry guard `:1088` → `:1317` — and
-`auth_types.rs:84` → `:102`, `provider_core.rs:17` → `:16`.
-
-Corrected: the OpenCode Go trajectory command named a target that does not
-exist. `opencode_go_connection_trajectory.inc` is a member of the
-`agent_loop` family, so `cargo test -p codegg --test
-opencode_go_connection_trajectory` selected zero tests and exited 0; it now
-reads `cargo test -p codegg --test agent_loop -- opencode_go_connection_trajectory`.
-
+Verified 2026-12-16: setup-catalog OAuth entries/flow fields (`crates/codegg-providers/src/{setup_catalog,oauth,chatgpt,auth_types}.rs`), daemon flows (`src/auth/oauth.rs`, `src/core/{daemon_providers,eggpool}.rs`), protocol DTOs/policy (`crates/codegg-protocol/src/provider.rs`, `crates/codegg-core/src/authorization/policy.rs`), connection/rotation/import contracts (`src/core/eggpool.rs`, `crates/codegg-core/src/{provider_connections.rs,session/qualified_model.rs}`, `src/core/{session_selection,daemon_turns}.rs`, `crates/codegg-providers/src/provider_core.rs`); live interactive OAuth sign-in not exercised. Verified 2026-12-17 for canonical stream-error retry against `wire.rs::push_event` and `provider_turn.rs::stream_with_retry_inner`.

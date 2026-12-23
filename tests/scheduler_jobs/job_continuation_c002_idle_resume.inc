@@ -1,4 +1,4 @@
-//! C002 explicitly authorized idle owner continuation.
+//! Explicitly authorized idle owner continuation.
 //!
 //! Default stays notify-only with zero autonomous tokens; only an explicit
 //! host-trusted grant may start one bounded idle owner turn. Fake executor
@@ -442,7 +442,7 @@ async fn expired_grant_and_exhausted_budget_suppress() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn legacy_resume_lease_without_grant_stays_notify_only() {
-    // M003 leases are preserved verbatim: the next-turn marker path is
+    // Leases are preserved verbatim: the next-turn marker path is
     // untouched. The idle coordinator requires a grant, so a legacy
     // `resume_owner` subscription without one stays notify-only here.
     let pool = common::pool::isolated_pool().await;

@@ -40,7 +40,7 @@ fn smoke_config(binary: String) -> Config {
 async fn current_eggsearch_process_is_compatible_with_all_wrappers() {
     let binary = std::env::var("CODEGG_EGGSEARCH_BIN")
         .expect("set CODEGG_EGGSEARCH_BIN to the exact eggsearch binary under test");
-    // M005: explicit runtime context flows into every wrapper under test.
+    // Explicit runtime context flows into every wrapper under test.
     let (search_runtime, report) = bootstrap_search_runtime(&smoke_config(binary)).await;
     println!("bootstrap: {:?}", report.summary_lines());
     println!("tool_inventory: {:?}", report.tools);

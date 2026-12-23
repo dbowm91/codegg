@@ -1,0 +1,197 @@
+{
+  "app_log_path": "plans/closure/sessionless-workspace-authority-corrective/receipts/c005-20261204T114800Z-6371/daemon/daemon.log",
+  "before_close_frame": {
+    "marker_visible": true,
+    "screenshot_exit": 0,
+    "text_exit": 0
+  },
+  "captured_at": "2026-12-04T11:48:03.049039+00:00",
+  "close_arm_visible": true,
+  "commands": [
+    {
+      "exit_code": 0,
+      "label": "validate-isolated-config"
+    },
+    {
+      "exit_code": 0,
+      "label": "launch-first"
+    },
+    {
+      "exit_code": 0,
+      "label": "expect-initial-prompt"
+    },
+    {
+      "exit_code": 0,
+      "label": "submit-prompt"
+    },
+    {
+      "exit_code": 0,
+      "label": "expect-before-close"
+    },
+    {
+      "exit_code": 0,
+      "label": "before-close-screenshot"
+    },
+    {
+      "exit_code": 0,
+      "label": "before-close-text"
+    },
+    {
+      "exit_code": 0,
+      "label": "escape-before-close"
+    },
+    {
+      "exit_code": 0,
+      "label": "arm-close"
+    },
+    {
+      "exit_code": 0,
+      "label": "observe-close-arm"
+    },
+    {
+      "exit_code": 0,
+      "label": "confirm-close"
+    },
+    {
+      "exit_code": 0,
+      "label": "wait-first-exit"
+    },
+    {
+      "exit_code": 0,
+      "label": "launch-second"
+    },
+    {
+      "exit_code": 1,
+      "label": "expect-resumed-transcript"
+    },
+    {
+      "exit_code": 0,
+      "label": "after-reopen-screenshot"
+    },
+    {
+      "exit_code": 0,
+      "label": "after-reopen-text"
+    },
+    {
+      "exit_code": 0,
+      "label": "close-c005-first-6371"
+    },
+    {
+      "exit_code": 0,
+      "label": "close-c005-second-6371"
+    },
+    {
+      "exit_code": 0,
+      "label": "stop-isolated-codegg-daemon"
+    }
+  ],
+  "first_launch": {
+    "exit_code": 0,
+    "initial_prompt_exit": 0,
+    "stderr": "daemon logging to /tmp/c005h-6371/.tui-test/c005-first-6371.log\n",
+    "stdout": "{\n  \"pid\": 6374,\n  \"ready\": false,\n  \"recording\": \"\",\n  \"session\": \"c005-first-6371\",\n  \"shell_pid\": 6375\n}\n"
+  },
+  "first_process_exited": true,
+  "first_turn": {
+    "marker_expect_exit": 0,
+    "marker_visible": true,
+    "submit_exit": 0,
+    "turn_receipt": {
+      "session_id": "6f004006-b463-4149-837f-229ceb95e945",
+      "status": "accepted",
+      "submission_id": "870337ed-27fa-4888-89ad-3c840efa38a4",
+      "turn_id": "turn-63b4b6e5-1d0f-4632-afcd-a8d4b9f3a1c7"
+    }
+  },
+  "identity": {
+    "session_id": "6f004006-b463-4149-837f-229ceb95e945",
+    "turn_receipt": {
+      "session_id": "6f004006-b463-4149-837f-229ceb95e945",
+      "status": "accepted",
+      "submission_id": "870337ed-27fa-4888-89ad-3c840efa38a4",
+      "turn_id": "turn-63b4b6e5-1d0f-4632-afcd-a8d4b9f3a1c7"
+    }
+  },
+  "isolation": {
+    "daemon_home": "plans/closure/sessionless-workspace-authority-corrective/receipts/c005-20261204T114800Z-6371/daemon",
+    "data_home": "plans/closure/sessionless-workspace-authority-corrective/receipts/c005-20261204T114800Z-6371/data",
+    "provider": "127.0.0.1 deterministic OpenAI-compatible stub",
+    "workspace": "plans/closure/sessionless-workspace-authority-corrective/receipts/c005-20261204T114800Z-6371/workspace"
+  },
+  "reopen": {
+    "expect_exit": 1,
+    "frame_marker_visible": false,
+    "marker_visible": false,
+    "screenshot_exit": 0,
+    "text_exit": 0
+  },
+  "run_dir": "plans/closure/sessionless-workspace-authority-corrective/receipts/c005-20261204T114800Z-6371",
+  "second_launch": {
+    "exit_code": 0,
+    "stderr": "daemon logging to /tmp/c005h-6371/.tui-test/c005-second-6371.log\n",
+    "stdout": "{\n  \"pid\": 6483,\n  \"ready\": false,\n  \"recording\": \"\",\n  \"session\": \"c005-second-6371\",\n  \"shell_pid\": 6484\n}\n"
+  },
+  "transcript_after_reopen": {
+    "row_count": 2,
+    "rows": [
+      {
+        "data": {
+          "id": "msg_650eef02714444ae954b46368c312429_user",
+          "messageID": "msg_650eef02714444ae954b46368c312429_user",
+          "parts": [
+            {
+              "id": "msg_650eef02714444ae954b46368c312429_user_0",
+              "messageID": "msg_650eef02714444ae954b46368c312429_user",
+              "sessionID": "6f004006-b463-4149-837f-229ceb95e945",
+              "text": "Please reply with the stream content exactly.",
+              "type": "text"
+            }
+          ],
+          "role": "user",
+          "session_id": "6f004006-b463-4149-837f-229ceb95e945"
+        },
+        "id": "msg_650eef02714444ae954b46368c312429_user",
+        "session_id": "6f004006-b463-4149-837f-229ceb95e945"
+      },
+      {
+        "data": {
+          "id": "msg_650eef02714444ae954b46368c312429_assistant",
+          "messageID": "msg_650eef02714444ae954b46368c312429_assistant",
+          "parts": [
+            {
+              "id": "msg_650eef02714444ae954b46368c312429_assistant_0",
+              "messageID": "msg_650eef02714444ae954b46368c312429_assistant",
+              "sessionID": "6f004006-b463-4149-837f-229ceb95e945",
+              "text": "C005_SAVED_TRANSCRIPT_OK",
+              "type": "text"
+            }
+          ],
+          "role": "assistant",
+          "session_id": "6f004006-b463-4149-837f-229ceb95e945"
+        },
+        "id": "msg_650eef02714444ae954b46368c312429_assistant",
+        "session_id": "6f004006-b463-4149-837f-229ceb95e945"
+      }
+    ]
+  },
+  "transcript_before_close": {
+    "row_count": 0,
+    "rows": []
+  },
+  "transcript_load_log_lines": [
+    "\u001b[2m2026-12-04T11:48:00.820687Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2msqlx::query\u001b[0m\u001b[2m:\u001b[0m \u001b[3msummary\u001b[0m\u001b[2m=\u001b[0m\"CREATE TABLE IF NOT \u2026\" \u001b[3mdb.statement\u001b[0m\u001b[2m=\u001b[0m\"\\n\\n\\n        CREATE TABLE IF NOT EXISTS agent_run_transcript (\\n            run_id TEXT NOT NULL,\\n            ordinal INTEGER NOT NULL,\\n            role TEXT NOT NULL CHECK (role IN ('orchestrator','internal')),\\n            kind TEXT NOT NULL CHECK (kind IN (\\n                'model_message','tool_call','tool_result','terminal_note'\\n            )),\\n            redacted_body TEXT NOT NULL,\\n            byte_len INTEGER NOT NULL,\\n            created_at INTEGER NOT NULL,\\n            PRIMARY KEY (run_id, ordinal),\\n            FOREIGN KEY (run_id) REFERENCES agent_run(run_id) ON DELETE CASCADE\\n        )\\n        \\n\" \u001b[3mrows_affected\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3mrows_returned\u001b[0m\u001b[2m=\u001b[0m0 \u001b[3melapsed\u001b[0m\u001b[2m=\u001b[0m123.75\u00b5s \u001b[3melapsed_secs\u001b[0m\u001b[2m=\u001b[0m0.00012375",
+    "\u001b[2m2026-12-04T11:48:00.820811Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2msqlx::query\u001b[0m\u001b[2m:\u001b[0m \u001b[3msummary\u001b[0m\u001b[2m=\u001b[0m\"CREATE INDEX IF NOT \u2026\" \u001b[3mdb.statement\u001b[0m\u001b[2m=\u001b[0m\"\\n\\nCREATE INDEX IF NOT EXISTS idx_agent_run_transcript_run ON agent_run_transcript(run_id, ordinal)\\n\" \u001b[3mrows_affected\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3mrows_returned\u001b[0m\u001b[2m=\u001b[0m0 \u001b[3melapsed\u001b[0m\u001b[2m=\u001b[0m94.166\u00b5s \u001b[3melapsed_secs\u001b[0m\u001b[2m=\u001b[0m9.4166e-5",
+    "\u001b[2m2026-12-04T11:48:00.820949Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2msqlx::query\u001b[0m\u001b[2m:\u001b[0m \u001b[3msummary\u001b[0m\u001b[2m=\u001b[0m\"CREATE TABLE IF NOT \u2026\" \u001b[3mdb.statement\u001b[0m\u001b[2m=\u001b[0m\"\\n\\n\\n        CREATE TABLE IF NOT EXISTS agent_run_transcript_state (\\n            run_id TEXT PRIMARY KEY,\\n            next_ordinal INTEGER NOT NULL,\\n            total_bytes INTEGER NOT NULL,\\n            truncated INTEGER NOT NULL,\\n            FOREIGN KEY (run_id) REFERENCES agent_run(run_id) ON DELETE CASCADE\\n        )\\n        \\n\" \u001b[3mrows_affected\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3mrows_returned\u001b[0m\u001b[2m=\u001b[0m0 \u001b[3melapsed\u001b[0m\u001b[2m=\u001b[0m102.25\u00b5s \u001b[3melapsed_secs\u001b[0m\u001b[2m=\u001b[0m0.00010225",
+    "\u001b[2m2026-12-04T11:48:00.821310Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2msqlx::query\u001b[0m\u001b[2m:\u001b[0m \u001b[3msummary\u001b[0m\u001b[2m=\u001b[0m\"CREATE TABLE IF NOT \u2026\" \u001b[3mdb.statement\u001b[0m\u001b[2m=\u001b[0m\"\\n\\n\\n        CREATE TABLE IF NOT EXISTS agent_run_attempt (\\n            run_id TEXT NOT NULL,\\n            attempt_ordinal INTEGER NOT NULL,\\n            event TEXT NOT NULL CHECK (event IN ('attempt','outcome','attention')),\\n            attempt_kind TEXT NOT NULL CHECK (attempt_kind IN ('original','continuation')),\\n            continued_from_ordinal INTEGER,\\n            principal TEXT NOT NULL,\\n            principal_turn_id TEXT NOT NULL,\\n            authority_digest TEXT NOT NULL,\\n            transcript_digest TEXT,\\n            failure_class TEXT,\\n            ceiling_json TEXT,\\n            outcome TEXT,\\n            detail TEXT,\\n            created_at INTEGER NOT NULL,\\n            PRIMARY KEY (run_id, attempt_ordinal, event),\\n            FOREIGN KEY (run_id) REFERENCES agent_run(run_id) ON DELETE CASCADE\\n        )\\n        \\n\" \u001b[3mrows_affected\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3mrows_returned\u001b[0m\u001b[2m=\u001b[0m0 \u001b[3melapsed\u001b[0m\u001b[2m=\u001b[0m154.084\u00b5s \u001b[3melapsed_secs\u001b[0m\u001b[2m=\u001b[0m0.000154084",
+    "\u001b[2m2026-12-04T11:48:00.821601Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2msqlx::query\u001b[0m\u001b[2m:\u001b[0m \u001b[3msummary\u001b[0m\u001b[2m=\u001b[0m\"CREATE TABLE IF NOT \u2026\" \u001b[3mdb.statement\u001b[0m\u001b[2m=\u001b[0m\"\\n\\n\\n        CREATE TABLE IF NOT EXISTS agent_run_continuation (\\n            run_id TEXT PRIMARY KEY,\\n            attempt_ordinal INTEGER NOT NULL,\\n            state TEXT NOT NULL CHECK (state IN ('claimed','dispatched','needs_attention')),\\n            principal TEXT NOT NULL,\\n            principal_turn_id TEXT NOT NULL,\\n            authority_digest TEXT NOT NULL,\\n            transcript_digest TEXT,\\n            failure_class TEXT NOT NULL,\\n            detail TEXT,\\n            created_at INTEGER NOT NULL,\\n            updated_at INTEGER NOT NULL,\\n            FOREIGN KEY (run_id) REFERENCES agent_run(run_id) ON DELETE CASCADE\\n        )\\n        \\n\" \u001b[3mrows_affected\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3mrows_returned\u001b[0m\u001b[2m=\u001b[0m0 \u001b[3melapsed\u001b[0m\u001b[2m=\u001b[0m123.042\u00b5s \u001b[3melapsed_secs\u001b[0m\u001b[2m=\u001b[0m0.000123042",
+    "\u001b[2m2026-12-04T11:48:00.955759Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2msqlx::query\u001b[0m\u001b[2m:\u001b[0m \u001b[3msummary\u001b[0m\u001b[2m=\u001b[0m\"SELECT run_id, attempt_ordinal, state, \u2026\" \u001b[3mdb.statement\u001b[0m\u001b[2m=\u001b[0m\"\\n\\nSELECT run_id, attempt_ordinal, state, principal, principal_turn_id, authority_digest, transcript_digest, failure_class, detail, created_at, updated_at FROM agent_run_continuation ORDER BY created_at ASC\\n\" \u001b[3mrows_affected\u001b[0m\u001b[2m=\u001b[0m0 \u001b[3mrows_returned\u001b[0m\u001b[2m=\u001b[0m0 \u001b[3melapsed\u001b[0m\u001b[2m=\u001b[0m81.875\u00b5s \u001b[3melapsed_secs\u001b[0m\u001b[2m=\u001b[0m8.1875e-5",
+    "\u001b[2m2026-12-04T11:48:01.675364Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2mcodegg_tui::commands::sessions\u001b[0m\u001b[2m:\u001b[0m starting session transcript load \u001b[3mrequest_id\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3msession_id\u001b[0m\u001b[2m=\u001b[0m6f004006-b463-4149-837f-229ceb95e945",
+    "\u001b[2m2026-12-04T11:48:01.727624Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2mcodegg_tui::commands::sessions\u001b[0m\u001b[2m:\u001b[0m daemon returned session transcript \u001b[3mrequest_id\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3msession_id\u001b[0m\u001b[2m=\u001b[0m6f004006-b463-4149-837f-229ceb95e945 \u001b[3mwire_count\u001b[0m\u001b[2m=\u001b[0m0",
+    "\u001b[2m2026-12-04T11:48:01.728963Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2mcodegg_tui::commands::sessions\u001b[0m\u001b[2m:\u001b[0m applying session transcript \u001b[3mrequest_id\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3msession_id\u001b[0m\u001b[2m=\u001b[0m6f004006-b463-4149-837f-229ceb95e945 \u001b[3mmessage_count\u001b[0m\u001b[2m=\u001b[0m0",
+    "\u001b[2m2026-12-04T11:48:02.277342Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mcodegg::agent::title\u001b[0m\u001b[2m:\u001b[0m session auto-titled \u001b[3msession_id\u001b[0m\u001b[2m=\u001b[0m6f004006-b463-4149-837f-229ceb95e945 \u001b[3mtitle\u001b[0m\u001b[2m=\u001b[0mC005_SAVED_TRANSCRIPT_OK",
+    "\u001b[2m2026-12-04T11:48:02.596684Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[1mrun\u001b[0m\u001b[1m{\u001b[0m\u001b[3msession_id\u001b[0m\u001b[2m=\u001b[0m6f004006-b463-4149-837f-229ceb95e945 \u001b[3mturn_count\u001b[0m\u001b[2m=\u001b[0m0\u001b[1m}\u001b[0m\u001b[2m:\u001b[0m \u001b[2mcodegg::agent::turn_completion\u001b[0m\u001b[2m:\u001b[0m session transcript persisted \u001b[3msession_id\u001b[0m\u001b[2m=\u001b[0m6f004006-b463-4149-837f-229ceb95e945 \u001b[3mwritten\u001b[0m\u001b[2m=\u001b[0m2 \u001b[3mrequested\u001b[0m\u001b[2m=\u001b[0m2"
+  ],
+  "probe_classification": "invalid_test_invocation",
+  "scope_note": "The app rejected --continue; no reopened-session load was attempted. This is a harness launch failure, not a C005 product failure receipt.",
+  "verdict": "harness-launch-failure-invalid-continue-flag"
+}

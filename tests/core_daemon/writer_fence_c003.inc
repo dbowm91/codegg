@@ -1,8 +1,8 @@
-//! C003 qualification: the checkout writer fence at the final native effect.
+//! Qualification: the checkout writer fence at the final native effect.
 //!
-//! The store's own tests live in `crates/codegg-core/tests/writer_permit.rs`;
-//! C002's adapter tests live in `tests/core_daemon/writer_permit_service.inc`. These cover
-//! what C003 adds: the fence's *placement* in the writer path, the
+//! The store's own tests live in `crates/codegg-core/tests/core_execution/writer_permit.inc`;
+//! The adapter tests live in `tests/core_daemon/writer_permit_service.inc`. These cover
+//! what the fence adds: its *placement* in the writer path, the
 //! containment rule, the fail-closed effect classes, and the mutual
 //! exclusion two runs on one checkout actually produce.
 //!
@@ -95,9 +95,8 @@ impl Drop for TempDir {
 // Containment at the final native effect
 // ---------------------------------------------------------------------------
 
-/// A write outside the run's own checkout is refused, and nothing lands on
-/// disk. This is the hole the `git` tool's model-supplied `workdir` used to
-/// open: a writer could reach a checkout the run does not own.
+/// Writes outside the run's checkout are refused before any effect; the
+/// `git` tool cannot select another checkout through model-supplied `workdir`.
 #[tokio::test]
 async fn a_write_outside_the_run_checkout_is_refused_before_any_effect() {
     let checkout = TempDir::new("checkout");

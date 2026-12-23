@@ -1,5 +1,6 @@
 use futures_util::StreamExt;
 
+use codegg_core::session::qualified_model::ModelAddress;
 use codegg_protocol::core::{
     editor_inline_refusal as refusal, CoreResponse, EditorInlineOutcome, ReasoningOverride,
 };
@@ -107,11 +108,20 @@ impl CoreDaemon {
         else {
             return refuse(refusal::MODEL_UNAVAILABLE);
         };
-        let provider_name =
-            crate::core::session_selection::runtime_model_provider_segment(&model).to_owned();
-        if provider_name.is_empty() {
-            return refuse(refusal::MODEL_UNAVAILABLE);
-        }
+        // The registry key the string names, which is not always the key it
+        // wrote: a kind with one active connection registers under the bare kind,
+        // so `openai:work/gpt-4o` must look up `openai`. Resolved from the same
+        // catalog the locators below come from, with the written key kept when
+        // the catalog cannot place it — the exact lookup then refuses.
+        let provider_key = match self.pool.clone() {
+            Some(pool) => {
+                crate::core::session_selection::pool_resolved_provider_key(&pool, &model).await
+            }
+            None => match ModelAddress::parse(&model) {
+                Ok(address) => address.provider_key().to_string(),
+                Err(_) => return refuse(refusal::MODEL_UNAVAILABLE),
+            },
+        };
 
         let mut registry = crate::provider::ProviderRegistry::new();
         let locators = match self.pool.clone() {
@@ -126,7 +136,7 @@ impl CoreDaemon {
             &locators,
             None,
         );
-        let provider = match registry.get(&provider_name) {
+        let provider = match registry.get(&provider_key) {
             Some(base) => base.clone_box(),
             None => return refuse(refusal::MODEL_UNAVAILABLE),
         };

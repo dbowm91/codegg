@@ -1,27 +1,5 @@
-//! Reproduction: concurrent Git fixtures must not interfere (C004 WP1).
-//!
-//! The C001 plan requires the named Git-routing and security-review tests to
-//! "create/own a temp Git worktree or explicitly bind a scoped repository cwd
-//! per test; do not rely on mutable shared process cwd or host repo state",
-//! and to "reproduce with true concurrent tests and temporary repositories".
-//!
-//! Two fixture shapes are in use in this repository:
-//!
-//! * a **per-test** temporary repository (`tempfile::TempDir`), used by the
-//!   security-review tests and the routing tests fixed in this milestone;
-//! * a **process-unique** directory under `.codegg/test_tmp/<pid>`, used where
-//!   the fixture has to live *inside* the workspace so the active-routing
-//!   validator does not reject it as `OutsideWorkspace`.
-//!
-//! This file proves the property that makes both shapes safe: two fixtures
-//! that exist at the same time never share a path, and one fixture's
-//! repository state is never visible in the other's. The reproduction is
-//! deliberately **cross-process** for the process-unique shape, because a
-//! single-process reproduction cannot show that two different processes
-//! derive different directories.
-//!
-//! The test is a regression guard: it fails if a fixture ever falls back to a
-//! shared path, a shared process cwd, or the host checkout.
+//! Concurrent Git fixtures use isolated temporary repositories or process-unique in-workspace paths when routing requires containment.
+//! This test proves both shapes remain separate across processes and never rely on shared cwd or host repository state.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

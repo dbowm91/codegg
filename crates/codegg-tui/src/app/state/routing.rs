@@ -5,14 +5,11 @@
 //!
 //! - the [`ProjectTabId`] -> canonical tab scope mapping;
 //! - the session_id -> tab_id index used by event routing;
-//! - the active heavy-view scope (which tab owns the legacy
-//!   `App::session_state` / `App::agent_state` surface);
+//! - active heavy-view scope: which tab owns legacy `App::session_state` / `App::agent_state`;
 //! - per-tab [`TabActivitySummary`] bounds (unread counts, pending
-//!   permissions / questions, last error, and last accepted sequence);
-//! - the monotonic reconnect_epoch (used to reject pre-reconnect
-//!   completions after a transport drop);
-//! - the monotonic last-accepted event sequence (used by the gap
-//!   detector to trigger a bounded resync).
+//!   permissions/questions, last error, and last accepted sequence);
+//! - monotonic reconnect_epoch rejects completions from before a transport drop;
+//! - monotonic last-accepted event sequence lets the gap detector request bounded resync.
 //!
 //! [`RouteDecision`] is the result of the pure [`classify_event`]
 //! function. The classifier never mutates state; it consumes the
@@ -159,8 +156,8 @@ pub enum RouteDecision {
     /// The event's ownership is unknown/ambiguous/rebound; the caller
     /// must schedule a bounded refresh and surface a diagnostic.
     RefreshRequired { reason: &'static str },
-    /// The event was routed to a tab or session that no longer exists;
-    /// caller drops the event without mutating state.
+    /// The event targets a tab or session absent from current state; the
+    /// caller drops it without mutating state.
     DropDiagnostic { reason: &'static str },
 }
 
@@ -194,11 +191,6 @@ pub struct TabActivitySummary {
 }
 
 impl TabActivitySummary {
-    #[allow(dead_code)]
-    fn new() -> Self {
-        Self::default()
-    }
-
     /// Apply a uniform summary update. Increments the activity revision
     /// so consumers can detect changes cheaply.
     pub fn touch(&mut self) {
@@ -437,11 +429,8 @@ pub fn classify_event(
         // resolution. These come from project health, asset refresh,
         // and catalog-cache invalidation events.
         (None, Some(proj), _) => {
-            // Project-scoped events route to whichever tab holds that
-            // project id. Without a project-index (which is not in
-            // scope for this milestone) we treat project-only events
-            // as a refresh hint so the caller's global lane can
-            // surface a diagnostic and a resync request.
+            // Without a project index, treat project-only events as a refresh
+            // hint so the global lane can surface a diagnostic and resync.
             let _ = proj; // explicit use to keep the variable intent obvious
             RouteDecision::RefreshRequired {
                 reason: "project_scoped_no_tab_index",

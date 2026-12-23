@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use crate::identity::{NodeId, ProjectId};
 use crate::project_storage::{bounded_text, ProjectLifecycle, MAX_DISPLAY_NAME_LENGTH};
-use crate::workspace::{WorkspaceId, WorkspaceRecord};
+use crate::workspace::{RemoteHostRef, TargetRoot, WorkspaceId, WorkspaceRecord, WorkspaceTarget};
 
 // ---------------------------------------------------------------------------
 // Length bounds
@@ -23,8 +23,12 @@ use crate::workspace::{WorkspaceId, WorkspaceRecord};
 /// (description, notes, source, etc.).
 pub const MAX_CATALOG_TEXT_LENGTH: usize = 1_024;
 
-/// Maximum byte length for a locator field (SSH host, path, label, etc.).
+/// Maximum byte length for a locator text field other than a remote path.
 pub const MAX_LOCATOR_FIELD_LENGTH: usize = 512;
+
+/// Maximum byte length for an SSH locator path. It matches `TargetRoot`'s
+/// bound because the path is the canonical remote root, not a local path.
+pub const MAX_LOCATOR_PATH_LENGTH: usize = crate::workspace::MAX_TARGET_ROOT_LENGTH;
 
 /// Maximum byte length for the tags JSON array string.
 pub const MAX_TAGS_JSON_LENGTH: usize = 1_024;
@@ -78,6 +82,22 @@ pub enum Locator {
         alias: Option<String>,
         path_hint: Option<String>,
     },
+}
+
+/// Outcome of removing one repository from the repos panel.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProjectPanelRemoveResult {
+    pub project: ProjectCatalogRecord,
+    /// Sessions newly archived by this removal (empty when already removed).
+    pub archived_session_ids: Vec<String>,
+}
+
+/// Outcome of restoring one repository to the repos panel.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProjectPanelRestoreResult {
+    pub project: ProjectCatalogRecord,
+    /// Sessions unarchived by this restore; user-archived sessions are absent.
+    pub restored_session_ids: Vec<String>,
 }
 
 /// Stored representation of a locator in the `project_locator` table.
@@ -162,7 +182,13 @@ impl Locator {
                 label,
             } => {
                 validate_locator_text(host, "ssh host")?;
-                validate_locator_text(path, "ssh path")?;
+                // Reject embedded secrets: user@host patterns in path
+                if path.contains("://") && path.contains('@') {
+                    return Err(CatalogError::InvalidValue(
+                        "ssh path must not contain a URL with embedded credentials".to_string(),
+                    ));
+                }
+                validate_locator_path(path)?;
                 if let Some(user) = user {
                     validate_locator_text(user, "ssh user")?;
                 }
@@ -175,12 +201,6 @@ impl Locator {
                             "ssh port must be non-zero".to_string(),
                         ));
                     }
-                }
-                // Reject embedded secrets: user@host patterns in path
-                if path.contains("://") && path.contains('@') {
-                    return Err(CatalogError::InvalidValue(
-                        "ssh path must not contain a URL with embedded credentials".to_string(),
-                    ));
                 }
             }
             Locator::LinkedNode {
@@ -206,13 +226,25 @@ impl Locator {
 }
 
 fn validate_locator_text(value: &str, field: &str) -> Result<(), CatalogError> {
+    validate_locator_value(value, field, MAX_LOCATOR_FIELD_LENGTH)
+}
+
+fn validate_locator_path(value: &str) -> Result<(), CatalogError> {
+    if !value.starts_with('/') {
+        return Err(CatalogError::InvalidValue(
+            "ssh path must be an absolute remote path".to_string(),
+        ));
+    }
+    validate_locator_value(value, "ssh path", MAX_LOCATOR_PATH_LENGTH)
+}
+
+fn validate_locator_value(value: &str, field: &str, max_length: usize) -> Result<(), CatalogError> {
     if value.is_empty() {
         return Err(CatalogError::InvalidValue(format!("{field} is empty")));
     }
-    if value.len() > MAX_LOCATOR_FIELD_LENGTH {
+    if value.len() > max_length {
         return Err(CatalogError::InvalidValue(format!(
-            "{field} exceeds maximum length of {}",
-            MAX_LOCATOR_FIELD_LENGTH
+            "{field} exceeds maximum length of {max_length}"
         )));
     }
     if value.chars().any(char::is_control) {
@@ -313,7 +345,11 @@ impl ProjectCatalogRecord {
 pub struct WorkspaceSummary {
     pub workspace_id: WorkspaceId,
     pub display_name: String,
+    /// Local canonical path. Always empty for `WorkspaceTarget::Ssh`.
     pub canonical_root: PathBuf,
+    /// Execution target; remote summaries carry their host reference and
+    /// validated remote root here, never in `canonical_root`.
+    pub target: WorkspaceTarget,
 }
 
 // ---------------------------------------------------------------------------
@@ -381,7 +417,7 @@ pub struct RegisterLocalProject {
 // DTO support
 // ---------------------------------------------------------------------------
 
-/// Project summary for closure-record evidence (NOT used in production).
+/// Project summary for test evidence (NOT used in production).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectSummary {
     pub id: ProjectId,
@@ -564,7 +600,7 @@ impl ProjectCatalog {
 
         // Validate workspace exists
         let workspace_row = sqlx::query(
-            "SELECT id, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace WHERE id = ?",
+            "SELECT id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace WHERE id = ?",
         )
         .bind(workspace_id.as_str())
         .fetch_optional(&self.pool)
@@ -576,6 +612,13 @@ impl ProjectCatalog {
             )
         })?;
 
+        let target_kind: String = workspace_row.get("target_kind");
+        let host_ref: String = workspace_row.get("host_ref");
+        if target_kind != "local" || !host_ref.is_empty() {
+            return Err(CatalogError::InvalidValue(
+                "local registration requires a local workspace target".to_string(),
+            ));
+        }
         let canonical_root: String = workspace_row.get("canonical_root");
 
         // Probe lineage before deciding anything, but DO NOT create the
@@ -712,6 +755,181 @@ impl ProjectCatalog {
             return self.get_project(&winner).await;
         }
 
+        tx.commit().await.map_err(catalog_db_error)?;
+        self.get_project(&project_id).await
+    }
+
+    /// Register (or look up) the logical project bound to one
+    /// host-canonicalized remote workspace.
+    ///
+    /// The workspace row must already exist with a matching SSH target:
+    /// target_kind ssh, the same stable host id, and the node-canonical
+    /// root. This path performs no local Git lineage probe and never turns
+    /// the remote root into a local filesystem path. It binds the project and
+    /// records the remote locator in one immediate transaction.
+    pub async fn register_remote_project(
+        &self,
+        input: RegisterLocalProject,
+        workspace_id: &WorkspaceId,
+        host: &RemoteHostRef,
+        root: &TargetRoot,
+        source: &str,
+    ) -> Result<ProjectCatalogRecord, CatalogError> {
+        let display_name =
+            bounded_text(&input.display_name, MAX_DISPLAY_NAME_LENGTH, "display name")
+                .map_err(|e| CatalogError::InvalidValue(e.to_string()))?;
+        let description = input
+            .description
+            .as_ref()
+            .map(|d| bounded_text(d, MAX_CATALOG_TEXT_LENGTH, "description"))
+            .transpose()
+            .map_err(|e| CatalogError::InvalidValue(e.to_string()))?;
+        let tags_json = if input.tags.is_empty() {
+            None
+        } else {
+            let json = serde_json::to_string(&input.tags)
+                .map_err(|e| CatalogError::InvalidValue(e.to_string()))?;
+            Some(
+                bounded_text(&json, MAX_TAGS_JSON_LENGTH, "tags")
+                    .map_err(|e| CatalogError::InvalidValue(e.to_string()))?,
+            )
+        };
+        let source = bounded_text(
+            source,
+            MAX_REGISTRATION_SOURCE_LENGTH,
+            "registration source",
+        )
+        .map_err(|e| CatalogError::InvalidValue(e.to_string()))?;
+
+        let workspace_row =
+            sqlx::query("SELECT target_kind, host_ref, canonical_root FROM workspace WHERE id = ?")
+                .bind(workspace_id.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(catalog_db_error)?
+                .ok_or_else(|| {
+                    CatalogError::InvalidValue(
+                        "remote registration requires an existing registered workspace".to_string(),
+                    )
+                })?;
+        let target_kind: String = workspace_row.get("target_kind");
+        let host_ref: String = workspace_row.get("host_ref");
+        let stored_root: String = workspace_row.get("canonical_root");
+        if target_kind != "ssh" || host_ref != host.as_str() || stored_root != root.as_str() {
+            return Err(CatalogError::InvalidValue(
+                "remote registration requires a matching remote workspace target".to_string(),
+            ));
+        }
+
+        let host_store = crate::remote_host::RemoteHostStore::new(self.pool.clone());
+        match host_store.get_active(host).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(CatalogError::NotFound(format!("remote host {host}"))),
+            Err(error) => return Err(CatalogError::Database(error.to_string())),
+        }
+
+        if let Some(row) =
+            sqlx::query("SELECT project_id FROM workspace_project_binding WHERE workspace_id = ?")
+                .bind(workspace_id.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(catalog_db_error)?
+        {
+            let existing = ProjectId::parse(&row.get::<String, _>("project_id"))
+                .map_err(catalog_identity_error)?;
+            return self.get_project(&existing).await;
+        }
+
+        let locator = Locator::Ssh {
+            host: host.as_str().to_string(),
+            port: None,
+            user: None,
+            path: root.as_str().to_string(),
+            label: Some(display_name.clone()),
+        };
+        locator.validate()?;
+        let display_summary = bounded_text(
+            &locator.display_summary(),
+            MAX_CATALOG_TEXT_LENGTH,
+            "locator display summary",
+        )
+        .map_err(|e| CatalogError::InvalidValue(e.to_string()))?;
+
+        let mut tx = crate::storage::immediate::begin_immediate(&self.pool)
+            .await
+            .map_err(catalog_db_error)?;
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let project_id = ProjectId::new();
+        sqlx::query(
+            r#"INSERT INTO logical_project
+               (id, display_name, lifecycle, description, tags,
+                time_last_opened, registration_source, archived_at,
+                time_created, time_updated)
+               VALUES (?, ?, 'active', ?, ?, ?, ?, NULL, ?, ?)"#,
+        )
+        .bind(project_id.as_str())
+        .bind(&display_name)
+        .bind(description.clone())
+        .bind(tags_json.clone())
+        .bind(now_ms)
+        .bind(&source)
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(catalog_db_error)?;
+
+        let binding = sqlx::query(
+            r#"INSERT INTO workspace_project_binding
+               (workspace_id, project_id, repository_id, worktree_id, node_id,
+                locator, status, source, revision, time_created, time_updated)
+               VALUES (?, ?, NULL, NULL, NULL, ?, 'resolved', ?, 1, ?, ?)
+               ON CONFLICT(workspace_id) DO NOTHING"#,
+        )
+        .bind(workspace_id.as_str())
+        .bind(project_id.as_str())
+        .bind(root.as_str())
+        .bind(&source)
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(catalog_db_error)?;
+        if binding.rows_affected() == 0 {
+            drop(tx);
+            let winner: String = sqlx::query_scalar(
+                "SELECT project_id FROM workspace_project_binding WHERE workspace_id = ?",
+            )
+            .bind(workspace_id.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(catalog_db_error)?;
+            let winner = ProjectId::parse(&winner).map_err(catalog_identity_error)?;
+            return self.get_project(&winner).await;
+        }
+
+        sqlx::query(
+            r#"INSERT INTO project_locator
+               (id, project_id, locator_kind, workspace_id, canonical_root,
+                ssh_host, ssh_port, ssh_user, ssh_path, ssh_label,
+                linked_node_id, linked_node_alias, linked_node_path_hint,
+                display_summary, source, time_created, time_updated)
+               VALUES (?, ?, 'ssh', ?, NULL, ?, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?)"#,
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(project_id.as_str())
+        .bind(workspace_id.as_str())
+        .bind(host.as_str())
+        .bind(root.as_str())
+        .bind(&display_name)
+        .bind(&display_summary)
+        .bind(&source)
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(catalog_db_error)?;
         tx.commit().await.map_err(catalog_db_error)?;
         self.get_project(&project_id).await
     }
@@ -976,6 +1194,137 @@ impl ProjectCatalog {
             // Already active — return current state
         }
         self.get_project(project_id).await
+    }
+
+    /// Remove a repository from the repos panel (ADR-0103 D3).
+    ///
+    /// Archives the project row and archives every active session under it
+    /// with the `project_removal` cause. No session row, workspace, worktree or
+    /// file is deleted. Idempotent: removing an already-removed repository
+    /// archives nothing further and reports an empty id list.
+    pub async fn remove_project_for_panel(
+        &self,
+        project_id: &ProjectId,
+        source: &str,
+    ) -> Result<ProjectPanelRemoveResult, CatalogError> {
+        let source = bounded_text(source, MAX_REGISTRATION_SOURCE_LENGTH, "remove source")
+            .map_err(|e| CatalogError::InvalidValue(e.to_string()))?;
+        let now = Utc::now().timestamp_millis();
+        let mut tx = self.pool.begin().await.map_err(catalog_db_error)?;
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM logical_project WHERE id = ?")
+            .bind(project_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(catalog_db_error)?;
+        if exists.is_none() {
+            return Err(CatalogError::NotFound(format!("project {project_id}")));
+        }
+        sqlx::query(
+            r#"UPDATE logical_project
+               SET lifecycle = 'archived', archived_at = COALESCE(archived_at, ?),
+                   time_updated = ?, registration_source = ?
+               WHERE id = ?"#,
+        )
+        .bind(now)
+        .bind(now)
+        .bind(&source)
+        .bind(project_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(catalog_db_error)?;
+        let active_sessions: Vec<String> = sqlx::query_scalar(
+            "SELECT s.id FROM session s \
+             JOIN session_project_binding b ON b.session_id = s.id \
+             WHERE b.project_id = ? AND b.status = 'resolved' \
+               AND s.time_deleted IS NULL AND s.time_archived IS NULL \
+             ORDER BY s.time_created ASC, s.id ASC",
+        )
+        .bind(project_id.as_str())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(catalog_db_error)?;
+        for session_id in &active_sessions {
+            sqlx::query(
+                "UPDATE session SET time_archived = ?, archive_cause = ?, time_updated = ? WHERE id = ?",
+            )
+            .bind(now)
+            .bind(crate::session::store::ARCHIVE_CAUSE_PROJECT_REMOVAL)
+            .bind(now)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(catalog_db_error)?;
+        }
+        tx.commit().await.map_err(catalog_db_error)?;
+        let project = self.get_project(project_id).await?;
+        Ok(ProjectPanelRemoveResult {
+            project,
+            archived_session_ids: active_sessions,
+        })
+    }
+
+    /// Restore a repository removed from the repos panel (ADR-0103 D3).
+    ///
+    /// Reactivates the project and unarchives only sessions whose archive cause
+    /// is `project_removal`; user-archived sessions remain archived. Pins are
+    /// untouched. Idempotent.
+    pub async fn restore_project_for_panel(
+        &self,
+        project_id: &ProjectId,
+        source: &str,
+    ) -> Result<ProjectPanelRestoreResult, CatalogError> {
+        let source = bounded_text(source, MAX_REGISTRATION_SOURCE_LENGTH, "restore source")
+            .map_err(|e| CatalogError::InvalidValue(e.to_string()))?;
+        let now = Utc::now().timestamp_millis();
+        let mut tx = self.pool.begin().await.map_err(catalog_db_error)?;
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM logical_project WHERE id = ?")
+            .bind(project_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(catalog_db_error)?;
+        if exists.is_none() {
+            return Err(CatalogError::NotFound(format!("project {project_id}")));
+        }
+        sqlx::query(
+            r#"UPDATE logical_project
+               SET lifecycle = 'active', archived_at = NULL, time_updated = ?, registration_source = ?
+               WHERE id = ?"#,
+        )
+        .bind(now)
+        .bind(&source)
+        .bind(project_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(catalog_db_error)?;
+        let restore_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT s.id FROM session s \
+             JOIN session_project_binding b ON b.session_id = s.id \
+             WHERE b.project_id = ? AND b.status = 'resolved' \
+               AND s.time_deleted IS NULL AND s.time_archived IS NOT NULL \
+               AND s.archive_cause = ? \
+             ORDER BY s.time_created ASC, s.id ASC",
+        )
+        .bind(project_id.as_str())
+        .bind(crate::session::store::ARCHIVE_CAUSE_PROJECT_REMOVAL)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(catalog_db_error)?;
+        for session_id in &restore_ids {
+            sqlx::query(
+                "UPDATE session SET time_archived = NULL, archive_cause = 'user', time_updated = ? WHERE id = ?",
+            )
+            .bind(now)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(catalog_db_error)?;
+        }
+        tx.commit().await.map_err(catalog_db_error)?;
+        let project = self.get_project(project_id).await?;
+        Ok(ProjectPanelRestoreResult {
+            project,
+            restored_session_ids: restore_ids,
+        })
     }
 
     /// Permanently delete a project and all sessions canonically bound to it.
@@ -1248,7 +1597,7 @@ impl ProjectCatalog {
         project_id: &ProjectId,
     ) -> Result<Vec<WorkspaceSummary>, CatalogError> {
         let rows = sqlx::query(
-            r#"SELECT w.id, w.display_name, w.canonical_root
+            r#"SELECT w.id, w.display_name, w.canonical_root, w.target_kind, w.host_ref
                FROM workspace w
                INNER JOIN workspace_project_binding wpb ON w.id = wpb.workspace_id
                WHERE wpb.project_id = ?
@@ -1261,11 +1610,36 @@ impl ProjectCatalog {
 
         rows.into_iter()
             .map(|row| {
+                let target_kind: String = row.get("target_kind");
+                let host_ref: String = row.get("host_ref");
+                let stored_root: String = row.get("canonical_root");
+                let target = match target_kind.as_str() {
+                    "local" if host_ref.is_empty() => WorkspaceTarget::Local,
+                    "ssh" => WorkspaceTarget::Ssh {
+                        host: RemoteHostRef::parse(&host_ref).map_err(catalog_identity_error)?,
+                        root: TargetRoot::new(stored_root.clone()).map_err(|error| {
+                            CatalogError::InvalidValue(format!(
+                                "stored remote target root is invalid: {error}"
+                            ))
+                        })?,
+                    },
+                    _ => {
+                        return Err(CatalogError::InvalidValue(
+                            "stored workspace target is invalid".to_string(),
+                        ))
+                    }
+                };
+                let canonical_root = if target.is_local() {
+                    PathBuf::from(stored_root)
+                } else {
+                    PathBuf::new()
+                };
                 Ok(WorkspaceSummary {
                     workspace_id: WorkspaceId::parse(row.get::<String, _>("id").as_str())
                         .map_err(catalog_identity_error)?,
                     display_name: row.get("display_name"),
-                    canonical_root: PathBuf::from(row.get::<String, _>("canonical_root")),
+                    canonical_root,
+                    target,
                 })
             })
             .collect()
@@ -1994,6 +2368,7 @@ mod tests {
         let now = Utc::now();
         WorkspaceRecord {
             id: WorkspaceId::new(),
+            target: crate::workspace::WorkspaceTarget::Local,
             canonical_root: root.to_path_buf(),
             display_name: root
                 .file_name()
@@ -2071,11 +2446,6 @@ mod tests {
             .get::<Option<String>, _>("repository_id")
     }
 
-    /// Regression: local registration used to record `status = 'resolved'`
-    /// with a NULL repository and never probe Git, so the `repository` table
-    /// stayed empty for every TUI-launched project. A delegated run that needs
-    /// managed isolation then failed `isolation_unavailable` even though the
-    /// root had unique remote evidence.
     #[tokio::test(flavor = "current_thread")]
     async fn registration_binds_repository_identity_from_lineage() {
         let root = tempfile::tempdir().unwrap();
@@ -2168,7 +2538,7 @@ mod tests {
         let pool = catalog_pool().await;
         register_workspace(&pool, &workspace).await;
 
-        // Reproduce the poisoned binding the launch bootstrap used to write.
+        // Seed a project binding that registration must repair.
         let seeded = ProjectId::new();
         sqlx::query(
             "INSERT INTO logical_project (id, display_name, lifecycle, registration_source, time_created, time_updated) VALUES (?, 'seeded', 'active', 'tui-launch', 0, 0)",
@@ -2457,14 +2827,49 @@ mod tests {
         };
         assert!(ssh.validate().is_err());
 
+        let long_label = Locator::Ssh {
+            host: "example.com".to_string(),
+            port: None,
+            user: None,
+            path: "/repo".to_string(),
+            label: Some(oversized),
+        };
+        assert!(long_label.validate().is_err());
+
+        let oversized_path = format!("/{}", "x".repeat(MAX_LOCATOR_PATH_LENGTH));
         let ssh2 = Locator::Ssh {
             host: "example.com".to_string(),
             port: None,
             user: None,
-            path: oversized,
+            path: oversized_path,
             label: None,
         };
         assert!(ssh2.validate().is_err());
+
+        let max_path = format!("/{}", "x".repeat(MAX_LOCATOR_PATH_LENGTH - 1));
+        let valid = Locator::Ssh {
+            host: "example.com".to_string(),
+            port: None,
+            user: None,
+            path: max_path,
+            label: None,
+        };
+        assert!(valid.validate().is_ok());
+    }
+
+    #[test]
+    fn locator_validation_requires_absolute_remote_path() {
+        let relative = Locator::Ssh {
+            host: "example.com".to_string(),
+            port: None,
+            user: None,
+            path: "srv/repo".to_string(),
+            label: None,
+        };
+        assert!(matches!(
+            relative.validate(),
+            Err(CatalogError::InvalidValue(message)) if message.contains("absolute")
+        ));
     }
 
     #[test]
@@ -2506,5 +2911,213 @@ mod tests {
         assert_eq!(report.total_project_count, 0);
         assert_eq!(report.locator_count, 0);
         assert_eq!(report.health_count, 0);
+    }
+
+    async fn seed_remote_host(pool: &SqlitePool, address: &str) -> RemoteHostRef {
+        let store = crate::remote_host::RemoteHostStore::new(pool.clone());
+        store
+            .upsert(
+                &crate::remote_host::RemoteHostInput {
+                    display_name: format!("Host {address}"),
+                    host: address.to_string(),
+                    port: 22,
+                    user: Some("dev".to_string()),
+                    config_source: crate::remote_host::RemoteConfigSource::Codegg,
+                    identity: None,
+                    node_binary: None,
+                },
+                false,
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn seed_remote_workspace(
+        pool: &SqlitePool,
+        host: &RemoteHostRef,
+        root: &str,
+    ) -> WorkspaceId {
+        let id = WorkspaceId::new();
+        let now = Utc::now().timestamp_millis();
+        sqlx::query(
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened, time_archived) VALUES (?, 'ssh', ?, ?, 'project', ?, ?, NULL)",
+        )
+        .bind(id.as_str())
+        .bind(host.as_str())
+        .bind(root)
+        .bind(now)
+        .bind(now)
+        .execute(pool)
+        .await
+        .unwrap();
+        id
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_project_registration_binds_remote_locator_without_local_path() {
+        let pool = catalog_pool().await;
+        let host = seed_remote_host(&pool, "alpha.example").await;
+        let root = TargetRoot::new("/srv/project").unwrap();
+        let workspace_id = seed_remote_workspace(&pool, &host, root.as_str()).await;
+        let catalog = ProjectCatalog::new(pool.clone());
+        let project = catalog
+            .register_remote_project(
+                input("Remote Repo"),
+                &workspace_id,
+                &host,
+                &root,
+                "remote-registration",
+            )
+            .await
+            .unwrap();
+        let again = catalog
+            .register_remote_project(
+                input("Remote Repo"),
+                &workspace_id,
+                &host,
+                &root,
+                "remote-registration",
+            )
+            .await
+            .unwrap();
+        assert_eq!(project.project_id, again.project_id);
+
+        let workspaces = catalog
+            .list_workspaces_for_project(&project.project_id)
+            .await
+            .unwrap();
+        assert_eq!(workspaces.len(), 1);
+        assert!(workspaces[0].canonical_root.as_os_str().is_empty());
+        assert!(matches!(
+            &workspaces[0].target,
+            WorkspaceTarget::Ssh { host: bound_host, root: bound_root }
+                if bound_host == &host && bound_root == &root
+        ));
+
+        let row = sqlx::query(
+            "SELECT locator_kind, canonical_root, ssh_host, ssh_path, ssh_label FROM project_locator WHERE project_id = ?",
+        )
+        .bind(project.project_id.as_str())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("locator_kind"), "ssh");
+        assert_eq!(row.get::<Option<String>, _>("canonical_root"), None);
+        assert_eq!(row.get::<String, _>("ssh_host"), host.as_str());
+        assert_eq!(row.get::<String, _>("ssh_path"), "/srv/project");
+        assert_eq!(
+            row.get::<Option<String>, _>("ssh_label").as_deref(),
+            Some("Remote Repo")
+        );
+        let binding_locator: String = sqlx::query_scalar(
+            "SELECT locator FROM workspace_project_binding WHERE workspace_id = ?",
+        )
+        .bind(workspace_id.as_str())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(binding_locator, "/srv/project");
+        assert_eq!(bound_repository(&pool, &workspace_id).await, None);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_project_registration_refuses_mismatched_target_and_tombstoned_host() {
+        let pool = catalog_pool().await;
+        let host = seed_remote_host(&pool, "alpha.example").await;
+        let root = TargetRoot::new("/srv/project").unwrap();
+        let catalog = ProjectCatalog::new(pool.clone());
+
+        let local_root = tempfile::tempdir().unwrap();
+        let local_workspace = workspace_record(local_root.path());
+        register_workspace(&pool, &local_workspace).await;
+        let mismatch = catalog
+            .register_remote_project(
+                input("local"),
+                &local_workspace.id,
+                &host,
+                &root,
+                "remote-registration",
+            )
+            .await;
+        assert!(matches!(mismatch, Err(CatalogError::InvalidValue(_))));
+
+        let workspace_id = seed_remote_workspace(&pool, &host, root.as_str()).await;
+        crate::remote_host::RemoteHostStore::new(pool.clone())
+            .delete(&host)
+            .await
+            .unwrap();
+        let tombstoned = catalog
+            .register_remote_project(
+                input("gone"),
+                &workspace_id,
+                &host,
+                &root,
+                "remote-registration",
+            )
+            .await;
+        assert!(matches!(tombstoned, Err(CatalogError::NotFound(_))));
+
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM logical_project")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn same_remote_path_on_two_hosts_binds_two_projects() {
+        let pool = catalog_pool().await;
+        let first_host = seed_remote_host(&pool, "alpha.example").await;
+        let second_host = seed_remote_host(&pool, "beta.example").await;
+        let root = TargetRoot::new("/srv/project").unwrap();
+        let first_workspace = seed_remote_workspace(&pool, &first_host, root.as_str()).await;
+        let second_workspace = seed_remote_workspace(&pool, &second_host, root.as_str()).await;
+        let catalog = ProjectCatalog::new(pool.clone());
+        let first = catalog
+            .register_remote_project(
+                input("alpha"),
+                &first_workspace,
+                &first_host,
+                &root,
+                "remote-registration",
+            )
+            .await
+            .unwrap();
+        let second = catalog
+            .register_remote_project(
+                input("beta"),
+                &second_workspace,
+                &second_host,
+                &root,
+                "remote-registration",
+            )
+            .await
+            .unwrap();
+        assert_ne!(first.project_id, second.project_id);
+        let first_summary = catalog
+            .list_workspaces_for_project(&first.project_id)
+            .await
+            .unwrap();
+        let second_summary = catalog
+            .list_workspaces_for_project(&second.project_id)
+            .await
+            .unwrap();
+        assert_eq!(first_summary.len(), 1);
+        assert_eq!(second_summary.len(), 1);
+        assert_eq!(
+            first_summary[0]
+                .target
+                .remote_parts()
+                .map(|(h, r)| (h.as_str(), r.as_str())),
+            Some((first_host.as_str(), "/srv/project"))
+        );
+        assert_eq!(
+            second_summary[0]
+                .target
+                .remote_parts()
+                .map(|(h, r)| (h.as_str(), r.as_str())),
+            Some((second_host.as_str(), "/srv/project"))
+        );
     }
 }

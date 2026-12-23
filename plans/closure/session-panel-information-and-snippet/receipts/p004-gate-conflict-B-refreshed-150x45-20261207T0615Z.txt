@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                                                       │[-]  Todos (0)              │
+│                                                        codegg                                                         │  No todos                  │
+│                                                                                                                       │                            │
+│                                                Type a prompt to begin                                                 │[-]  Subagents (0)          │
+│                                                                                                                       │  No subagents              │
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Snippets ──────────────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │▸ P004-CAS-ORIGINAL                                                                     ││                            │
+│                             │                                                                                        ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││ Snippets (1)               │
+│                             │                                                                                        ││  P004-CAS-ORIGINAL         │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │i to filter snippets   NOR                                                              ││                            │
+│                             └ esc close · a add · e edit · d delete · enter insert · i filter · hjkl move ───────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ bg 1   scratch  build  default  interactive · workspace-write  tasks 1                                          ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

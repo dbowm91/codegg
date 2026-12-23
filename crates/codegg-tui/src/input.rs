@@ -1,50 +1,4 @@
-//! Keyboard input handling and keybindings.
-//!
-//! ## Keybinding Architecture
-//!
-//! ## Default Bindings
-//!
-//! | Key | Action |
-//! |-----|--------|
-//! | Enter | Send |
-//! | Shift+Enter | Newline |
-//! | Esc, Ctrl+C | Cancel |
-//! | ↑/↓ | NavigateUp, NavigateDown |
-//! | Tab | ToggleComposerMode (Session/Task) |
-//! | Ctrl+A | SwitchAgent |
-//! | Shift+Tab | TogglePermissionMode |
-//! | Ctrl+L | SelectModel |
-//! | Ctrl+K | ClearSession |
-//! | n | NewSession (Normal only) |
-//! | Ctrl+N | Toggle panel resize mode |
-//! | Ctrl+T | ToggleTasksList (todos + subagents + jobs) |
-//! | Shift+N / Shift+P | Next / previous center tab (main buffer) |
-//! | Shift+X | Close center tab (main buffer) |
-//! | Ctrl+Alt+R | Retry the delegated transcript read |
-//! | Ctrl+B | ToggleSidebar |
-//! | Ctrl+W | CloseSession |
-//! | Ctrl+S | StashPrompt |
-//! | Ctrl+R | RestorePrompt |
-//! | Ctrl+P / Ctrl+Alt+P | CycleModelForward/Backward |
-//! | PgUp/PgDn | PageUp/PageDown |
-//! | Ctrl+F | Search |
-//!
-//! **Note:** In Insert mode, bare character keys (no modifier) always produce
-//! text input. Only modifier-key combos trigger actions. `/` at position 0
-//! activates command mode via `on_char()` detection, not via keybinding.
-//!
-//! ## Custom Keybindings
-//!
-//! Keybindings can be configured via config file using snake_case action names:
-//!
-//! ```json,ignore
-//! {
-//!   "keybinds": {
-//!     "ctrl+s": "stash_prompt",
-//!     "ctrl+r": "restore_prompt"
-//!   }
-//! }
-//! ```
+//! Keyboard input handling and keybindings; contract in `architecture/tui.md`.
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use once_cell::sync::Lazy;
@@ -79,7 +33,6 @@ impl InputMode {
     }
 }
 
-/// Mode for which help entries are relevant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpMode {
     Insert,
@@ -88,38 +41,12 @@ pub enum HelpMode {
     Dialog,
 }
 
-/// How the help box was opened.
-///
-/// The route, not the mode, decides whether `y` is a verb here: the copy
-/// gesture belongs to the box the `space` chord opens, and to no other box.
-/// A `/help` box starts in Insert and `Esc` moves it to Normal, so a
-/// mode-only rule would make `y` copy in a box that must not copy; and a
-/// `space`-opened box moves to Insert with `Enter`, where `y` must stay a
-/// filter character. The mode is a *consequence* of the route, not a
-/// substitute for it.
-///
-/// The route lives here, beside the help's **content**, because it selects
-/// content as well as behaviour: the chord route's box lists the copy
-/// gesture, and the command route's box does not.
+/// How the help box was opened; every route lists the same entries (ADR-0100).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpRoute {
-    /// The composer's help chord — `space` (and `?`, which opens the same box
-    /// from the same Normal-mode chord position). This box owns the copy
-    /// gesture.
-    Chord,
-    /// The app's help — the `/help` command, and the docked help panel. It
-    /// lists the keys; it never copies.
     Command,
 }
 
-impl HelpRoute {
-    /// Whether this route's box owns the copy gesture.
-    pub fn owns_copy(self) -> bool {
-        matches!(self, HelpRoute::Chord)
-    }
-}
-
-/// A single help entry describing a keybinding.
 pub struct HelpEntry {
     pub mode: HelpMode,
     pub key: &'static str,
@@ -138,44 +65,19 @@ pub enum InputAction {
     SelectModel,
     ClearSession,
     NewSession,
-    /// Stop the running turn, or resume a stopped one (`x`, Normal mode
-    /// only).
     ToggleAgentRun,
     ToggleSidebar,
     FocusSidebar,
-    /// Open the side-panel manager (`Shift+S`), Normal mode only.
-    ///
-    /// The manager used to have a second key, `Ctrl+Alt+W`, so it could be
-    /// reached mid-sentence. That chord is retired: the manager is a
-    /// Normal-mode surface exactly like the directionals that drive the same
-    /// panels, so one key per surface is both consistent and one less chord
-    /// to decode in a legacy terminal. It is answered *before* a focused
-    /// panel sees the key, so switching panels is reachable from inside a
-    /// panel rather than only from the main buffer.
     OpenPanelManager,
-    /// Directional pane gestures, Normal mode only.
-    ///
-    /// `Shift+Left/Right/Up/Down` and the vim `Shift+H/J/K/L` twins all
-    /// resolve here, and every one of them routes through the *same*
-    /// contextual dispatcher ([`crate::commands::panels::move_directionally`])
-    /// rather than carrying its own meaning:
-    ///
-    /// * a dockable box is open → the box is **moved** into the side panel
-    ///   and the box goes away. The direction names the panel's side, which
-    ///   is right today and left when the layout grows a second column;
-    /// * no box is open → the direction **selects a pane**: `Right` takes
-    ///   the keyboard into the side panel, `Left` returns it to the main
-    ///   buffer, and `Up`/`Down` cycle which panel type is loaded.
+    ToggleLeftRepos,
+    ToggleRightSession,
+    ToggleFocusView,
+    /// Directional pane gesture; all four share one contextual dispatcher.
     DirectionLeft,
     DirectionRight,
     DirectionUp,
     DirectionDown,
-    /// Expand the unified tasks overlay: todos, then in-flight
-    /// subagents, then jobs the session is waiting on.
-    ///
-    /// Distinct from the `/tasks` command, which governs *schedules*.
-    /// That overlap is deliberate but the help text must not call a
-    /// scheduled run a "task" beside a live subagent.
+    /// Expand the unified tasks overlay (distinct from `/tasks` schedules).
     ToggleTasksList,
     ToggleSection,
     CloseSession,
@@ -187,23 +89,12 @@ pub enum InputAction {
     CycleModelForward,
     CycleModelBackward,
     ToggleReasoning,
-    /// Advance the extended-thinking selection to the next level the
-    /// **current model** accepts. Distinct from [`InputAction::ToggleReasoning`],
-    /// which opens a reasoning block in the *transcript*.
+    /// Advance the reasoning level accepted by the current model (not transcript ToggleReasoning).
     CycleReasoningLevel,
-    /// Expand every tool call and every reasoning block in the transcript,
-    /// or collapse every one of them.
-    ///
-    /// Model prose is not a disclosure and is not touched: it is never
-    /// collapsed, so there is nothing to expand.
+    /// Expand or collapse every transcript disclosure; model prose is untouched.
     ExpandAllDisclosures,
     Quit,
-    /// Explicit, unconditional exit (Ctrl+C).
-    ///
-    /// Separate from [`InputAction::Cancel`] because `Esc` must never quit:
-    /// it is the reflex key for "get me out of whatever is on screen", and
-    /// binding it to exit meant an extra keypress in a dialog — or a stray
-    /// `Esc` after a turn finished — tore down the whole session.
+    /// Explicit exit (Ctrl+C); Esc is Cancel and never terminates the app.
     ForceQuit,
     ExternalEditor,
     Char(char),
@@ -231,42 +122,16 @@ pub enum InputAction {
     NextProjectTab,
     PreviousProjectTab,
     CloseProjectTab,
-    /// Move to the next center tab in the main buffer (`Shift+N`).
-    ///
-    /// Cycle order runs `Main` → the delegated runs in the order they were
-    /// opened, then the open documents, and wraps. A no-op with no center
-    /// tabs open: the main conversation stays selected.
+    /// Cycle center tabs (Main, delegated runs, open documents); wraps.
     NextCenterTab,
-    /// Move to the previous center tab (`Shift+P`). Mirrors
-    /// [`InputAction::NextCenterTab`] in both directions and wrapping.
     PreviousCenterTab,
-    /// Close the active center tab (`Shift+X`), returning to the main
-    /// conversation. Never closes the main buffer itself, and cancels
-    /// nothing — the run keeps going whether or not its tab is open.
+    /// Close the active center tab; never closes Main and does not cancel the run.
     CloseCenterTab,
-    /// Retry the delegated run's live transcript read (`Ctrl+Alt+R`).
-    ///
-    /// The explicit retry for a follow that broke: a read the daemon
-    /// refused, a daemon that went away, or a read that failed. It re-reads
-    /// from the tab's own cursor, so it never re-fetches what the tab
-    /// already holds.
-    ///
-    /// A no-op when no subagent tab is showing, and a no-op when the tab's
-    /// follow is not in a failed state — a follow that is working is not
-    /// re-issued.
+    /// Retry a failed delegated-run transcript follow from its cursor; no-op otherwise.
     RetryTranscriptFollow,
-    /// Project Work Orders M003 + C001: toggle the prompt composer between
-    /// Session and Task submission modes. C001 owns bare Tab at root
-    /// prompt focus (`Session <-> Task`); `SwitchAgent` lives on `Ctrl+A`
-    /// (portable, distinct from Tab/0x09) and remains configurable.
-    /// `Ctrl+G` stays a backward-compatible alias. Modal-local Tab focus
-    /// consumes Tab before root routing, so sheets/dialogs never toggle
-    /// the composer underneath.
+    /// Toggle Session/Task composer mode (bare Tab at root focus; Ctrl+G alias).
     ToggleComposerMode,
-    /// Project Work Orders M004: open the global Workspace dashboard
-    /// (bounded per-project activity rows). The dashboard is an
-    /// overlay: entering preserves the active session/tab and `Esc`
-    /// returns without reloading unrelated state.
+    /// Open the global Workspace dashboard overlay; Esc preserves active state.
     OpenWorkspaceDashboard,
 }
 
@@ -282,26 +147,17 @@ pub enum ActionKey {
     SelectModel,
     ClearSession,
     NewSession,
-    /// Stop the running turn, or resume a stopped one (`x`, Normal mode
-    /// only).
     ToggleAgentRun,
     ToggleSidebar,
     FocusSidebar,
-    /// Open the side-panel manager (`Shift+S`, Normal mode only).
     OpenPanelManager,
-    /// Directional pane gestures. See
-    /// [`InputAction::DirectionLeft`] — all four share one contextual
-    /// dispatcher.
+    ToggleLeftRepos,
+    ToggleRightSession,
+    ToggleFocusView,
     DirectionLeft,
     DirectionRight,
     DirectionUp,
     DirectionDown,
-    /// Expand the unified tasks overlay: todos, then in-flight
-    /// subagents, then jobs the session is waiting on.
-    ///
-    /// Distinct from the `/tasks` command, which governs *schedules*.
-    /// That overlap is deliberate but the help text must not call a
-    /// scheduled run a "task" beside a live subagent.
     ToggleTasksList,
     ToggleSection,
     CloseSession,
@@ -313,10 +169,7 @@ pub enum ActionKey {
     CycleModelForward,
     CycleModelBackward,
     ToggleReasoning,
-    /// See [`InputAction::CycleReasoningLevel`].
     CycleReasoningLevel,
-    /// Expand every tool call and every reasoning block in the transcript, or
-    /// collapse every one of them.
     ExpandAllDisclosures,
     Quit,
     ForceQuit,
@@ -348,16 +201,13 @@ pub enum ActionKey {
     NextCenterTab,
     PreviousCenterTab,
     CloseCenterTab,
-    /// Retry the delegated run's live transcript read.
     RetryTranscriptFollow,
     ToggleComposerMode,
     OpenWorkspaceDashboard,
 }
 
-/// Declarative metadata shared by the keybinding editor and discovery/help
-/// surfaces.  `ActionKey::all()` is the exhaustive configurable-action list;
-/// `InputAction::Char` remains intentionally non-configurable because it is
-/// ordinary prompt text rather than an application action.
+/// Configurable action metadata; `ActionKey::all()` is the exhaustive list.
+/// `InputAction::Char` is prompt text, not a configurable action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActionDescriptor {
     pub key: ActionKey,
@@ -380,6 +230,9 @@ impl ActionKey {
             Self::ToggleAgentRun,
             Self::ToggleSidebar,
             Self::FocusSidebar,
+            Self::ToggleLeftRepos,
+            Self::ToggleRightSession,
+            Self::ToggleFocusView,
             Self::ToggleSection,
             Self::CloseSession,
             Self::Help,
@@ -444,6 +297,9 @@ impl ActionKey {
             Self::ToggleSidebar => InputAction::ToggleSidebar,
             Self::FocusSidebar => InputAction::FocusSidebar,
             Self::OpenPanelManager => InputAction::OpenPanelManager,
+            Self::ToggleLeftRepos => InputAction::ToggleLeftRepos,
+            Self::ToggleRightSession => InputAction::ToggleRightSession,
+            Self::ToggleFocusView => InputAction::ToggleFocusView,
             Self::DirectionLeft => InputAction::DirectionLeft,
             Self::DirectionRight => InputAction::DirectionRight,
             Self::DirectionUp => InputAction::DirectionUp,
@@ -497,17 +353,8 @@ impl ActionKey {
         }
     }
 
-    /// Canonical [`ActionKey`] for a resolved [`InputAction`], or `None` for
-    /// an action that is not addressable as a binding (a typed character).
-    ///
-    /// This is the single place the two enums are reconciled. The help table
-    /// advertises prose and the binding table stores actions, so without one
-    /// shared naming authority the two drift apart silently — which is exactly
-    /// how a live `Ctrl+T` row kept advertising "Toggle sidebar" for two days
-    /// behind a green suite: the old guard only asserted that the key resolved
-    /// to *something*. `documented_keys_resolve_in_the_active_map` now resolves
-    /// an advertised key through the real keymaps and compares the advertised
-    /// prose against [`ActionKey::label`] for whatever came back.
+    /// Canonical [`ActionKey`] for a bindable action; `None` for typed characters.
+    /// Sole reconciliation of help prose and binding names.
     pub fn from_input_action(action: &InputAction) -> Option<Self> {
         let candidate = match action {
             InputAction::Char(_) => return None,
@@ -524,6 +371,9 @@ impl ActionKey {
             InputAction::ToggleSidebar => Self::ToggleSidebar,
             InputAction::FocusSidebar => Self::FocusSidebar,
             InputAction::OpenPanelManager => Self::OpenPanelManager,
+            InputAction::ToggleLeftRepos => Self::ToggleLeftRepos,
+            InputAction::ToggleRightSession => Self::ToggleRightSession,
+            InputAction::ToggleFocusView => Self::ToggleFocusView,
             InputAction::DirectionLeft => Self::DirectionLeft,
             InputAction::DirectionRight => Self::DirectionRight,
             InputAction::DirectionUp => Self::DirectionUp,
@@ -593,6 +443,9 @@ impl ActionKey {
             Self::ToggleSidebar => "Toggle sidebar",
             Self::FocusSidebar => "Focus sidebar",
             Self::OpenPanelManager => "Open panel manager (Shift+S)",
+            Self::ToggleLeftRepos => "Toggle left Repos panel ([)",
+            Self::ToggleRightSession => "Toggle right Session panel (])",
+            Self::ToggleFocusView => "Toggle focus view (\\)",
             Self::DirectionLeft => "Pane left",
             Self::DirectionRight => "Pane right",
             Self::DirectionUp => "Previous panel",
@@ -629,7 +482,7 @@ impl ActionKey {
             Self::StopTts => "Stop TTS",
             Self::ToggleFullscreen => "Toggle fullscreen",
             Self::TogglePermissionMode => "Toggle permission mode",
-            Self::OpenDiff => "Open diff (Ctrl+Alt+D)",
+            Self::OpenDiff => "Open diff",
             Self::GoToTop => "Go to top",
             Self::GoToBottom => "Go to bottom",
             Self::OpenProjectPicker => "Open project picker (Shift+F)",
@@ -641,7 +494,7 @@ impl ActionKey {
             Self::CloseCenterTab => "Close center tab (Shift+X)",
             Self::RetryTranscriptFollow => "Retry the delegated transcript read (Ctrl+Alt+R)",
             Self::ToggleComposerMode => "Toggle composer mode (Session/Task)",
-            Self::OpenWorkspaceDashboard => "Open Workspace view (selected-project chat)",
+            Self::OpenWorkspaceDashboard => "Open Project view (selected-project chat)",
             Self::ToggleTasksList => "Toggle tasks (todos, subagents, jobs) (Ctrl+T)",
         }
     }
@@ -676,18 +529,8 @@ static DEFAULT_BINDINGS: Lazy<HashMap<(KeyModifiers, KeyCode), InputAction>> =
 
 /// Actions that exist only in Normal mode.
 ///
-/// The binding map is shared across modes, so a `Shift`-qualified entry would
-/// otherwise claim the key in Insert mode too — stealing the caret movement
-/// that `Shift+Left`/`Shift+Right` performs while composing and stealing the
-/// letter itself for `Shift+H`/`Shift+L`. `handle_key_with_bindings` consults
-/// this so those keys stay ordinary text/caret input in Insert.
-///
-/// **An action whose only spelling is a `Ctrl` chord must not be listed here.**
-/// Such a chord cannot be composed as text, so it is already unambiguous in
-/// Insert; listing it would take the action out of the mode the app boots in.
-/// `ToggleTasksList` is the live example: it was gated here solely because
-/// `Shift+T` was one of its spellings, and `Ctrl+T` — its only spelling now —
-/// is why the entry is gone rather than the bug being documented.
+/// The binding map is shared across modes, so Insert suppresses these. An action
+/// whose only spelling is a `Ctrl` chord must not be listed: it is already safe in Insert.
 pub(crate) fn is_normal_only(action: &InputAction) -> bool {
     matches!(
         action,
@@ -695,33 +538,17 @@ pub(crate) fn is_normal_only(action: &InputAction) -> bool {
             | InputAction::DirectionRight
             | InputAction::DirectionUp
             | InputAction::DirectionDown
-            // `Shift+S` is a letter the user is typing most of the time,
-            // so the manager must not claim it mid-word. This used to be a
-            // two-key arrangement with a chord that worked in Insert; the
-            // chord is retired and this is now the only spelling, which
-            // makes the mode gate the whole reason the key is safe.
-            // (`Shift+F` and `Shift+W` are deliberately **not** listed here.
-            // Both actions also own a `Ctrl` chord — `Ctrl+\` for the picker,
-            // `Ctrl+O` for Workspace — and `is_normal_only` is keyed on the
-            // action, so listing them here would have silently taken the
-            // chord out of Insert mode too. Built-in shifted capitals are
-            // handled in the Insert branch instead, at the key.)
             | InputAction::OpenPanelManager
-            // `Shift+N` / `Shift+P` / `Shift+X` claim three more uppercase
-            // letters, and `N` and `X` are among the most common capitals in
-            // ordinary prose. Without these entries Insert mode would read a
-            // capital `N` mid-word as "next subagent tab" instead of composing
-            // it — the same class of bug the `Shift+S` and `Shift+T` entries
-            // above prevent.
+            | InputAction::ToggleLeftRepos
+            | InputAction::ToggleRightSession
+            | InputAction::ToggleFocusView
             | InputAction::NextCenterTab
             | InputAction::PreviousCenterTab
             | InputAction::CloseCenterTab
     )
 }
 
-/// `Shift`-qualified pane directions: `←/→/↑/↓` and the vim `H/J/K/L` twins.
-///
-/// Vertical keys cycle the side-panel type in the current two-pane layout.
+/// Bind Shift-qualified pane directions and Normal-only panel toggles under both SHIFT and NONE encodings.
 fn insert_panel_direction_bindings(map: &mut HashMap<(KeyModifiers, KeyCode), InputAction>) {
     for (key_code, action) in [
         (KeyCode::Left, InputAction::DirectionLeft),
@@ -731,8 +558,6 @@ fn insert_panel_direction_bindings(map: &mut HashMap<(KeyModifiers, KeyCode), In
     ] {
         map.insert((KeyModifiers::SHIFT, key_code), action);
     }
-    // Uppercase letters only. `Char('l')` is a bare `l`, which is a
-    // withinsurface vim verb, not the directional gesture.
     for (letter, action) in [
         ('H', InputAction::DirectionLeft),
         ('J', InputAction::DirectionDown),
@@ -742,9 +567,6 @@ fn insert_panel_direction_bindings(map: &mut HashMap<(KeyModifiers, KeyCode), In
         map.insert((KeyModifiers::SHIFT, KeyCode::Char(letter)), action.clone());
         map.insert((KeyModifiers::NONE, KeyCode::Char(letter)), action);
     }
-    // The panel manager also answers to `Shift+S`. Bound under both encodings
-    // for the same legacy-terminal reason as the vim letters, and normal-only
-    // so it never claims an `S` mid-word.
     map.insert(
         (KeyModifiers::SHIFT, KeyCode::Char('S')),
         InputAction::OpenPanelManager,
@@ -753,11 +575,6 @@ fn insert_panel_direction_bindings(map: &mut HashMap<(KeyModifiers, KeyCode), In
         (KeyModifiers::NONE, KeyCode::Char('S')),
         InputAction::OpenPanelManager,
     );
-    // The project picker answers to `Shift+F` in Normal mode only, for
-    // the same reason: `F` is typed text in Insert. Bound under both
-    // encodings like `Shift+S` because terminals disagree on whether a
-    // shifted letter arrives with the SHIFT modifier. `Ctrl+\` (and bare
-    // `\` in vim Normal) remain the chords that work in both modes.
     map.insert(
         (KeyModifiers::SHIFT, KeyCode::Char('F')),
         InputAction::OpenProjectPicker,
@@ -766,8 +583,6 @@ fn insert_panel_direction_bindings(map: &mut HashMap<(KeyModifiers, KeyCode), In
         (KeyModifiers::NONE, KeyCode::Char('F')),
         InputAction::OpenProjectPicker,
     );
-    // Subagent tabs use distinct uppercase keys from project navigation; they
-    // control different levels of navigation within the session.
     for (letter, action) in [
         ('N', InputAction::NextCenterTab),
         ('P', InputAction::PreviousCenterTab),
@@ -776,10 +591,21 @@ fn insert_panel_direction_bindings(map: &mut HashMap<(KeyModifiers, KeyCode), In
         map.insert((KeyModifiers::SHIFT, KeyCode::Char(letter)), action.clone());
         map.insert((KeyModifiers::NONE, KeyCode::Char(letter)), action);
     }
+    map.insert(
+        (KeyModifiers::NONE, KeyCode::Char('[')),
+        InputAction::ToggleLeftRepos,
+    );
+    map.insert(
+        (KeyModifiers::NONE, KeyCode::Char(']')),
+        InputAction::ToggleRightSession,
+    );
+    map.insert(
+        (KeyModifiers::NONE, KeyCode::Char('\\')),
+        InputAction::ToggleFocusView,
+    );
 }
 
-/// The chord that advances the extended-thinking selection: `Ctrl+Alt+T`,
-/// bound in **both** maps. The chord contract is in `architecture/tui.md`.
+/// Bind Ctrl+Alt+T (extended-thinking level) in both maps; contract in architecture/tui.md.
 fn insert_reasoning_level_binding(map: &mut HashMap<(KeyModifiers, KeyCode), InputAction>) {
     map.insert(
         (
@@ -796,26 +622,13 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
     insert_reasoning_level_binding(&mut map);
     map.insert((KeyModifiers::SHIFT, KeyCode::Enter), InputAction::Newline);
     map.insert((KeyModifiers::NONE, KeyCode::Enter), InputAction::Send);
-    // Ctrl+C is the unconditional exit; Esc only backs out of whatever is on
-    // screen and never terminates the app.
+    // Ctrl+C is the only unconditional exit; Esc cancels and never terminates.
     map.insert(
         (KeyModifiers::CONTROL, KeyCode::Char('c')),
         InputAction::ForceQuit,
     );
     map.insert((KeyModifiers::NONE, KeyCode::Esc), InputAction::Cancel);
-    // `q` quits from Normal mode. Insert mode skips bare-char bindings, so
-    // this costs nothing while typing.
     map.insert((KeyModifiers::NONE, KeyCode::Char('q')), InputAction::Quit);
-    // `x` stops a running turn and resumes a stopped one. It used to be a
-    // bare `x`, which the composer now claims for Helix line-select
-    // (ADR-0042), so the action moved to a chord that is not a letter.
-    //
-    // `Ctrl+Alt+X` is the legacy-safe chord shape: the terminal delivers
-    // `ESC` + `0x18`, which crossterm reports as `Char('x')` with
-    // CONTROL|ALT — the same family as `Ctrl+Alt+B` and `Ctrl+Alt+N`. A
-    // bare `Ctrl+X` would be a single byte and `Ctrl+Alt+X` degrades to
-    // nothing rather than to a different action, so a stray press cannot
-    // stop a turn the user did not mean to stop.
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -823,26 +636,6 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         ),
         InputAction::ToggleAgentRun,
     );
-    // `d` opens the diff view. The composer claims `d` for Helix
-    // delete-selection (ADR-0042), so the action moved to a chord that is
-    // not a letter. `Ctrl+Alt+D` keeps the letter, so the gesture stays
-    // recognisable, and the bare `Ctrl+D` twin keeps its own meaning
-    // (page down) rather than aliasing this one.
-    map.insert(
-        (
-            KeyModifiers::CONTROL | KeyModifiers::ALT,
-            KeyCode::Char('d'),
-        ),
-        InputAction::OpenDiff,
-    );
-    // `i` focuses the prompt. The composer claims `i` for Helix
-    // insert-before-caret (ADR-0042), so the action moved to a chord that is
-    // not a letter. `Ctrl+Alt+I` is **not** that chord: the terminal
-    // delivers `ESC` + `0x09`, which crossterm reports as `Tab` with ALT,
-    // so the verb would be unreachable on every terminal. The chord that
-    // works is `Ctrl+Alt+E` — a legacy-safe letter whose `ESC` + `0x05`
-    // arrives as `Char('e')` with CONTROL|ALT — and it is bound in the vim
-    // map too, so the action is reachable whichever map is active.
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -863,23 +656,6 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         (KeyModifiers::NONE, KeyCode::Char('k')),
         InputAction::NavigateUp,
     );
-    // `h` and `l` move the composer caret, which is exactly Helix `h` and
-    // `l`. The vim map has always bound them; this map did not, and the
-    // asymmetry had teeth: ADR-0042 and the composer plan both record `h`
-    // and `l` as "no conflict — the existing action already moves the
-    // composer caret", so the composer claim table left them unclaimed on
-    // the strength of a premise that was only true in the vim map. In the
-    // default configuration the composer's Normal-mode caret therefore had
-    // no letter that could move it: `h` and `l` were unbound, and `w`, `b`
-    // and `e` are claimed by the composer and consumed as pending verbs.
-    //
-    // The binding is the same one the arrow keys already use, so `h`/`l`
-    // behave exactly like `Left`/`Right` — including in the surfaces that
-    // own the keyboard before the binding map is consulted. A caret motion
-    // is a Helix-parity capability rather than a keymap flavour, so it
-    // belongs in both maps; `scripts/check_tui_composer_key_authority.py`
-    // rule G9 fails if the two maps ever disagree about a caret motion
-    // again.
     map.insert((KeyModifiers::NONE, KeyCode::Char('h')), InputAction::Left);
     map.insert((KeyModifiers::NONE, KeyCode::Char('l')), InputAction::Right);
     map.insert(
@@ -898,31 +674,7 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         (KeyModifiers::CONTROL, KeyCode::Char('k')),
         InputAction::ClearSession,
     );
-    // `Ctrl+N` is deliberately NOT bound to NewSession. New session is the bare
-    // `n` below — bare, so Insert mode still types the letter — and `Ctrl+N`
-    // is the chord that arms yazi-style panel resize mode
-    // (`commands::panels::handle_panel_resize_key`). A chord is the right
-    // spelling for a modal frame gesture: it cannot collide with a panel verb
-    // the way a bare letter would, and it stays out of the composer.
-    //
-    // It is deliberately absent from `default_help_entries` too, and that list
-    // is *auditable* — `documented_keys_resolve_in_the_active_map` asserts
-    // every advertised key resolves to an `InputAction`. Resize mode is a frame
-    // gesture rather than a composable action, so it names itself on the
-    // composer line when armed (and in `docs/tui.md`) instead of pretending to
-    // be a binding.
-    // Ctrl+T opens the unified tasks overlay: todos, then in-flight
-    // subagents, then jobs the session is waiting on. One chord, three
-    // groups, and a group with no rows is omitted rather than drawn empty.
-    //
-    // This replaced a two-key arrangement (`Ctrl+T` for the compact todo
-    // strip, `Shift+T` for the overlay) that was unreachable in practice:
-    // `Shift+T` is spelled as a capital, so it was `is_normal_only`, and the
-    // app boots in Insert — the first press composed a literal `T`. Because
-    // `Ctrl+T` carries CONTROL it is never composable text, so the action
-    // needs no mode gate at all and the overlay is reachable from the mode
-    // the user is actually in. The sidebar stayed on Ctrl+B so both panels
-    // remain independently reachable.
+    // Ctrl+N is not bound: it arms panel resize mode in commands::panels.
     map.insert(
         (KeyModifiers::CONTROL, KeyCode::Char('t')),
         InputAction::ToggleTasksList,
@@ -931,9 +683,6 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         (KeyModifiers::CONTROL, KeyCode::Char('b')),
         InputAction::ToggleSidebar,
     );
-    // The delegated tab's live follow has an explicit retry. `Ctrl+Alt+R` is
-    // a chord no bare letter can claim, so it needs no mode gate: the
-    // action is reachable from the mode the app boots in.
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -941,15 +690,8 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         ),
         InputAction::RetryTranscriptFollow,
     );
-    // Normal-mode space opens help (the `/help` affordance). Insert mode is
-    // unaffected: bare printable keys remain prompt text there.
-    map.insert((KeyModifiers::NONE, KeyCode::Char(' ')), InputAction::Help);
-    // ── Chord-selection contract ────────────────────────────────────────
-    //
-    // Multi-modifier chords must be built from `{CONTROL, ALT}` only: a bare
-    // `Ctrl+<letter>` is a terminal control character, and `Ctrl+Shift`
-    // is undecodable in legacy xterm encoding. The chord contract and its
-    // evidence live in `architecture/tui.md`.
+    // Multi-modifier chords use {CONTROL, ALT} only: Ctrl+<letter> is a terminal
+    // control character and Ctrl+Shift is undecodable in legacy xterm (architecture/tui.md).
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -965,21 +707,7 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         (KeyModifiers::CONTROL, KeyCode::Char('a')),
         InputAction::SwitchAgent,
     );
-    // `/` opens the command palette from Normal mode, and it **stays**.
-    //
-    // The composer does not claim `/`, so it remains `FocusPrompt`; only a
-    // claimed key can conflict with the composer.
-    //
-    // It is also load-bearing beyond the action: `/` is the gesture that
-    // enters command mode, and command mode is what makes the rest of a
-    // typed slash command land as text. Removing it took away "type
-    // `/panels` from Normal mode and press Enter" — the only way back into
-    // the panel manager from a focused panel, which owns every key by
-    // contract (`crates/codegg-tui/tests/tui_render/tui_side_panels.inc`).
-    //
-    // The focus-prompt **capability** moved to `Ctrl+Alt+E` in both maps, and
-    // the vim map's `i` spelling is gone, which is the spelling the ADR
-    // actually named.
+    // `/` stays FocusPrompt (not composer-claimed); position-0 slash enters command mode via on_char().
     map.insert(
         (KeyModifiers::NONE, KeyCode::Char('/')),
         InputAction::FocusPrompt,
@@ -997,9 +725,7 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         (KeyModifiers::CONTROL, KeyCode::Char('p')),
         InputAction::CycleModelForward,
     );
-    // Ctrl+Alt+P cycles backward. Deliberately `P` and not `M`: bare `Ctrl+M` is
-    // byte 0x0D, i.e. Enter, so `Ctrl+Alt+M` would be `ESC` + CR and is not a
-    // chord a legacy terminal can be relied on to disambiguate.
+    // Ctrl+Alt+P cycles backward; Ctrl+Alt+M would collide with Enter (0x0D).
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -1025,11 +751,7 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         (KeyModifiers::NONE, KeyCode::Char('g')),
         InputAction::GoToTop,
     );
-    // `Shift+G` used to be bound here, but `is_bare_char` only suppresses
-    // bindings carrying `KeyModifiers::NONE` — a `SHIFT` binding still matched,
-    // so capital `G` scrolled the viewport instead of being typed into the
-    // prompt. Any binding that would steal printable text moves to a CONTROL
-    // chord: `Ctrl+End` reaches the same action and leaves `G` typeable.
+    // GoToBottom uses Ctrl+End so Shift+G stays typeable in Insert.
     map.insert(
         (KeyModifiers::CONTROL, KeyCode::End),
         InputAction::GoToBottom,
@@ -1047,7 +769,6 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         (KeyModifiers::CONTROL, KeyCode::Char('q')),
         InputAction::Quit,
     );
-    // Ctrl+T opens the tasks overlay; empty groups are omitted.
     map.insert(
         (KeyModifiers::CONTROL, KeyCode::Char('t')),
         InputAction::ToggleTasksList,
@@ -1089,8 +810,6 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         ),
         InputAction::ToggleFullscreen,
     );
-    // Ctrl+Alt+n next project tab. A letter chord rather than the bracket
-    // pair the chord contract rules out; see the CONTROL|ALT note above.
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -1098,7 +817,6 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         ),
         InputAction::NextProjectTab,
     );
-    // Ctrl+Alt+b previous project tab
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -1106,19 +824,12 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         ),
         InputAction::PreviousProjectTab,
     );
-    // Alt+w close project tab
     map.insert(
         (KeyModifiers::ALT, KeyCode::Char('w')),
         InputAction::CloseProjectTab,
     );
-    // C001 root composer ownership: bare Tab cycles Session<->Task at
-    // root prompt focus in both Insert and Normal maps. `SwitchAgent`
-    // migrates to Ctrl+A (0x01, portable and distinct from Tab/0x09).
-    // Terminal-encoding audit: Ctrl+I (0x09 == Tab), Ctrl+H (0x08 ==
-    // Backspace), Ctrl+M (0x0D == Enter), and Ctrl+J (0x0A) are all
-    // normalized to Tab/Enter/Backspace on common terminals and are
-    // never used as the replacement. Ctrl+G (0x07) stays a
-    // backward-compatible alias for ToggleComposerMode.
+    // Root Tab toggles composer mode; Ctrl+G aliases it, Ctrl+A is SwitchAgent.
+    // Ctrl+I/H/M/J are normalized to Tab/Backspace/Enter and must not be used here.
     map.insert(
         (KeyModifiers::CONTROL, KeyCode::Char('g')),
         InputAction::ToggleComposerMode,
@@ -1127,23 +838,11 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         (KeyModifiers::CONTROL, KeyCode::Char('a')),
         InputAction::SwitchAgent,
     );
-    // Ctrl+O opens the global Workspace dashboard (M004). Unbound
-    // before: no default used Ctrl+O (the keybind-audit test pins
-    // this), so the dashboard hotkey collides with nothing.
     map.insert(
         (KeyModifiers::CONTROL, KeyCode::Char('o')),
         InputAction::OpenWorkspaceDashboard,
     );
-    // Ctrl+Alt+O expands every tool call and every reasoning block in the
-    // transcript, and collapses every one of them on the next press.
-    //
-    // The chord is `Ctrl+Alt` and not `Ctrl+Shift`, because the app never
-    // pushes keyboard-enhancement flags (`crates/codegg-tui/src/terminal.rs`): in legacy
-    // xterm encoding `Ctrl+Shift+O` is the same byte as `Ctrl+O`, so a
-    // `Ctrl+Shift+O` binding would be unreachable and the key would fall
-    // through to the workspace dashboard this map keeps. `Ctrl+Alt+O`
-    // arrives as ESC plus one control byte, which crossterm reports as
-    // CONTROL|ALT — unambiguous against both `Ctrl+O` and bare `Alt+O`.
+    // Ctrl+Alt+O toggles all transcript disclosures; Ctrl+Shift+O is undecodable in legacy xterm.
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -1166,7 +865,6 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
     map.insert((KeyModifiers::NONE, KeyCode::Enter), InputAction::Send);
     map.insert((KeyModifiers::SHIFT, KeyCode::Enter), InputAction::Newline);
     map.insert((KeyModifiers::NONE, KeyCode::Esc), InputAction::Cancel);
-    // Ctrl+C exits; Esc never does. See `default_bindings_internal`.
     map.insert(
         (KeyModifiers::CONTROL, KeyCode::Char('c')),
         InputAction::ForceQuit,
@@ -1180,10 +878,6 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
         (KeyModifiers::NONE, KeyCode::Char('k')),
         InputAction::NavigateUp,
     );
-    // Stop / resume the running turn. The default map's bare `x` is gone:
-    // the composer claims `x` for Helix line-select (ADR-0042), so the
-    // action moved to a chord that is not a letter. The chord is in **both**
-    // maps, so the capability does not depend on which map is active.
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -1193,11 +887,6 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
     );
     map.insert((KeyModifiers::NONE, KeyCode::Char('h')), InputAction::Left);
     map.insert((KeyModifiers::NONE, KeyCode::Char('l')), InputAction::Right);
-    // The vim map's bare `i` (focus prompt) and bare `d` (open diff) are
-    // gone: the composer claims both letters for Helix insert-before-caret
-    // and delete-selection (ADR-0042). The actions moved to chords that are
-    // not letters, and the chords are bound in **both** maps so the
-    // capability is reachable whichever map is active.
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -1205,10 +894,6 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
         ),
         InputAction::FocusPrompt,
     );
-    // The vim map's bare `a` (focus sidebar) is gone: the composer claims the
-    // letter for Helix insert-after-caret (ADR-0042). The action keeps a
-    // reachable chord — `Ctrl+Alt+S`, below — so no capability is lost; the
-    // bare `a` was a second spelling of an action that already had one.
     map.insert(
         (KeyModifiers::NONE, KeyCode::Char(':')),
         InputAction::Command,
@@ -1218,13 +903,6 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
         (KeyModifiers::NONE, KeyCode::Char('g')),
         InputAction::GoToTop,
     );
-    // Sidebar focus in Normal mode. The Insert map already binds `Space`, but
-    // the vim map did not, so sidebar focus was unreachable whenever
-    // `vim_mode=true` even though the help advertised it unconditionally.
-    map.insert((KeyModifiers::NONE, KeyCode::Char(' ')), InputAction::Help);
-    // Sidebar focus keeps a reachable chord now that space is help. See the
-    // CONTROL|ALT chord contract in `default_bindings_internal` for why this
-    // is not `Ctrl+Alt+S`.
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -1252,7 +930,6 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
     map.insert((KeyModifiers::NONE, KeyCode::Char('q')), InputAction::Quit);
     map.insert((KeyModifiers::NONE, KeyCode::Char('?')), InputAction::Help);
 
-    // Ctrl+T opens the tasks overlay in Vim mode too.
     map.insert(
         (KeyModifiers::CONTROL, KeyCode::Char('t')),
         InputAction::ToggleTasksList,
@@ -1306,38 +983,18 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
         InputAction::ToggleFullscreen,
     );
 
-    // The vim map's bare `d` (open diff) is gone: the composer claims `d`
-    // for Helix delete-selection (ADR-0042). The action moved to a chord
-    // that is not a letter, and the chord is bound in both maps.
-    map.insert(
-        (
-            KeyModifiers::CONTROL | KeyModifiers::ALT,
-            KeyCode::Char('d'),
-        ),
-        InputAction::OpenDiff,
-    );
-
-    // \ also opens the project picker in vim normal mode.
-    map.insert(
-        (KeyModifiers::NONE, KeyCode::Char('\\')),
-        InputAction::OpenProjectPicker,
-    );
-    // } next project tab (vim normal)
     map.insert(
         (KeyModifiers::NONE, KeyCode::Char('}')),
         InputAction::NextProjectTab,
     );
-    // { previous project tab (vim normal)
     map.insert(
         (KeyModifiers::NONE, KeyCode::Char('{')),
         InputAction::PreviousProjectTab,
     );
-    // Q close project tab (vim normal, uppercase to not conflict with q=quit)
     map.insert(
         (KeyModifiers::SHIFT, KeyCode::Char('Q')),
         InputAction::CloseProjectTab,
     );
-    // Ctrl+Alt+n / Ctrl+Alt+b also in vim mode (same chords as insert mode)
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -1352,20 +1009,14 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
         ),
         InputAction::PreviousProjectTab,
     );
-    // Alt+w close project tab (same as insert mode)
     map.insert(
         (KeyModifiers::ALT, KeyCode::Char('w')),
         InputAction::CloseProjectTab,
     );
-    // Ctrl+G toggles the Task composer (same as insert mode; bare Tab
-    // owns the composer in both modes, Ctrl+A owns SwitchAgent).
     map.insert(
         (KeyModifiers::CONTROL, KeyCode::Char('g')),
         InputAction::ToggleComposerMode,
     );
-    // W opens the global Workspace dashboard in vim normal mode
-    // (mnemonic: Workspace; Q stays close-tab, q stays quit). Ctrl+O
-    // matches insert mode for consistency.
     map.insert(
         (KeyModifiers::SHIFT, KeyCode::Char('W')),
         InputAction::OpenWorkspaceDashboard,
@@ -1374,11 +1025,6 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
         (KeyModifiers::CONTROL, KeyCode::Char('o')),
         InputAction::OpenWorkspaceDashboard,
     );
-    // Ctrl+Alt+O expands every tool call and every reasoning block in the
-    // transcript, and collapses every one of them on the next press. The
-    // same chord as insert mode: a capability is not a keymap flavour, and
-    // the chord is `Ctrl+Alt` because `Ctrl+Shift+O` cannot be decoded in
-    // legacy xterm encoding.
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -1397,10 +1043,9 @@ pub fn vim_bindings() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
     VIM_BINDINGS.clone()
 }
 
-/// Returns all default help entries across all modes.
+/// All default help entries across every mode.
 pub fn default_help_entries() -> Vec<HelpEntry> {
     let mut entries = vec![
-        // Insert mode: only modifier-based shortcuts (bare chars insert text)
         HelpEntry {
             mode: HelpMode::Insert,
             key: "Enter",
@@ -1416,9 +1061,6 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         HelpEntry {
             mode: HelpMode::Insert,
             key: "Esc",
-            // One action, several effects: `Esc` is always `Cancel`, and
-            // what it cancels depends on what is on screen. Naming the action
-            // keeps the row honest without flattening the useful detail.
             action: "Cancel — switch to normal mode",
             condition: None,
         },
@@ -1458,10 +1100,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
             action: "Toggle sidebar",
             condition: None,
         },
-        // The focus moves are Normal-mode gestures by contract. They are
-        // listed under Insert as well because the app boots into Insert and
-        // a user reading only that section is exactly who would try `Shift+→`
-        // from the composer and conclude the panel is unreachable.
+        // Normal-mode pane moves are also listed under Insert: the app boots in Insert.
         HelpEntry {
             mode: HelpMode::Insert,
             key: "Shift+→ / Shift+L",
@@ -1472,12 +1111,6 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
             mode: HelpMode::Insert,
             key: "Shift+← / Shift+H",
             action: "Focus main buffer (normal mode)",
-            condition: None,
-        },
-        HelpEntry {
-            mode: HelpMode::Normal,
-            key: "Space",
-            action: "Show help",
             condition: None,
         },
         HelpEntry {
@@ -1597,7 +1230,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         HelpEntry {
             mode: HelpMode::Insert,
             key: "Ctrl+O",
-            action: "Open Workspace view (selected-project chat)",
+            action: "Open Project view (selected-project chat)",
             condition: None,
         },
         HelpEntry {
@@ -1630,30 +1263,21 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
             action: "File completions (at prompt start)",
             condition: None,
         },
-        // Normal mode: bare navigation/action keys
         HelpEntry {
             mode: HelpMode::Normal,
             key: "j/k",
             action: "Navigate up/down",
-            // The composer claims `j` and `k` when its **content does not fit
-            // its box** (ADR-0042's amendment), so transcript scroll is what
-            // is left of the pair on a composer whose content fits.
             condition: Some("composer content fits its box"),
         },
         HelpEntry {
             mode: HelpMode::Normal,
             key: "Space",
-            action: "Show help",
+            action: "Open or close the contextual space menu",
             condition: None,
         },
         HelpEntry {
             mode: HelpMode::Normal,
             key: "Enter",
-            // One key, three outcomes by row kind: an agent-tree row opens the
-            // run-detail dialog, a subagent row opens its transcript as a main
-            // buffer tab, and a job row opens nothing (it has no transcript).
-            // A job row is deliberately inert rather than routed somewhere
-            // arbitrary — see `a_job_row_is_read_only_and_never_reaches_the_composer`.
             action: "Inspect sidebar selection (a subagent row opens its transcript tab)",
             condition: Some("sidebar focus"),
         },
@@ -1713,21 +1337,9 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
         HelpEntry {
             mode: HelpMode::Normal,
-            key: "Ctrl+Alt+D",
-            action: "Open diff",
-            condition: None,
-        },
-        HelpEntry {
-            mode: HelpMode::Normal,
             key: "Ctrl+Alt+X",
             action: "Stop / resume agent (toggle the running turn)",
             condition: None,
-        },
-        HelpEntry {
-            mode: HelpMode::Normal,
-            key: "\\",
-            action: "Open project picker",
-            condition: Some("vim mode"),
         },
         HelpEntry {
             mode: HelpMode::Normal,
@@ -1774,7 +1386,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         HelpEntry {
             mode: HelpMode::Normal,
             key: "Ctrl+O",
-            action: "Open Workspace view (selected-project chat)",
+            action: "Open Project view (selected-project chat)",
             condition: None,
         },
         HelpEntry {
@@ -1786,7 +1398,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         HelpEntry {
             mode: HelpMode::Normal,
             key: "W",
-            action: "Open Workspace view (selected-project chat)",
+            action: "Open Project view (selected-project chat)",
             condition: Some("vim mode"),
         },
         HelpEntry {
@@ -1831,23 +1443,14 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
             action: "Toggle tasks (todos, subagents, jobs)",
             condition: None,
         },
-        // The Editor route claims `Ctrl+T` for its file tree and never reaches
-        // the binding table (`commands::editor` intercepts it above the
-        // resolver), so the same key means two different things depending on
-        // which screen is up. That is survivable only while help says so —
-        // D-C8 keeps the editor's long-established tree toggle rather than
-        // moving it here, and records the difference instead.
+        // Editor route intercepts Ctrl+T for its file tree before the binding table.
         HelpEntry {
             mode: HelpMode::Normal,
             key: "Ctrl+T",
             action: "Toggle the file tree instead of the tasks overlay",
             condition: Some("editor route"),
         },
-        // `Ctrl+S` stashes the composed prompt everywhere except the Editor
-        // route, where the buffer owns it as *save*. The override is
-        // documented here (D-C8) rather than left for a user to discover:
-        // a chord that means two different things depending on the screen is
-        // only acceptable while help says so out loud.
+        // Editor route intercepts Ctrl+S for buffer save before StashPrompt.
         HelpEntry {
             mode: HelpMode::Normal,
             key: "Ctrl+S",
@@ -1884,7 +1487,6 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
             action: "Page down/up",
             condition: None,
         },
-        // Command mode
         HelpEntry {
             mode: HelpMode::Command,
             key: "/",
@@ -1915,7 +1517,6 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
             action: "Execute command",
             condition: None,
         },
-        // Shell commands
         HelpEntry {
             mode: HelpMode::Command,
             key: "!cmd",
@@ -2015,8 +1616,26 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
         HelpEntry {
             mode: HelpMode::Normal,
+            key: "[",
+            action: "Toggle left Repos panel — show Repos on the left, or restore the prior left panel",
+            condition: None,
+        },
+        HelpEntry {
+            mode: HelpMode::Normal,
+            key: "]",
+            action: "Toggle right Session panel — show Session on the right, or restore the prior right panel",
+            condition: None,
+        },
+        HelpEntry {
+            mode: HelpMode::Normal,
+            key: "\\",
+            action: "Toggle focus view — hide or restore all panels",
+            condition: None,
+        },
+        HelpEntry {
+            mode: HelpMode::Normal,
             key: "Shift+F",
-            action: "Open project picker (Shift+F; Ctrl+\\ also works mid-prompt)",
+            action: "Open project picker (Shift+F; F also works in normal mode)",
             condition: None,
         },
         HelpEntry {
@@ -2046,7 +1665,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         HelpEntry {
             mode: HelpMode::Command,
             key: "/terminal list",
-            action: "List interactive terminals in this workspace",
+            action: "List interactive terminals in this project",
             condition: None,
         },
         HelpEntry {
@@ -2123,7 +1742,6 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
             action: "Leave terminal focus (never submits)",
             condition: None,
         },
-        // Dialog mode (common across dialogs)
         HelpEntry {
             mode: HelpMode::Dialog,
             key: "Esc",
@@ -2150,14 +1768,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
     ];
 
-    // The composer's own verbs, **derived** from the claim table.
-    //
-    // A hand-written list here would be a second copy of the table, and a
-    // second copy is the drift this milestone exists to remove: a verb that
-    // landed in the table would not land in the help, and a verb that left
-    // the table would stay in the help. The rows are spliced in at the head
-    // of the Normal-mode section so they read as the composer's own block
-    // rather than as a tail on the app's rows.
+    // Composer verbs are derived from the claim table; no hand-written copy.
     let composer = composer_help_entries();
     if !composer.is_empty() {
         let at = entries
@@ -2169,12 +1780,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
     entries
 }
 
-/// The help's composer section: one row per live claim.
-///
-/// Derived from the claim table, so the help cannot describe a verb the
-/// composer does not have, and cannot omit one it does. A **reserved** claim
-/// has no row — there is no behaviour to describe, and advertising it would
-/// teach a gesture that does nothing.
+/// One help row per live composer claim, derived from the claim table; reserved claims are omitted.
 fn composer_help_entries() -> Vec<HelpEntry> {
     crate::composer_claims::composer_verb_entries()
         .into_iter()
@@ -2187,37 +1793,10 @@ fn composer_help_entries() -> Vec<HelpEntry> {
         .collect()
 }
 
-/// The help's route-dependent rows.
-///
-/// The copy gesture is the **second step of the `space` chord**, and only the
-/// box the `space` chord opens performs it. The `/help` command's box does
-/// not list it: there `y` is a filter character, and listing it would teach a
-/// gesture that does nothing.
-///
-/// The composer's own verbs are **not** here — they are documentation, and a
-/// user who opens `/help` is exactly the user who needs to know what `w`
-/// does. Only the `y` **verb** is route-dependent, because only the `y` verb
-/// is *performed* by a route.
-fn route_help_entries(route: HelpRoute) -> Vec<HelpEntry> {
-    if !route.owns_copy() {
-        return Vec::new();
-    }
-    vec![HelpEntry {
-        mode: HelpMode::Normal,
-        key: "space+y",
-        action: "Copy the composer's selection",
-        condition: None,
-    }]
-}
-
-/// The help entries for a mode and a route.
-///
-/// The route's rows are appended after the route-independent ones, so the
-/// copy gesture reads as the last thing the chord route's box teaches.
-pub fn help_entries_for_mode_and_route(mode: HelpMode, route: HelpRoute) -> Vec<HelpEntry> {
+/// Help entries for a mode and route; every route lists the same entries (ADR-0100).
+pub fn help_entries_for_mode_and_route(mode: HelpMode, _route: HelpRoute) -> Vec<HelpEntry> {
     default_help_entries()
         .into_iter()
-        .chain(route_help_entries(route))
         .filter(|entry| entry.mode == mode)
         .collect()
 }
@@ -2230,29 +1809,21 @@ pub fn help_entries_for_mode(mode: HelpMode) -> Vec<HelpEntry> {
         .collect()
 }
 
-/// Build mode-aware help lines for display.
-///
-/// When `vim_mode` is true, normal-mode entries include vim-specific bindings.
-/// The `active_mode` parameter determines which section is shown first/prominently.
-/// The `route` parameter selects the **route-dependent** rows: the copy
-/// gesture belongs to the chord route's box and to no other.
-pub fn build_help_lines(vim_mode: bool, active_mode: HelpMode, route: HelpRoute) -> Vec<String> {
-    let all_entries: Vec<HelpEntry> = default_help_entries()
-        .into_iter()
-        .chain(route_help_entries(route))
-        .collect();
+/// Build display help lines; vim_mode adds vim bindings and active_mode orders sections.
+pub fn build_help_lines(vim_mode: bool, active_mode: HelpMode, _route: HelpRoute) -> Vec<String> {
+    let all_entries: Vec<HelpEntry> = default_help_entries();
     let mut lines = Vec::new();
+    lines.push(format!(
+        "Editor profile: {}",
+        if vim_mode { "VIM" } else { "Helix" }
+    ));
+    lines.push(String::new());
 
-    // Helper to format a section
     let mut add_section = |mode: HelpMode, header: &str| {
         let entries: Vec<&HelpEntry> = all_entries
             .iter()
             .filter(|e| e.mode == mode)
             .filter(|e| {
-                // Hide an entry only when its condition is unsatisfiable in
-                // the active configuration. A condition mentioning vim mode
-                // must match on the substring, because compound conditions
-                // such as "vim mode, sidebar focus" also gate on vim mode.
                 if !vim_mode {
                     if let Some(cond) = e.condition {
                         return !cond.contains("vim mode");
@@ -2269,9 +1840,7 @@ pub fn build_help_lines(vim_mode: bool, active_mode: HelpMode, route: HelpRoute)
         lines.push(header.to_string());
         lines.push("".to_string());
         for entry in &entries {
-            // Surface every condition, not just the vim one. Dropping notes
-            // silently made entries such as "h/l ... (sidebar focus)" render
-            // as unconditional, so users applied them outside sidebar focus.
+            // Render every condition so conditional rows are not shown as unconditional.
             let condition_note = match entry.condition {
                 Some(cond) if !cond.is_empty() => format!(" ({cond})"),
                 _ => String::new(),
@@ -2284,7 +1853,6 @@ pub fn build_help_lines(vim_mode: bool, active_mode: HelpMode, route: HelpRoute)
         lines.push("".to_string());
     };
 
-    // Show active mode first, then others
     match active_mode {
         HelpMode::Insert => {
             add_section(HelpMode::Insert, "Insert Mode (text input)");
@@ -2312,7 +1880,6 @@ pub fn build_help_lines(vim_mode: bool, active_mode: HelpMode, route: HelpRoute)
         }
     }
 
-    // Remove trailing empty line
     if lines.last() == Some(&"".to_string()) {
         lines.pop();
     }
@@ -2423,34 +1990,14 @@ pub(crate) fn handle_key_with_bindings(
 
     match mode {
         InputMode::Insert => {
-            // In Insert mode, bare character bindings (NONE + Char) are skipped
-            // so users can type freely. Only modifier-key combos and special keys
-            // trigger actions. Slash detection at position 0 is handled by on_char().
+            // Insert mode treats bare chars as text; only modifier combos and special keys bind.
             let is_bare_char = matches!(key.code, KeyCode::Char(c)
                 if key.modifiers == KeyModifiers::NONE && is_printable_char(c));
-            // A text-modifier letter (NONE or SHIFT + printable Char) bound
-            // only by the *default* map is typed as text: this is what keeps
-            // default `Shift+S`/`Shift+F` typeable while leaving `Ctrl+\`
-            // working in both modes. An explicit user binding for the same
-            // key still fires (custom bindings win over text).
+            // Default built-in Shift+letter bindings are text in Insert unless the user bound them.
             let is_text_key = matches!(key.code, KeyCode::Char(c)
                 if is_text_modifier(key.modifiers) && is_printable_char(c));
-            // A **built-in** text-modifier letter is composed text, not an
-            // action, even when the caller passed its own resolved map. This
-            // used to be gated on `is_default_map` (i.e. `bindings.is_none()`),
-            // which is dead in the real app: `App::on_key` always passes
-            // `Some(&self.ui_state.bindings)`. So typing a capital `F`
-            // mid-word opened the project picker instead of composing, in the
-            // default configuration — `Shift+F` had been waved through as
-            // safe by a rule that never ran.
-            //
-            // "Built-in" means the binding ships in either of the two maps
-            // the app can be configured with — it is checked by comparing the
-            // action against both, not by map identity, which keeps the
-            // neighbouring arm's promise intact: an *explicit user binding*
-            // still wins over text. The lowercase letters stay on
-            // `is_normal_only`, which is the right tool for
-            // `x`/`ToggleAgentRun` because that one binds no modifier at all.
+            // A built-in Shift+letter stays composed text even when a resolved map is passed
+            // (`App::on_key` always passes one); an explicit user binding still wins.
             let is_builtin_text_key = is_text_key
                 && (map.get(&key_tuple) == DEFAULT_BINDINGS.get(&key_tuple)
                     || map.get(&key_tuple) == VIM_BINDINGS.get(&key_tuple));
@@ -2473,7 +2020,6 @@ pub(crate) fn handle_key_with_bindings(
                     }
                 }
             }
-            // No binding found - check if this is a printable char with only NONE or SHIFT modifier
             if let KeyCode::Char(c) = key.code {
                 if is_printable_char(c) && is_text_modifier(key.modifiers) {
                     debug_log!("insert mode: passing char as Char action: {:?}", c);
@@ -2512,8 +2058,6 @@ mod tests {
 
     #[test]
     fn c001_bare_tab_owns_composer_cycle_in_both_modes() {
-        // Root prompt focus: bare Tab toggles Session<->Task in both
-        // Insert and Normal maps without touching InputMode.
         let tab = make_key(KeyCode::Tab, KeyModifiers::NONE);
         assert_eq!(
             handle_key_with_bindings(tab, None, InputMode::Insert),
@@ -2523,7 +2067,6 @@ mod tests {
             handle_key_with_bindings(tab, None, InputMode::Normal),
             Some(InputAction::ToggleComposerMode)
         );
-        // Ctrl+G alias produces the identical action.
         let ctrl_g = make_key(KeyCode::Char('g'), KeyModifiers::CONTROL);
         assert_eq!(
             handle_key_with_bindings(ctrl_g, None, InputMode::Insert),
@@ -2533,7 +2076,6 @@ mod tests {
             handle_key_with_bindings(ctrl_g, None, InputMode::Normal),
             Some(InputAction::ToggleComposerMode)
         );
-        // SwitchAgent remains reachable on its migrated binding.
         let ctrl_a = make_key(KeyCode::Char('a'), KeyModifiers::CONTROL);
         assert_eq!(
             handle_key_with_bindings(ctrl_a, None, InputMode::Insert),
@@ -2543,7 +2085,6 @@ mod tests {
             handle_key_with_bindings(ctrl_a, None, InputMode::Normal),
             Some(InputAction::SwitchAgent)
         );
-        // No duplicate bare-Tab owner after normalization.
         for bindings in [default_bindings(), vim_bindings()] {
             let tab_actions: Vec<_> = bindings
                 .iter()
@@ -2551,7 +2092,6 @@ mod tests {
                 .map(|(_, action)| action.clone())
                 .collect();
             assert_eq!(tab_actions, vec![InputAction::ToggleComposerMode]);
-            // Replacement is never a Tab-normalized control (Ctrl+I/H/M/J).
             for forbidden in ['i', 'h', 'm', 'j'] {
                 assert_ne!(
                     bindings.get(&(KeyModifiers::CONTROL, KeyCode::Char(forbidden))),
@@ -2564,7 +2104,6 @@ mod tests {
 
     #[test]
     fn test_shift_char_insert_mode() {
-        // Shift + 'A' should insert 'A' in insert mode
         let key = make_key(KeyCode::Char('A'), KeyModifiers::SHIFT);
         let result = handle_key_with_bindings(key, None, InputMode::Insert);
         assert_eq!(result, Some(InputAction::Char('A')));
@@ -2572,17 +2111,14 @@ mod tests {
 
     #[test]
     fn test_shift_punctuation_insert_mode() {
-        // Shift + '!' should insert '!' in insert mode
         let key = make_key(KeyCode::Char('!'), KeyModifiers::SHIFT);
         let result = handle_key_with_bindings(key, None, InputMode::Insert);
         assert_eq!(result, Some(InputAction::Char('!')));
 
-        // Shift + '?' should insert '?'
         let key = make_key(KeyCode::Char('?'), KeyModifiers::SHIFT);
         let result = handle_key_with_bindings(key, None, InputMode::Insert);
         assert_eq!(result, Some(InputAction::Char('?')));
 
-        // Shift + '_' should insert '_'
         let key = make_key(KeyCode::Char('_'), KeyModifiers::SHIFT);
         let result = handle_key_with_bindings(key, None, InputMode::Insert);
         assert_eq!(result, Some(InputAction::Char('_')));
@@ -2607,9 +2143,6 @@ mod tests {
 
     #[test]
     fn ctrl_alt_m_is_not_a_chord() {
-        // Bare `Ctrl+M` is byte 0x0D (Enter), so `Ctrl+Alt+M` is `ESC` + CR
-        // and is not a chord a legacy terminal can disambiguate. Model cycling
-        // backward therefore lives on `Ctrl+Alt+P`.
         let key = make_key(
             KeyCode::Char('m'),
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -2623,10 +2156,6 @@ mod tests {
 
     #[test]
     fn the_retired_ctrl_alt_w_no_longer_opens_the_panel_manager() {
-        // `Ctrl+Alt+W` was retired in favour of `Shift+S`. It must not fall
-        // through to anything either: the Control chord it shares is gone,
-        // and silently resolving to `CloseSession` would be the worst
-        // possible reading of a key the help no longer advertises.
         let key = make_key(
             KeyCode::Char('w'),
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -2642,8 +2171,6 @@ mod tests {
 
     #[test]
     fn the_panel_manager_is_reachable_from_shift_s_in_normal_only() {
-        // Both encodings, because terminals disagree about whether a
-        // shifted letter carries the SHIFT flag.
         for modifiers in [KeyModifiers::SHIFT, KeyModifiers::NONE] {
             let key = make_key(KeyCode::Char('S'), modifiers);
             assert_eq!(
@@ -2651,7 +2178,6 @@ mod tests {
                 Some(InputAction::OpenPanelManager),
                 "the panel manager must be reachable in Normal mode"
             );
-            // In Insert it stays the letter S.
             assert!(
                 !matches!(
                     handle_key_with_bindings(key, None, InputMode::Insert),
@@ -2664,9 +2190,6 @@ mod tests {
 
     #[test]
     fn bare_ctrl_w_still_closes_the_session() {
-        // The chord fix must not change what the bare key does: `Ctrl+W`
-        // still owns CloseSession, and the retired chord sharing that
-        // letter must not change it either.
         let key = make_key(KeyCode::Char('w'), KeyModifiers::CONTROL);
         assert_eq!(
             handle_key_with_bindings(key, None, InputMode::Insert),
@@ -2700,7 +2223,6 @@ mod tests {
 
     #[test]
     fn test_bare_slash_inserts_char_in_insert_mode() {
-        // Bare '/' should insert '/' in insert mode (not trigger FocusPrompt)
         let key = make_key(KeyCode::Char('/'), KeyModifiers::NONE);
         let result = handle_key_with_bindings(key, None, InputMode::Insert);
         assert_eq!(result, Some(InputAction::Char('/')));
@@ -2708,7 +2230,6 @@ mod tests {
 
     #[test]
     fn test_bare_question_inserts_char_in_insert_mode() {
-        // Bare '?' should insert '?' in insert mode (not trigger Help)
         let key = make_key(KeyCode::Char('?'), KeyModifiers::NONE);
         let result = handle_key_with_bindings(key, None, InputMode::Insert);
         assert_eq!(result, Some(InputAction::Char('?')));
@@ -2716,7 +2237,6 @@ mod tests {
 
     #[test]
     fn test_bare_g_inserts_char_in_insert_mode() {
-        // Bare 'g' should insert 'g' in insert mode (not trigger GoToTop)
         let key = make_key(KeyCode::Char('g'), KeyModifiers::NONE);
         let result = handle_key_with_bindings(key, None, InputMode::Insert);
         assert_eq!(result, Some(InputAction::Char('g')));
@@ -2724,7 +2244,6 @@ mod tests {
 
     #[test]
     fn test_bare_j_inserts_char_in_insert_mode() {
-        // Bare 'j' should insert 'j' in insert mode (not trigger NavigateDown)
         let key = make_key(KeyCode::Char('j'), KeyModifiers::NONE);
         let result = handle_key_with_bindings(key, None, InputMode::Insert);
         assert_eq!(result, Some(InputAction::Char('j')));
@@ -2732,13 +2251,11 @@ mod tests {
 
     #[test]
     fn test_bare_k_inserts_char_in_insert_mode() {
-        // Bare 'k' should insert 'k' in insert mode (not trigger NavigateUp)
         let key = make_key(KeyCode::Char('k'), KeyModifiers::NONE);
         let result = handle_key_with_bindings(key, None, InputMode::Insert);
         assert_eq!(result, Some(InputAction::Char('k')));
     }
 
-    /// Shift+F opens the picker in Normal mode and stays typeable text in Insert mode.
     #[test]
     fn shift_f_opens_picker_in_normal_only() {
         for modifiers in [KeyModifiers::SHIFT, KeyModifiers::NONE] {
@@ -2769,23 +2286,138 @@ mod tests {
     }
 
     #[test]
-    fn normal_space_opens_help_and_insert_space_remains_text() {
-        let key = make_key(KeyCode::Char(' '), KeyModifiers::NONE);
+    fn panel_toggles_are_normal_only_in_both_builtin_maps() {
+        for vim_mode in [false, true] {
+            let map = build_bindings(None, vim_mode);
+            for (ch, expected) in [
+                ('[', InputAction::ToggleLeftRepos),
+                (']', InputAction::ToggleRightSession),
+                ('\\', InputAction::ToggleFocusView),
+            ] {
+                assert_eq!(
+                    handle_key_with_bindings(
+                        make_key(KeyCode::Char(ch), KeyModifiers::NONE),
+                        Some(&map),
+                        InputMode::Normal
+                    ),
+                    Some(expected),
+                    "{ch:?} must resolve in Normal (vim_mode={vim_mode})"
+                );
+                assert_eq!(
+                    handle_key_with_bindings(
+                        make_key(KeyCode::Char(ch), KeyModifiers::NONE),
+                        Some(&map),
+                        InputMode::Insert
+                    ),
+                    Some(InputAction::Char(ch)),
+                    "{ch:?} must stay text in Insert (vim_mode={vim_mode})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn backslash_toggles_focus_view_and_picker_keeps_f_and_shift_f() {
+        for vim_mode in [false, true] {
+            let map = build_bindings(None, vim_mode);
+            for (modifiers, code) in [
+                (KeyModifiers::NONE, KeyCode::Char('F')),
+                (KeyModifiers::SHIFT, KeyCode::Char('F')),
+            ] {
+                assert_eq!(
+                    handle_key_with_bindings(
+                        make_key(code, modifiers),
+                        Some(&map),
+                        InputMode::Normal
+                    ),
+                    Some(InputAction::OpenProjectPicker),
+                    "F/Shift+F must still open the picker (vim_mode={vim_mode})"
+                );
+            }
+            assert_ne!(
+                handle_key_with_bindings(
+                    make_key(KeyCode::Char('\\'), KeyModifiers::NONE),
+                    Some(&map),
+                    InputMode::Normal
+                ),
+                Some(InputAction::OpenProjectPicker),
+                "bare backslash is no longer the picker (vim_mode={vim_mode})"
+            );
+            assert_ne!(
+                handle_key_with_bindings(
+                    make_key(KeyCode::Char('\\'), KeyModifiers::CONTROL),
+                    Some(&map),
+                    InputMode::Normal
+                ),
+                Some(InputAction::OpenProjectPicker)
+            );
+            assert_ne!(
+                handle_key_with_bindings(
+                    make_key(KeyCode::Char('\\'), KeyModifiers::CONTROL),
+                    Some(&map),
+                    InputMode::Insert
+                ),
+                Some(InputAction::OpenProjectPicker)
+            );
+        }
+    }
+
+    #[test]
+    fn help_documents_panel_toggles_and_keeps_the_picker_on_shift_f() {
+        let normal = help_entries_for_mode(HelpMode::Normal);
+        for (key, needle) in [("[", "Repos"), ("]", "Session"), ("\\", "focus view")] {
+            let rows: Vec<_> = normal.iter().filter(|entry| entry.key == key).collect();
+            assert_eq!(rows.len(), 1, "exactly one Normal help row for {key:?}");
+            assert!(
+                rows[0].action.contains(needle),
+                "the {key:?} row must describe {needle:?}: {:?}",
+                rows[0].action
+            );
+        }
+        assert!(
+            !normal
+                .iter()
+                .any(|entry| entry.key == "\\" && entry.action.contains("project picker")),
+            "bare backslash must not still advertise the project picker"
+        );
+        assert!(
+            normal
+                .iter()
+                .any(|entry| entry.key == "Shift+F" && entry.action.contains("project picker")),
+            "the project picker keeps its Shift+F row"
+        );
+    }
+
+    #[test]
+    fn space_is_not_help_and_question_mark_remains_help() {
+        let space = make_key(KeyCode::Char(' '), KeyModifiers::NONE);
+        for mode in [InputMode::Normal, InputMode::Insert] {
+            assert_ne!(
+                handle_key_with_bindings(space, None, mode),
+                Some(InputAction::Help),
+                "bare space must never open help in {mode:?}"
+            );
+        }
         assert_eq!(
-            handle_key_with_bindings(key, None, InputMode::Normal),
-            Some(InputAction::Help)
+            handle_key_with_bindings(space, None, InputMode::Insert),
+            Some(InputAction::Char(' ')),
+            "space remains text in Insert"
+        );
+        let question = make_key(KeyCode::Char('?'), KeyModifiers::NONE);
+        assert_eq!(
+            handle_key_with_bindings(question, None, InputMode::Normal),
+            Some(InputAction::Help),
+            "? remains help in Normal mode"
         );
         assert_eq!(
-            handle_key_with_bindings(key, None, InputMode::Insert),
-            Some(InputAction::Char(' '))
+            handle_key_with_bindings(question, None, InputMode::Insert),
+            Some(InputAction::Char('?')),
+            "? is text in Insert mode"
         );
     }
 
     #[test]
     fn sidebar_focus_keeps_a_reachable_chord() {
-        // Space moved to help, so focus must stay reachable on a chord that
-        // does not collide with a terminal control character — or with the
-        // bare-Ctrl twin, which is why this is Ctrl+Alt+S.
         let key = make_key(
             KeyCode::Char('s'),
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -2798,7 +2430,6 @@ mod tests {
 
     #[test]
     fn test_bare_chars_trigger_in_normal_mode() {
-        // In normal mode, bare chars should trigger their bound actions
         let key = make_key(KeyCode::Char('g'), KeyModifiers::NONE);
         let result = handle_key_with_bindings(key, None, InputMode::Normal);
         assert_eq!(result, Some(InputAction::GoToTop));
@@ -2818,7 +2449,6 @@ mod tests {
 
     #[test]
     fn test_ctrl_combo_still_works_in_insert_mode() {
-        // Ctrl combinations should still trigger actions in insert mode
         let key = make_key(KeyCode::Char('l'), KeyModifiers::CONTROL);
         let result = handle_key_with_bindings(key, None, InputMode::Insert);
         assert_eq!(result, Some(InputAction::SelectModel));
@@ -2826,7 +2456,6 @@ mod tests {
 
     #[test]
     fn test_custom_bare_char_binding_ignored_in_insert_mode() {
-        // Custom bindings for bare chars should be ignored in insert mode
         use std::collections::HashMap;
         let mut custom = HashMap::new();
         custom.insert((KeyModifiers::NONE, KeyCode::Char('x')), InputAction::Help);
@@ -2837,7 +2466,6 @@ mod tests {
 
     #[test]
     fn test_custom_bare_char_binding_works_in_normal_mode() {
-        // Custom bindings for bare chars should work in normal mode
         use std::collections::HashMap;
         let mut custom = HashMap::new();
         custom.insert((KeyModifiers::NONE, KeyCode::Char('x')), InputAction::Help);
@@ -2846,13 +2474,7 @@ mod tests {
         assert_eq!(result, Some(InputAction::Help));
     }
 
-    /// `Ctrl+T` is the single key that answers "what is this session waiting
-    /// on" — todos, subagents, and jobs together.
-    ///
-    /// It must work from Insert mode specifically. The app boots in Insert, so
-    /// a chord that needs a prior `Esc` is a chord most users never reach; the
-    /// surface it opens used to be behind `Shift+T`, which was Normal-only and
-    /// therefore composited a literal `T` on first press.
+    /// Ctrl+T opens the pending-work overlay from Insert and Normal modes.
     #[test]
     fn ctrl_t_opens_the_tasks_overlay_in_both_modes() {
         for mode in [InputMode::Insert, InputMode::Normal] {
@@ -2865,12 +2487,6 @@ mod tests {
         }
     }
 
-    /// Regression: `Shift+T` is retired, so a capital `T` is text again.
-    ///
-    /// This is the test that fails if someone re-binds the shifted capital
-    /// *and* relaxes `is_normal_only` — the combination silently breaks the
-    /// composer for every word containing a `T`, which is most of them. The
-    /// two facts are coupled on purpose and must be changed together.
     #[test]
     fn capital_t_composes_text_in_insert_mode() {
         for modifiers in [KeyModifiers::SHIFT, KeyModifiers::NONE] {
@@ -2886,8 +2502,6 @@ mod tests {
 
     #[test]
     fn lowercase_t_is_not_the_tasks_overlay() {
-        // The chord is the only spelling: a bare `t` is a prompt character in
-        // both modes and must never open the overlay.
         for mode in [InputMode::Insert, InputMode::Normal] {
             let key = make_key(KeyCode::Char('t'), KeyModifiers::NONE);
             assert_ne!(
@@ -2898,14 +2512,6 @@ mod tests {
         }
     }
 
-    /// `Ctrl+T` must be the *only* spelling that opens the pending-work
-    /// overlay.
-    ///
-    /// D-C7 retired the in-place todo-strip toggle rather than leaving it
-    /// reachable by a second, undiscoverable spelling. If a future change adds
-    /// another chord for `ToggleTasksList` — or re-binds a shifted capital to
-    /// it — the composer breaks again for whichever letter it claimed, and the
-    /// binding table is the only place that is visible.
     #[test]
     fn ctrl_t_is_the_only_spelling_of_the_tasks_overlay() {
         for vim_mode in [false, true] {
@@ -2922,10 +2528,6 @@ mod tests {
                  Ctrl+T; found {spellings:?}"
             );
         }
-        // The compact todo strip is not an action at all any more: it is a row
-        // derived from the todo list, and the overlay is its full view. The
-        // action keeps its configurable name so existing keybind configs keep
-        // loading.
         assert_eq!(
             ActionKey::from_input_action(&InputAction::ToggleTasksList),
             Some(ActionKey::ToggleTasksList),
@@ -2952,8 +2554,6 @@ mod tests {
 
     #[test]
     fn ctrl_t_is_not_still_bound_to_the_sidebar() {
-        // The sidebar moved to Ctrl+B so Ctrl+T could own the todo list; a
-        // stale duplicate mapping would silently undo that.
         for insert in [false, true] {
             let key = make_key(KeyCode::Char('t'), KeyModifiers::CONTROL);
             let mode = if insert {
@@ -2988,10 +2588,7 @@ mod tests {
         assert!(!InputAction::Char('x').is_configurable());
     }
 
-    /// `ActionKey::all()` is a hand-maintained list, so a new configurable
-    /// variant added to the enum but forgotten there would compile fine and
-    /// silently disappear from the keybind editor. Cross-check the list against
-    /// the serde round-trip of every action name the editor accepts.
+    /// Cross-check `ActionKey::all()` against the serde round-trip of accepted action names.
     #[test]
     fn action_key_all_lists_every_configurable_action() {
         let all = ActionKey::all();
@@ -3004,9 +2601,6 @@ mod tests {
         }
         assert_eq!(listed.len(), all.len(), "ActionKey::all() has duplicates");
 
-        // Every configurable `InputAction` must appear in `all()`. Compare the
-        // number of distinct actions the list yields against the full set of
-        // descriptors, which is derived from the enum itself.
         let from_all: BTreeSet<String> = all
             .iter()
             .map(|k| format!("{:?}", k.to_input_action()))
@@ -3018,17 +2612,7 @@ mod tests {
         );
     }
 
-    /// A built-in `Shift+<letter>` binding must never fire while the user is
-    /// composing. A capital letter is text in the middle of a word, so firing
-    /// an action swallows the character and hijacks the prompt.
-    ///
-    /// This is written as a behavioural sweep over **both** keymaps rather
-    /// than as a handful of named cases because the failure is not specific.
-    /// `Shift+F` (project picker) shipped broken this way in the *default*
-    /// configuration, because the guard that was supposed to prevent it was
-    /// gated on `bindings.is_none()` and `App::on_key` never passes `None`.
-    /// `Shift+W` (Workspace) had the same hole. Naming them would have caught
-    /// only the second, and only after someone found the first by hand.
+    /// Built-in `Shift+<letter>` bindings must be composed text in Insert across both keymaps.
     #[test]
     fn builtin_shift_letters_are_composed_text_in_insert_mode() {
         let mut seen: BTreeSet<char> = BTreeSet::new();
@@ -3051,10 +2635,6 @@ mod tests {
                 );
             }
         }
-        // The sweep must not be vacuous: assert it actually inspected the
-        // mnemonic letters, so dropping a binding cannot make it pass.
-        // `G` is here because it is vim-only — it is precisely the letter a
-        // default-map-only check would have missed.
         assert_eq!(
             seen,
             ['F', 'G', 'H', 'J', 'K', 'L', 'N', 'P', 'Q', 'S', 'W', 'X']
@@ -3064,9 +2644,7 @@ mod tests {
         );
     }
 
-    /// The sweep above must not have been bought by making text unwinnable.
-    /// An explicit user binding for a shifted capital is still an explicit
-    /// request, and it must still fire in Insert.
+    /// An explicit user binding for a shifted capital still fires in Insert.
     #[test]
     fn a_user_binding_for_a_shift_letter_still_fires_in_insert_mode() {
         let mut map = build_bindings(None, false);
@@ -3085,16 +2663,7 @@ mod tests {
         );
     }
 
-    /// Regression: `Shift+G` was bound to `GoToBottom` in the Insert map, but
-    /// bare-char suppression only skips `KeyModifiers::NONE` bindings, so
-    /// capital `G` scrolled the viewport instead of reaching the prompt.
-    ///
-    /// Worth keeping narrower than it looks: it passes `bindings: None`, so it
-    /// only ever exercises the `is_default_map` path. That was enough while
-    /// the guard was gated on it, and silently insufficient once it was not —
-    /// the vim map, where `Shift+G` actually lives, went untested the whole
-    /// time. `builtin_shift_letters_are_composed_text_in_insert_mode` is the
-    /// one that passes a real map.
+    /// `Shift+G` reaches the prompt in Insert; `GoToBottom` remains reachable on Ctrl+End.
     #[test]
     fn shift_g_inserts_char_in_insert_mode() {
         let key = make_key(KeyCode::Char('G'), KeyModifiers::SHIFT);
@@ -3104,7 +2673,7 @@ mod tests {
         );
     }
 
-    /// `GoToBottom` must remain reachable after moving it off `Shift+G`.
+    /// `GoToBottom` remains reachable on Ctrl+End.
     #[test]
     fn go_to_bottom_reachable_from_insert_map() {
         let bindings = build_bindings(None, false);
@@ -3114,73 +2683,32 @@ mod tests {
         );
     }
 
-    /// Invariant **I6**: every advertised chord resolves to the action it
-    /// advertises, in the mode it is advertised under.
-    ///
-    /// The previous version of this guard asserted only that an advertised key
-    /// resolved to *something*. That is what let a live `Ctrl+T` row keep
-    /// advertising "Toggle sidebar" — the sidebar moved to `Ctrl+B` — while
-    /// the key actually performed the todo toggle. A key that is bound to the
-    /// wrong thing is exactly as broken as a key that is unbound, and the
-    /// guard could not tell the difference.
-    ///
-    /// The comparison is against [`ActionKey::label`] — the same canonical
-    /// naming authority that already produces `ActionDescriptor` — rather than
-    /// against a second hand-kept table. Asserting against a second list would
-    /// relocate the drift instead of removing it.
-    ///
-    /// Two exemptions, both deliberate:
-    ///
-    /// - A **conditional** entry (`condition: Some(..)`) describes behaviour
-    ///   that depends on where focus is — "vim mode", "sidebar focus", "some
-    ///   dialogs" — so its prose is deliberately more specific than the
-    ///   action's name. It is still required to resolve.
-    /// - A key that resolves to [`InputAction::Char`] is *typing*, not an
-    ///   advertised action; `/` and `?` are documented as text.
+    /// Every advertised chord resolves to the action it advertises in the mode it is
+    /// advertised under. Conditional entries and `InputAction::Char` are exempt from
+    /// label comparison but must still resolve.
     #[test]
     fn documented_keys_resolve_in_the_active_map() {
-        // Collect every violation before asserting. A guard that stops at the
-        // first mismatch turns a five-row help table into five runs, which is
-        // how a check like this quietly stops being run.
         let mut unbound: Vec<String> = Vec::new();
         let mut mislabelled: Vec<String> = Vec::new();
         for mode in [HelpMode::Normal, HelpMode::Insert] {
             for vim_mode in [false, true] {
                 let active = build_bindings(None, vim_mode);
                 for entry in help_entries_for_mode(mode) {
-                    // Same gating `build_help_lines` applies: an entry whose
-                    // condition mentions vim mode cannot fire without it.
                     if !vim_mode && entry.condition.is_some_and(|c| c.contains("vim mode")) {
                         continue;
                     }
                     let Some((modifiers, code)) = parse_key(&entry.key.to_lowercase()) else {
-                        // Descriptive/compound labels ("j/k", "h/l or ...") are
-                        // not a single physical key and cannot be audited here.
                         continue;
                     };
-                    // A letter the composer claims is resolved by the
-                    // **composer**, not by the app's binding map.
-                    //
-                    // In Normal mode the composer's claim table owns a closed
-                    // set of letters (ADR-0042), and the app map is consulted
-                    // only for letters the composer does *not* claim. The app
-                    // map may still bind one of those letters — the vim map's
-                    // `p` is PreviousCenterTab — but that binding is
-                    // unreachable while the composer holds the keyboard, so
-                    // comparing the composer's help row against it would
-                    // report a contradiction that does not exist.
-                    //
-                    // The exemption is not a hole: the composer's rows are
-                    // audited against the claim table instead, by
-                    // `every_claimed_composer_letter_has_a_help_row`.
+                    // Composer-claimed letters resolve in the composer, not the app map; their rows
+                    // are audited against the claim table by `every_claimed_composer_letter_has_a_help_row`.
                     if mode == HelpMode::Normal && composer_claims_key(modifiers, code) {
                         continue;
                     }
-                    // Terminals differ in how they report an uppercase letter:
-                    // some send `Char('W')` with SHIFT, others `Char('w')` with
-                    // SHIFT, and the maps store either form. Try the plausible
-                    // spellings so this audits the binding table rather than
-                    // terminal trivia.
+                    // Space is handled by the App before the binding map, not an InputAction (ADR-0100).
+                    if mode == HelpMode::Normal && code == KeyCode::Char(' ') {
+                        continue;
+                    }
                     let spellings = key_spellings(modifiers, code);
                     let input_mode = match mode {
                         HelpMode::Normal => InputMode::Normal,
@@ -3205,10 +2733,6 @@ mod tests {
                         ));
                         continue;
                     }
-                    // Conditional rows describe behaviour that depends on
-                    // where focus is, so their prose is deliberately more
-                    // specific than the action's name. They still had to
-                    // resolve, which is checked above.
                     if entry.condition.is_some() {
                         continue;
                     }
@@ -3237,20 +2761,12 @@ mod tests {
         );
     }
 
-    /// The claim table is the authority: a letter it owns belongs to the
-    /// composer, and the app's binding map is consulted only for the letters
-    /// it does not own.
+    /// Whether the composer claim table owns this letter in Normal mode.
     fn composer_claims_key(modifiers: KeyModifiers, code: KeyCode) -> bool {
         crate::composer_claims::claim_for(modifiers, code).is_some()
     }
 
-    /// Every letter the composer claims has a row in the Normal-mode help.
-    ///
-    /// The I6 audit exempts a claimed letter, because the composer resolves it
-    /// rather than the app's binding map. This is the other half of that
-    /// bargain: the exemption means the help is the only place the
-    /// composer's letters are documented, so a claim with no row would be a
-    /// letter the user cannot find at all.
+    /// Every composer-claimed letter has a Normal-mode help row (the other half of the I6 exemption).
     #[test]
     fn every_claimed_composer_letter_has_a_help_row() {
         let normal = help_entries_for_mode(HelpMode::Normal);
@@ -3264,11 +2780,6 @@ mod tests {
         }
     }
 
-    /// `a` is the composer's insert-after key (ADR-0042). The old row taught
-    /// `a` as "Focus sidebar (agent tree)" in vim mode, which was true of the
-    /// old binding and false of the new one — a help row that lies about a
-    /// claimed letter. The sidebar keeps its chord, and that chord is
-    /// documented on its own row.
     #[test]
     fn the_help_does_not_advertise_bare_a_as_the_sidebars_gesture() {
         for entry in default_help_entries() {
@@ -3282,12 +2793,7 @@ mod tests {
         }
     }
 
-    /// The spellings a shifted letter may plausibly arrive as.
-    ///
-    /// Some terminals send `Char('W') + SHIFT`, others `Char('w') + SHIFT`, and
-    /// legacy shifted-capital bindings are stored under `NONE` as well as
-    /// `SHIFT`. Auditing one spelling would audit terminal trivia instead of
-    /// the binding table.
+    /// Plausible terminal spellings of a shifted letter; audits the binding table, not terminal trivia.
     fn key_spellings(modifiers: KeyModifiers, code: KeyCode) -> Vec<(KeyModifiers, KeyCode)> {
         let mut spellings: Vec<(KeyModifiers, KeyCode)> = vec![(modifiers, code)];
         if let KeyCode::Char(c) = code {
@@ -3302,15 +2808,9 @@ mod tests {
         spellings
     }
 
-    /// Whether `advertised` help prose names `action`.
-    ///
-    /// Compares on the canonical label with any trailing key hint stripped
-    /// ("Open panel manager (Shift+S)" -> "Open panel manager") so the help
-    /// table is free to spell the hint out or leave it to the key column
-    /// beside it. Substring rather than equality: rows legitimately carry a
-    /// qualifier ("Newline in prompt", not "Newline").
+    /// Whether `advertised` help prose names `action`; compares canonical labels with
+    /// trailing key hints stripped, by substring so qualified rows match.
     fn advertises(advertised: &str, action: &InputAction) -> bool {
-        // A typed character is text, not an advertised action.
         let Some(key) = ActionKey::from_input_action(action) else {
             return true;
         };
@@ -3321,16 +2821,9 @@ mod tests {
             .contains(&core.to_ascii_lowercase())
     }
 
-    /// Proves the I6 assertion is not vacuous.
-    ///
-    /// A guard that cannot fail is worse than no guard, because it reads as
-    /// coverage. `check_daemon_cwd_usage.py` sets the precedent in this repo:
-    /// prove the check fails on a deliberately wrong input rather than
-    /// asserting that it exists.
+    /// Proves the I6 assertion rejects a mismatched label.
     #[test]
     fn i6_advertisement_check_rejects_a_mislabelled_action() {
-        // The real defect this guard now catches: `Ctrl+T` performs the tasks
-        // toggle, and this is the sidebar's label.
         assert!(
             !advertises("Toggle sidebar", &InputAction::ToggleTasksList),
             "advertises() must reject prose naming a different action"
@@ -3342,7 +2835,6 @@ mod tests {
             ),
             "advertises() must accept prose naming the action"
         );
-        // Typed characters are exempt by construction, not by omission.
         assert!(advertises("Type ?", &InputAction::Char('?')));
     }
 
@@ -3363,8 +2855,6 @@ mod tests {
         );
     }
 
-    // --- Help builder tests (Phase 5) ---
-
     #[test]
     fn test_help_builder_includes_insert_mode_modifier_shortcuts() {
         let entries = help_entries_for_mode(HelpMode::Insert);
@@ -3383,7 +2873,6 @@ mod tests {
 
     #[test]
     fn test_help_builder_qualifies_bare_printable_keys_by_mode() {
-        // In insert mode, bare '?' should say "Type ?" not "Help"
         let entries = help_entries_for_mode(HelpMode::Insert);
         let q_entry = entries.iter().find(|e| e.key == "?");
         assert!(q_entry.is_some(), "insert mode should document '?'");
@@ -3393,9 +2882,6 @@ mod tests {
             q_entry.unwrap().action
         );
 
-        // In normal mode, bare '?' names the action it performs. The canonical
-        // string is `ActionKey::Help`'s label, so the help table and the
-        // binding table cannot call the same key by two different names.
         let entries = help_entries_for_mode(HelpMode::Normal);
         let q_entry = entries.iter().find(|e| e.key == "?");
         assert!(q_entry.is_some(), "normal mode should document '?'");
@@ -3405,7 +2891,6 @@ mod tests {
             "normal mode '?' must use the canonical label"
         );
 
-        // In insert mode, bare '/' should say "Type /" not "Focus prompt"
         let entries = help_entries_for_mode(HelpMode::Insert);
         let slash_entry = entries.iter().find(|e| e.key == "/");
         assert!(slash_entry.is_some(), "insert mode should document '/'");
@@ -3419,7 +2904,6 @@ mod tests {
     #[test]
     fn test_build_help_lines_insert_mode_shows_insert_first() {
         let lines = build_help_lines(false, HelpMode::Insert, HelpRoute::Command);
-        // First non-empty content line should be in the Insert Mode section
         let insert_header = lines.iter().position(|l| l.contains("Insert Mode"));
         let normal_header = lines.iter().position(|l| l.contains("Normal Mode"));
         assert!(insert_header.is_some(), "should have Insert Mode section");
@@ -3465,12 +2949,8 @@ mod tests {
     fn test_build_help_lines_no_vim_hides_vim_only_keys() {
         let lines = build_help_lines(false, HelpMode::Normal, HelpRoute::Command);
         let text = lines.join("\n");
-        // When vim mode is off, vim-specific entries like "i" (focus prompt)
-        // and ":" (command mode) should not appear with "vim mode" condition
         let normal_section_start = text.find("Normal Mode").unwrap();
         let normal_section = &text[normal_section_start..];
-        // "i" as a standalone key in the normal section should not have "(vim mode)" suffix
-        // when vim mode is disabled
         assert!(
             !normal_section.contains("(vim mode)"),
             "non-vim help should not show vim mode conditions"
@@ -3516,11 +2996,7 @@ mod tests {
         assert!(dialog_entries.iter().all(|e| e.mode == HelpMode::Dialog));
     }
 
-    /// The expand-all chord is bound in **both** maps, to the same action.
-    ///
-    /// A capability that exists in one keymap only is a capability the user
-    /// has or does not have depending on which keymap they picked, which is
-    /// the defect the two-map rule exists to prevent.
+    /// Expand-all is bound in both maps, to the same action.
     #[test]
     fn the_expand_all_chord_is_bound_in_both_maps() {
         let chord = (
@@ -3539,14 +3015,7 @@ mod tests {
         }
     }
 
-    /// The chord is `Ctrl+Alt`, never `Ctrl+Shift`.
-    ///
-    /// The app never pushes keyboard-enhancement flags, so the terminal is in
-    /// legacy xterm encoding where `Ctrl+Shift+O` is the same byte as
-    /// `Ctrl+O` — a `Ctrl+Shift+O` binding would be unreachable and the key
-    /// would fall through to the workspace dashboard. A `Ctrl+Alt+O` chord
-    /// arrives as ESC plus one control byte, which is unambiguous against
-    /// both `Ctrl+O` and bare `Alt+O`.
+    /// Expand-all uses Ctrl+Alt+O; Ctrl+Shift+O is undecodable in legacy xterm encoding.
     #[test]
     fn no_map_binds_a_control_shift_chord() {
         for (name, map) in [
@@ -3564,8 +3033,7 @@ mod tests {
         }
     }
 
-    /// `Ctrl+O` still opens the workspace dashboard in both maps. The new
-    /// chord is additive: it does not take the dashboard's key.
+    /// Ctrl+O still opens the Workspace dashboard in both maps.
     #[test]
     fn the_workspace_dashboard_keeps_ctrl_o_in_both_maps() {
         let dashboard = (KeyModifiers::CONTROL, KeyCode::Char('o'));
@@ -3581,7 +3049,6 @@ mod tests {
         }
     }
 
-    /// The chord is bound in **both** maps.
     #[test]
     fn ctrl_alt_t_cycles_the_thinking_level_in_both_maps() {
         let chord = (
@@ -3600,7 +3067,6 @@ mod tests {
         }
     }
 
-    /// An action, not a letter, so it is reachable in both composer modes.
     #[test]
     fn the_thinking_level_chord_is_reachable_in_insert_and_normal() {
         let key = make_key(
@@ -3616,7 +3082,6 @@ mod tests {
         }
     }
 
-    /// A verb a user cannot find in `/help` does not exist.
     #[test]
     fn the_help_lists_the_thinking_level_chord() {
         let entry = default_help_entries()

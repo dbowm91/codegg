@@ -421,7 +421,7 @@ pub fn candidates_from_deferred_surface(
 }
 
 /// Deferred-first shortlisting report. `shortlisted_names` supports the
-/// candidate-recall instrumentation C004 consumes.
+/// candidate-recall instrumentation consumes.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PreselectionReport {
     pub eligible_deferred: usize,
@@ -506,7 +506,7 @@ pub fn preselect_candidates(
     )
 }
 
-/// Candidate-recall measurement for C004: which labeled relevant deferred
+/// Candidate-recall measurement: which labeled relevant deferred
 /// tools survived preselection into the learned scorer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CandidateRecall {
@@ -1135,7 +1135,7 @@ pub fn build_leakage_groups(cases: &[ToolAdvisorCase]) -> Vec<String> {
 }
 
 /// Leakage-group partition of a case slice. Whole leakage components stay in
-/// one split; fingerprints are recorded per split for C002/C004.
+/// one split; fingerprints are recorded per split.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DatasetPartition {
     pub group_of_case: Vec<String>,

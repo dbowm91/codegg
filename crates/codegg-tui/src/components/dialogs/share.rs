@@ -19,7 +19,6 @@ pub struct ShareDialog {
     pub share_url: String,
     pub copied: bool,
     qr_code: Option<String>,
-    cursor: usize,
 }
 
 impl ShareDialog {
@@ -29,7 +28,6 @@ impl ShareDialog {
             share_url: String::new(),
             copied: false,
             qr_code: None,
-            cursor: 0,
         }
     }
 
@@ -135,17 +133,22 @@ impl ShareDialog {
                 Style::default().fg(theme.muted),
             )));
         }
-
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            HintLine::from_items(&[("Esc", "close"), ("Enter", "copy")]).render(0),
-            Style::default().fg(theme.muted),
-        )));
         lines
     }
 
+    /// The box's bottom-edge hint row; both render paths paint it via the frame.
+    fn hint(&self) -> HintLine {
+        HintLine::from_items(&[("Esc", "close"), ("Enter", "copy")])
+    }
+
+    /// Body height: fixed block plus QR block (or the one-line notice when no QR).
+    fn body_rows(&self) -> u16 {
+        let qr_rows = self.qr_code.as_ref().map_or(1, |qr| qr.lines().count());
+        u16::try_from(9 + qr_rows).unwrap_or(u16::MAX)
+    }
+
     fn paragraph(&self, theme: &Theme) -> Paragraph<'static> {
-        // The frame is drawn by `Section` in `render`; this is the body alone.
+        // The frame is drawn by `Section`; this is the body alone.
         Paragraph::new(self.build_lines(theme)).wrap(Wrap { trim: true })
     }
 }
@@ -158,30 +161,25 @@ impl Default for ShareDialog {
 
 impl Widget for &ShareDialog {
     fn render(self, area: Rect, buf: &mut ratatui::prelude::Buffer) {
+        let hint_text = self
+            .hint()
+            .render(usize::from(area.width.saturating_sub(4)).max(1));
         let inner = Section::new("Share Session", &self.theme)
             .focused(true)
+            .hint(&hint_text)
             .draw(area, buf);
         self.paragraph(&self.theme).render(inner, buf);
     }
 }
 
 impl Component for ShareDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         match key.code {
             crossterm::event::KeyCode::Enter => Some(TuiMsg::CopyShareUrl),
             crossterm::event::KeyCode::Esc => Some(TuiMsg::CloseDialog),
-            crossterm::event::KeyCode::Up | crossterm::event::KeyCode::Char('k') => {
-                if self.cursor > 0 {
-                    self.cursor -= 1;
-                }
-                None
-            }
-            crossterm::event::KeyCode::Down | crossterm::event::KeyCode::Char('j') => {
-                if self.cursor < 1 {
-                    self.cursor += 1;
-                }
-                None
-            }
             _ => None,
         }
     }
@@ -194,10 +192,22 @@ impl Component for ShareDialog {
     }
 
     fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
+        let hint_text = self
+            .hint()
+            .render(usize::from(area.width.saturating_sub(4)).max(1));
         let inner = Section::new("Share Session", theme)
             .focused(true)
+            .hint(&hint_text)
             .draw(area, frame.buffer_mut());
         self.paragraph(theme).render(inner, frame.buffer_mut());
+    }
+
+    /// Body is fixed block plus QR code; the box states its own height.
+    fn preferred_area(&self, available: Rect) -> Rect {
+        crate::components::dialog_size::preferred_rows(
+            available,
+            Section::owned_height(self.body_rows()),
+        )
     }
 
     fn dialog_type(&self) -> DialogType {
@@ -255,5 +265,71 @@ mod tests {
                 "render paths diverged for url={url:?} copied={copied}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+
+    fn painted(dialog: &mut ShareDialog, width: u16, height: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Arc::new(Theme::dark());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn share_navigation_keys_have_no_effect() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut dialog = ShareDialog::new(Arc::new(Theme::dark()));
+        dialog.set_url("https://example.com/s/abc".to_string());
+        let before = painted(&mut dialog, 80, 40);
+        for code in [
+            KeyCode::Up,
+            KeyCode::Char('k'),
+            KeyCode::Down,
+            KeyCode::Char('j'),
+        ] {
+            assert!(dialog
+                .handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+                .is_none());
+        }
+        assert_eq!(painted(&mut dialog, 80, 40), before);
+    }
+
+    #[test]
+    fn the_share_verbs_ride_the_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = ShareDialog::new(Arc::clone(&theme));
+        dialog.set_url("https://example.com/s/abc".to_string());
+        let rows = painted(&mut dialog, 80, 40);
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc close · Enter copy"),
+            "the share box's verbs must ride its bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom border: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter copy")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
     }
 }

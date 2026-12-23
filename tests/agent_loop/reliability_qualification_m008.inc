@@ -1,6 +1,6 @@
-//! M008 fault-injection and reliability qualification.
+//! Fault-injection and reliability qualification.
 //!
-//! Integrated, deterministic qualification of the M001-M007 contract:
+//! Integrated, deterministic qualification of the contract:
 //! provider/retry taxonomy, nested retry budgets, uncertain-side-effect
 //! reconciliation, approval/reviewer/sandbox matrices, persistence/restart,
 //! child ceilings, secret-safe diagnostics, and migration compatibility.
@@ -8,7 +8,7 @@
 //! No live providers, no network, no chaos service. Each scenario records
 //! expected attempts, final typed outcome, durable side-effect count, and
 //! effective policy snapshot. Production code is unchanged by this suite
-//! unless a scenario exposes a bounded defect (none found; see closure).
+//! Each scenario checks current production behavior against bounded expectations.
 
 use super::common;
 
@@ -165,6 +165,9 @@ struct FlakyIdempotentWrite {
 
 #[async_trait]
 impl Tool for FlakyIdempotentWrite {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "m008_idempotent_write"
     }
@@ -207,6 +210,9 @@ struct AlwaysUncertain {
 
 #[async_trait]
 impl Tool for AlwaysUncertain {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "m008_risky"
     }
@@ -235,6 +241,9 @@ struct FlakyRead {
 
 #[async_trait]
 impl Tool for FlakyRead {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "m008_flaky_read"
     }
@@ -321,7 +330,7 @@ impl FakeMutationBackend {
     }
 }
 
-// ── Work package A — provider/retry fault matrix ───────────────────────
+// ── Provider/retry fault matrix ───────────────────────────────────────
 
 #[test]
 fn m008_transient_faults_are_retryable_within_shared_bound() {
@@ -512,7 +521,7 @@ async fn m008_cancel_during_backoff_stops_retry() {
     assert_eq!(attempts.load(Ordering::SeqCst), 0);
 }
 
-// ── Work package B — side-effect reconciliation matrix ─────────────────
+// ── Side-effect reconciliation matrix ─────────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn m008_idempotent_retry_recovers_with_same_key() {
@@ -621,7 +630,7 @@ fn m008_uncertain_effect_detail_is_bounded_and_secret_safe() {
     assert!(!u.summary().contains(&long));
 }
 
-// ── Work package C — approval/reviewer/sandbox matrix ─────────────────
+// ── Approval/reviewer/sandbox matrix ──────────────────────────────────
 
 #[test]
 fn m008_deterministic_deny_survives_every_approval_mode() {
@@ -909,7 +918,7 @@ fn m008_mode_sandbox_change_races_keep_captured_snapshot() {
     assert!(!decision.allowed());
 }
 
-// ── Work package D — persistence/restart/selection matrix ──────────────
+// ── Persistence/restart/selection matrix ──────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn m008_preference_write_read_restart_round_trip() {
@@ -1263,7 +1272,7 @@ async fn m008_persisted_sandbox_reresolves_after_restart() {
     assert!(!enforcement.is_full_host());
 }
 
-// ── Work package E — child authority, diagnostics, compatibility ───────
+// ── Child authority, diagnostics, compatibility ───────────────────────
 
 #[test]
 fn m008_child_effective_authority_never_exceeds_parent() {
@@ -1333,7 +1342,7 @@ fn m008_diagnostics_are_secret_safe_and_useful() {
 
 #[test]
 fn m008_legacy_compat_matrix() {
-    // Plan §9: legacy PermissionConfig/permissions file, pre-preference DB,
+    // Plan: legacy PermissionConfig/permissions file, pre-preference DB,
     // legacy snapshot JSON, legacy exec permissive mapping, legacy sandbox
     // mode name, unsupported-host sandbox behavior.
     let legacy_snapshot = json!({
@@ -1406,7 +1415,7 @@ async fn m008_legacy_permission_file_and_preference_db_compat() {
 
 #[test]
 fn m008_no_missing_event_is_treated_as_success() {
-    // Plan §8 oracle rule: each typed outcome is explicit; there is no
+    // Plan oracle rule: each typed outcome is explicit; there is no
     // default-allow on missing events.
     let router = ApprovalRouter::new(snapshot_for(
         ApprovalMode::Automatic,

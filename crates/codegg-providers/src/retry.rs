@@ -1,4 +1,4 @@
-//! Unified retry budget and side-effect reconciliation (M002).
+//! Unified retry budget and side-effect reconciliation.
 //!
 //! One bounded retry chain propagated through provider, tool, scheduler,
 //! and compatible external-effect paths. Lower layers may consume but never
@@ -83,16 +83,38 @@ impl RetryContext {
     }
 
     /// Default chain for a provider turn when the caller supplies none.
-    /// Matches the M001 lower ceiling (3 attempts, 120s setup budget).
+    /// Provider inference is attempt-bounded, not wall-clock-bounded.
     pub fn for_provider_turn() -> Self {
-        Self::new(3, Duration::from_secs(120))
+        Self::for_provider_inference()
+    }
+
+    /// Deadline-free provider-inference chain (3 attempts by default).
+    pub fn for_provider_inference() -> Self {
+        Self::without_deadline(3)
+    }
+
+    /// Build an attempt-bounded chain with no wall-clock deadline.
+    pub fn without_deadline(total_attempts: u8) -> Self {
+        let total = total_attempts.clamp(1, MAX_CHAIN_ATTEMPTS);
+        let now = Instant::now();
+        Self {
+            chain_id: RetryChainId::new(),
+            total_attempts: total,
+            attempts_remaining: total,
+            deadline: None,
+            created_at: now,
+        }
+    }
+
+    /// Remove the wall-clock deadline while preserving chain identity and
+    /// remaining attempts. Provider inference uses only its attempt budget.
+    pub fn clear_deadline(&mut self) {
+        self.deadline = None;
     }
 
     /// Default chain for a top-level logical operation spanning provider +
     /// tool retries. Provider (3) and tool (3) ceilings compose under it.
-    /// Keep the full hard-ceiling window: a provider's 240-second first-event
-    /// timeout must expire before this chain decides whether to retry, or a
-    /// transient stream stall silently disables provider retries.
+    /// Tool and scheduler retries keep the hard-ceiling wall-clock window.
     pub fn for_operation() -> Self {
         Self::new(6, MAX_CHAIN_DURATION)
     }
@@ -226,7 +248,7 @@ impl AckState {
 
 /// Unified retry disposition across provider/tool/scheduler layers.
 ///
-/// This composes the M001 provider taxonomy (`Permanent`/`Transient`/
+/// This composes the provider taxonomy (`Permanent`/`Transient`/
 /// `Conditional`) with tool/scheduler outcomes. `UncertainSideEffect`
 /// always wins over `Transient`: an ambiguous commit is reconciled or
 /// surfaced, never blindly replayed because the transport looked retryable.
@@ -240,7 +262,7 @@ pub enum UnifiedRetryDisposition {
 }
 
 impl UnifiedRetryDisposition {
-    /// Map the canonical M001 provider disposition into the chain.
+    /// Map the canonical provider disposition into the chain.
     pub fn from_provider(disposition: crate::error::RetryDisposition) -> Self {
         match disposition {
             crate::error::RetryDisposition::Transient => Self::Transient,
@@ -352,12 +374,28 @@ mod tests {
     }
 
     #[test]
-    fn operation_chain_uses_the_hard_ceiling_for_provider_retry_window() {
+    fn operation_chain_keeps_the_hard_ceiling_for_tool_retries() {
         let ctx = RetryContext::for_operation();
         assert_eq!(ctx.total_attempts(), 6);
         let remaining = ctx.remaining_time().unwrap();
         assert!(remaining <= MAX_CHAIN_DURATION);
         assert!(remaining >= MAX_CHAIN_DURATION - Duration::from_secs(1));
+    }
+
+    #[test]
+    fn provider_inference_chain_is_attempt_bounded_without_a_deadline() {
+        let ctx = RetryContext::for_provider_turn();
+        assert_eq!(ctx.total_attempts(), 3);
+        assert!(ctx.remaining_time().is_none());
+        assert!(!ctx.is_expired());
+        assert!(ctx.is_live());
+
+        let mut ctx = RetryContext::without_deadline(2);
+        assert!(ctx.consume_one());
+        assert!(ctx.consume_one());
+        assert!(ctx.is_exhausted());
+        assert!(!ctx.is_live());
+        assert!(!ctx.is_expired());
     }
 
     #[test]

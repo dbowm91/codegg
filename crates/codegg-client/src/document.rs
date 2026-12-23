@@ -423,7 +423,7 @@ impl DocumentController {
 
     /// Attach a document the daemon has already opened.
     ///
-    /// M007-H (work package A): the open itself was performed by the
+    /// The open itself was performed by the
     /// daemon's `open_document` command, so the frontend issues no open
     /// request. This installs the replica from the response the daemon
     /// returned, by exactly the rules [`DocumentController::open`] uses, so

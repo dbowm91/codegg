@@ -1,4 +1,4 @@
-//! Durable WorkPlan foundation with M003 projection and arbitration.
+//! Durable WorkPlan foundation with projection and arbitration.
 //!
 //! See `model` for bounds/transitions, `store` for CAS persistence,
 //! `assessment` for the pure completion arbiter input, `projection` for the

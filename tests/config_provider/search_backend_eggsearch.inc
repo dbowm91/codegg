@@ -182,6 +182,7 @@ mod real_build_tool_definitions_tests {
                 id: "stub/model".to_string(),
                 name: "Stub Model".to_string(),
                 provider: "stub".to_string(),
+                reasoning_capability: None,
                 context_window: 4096,
                 max_output_tokens: Some(2048),
                 supports_tools: true,
@@ -251,6 +252,7 @@ mod real_build_tool_definitions_tests {
             mode_name: None,
             model: None,
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             variant: None,
             temperature: None,
             top_p: None,
@@ -259,6 +261,9 @@ mod real_build_tool_definitions_tests {
             system_prompt: None,
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: false,
+            subagent: false,
+            default: true,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -267,7 +272,7 @@ mod real_build_tool_definitions_tests {
     }
 
     /// Build a real `AgentLoop` whose `mcp_service` contains the
-    /// eggsearch raw tools. M005: the resolved `SearchConfig` travels
+    /// eggsearch raw tools. The resolved `SearchConfig` travels
     /// in the loop's explicit `Config` (which `AgentLoop::new` turns
     /// into the loop-owned `SearchRuntimeContext`), so
     /// `build_tool_definitions` observes this runtime's config without

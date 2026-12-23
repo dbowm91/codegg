@@ -194,7 +194,7 @@ impl HumanShellPromotionStore {
 
     /// Persist several projections in **one** transaction.
     ///
-    /// M007-I (work package D): the ask stages its evidence and admits the
+    /// The ask stages its evidence and admits the
     /// turn together. Staging several rows in one transaction means a
     /// failure part-way through leaves no half-staged evidence behind.
     pub async fn stage_many(

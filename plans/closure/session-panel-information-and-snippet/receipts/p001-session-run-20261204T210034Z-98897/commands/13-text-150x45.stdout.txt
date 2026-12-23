@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Please return a short greeting.                                                                                      │VITALS                      █
+│P001_STREAMING P001_DONE                                                                                               │STATUS                  idle█
+│                                                                                                                       │SESSION             527fae04█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │MODEL                       █
+│                                                                                                                       │MODEL            gpt-4o-mini█
+│                                                                                                                       │PROVIDER              openai█
+│                                                                                                                       │THINKING             default█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │CONTEXT                     █
+│                                                                                                                       │USED / LIMIT 64 / 128000  0%█
+│                                                                                                                       │░░░░░░░░░░░░░░░░░░░░        █
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │                            █
+│                                                                                                                       │P001_STREAMING P001_DONE    █
+│                                                                                                                       │id: 527fae04                █
+│                                                                                                                       │                            █
+│                                                                                                                       │ Git                        ║
+│                                                                                                                       │branch: feat/auto-2026112…  ║
+│                                                                                                                       │status: 233 unstaged, 46 unt║
+│                                                                                                                       │sync: ↑37 ↓0                ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Config                     ║
+│                                                                                                                       │agent: build                ║
+│                                                                                                                       │provider: openai            ║
+│                                                                                                                       │model: gpt-4o-mini          ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Todos (0)              ║
+│                                                                                                                       │  No todos                  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Subagents (0)          ║
+│                                                                                                                       │  No subagents              ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│ ▌ Esc normal · type                                                                                                   │                            ║
+│[INS] [build][LLM]  ❯                                                                                                  │ Skills (12)                ║
+│Ask anything…                                                                                                          │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│ idle   workspace  build  default  interactive · workspace-write                                            ↓64 ↑18 0% │[project] architecture-re…  ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║

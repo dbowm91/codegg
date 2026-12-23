@@ -32,7 +32,6 @@ and proves the guard rejects it, so a green run is not vacuous.
 from __future__ import annotations
 
 import re
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -40,6 +39,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import guard_tree  # noqa: E402  (path is set above)
 import rust_test_scan  # noqa: E402  (path is set above)
 
 
@@ -300,13 +300,7 @@ def _self_test() -> int:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             tree = tmp / "tree"
-            shutil.copytree(
-                REPO_ROOT,
-                tree,
-                ignore=shutil.ignore_patterns(
-                    ".git", "target", "node_modules", "__pycache__"
-                ),
-            )
+            guard_tree.mirror(tree)
             mutate(tree)
             results = {
                 "closed enum": check_no_closed_reasoning_enum(tree),

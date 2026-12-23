@@ -23,9 +23,8 @@
 //! * **`Backspace`** — edit the filter.
 //! * **`Esc`** — back to Normal with the filter intact.
 //!
-//! `Esc` from Normal clears the filter first and closes only when there is
-//! nothing to clear, so one `Esc` never discards a query the user is midway
-//! through typing.
+//! `Esc` from Normal closes in one press, discarding the filter. `Esc` from
+//! Insert returns to Normal with the filter intact.
 //!
 //! Why the directional needed a mode of its own: `Shift+H` is the letter `H`.
 //! Resolving it as "dock" unconditionally is safe in a viewer box with no
@@ -73,7 +72,7 @@ use crate::theme::Theme;
 /// union. `Esc` leads because the row is budgeted to the box's inner width and
 /// is cut from the end: the key that leaves is the one that must survive the
 /// cut. The box's `Esc` is the mode switch, not an exit — the wording says so.
-fn footer_line(mode: InputMode, filtering: bool) -> String {
+fn footer_line(mode: InputMode, filtering: bool) -> HintLine {
     let mut hint = HintLine::new();
     match (mode, filtering) {
         (InputMode::Insert, true) => {
@@ -87,7 +86,7 @@ fn footer_line(mode: InputMode, filtering: bool) -> String {
                 .push("type", "to filter");
         }
         (InputMode::Normal, true) => {
-            hint.push_required("Esc", "clear")
+            hint.push_required("Esc", "close")
                 .push("Enter", "load")
                 .push("⇧H/J/L", "move");
         }
@@ -97,7 +96,7 @@ fn footer_line(mode: InputMode, filtering: bool) -> String {
                 .push("⇧H/J/L", "move");
         }
     }
-    hint.render(0)
+    hint
 }
 
 pub struct PanelManagerDialog {
@@ -119,11 +118,10 @@ pub struct PanelManagerDialog {
     placement: PanelPlacement,
     /// Whether `placement` is expanded right now.
     ///
-    /// A copy for the same reason `placement` is one. The manager used to
-    /// answer "the edge I am describing is collapsed" by *force-expanding it*,
-    /// which meant a column the user had deliberately put away came back the
-    /// moment they reached for `Shift+S`. Naming the state is the honest fix;
-    /// changing the frame to match a strip is not.
+    /// A copy for the same reason `placement` is one: the command layer owns
+    /// the truth and this is the box's echo of it. A collapsed column stays
+    /// collapsed when the manager opens; the manager must not force-expand an
+    /// edge the user deliberately put away.
     placement_visible: bool,
 }
 
@@ -260,6 +258,13 @@ impl PanelManagerDialog {
 }
 
 impl Component for PanelManagerDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.list.mode() == crate::input::InputMode::Insert {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
     fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
         use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -337,20 +342,14 @@ impl Component for PanelManagerDialog {
     fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
         let buf = frame.buffer_mut();
         let height = area.height;
-        // The footer outranks the filter block: below 13 rows the filter
-        // moves into the title strip.
-        let (filter_rows, footer_rows) = if height >= 13 {
-            (3, 3)
-        } else if height >= 9 {
-            (0, 3)
-        } else {
-            (0, 0)
-        };
+        // The verbs ride the list box's bottom edge, so they cost no row and
+        // do not reduce filter space: below 13 rows the filter moves into the
+        // title strip, but the hint survives either way.
+        let filter_rows = if height >= 13 { 3 } else { 0 };
         let chunks = Layout::vertical([
             Constraint::Length(3),           // title (+ the strip on its inner row)
             Constraint::Length(filter_rows), // filter
-            Constraint::Min(1),              // list
-            Constraint::Length(footer_rows), // footer
+            Constraint::Min(1),              // list, whose edge carries the verbs
         ])
         .split(area);
 
@@ -421,30 +420,21 @@ impl Component for PanelManagerDialog {
                 Span::styled(badge, Style::default().fg(theme.warning)),
             ]));
         }
-        let list_inner = Section::plain(theme).draw(chunks[2], buf);
+        // Mode-specific: the keys that differ are the ones a user reaches for.
+        // The edge's real width is the budget, so `fit_parts` drops whole
+        // verbs rather than clipping one mid-key. `p` and the digits are not
+        // repeated — the strip and the rows name them.
+        let footer = footer_line(self.list.mode(), filtering);
+        let budget = usize::from(chunks[2].width.saturating_sub(4)).max(1);
+        let list_inner = Section::plain(theme)
+            .hint(&footer.render(budget))
+            .draw(chunks[2], buf);
         let list_box_height = chunks[2].height;
         Widget::render(
             Paragraph::new(lines).scroll((self.list.scroll(list_box_height), 0)),
             list_inner,
             buf,
         );
-
-        // Mode-specific: the keys that differ are the ones a user reaches for.
-        // Budgeted to the box's inner width (~41 columns): this is
-        // a `Length(3)` chunk, so anything past that is cut mid-key.
-        // `p` and the digits are not repeated — the strip and rows name them.
-        if footer_rows > 0 {
-            let footer = footer_line(self.list.mode(), filtering);
-            let footer_inner = Section::plain(theme).draw(chunks[3], buf);
-            Widget::render(
-                Paragraph::new(Line::from(Span::styled(
-                    footer,
-                    Style::default().fg(theme.secondary),
-                ))),
-                footer_inner,
-                buf,
-            );
-        }
     }
 
     fn dialog_type(&self) -> DialogType {
@@ -488,6 +478,10 @@ mod tests {
             .collect();
         assert!(shown.contains(&SidePanelId::Chat));
         assert!(shown.contains(&SidePanelId::Files));
+        assert!(
+            shown.contains(&SidePanelId::Repos),
+            "Repos is a full panel and belongs in the /panels list"
+        );
         assert!(
             !shown.contains(&SidePanelId::Diff),
             "a diff view belongs to Review and is not a top-level panel"
@@ -689,10 +683,9 @@ mod tests {
         );
     }
 
-    /// `Esc` walks out one step at a time — Insert → Normal → clear → close —
-    /// so one press never discards a query the user is midway through typing.
+    /// Esc leaves Insert with the query intact; one Normal-mode press closes.
     #[test]
-    fn escape_leaves_insert_before_it_clears_or_closes() {
+    fn escape_leaves_insert_then_closes_without_clearing_the_query() {
         let mut d = dialog();
         d.handle_key(key(KeyCode::Char('i'), KeyModifiers::NONE));
         d.handle_key(key(KeyCode::Char('c'), KeyModifiers::NONE));
@@ -700,23 +693,16 @@ mod tests {
         assert_eq!(
             d.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
             None,
-            "one Esc must not discard a query mid-typing"
+            "Esc leaves Insert without closing"
         );
         assert_eq!(d.input_mode(), InputMode::Normal);
         assert_eq!(d.query(), "c", "the query survives Esc");
-
-        assert_eq!(
-            d.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
-            None,
-            "a second Esc clears rather than closing"
-        );
-        assert_eq!(d.query(), "", "the query is cleared");
-
         assert_eq!(
             d.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
             Some(TuiMsg::CloseDialog),
-            "a third Esc, with nothing left to clear, closes"
+            "one Normal-mode Esc closes even with a query"
         );
+        assert_eq!(d.query(), "c", "the query is not cleared first");
     }
 
     /// The reason the box needs a mode of its own: in Normal the gesture is
@@ -865,5 +851,64 @@ mod tests {
             .collect();
         assert!(text.contains("[Left]"), "{text}");
         assert!(!text.contains("[Right]"), "{text}");
+    }
+}
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    use crate::app::state::panel_hotkeys::PanelHotkeys;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn rows(dialog: &mut PanelManagerDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_panel_manager_verbs_ride_the_list_boxs_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = PanelManagerDialog::new(
+            Arc::clone(&theme),
+            PanelHotkeys::default(),
+            SidePanelId::ALL[0],
+            PanelPlacement::Right,
+            true,
+        );
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Enter load"),
+            "the panel manager's verbs must be on the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the list box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter load")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
     }
 }

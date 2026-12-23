@@ -244,6 +244,30 @@ rebinding them to daemon revisions, so a fresh push — through the ordinary
 open/change/snapshot paths — is what re-establishes the witness, never a
 guess.
 
+## Commit-message document scope
+
+The Git panel's commit message is an editor document with one daemon-owned
+scope: `DocumentScope::CommitMessage` (wire name `commit_message`,
+`crates/codegg-protocol/src/document.rs`). The only accepted relative path is
+the virtual `COMMIT_EDITMSG` (`COMMIT_MESSAGE_VIRTUAL_PATH`), validated by
+`DocumentScope::validate_commit_message_filename`; every other path is refused
+with `document_invalid_path`. The scope never reads or writes disk and never
+publishes to LSP (`lsp_sync: unavailable`, `lsp_degraded: false`).
+
+`CoreDaemon::open_commit_message` (`src/core/daemon_documents.rs`) validates the
+virtual filename, workspace id, and project/workspace binding before opening
+the document through `DocumentService::open_in_memory`
+(`src/document_service.rs`). Opening an existing document attaches to it and
+keeps its current text and revision; `DocumentCreate` replaces the buffer with
+the supplied initial text and resets the disk-base, dirty, and conflicted
+state. Changes and snapshots follow the same revision and CAS contract as
+workspace documents. `DocumentSave` is a no-op that acknowledges the current
+revision and digest without touching disk; `DocumentReload` returns the current
+revision without re-reading; `DocumentDelete` is refused with
+`document_unsupported`. Closing detaches the client, and the scope is exempt
+from clean-unattached eviction so the latest commit message survives close.
+The document remains process-local and starts blank after a daemon restart.
+
 ## Source verification
 
 Verified 2026-10-06 against `crates/codegg-document/` (manifest and all five
@@ -312,3 +336,10 @@ capability constant (`crates/codegg-protocol/src/document.rs:5`); and
 `DocumentState`'s **10** variants (`crates/codegg-client/src/document.rs:48`) —
 `Closed`, `Opening`, `Synced`, `DirtyLocal`, `Flushing`, `ResyncRequired`,
 `Conflict`, `ReadOnly`, `Disconnected`, `GoneWithLocalDraft`.
+
+Verified 2026-12-20 against `crates/codegg-protocol/src/document.rs`
+(`DocumentScope::CommitMessage`, `validate_commit_message_filename`),
+`src/document_service.rs` (`DocumentService::open_in_memory`, retention in
+detach/eviction), and `src/core/daemon_documents.rs`
+(`CoreDaemon::open_commit_message` and the commit-scope arms for
+open/create/change/snapshot/save/reload/delete/close).

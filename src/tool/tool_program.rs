@@ -43,6 +43,24 @@ use codegg_core::jobs::{
 use codegg_core::tool_program::{self, ProgramStore};
 
 const MAX_MODEL_TIMEOUT_MS: u64 = 10 * 60 * 1_000;
+const MANIFEST_REJECTION_DIAGNOSTIC: &str = "tool-program manifest rejected:";
+const MANIFEST_REJECTION_GUIDANCE: &str = concat!(
+    "\nOnly tools whose contract is DirectOrProgrammatic or ProgrammaticOnly with a ",
+    "read-only effect class (ReadOnly, ReadValidate) may be called; ",
+    "DirectOnly and mutating tools are rejected. ",
+    "Expected: call({\"tool\": \"<name>\", ...}).",
+);
+
+fn append_failure_details(output: &mut String, error: Option<&str>, detail: Option<&str>) {
+    if let Some(error) = error {
+        output.push_str(&format!("\nerror: {error}"));
+    } else if let Some(detail) = detail {
+        output.push_str(&format!("\noutput: {detail}"));
+    }
+    if error.is_some_and(|message| message.contains(MANIFEST_REJECTION_DIAGNOSTIC)) {
+        output.push_str(MANIFEST_REJECTION_GUIDANCE);
+    }
+}
 
 /// Metadata for one intermediate tool call inside a program.
 ///
@@ -152,6 +170,10 @@ impl ExecutionMode {
 
 #[async_trait]
 impl Tool for ToolProgramTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::MustRefuse
+    }
+
     fn name(&self) -> &str {
         "tool_program"
     }
@@ -161,7 +183,7 @@ impl Tool for ToolProgramTool {
             r#"Submit a read-only restricted-Python program compiled to safe IR and checked against a frozen tool manifest. "#,
             r#"Statements: assignment, if/elif/else, bounded for/range, assert, call, parallel, submit_job, emit, fail, pass. "#,
             r#"Expressions: boolean, comparison, bitwise and arithmetic operators; literals; indexing/slicing; len, str, int, bool; "#,
-            r#"and allow-listed method calls. No imports, while, def, try/except, arbitrary attributes, or type(). "#,
+            r#"and allow-listed method calls; builtins len, str, int and bool. No imports, while, def, try/except, arbitrary attributes, type(), list(), conditional (ternary) expressions, or augmented assignment (+=). Compile errors are reported as input validation errors with the compiler reason. "#,
             r#"call() returns a tool's structured JSON result directly: inspect objects with result["field"], arrays with result[index], "#,
             r#"and use len() on strings, arrays, or objects. Results remain metered by max_value_growth. "#,
             r#"Only requested tools with DirectOrProgrammatic or ProgrammaticOnly caller policy, a ReadOnly or ReadValidate effect, and an output schema are callable; "#,
@@ -186,7 +208,7 @@ impl Tool for ToolProgramTool {
                         r#"Restricted Python subset: assignments, if/elif/else, bounded for/range, assert, call, parallel, submit_job, emit, fail, pass; "#,
                         r#"boolean/comparison/bitwise/arithmetic expressions; strings, numbers, booleans, None, and list/tuple/dict literals; "#,
                         r#"indexing/slicing, len/str/int/bool, and allow-listed method calls. No imports, while, defs, try/except, "#,
-                        r#"comprehensions, type(), or arbitrary attribute access. call() results are structured JSON, "#,
+                        r#"comprehensions, type(), list(), conditional (ternary) expressions, augmented assignment, or arbitrary attribute access. call() results are structured JSON, "#,
                         r#"inspectable with len(result), result["field"], result[index], and nested indexing. "#,
                         r#"Each call dict needs a tool key; extra args may be dict keys or trailing k=v pairs. "#,
                         r#"Example: result = call({"tool": "read", "path": "src/main.rs"})."#
@@ -230,7 +252,7 @@ impl Tool for ToolProgramTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: program submission is specialist next to `task` delegation;
+    /// Program submission is specialist next to `task` delegation;
     /// deferred for ordinary turns. Contract-based callability (DirectOnly
     /// for the loop) is independent of prompt disclosure.
     fn defer_loading(&self) -> bool {
@@ -331,22 +353,17 @@ impl Tool for ToolProgramTool {
             }
         }
         if !success {
-            if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
-                output.push_str(&format!("\nerror: {error}"));
-            } else if let Some(detail) = value.get("output").and_then(|o| o.as_str()) {
-                output.push_str(&format!("\noutput: {detail}"));
-            }
-            output.push_str(
-                "\nOnly tools whose contract is DirectOrProgrammatic or ProgrammaticOnly with a \
-                 read-only effect class (ReadOnly, ReadValidate) may be called; \
-                 DirectOnly and mutating tools are rejected. \
-                 Expected: call({\"tool\": \"<name>\", ...}).",
+            append_failure_details(
+                &mut output,
+                value.get("error").and_then(|error| error.as_str()),
+                value.get("output").and_then(|detail| detail.as_str()),
             );
         }
         Ok(StructuredToolResult {
             output,
             value: Some(value),
             success,
+            attachments: Vec::new(),
             provenance: Some(ToolProvenance {
                 backend: "native".to_string(),
                 implementation: "codegg/tool_program".to_string(),
@@ -428,7 +445,7 @@ impl ToolProgramTool {
                 return Err(ToolError::Disabled(reason));
             }
             codegg_providers::ResolvedBackend::Hosted => {
-                // M013-C-38: Non-native backends are not supported for Tool
+                // Non-native backends are not supported for Tool
                 // Programs. Reject hosted_required and hosted_preferred
                 // instead of silently falling back to native.
                 return Err(ToolError::Disabled(format!(
@@ -452,8 +469,12 @@ impl ToolProgramTool {
         }
 
         // Step 1: Compile the program
-        let compilation = tool_program::compile_program(source)
-            .map_err(|e| ToolError::Format(format!("program compilation failed: {}", e)))?;
+        let compilation = tool_program::compile_program(source).map_err(|e| {
+            ToolError::Format(format!(
+                "program compilation failed: {}",
+                e.diagnostic().message
+            ))
+        })?;
 
         // Step 2: Validate IR integrity
         tool_program::verify_ir_integrity(&compilation.ir)
@@ -475,7 +496,7 @@ impl ToolProgramTool {
             ));
         }
 
-        // W001: the parent session context is the only source of a root.
+        // The parent session context is the only source of a root.
         // The check above already refused execution without one.
         let workspace_root = execution_context
             .as_ref()
@@ -843,6 +864,61 @@ mod tests {
     }
 
     #[test]
+    fn tool_program_expression_compile_error_names_compiler_reason() {
+        let tool = ToolProgramTool::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let error = tool
+                .execute(json!({
+                    "source": "emit(\"example\".casefold())\n",
+                    "tools": ["read"]
+                }))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("method 'casefold' is not allowed"),
+                "must surface the compiler reason, got: {error}"
+            );
+            assert!(
+                !error.contains("line 1 column 1"),
+                "must not surface a JSON parse position, got: {error}"
+            );
+        });
+    }
+
+    #[test]
+    fn tool_program_ternary_is_a_compilation_error() {
+        let tool = ToolProgramTool::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let error = tool
+                .execute(json!({"source": "emit(1 if true else 2)\n", "tools": ["read"]}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("conditional expressions (ternary) are not supported"),
+                "must name the unsupported construct, got: {error}"
+            );
+            assert!(
+                !error.contains("backend unavailable"),
+                "a compile error is not a backend failure, got: {error}"
+            );
+        });
+    }
+
+    #[test]
+    fn description_states_restricted_grammar_limits() {
+        let tool = ToolProgramTool::new();
+        let desc = tool.description();
+        assert!(desc.contains("conditional (ternary)"), "{desc}");
+        assert!(desc.contains("augmented assignment"), "{desc}");
+        assert!(desc.contains("list()"), "{desc}");
+        assert!(desc.contains("validation errors"), "{desc}");
+    }
+
+    #[test]
     fn tool_program_no_submission_fails() {
         let tool = ToolProgramTool::new(); // no submission service
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -886,6 +962,25 @@ mod tests {
         assert!(back.artifact_handle.is_none());
     }
 
+    #[test]
+    fn manifest_rejection_includes_tool_program_restriction_guidance() {
+        let mut output = "program status: failed".to_string();
+        append_failure_details(
+            &mut output,
+            Some("job payload invalid: tool-program manifest rejected: read (DirectOnly)"),
+            None,
+        );
+        assert!(output.contains("tool-program manifest rejected"));
+        assert!(output.contains("Only tools whose contract"));
+    }
+
+    #[test]
+    fn unrelated_tool_program_failure_omits_manifest_guidance() {
+        let mut output = "program status: failed".to_string();
+        append_failure_details(&mut output, Some("provider request timed out"), None);
+        assert!(output.contains("error: provider request timed out"));
+        assert!(!output.contains("Only tools whose contract"));
+    }
     #[test]
     fn tool_program_output_schema_includes_artifacts() {
         let tool = ToolProgramTool::new();

@@ -1,4 +1,4 @@
-use sqlx::SqlitePool;
+use sqlx::{Connection, SqlitePool};
 
 use crate::error::StorageError;
 
@@ -303,7 +303,7 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 93 {
         migrate_and_record(pool, 93).await?;
     }
-    // M007-I (work package B): the durable skill-promotion record. It is
+    // The durable skill-promotion record. It is
     // keyed on the canonical workspace, so the daemon is the only writer.
     if current_version < 94 {
         migrate_and_record(pool, 94).await?;
@@ -311,11 +311,50 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 95 {
         migrate_and_record(pool, 95).await?;
     }
+    if current_version < 96 {
+        migrate_and_record(pool, 96).await?;
+    }
+    if current_version < 97 {
+        migrate_and_record(pool, 97).await?;
+    }
+    if current_version < 98 {
+        migrate_and_record(pool, 98).await?;
+    }
+    if current_version < 99 {
+        migrate_and_record(pool, 99).await?;
+    }
+    if current_version < 100 {
+        migrate_and_record(pool, 100).await?;
+    }
+    if current_version < 101 {
+        migrate_and_record(pool, 101).await?;
+    }
+    if current_version < 102 {
+        migrate_and_record(pool, 102).await?;
+    }
+    if current_version < 103 {
+        migrate_and_record(pool, 103).await?;
+    }
+    if current_version < 104 {
+        migrate_and_record(pool, 104).await?;
+    }
+    if current_version < 105 {
+        migrate_and_record(pool, 105).await?;
+    }
+    if current_version < 106 {
+        migrate_and_record(pool, 106).await?;
+    }
+    if current_version < 107 {
+        migrate_and_record(pool, 107).await?;
+    }
 
     Ok(())
 }
 
 async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), StorageError> {
+    if version == 96 {
+        return migrate_v96_and_record(pool).await;
+    }
     let mut tx = pool
         .begin()
         .await
@@ -418,6 +457,18 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             93 => migrate_v93(&mut tx).await?,
             94 => migrate_v94(&mut tx).await?,
             95 => migrate_v95(&mut tx).await?,
+            96 => migrate_v96(&mut tx).await?,
+            97 => migrate_v97(&mut tx).await?,
+            98 => migrate_v98(&mut tx).await?,
+            99 => migrate_v99(&mut tx).await?,
+            100 => migrate_v100(&mut tx).await?,
+            101 => migrate_v101(&mut tx).await?,
+            102 => migrate_v102(&mut tx).await?,
+            103 => migrate_v103(&mut tx).await?,
+            104 => migrate_v104(&mut tx).await?,
+            105 => migrate_v105(&mut tx).await?,
+            106 => migrate_v106(&mut tx).await?,
+            107 => migrate_v107(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -448,6 +499,59 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             // `tx` rolls back on drop; no explicit ROLLBACK needed.
             Err(e)
         }
+    }
+}
+
+async fn migrate_v96_and_record(pool: &SqlitePool) -> Result<(), StorageError> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
+
+    let migration_result = async {
+        let mut tx = connection
+            .begin()
+            .await
+            .map_err(|error| StorageError::Migration(error.to_string()))?;
+        let result = async {
+            migrate_v96(&mut tx).await?;
+            sqlx::query(
+                "INSERT INTO migration_version (id, version) VALUES (1, 96) \
+                 ON CONFLICT(id) DO UPDATE SET version = excluded.version",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| StorageError::Migration(error.to_string()))?;
+            Ok::<(), StorageError>(())
+        }
+        .await;
+
+        match result {
+            Ok(()) => tx
+                .commit()
+                .await
+                .map_err(|error| StorageError::Migration(error.to_string())),
+            Err(error) => {
+                drop(tx);
+                Err(error)
+            }
+        }
+    }
+    .await;
+
+    let restore_result = sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *connection)
+        .await
+        .map(|_| ())
+        .map_err(|error| StorageError::Migration(error.to_string()));
+
+    match migration_result {
+        Err(error) => Err(error),
+        Ok(()) => restore_result,
     }
 }
 
@@ -497,7 +601,7 @@ async fn migrate_v93(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
 }
 
-/// M007-I (work package B): the daemon's durable skill-promotion record.
+/// The daemon's durable skill-promotion record.
 ///
 /// The namespace is the canonical `WorkspaceId`, so the human's request and
 /// the daemon tool's proposal resolve to the same record. The payload is
@@ -533,6 +637,301 @@ async fn migrate_v94(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .execute(&mut **tx)
     .await
     .map_err(|e| StorageError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+/// Todo identity and blocker data are additive. The columns are nullable because
+/// SQLite cannot add a NOT NULL column without a default; the migration backfills
+/// every existing row and all writers enforce non-null IDs.
+async fn migrate_v97(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    // Both columns are nullable at the schema level: SQLite cannot add a NOT NULL
+    // column without a default, and the writer enforces non-null. The ALTERs use
+    // the idempotent helper because this repository's migration tests replay the
+    // chain from a rewound marker; a bare ALTER would fail on "duplicate column".
+    add_column_ignore_duplicate(&mut *tx, "ALTER TABLE todo ADD COLUMN id TEXT".to_string())
+        .await?;
+    add_column_ignore_duplicate(
+        &mut *tx,
+        "ALTER TABLE todo ADD COLUMN blocker TEXT".to_string(),
+    )
+    .await?;
+    sqlx::query("UPDATE todo SET id = 'legacy-' || position WHERE id IS NULL")
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query("CREATE UNIQUE INDEX IF NOT EXISTS idx_todo_session_id ON todo(session_id, id)")
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
+    Ok(())
+}
+
+/// Planning-corpus identity only; the corpus document content remains on disk.
+async fn migrate_v98(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS plan_corpus_binding (
+            project_identity TEXT PRIMARY KEY,
+            corpus_root TEXT NOT NULL UNIQUE,
+            repository_identity TEXT NOT NULL,
+            head_commit TEXT,
+            last_observed_digest TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    add_column_ignore_duplicate(
+        &mut *tx,
+        "ALTER TABLE todo ADD COLUMN plan_ref_json TEXT".to_string(),
+    )
+    .await?;
+    add_column_ignore_duplicate(
+        &mut *tx,
+        "ALTER TABLE todo ADD COLUMN plan_digest TEXT".to_string(),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn migrate_v99(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    add_column_ignore_duplicate(
+        &mut *tx,
+        "ALTER TABLE workstream_claim ADD COLUMN note TEXT".to_string(),
+    )
+    .await?;
+    add_column_ignore_duplicate(
+        &mut *tx,
+        "ALTER TABLE workstream_claim ADD COLUMN instruction_ref_json TEXT".to_string(),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn migrate_v100(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS worktree_preference (
+            project_id TEXT NOT NULL,
+            worktree_id TEXT NOT NULL,
+            key        TEXT NOT NULL,
+            value      TEXT NOT NULL,
+            revision   INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (project_id, worktree_id, key)
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    Ok(())
+}
+
+async fn migrate_v101(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS user_snippets (
+            id TEXT PRIMARY KEY,
+            description TEXT NOT NULL,
+            command TEXT NOT NULL,
+            tag TEXT NOT NULL,
+            output TEXT NOT NULL,
+            folders TEXT NOT NULL,
+            favorite INTEGER NOT NULL CHECK (favorite IN (0, 1)),
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            device_id TEXT NOT NULL,
+            deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+            origin_library TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            request_id TEXT
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS user_snippets_request_id_unique ON user_snippets (request_id)",
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    Ok(())
+}
+
+async fn migrate_v102(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS project_agent_trust (
+            canonical_root TEXT PRIMARY KEY,
+            state TEXT NOT NULL CHECK (state IN ('unanswered', 'allowed', 'denied')),
+            git_common_dir TEXT,
+            decided_at INTEGER,
+            updated_at INTEGER NOT NULL
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_project_agent_trust_git_common_dir ON project_agent_trust(git_common_dir)",
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    Ok(())
+}
+
+async fn migrate_v103(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    add_column_ignore_duplicate(
+        tx,
+        "ALTER TABLE session ADD COLUMN origin TEXT NOT NULL DEFAULT 'explicit'".to_string(),
+    )
+    .await
+}
+
+async fn migrate_v104(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    add_column_ignore_duplicate(
+        tx,
+        "ALTER TABLE turn_admission_receipt ADD COLUMN retry_payload_json TEXT".to_string(),
+    )
+    .await
+}
+
+async fn migrate_v105(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    for statement in crate::approval::MODEL_FAVORITE_SCHEMA_STATEMENTS {
+        sqlx::query(statement)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| StorageError::Migration(error.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Repositories-panel organization (ADR-0103): session archive cause and the
+/// ordered pin stack. Legacy archived sessions default to the `user` cause so a
+/// project-removal restore can never unarchive them by accident.
+async fn migrate_v106(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    add_column_ignore_duplicate(
+        tx,
+        "ALTER TABLE session ADD COLUMN archive_cause TEXT NOT NULL DEFAULT 'user'".to_string(),
+    )
+    .await?;
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS session_pin (
+            session_id TEXT PRIMARY KEY,
+            pin_order INTEGER NOT NULL,
+            pinned_at INTEGER NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_session_pin_order ON session_pin(pin_order)",
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    Ok(())
+}
+
+/// Durable remote SSH hosts (ADR-0105, R003): a stable id keyed by the
+/// normalized endpoint, a tombstone timestamp, and only a password-presence
+/// flag. No secret material is stored in SQLite.
+async fn migrate_v107(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS remote_host (
+            id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            host TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            user_name TEXT,
+            config_source TEXT NOT NULL DEFAULT 'codegg'
+                CHECK (config_source IN ('codegg', 'system')),
+            identity_kind TEXT
+                CHECK (identity_kind IS NULL OR identity_kind IN ('file', 'agent_socket')),
+            identity_path TEXT,
+            node_binary TEXT,
+            has_password INTEGER NOT NULL DEFAULT 0,
+            endpoint_key TEXT NOT NULL,
+            time_created INTEGER NOT NULL,
+            time_updated INTEGER NOT NULL,
+            deleted_at INTEGER,
+            CHECK (
+                (identity_kind IS NULL AND identity_path IS NULL) OR
+                (identity_kind IS NOT NULL AND identity_path IS NOT NULL)
+            )
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_remote_host_endpoint ON remote_host(endpoint_key)",
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_remote_host_deleted_at ON remote_host(deleted_at)")
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
+    Ok(())
+}
+
+/// Remote workspace targets are text-only; the local uniqueness constraint is
+/// replaced with a target-qualified key. Foreign keys are disabled only on the
+/// dedicated migration connection while the parent table is rebuilt; the
+/// surrounding migration transaction preserves rollback atomicity.
+async fn migrate_v96(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    for statement in [
+        r#"
+        CREATE TABLE workspace_v96 (
+            id TEXT PRIMARY KEY,
+            target_kind TEXT NOT NULL DEFAULT 'local' CHECK (target_kind IN ('local', 'ssh')),
+            host_ref TEXT NOT NULL DEFAULT '',
+            canonical_root TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            time_created INTEGER NOT NULL,
+            time_last_opened INTEGER NOT NULL,
+            time_archived INTEGER,
+            CHECK (
+                (target_kind = 'local' AND host_ref = '') OR
+                (target_kind = 'ssh' AND host_ref <> '')
+            )
+        )
+        "#,
+        r#"
+        INSERT INTO workspace_v96 (
+            id, target_kind, host_ref, canonical_root, display_name,
+            time_created, time_last_opened, time_archived
+        )
+        SELECT id, 'local', '', canonical_root, display_name,
+               time_created, time_last_opened, time_archived
+        FROM workspace
+        "#,
+        "DROP TABLE workspace",
+        "ALTER TABLE workspace_v96 RENAME TO workspace",
+        "CREATE UNIQUE INDEX idx_workspace_target_root_unique ON workspace(target_kind, host_ref, canonical_root)",
+        "CREATE INDEX idx_workspace_archived ON workspace(time_archived)",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| StorageError::Migration(error.to_string()))?;
+    }
     Ok(())
 }
 
@@ -582,7 +981,7 @@ async fn migrate_v67(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
 }
 
-/// M011: durable Tool Program terminal notifications and delivery claims.
+/// Durable Tool Program terminal notifications and delivery claims.
 async fn migrate_v34(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -636,8 +1035,8 @@ async fn add_column_ignore_duplicate(
     }
 }
 
-/// Tool Programs M003: durable program domain, source/IR references,
-/// capability manifests, checkpoints, call ledger, and results.
+/// Tool Program domain: source/IR references, capability manifests,
+/// checkpoints, call ledger, and results.
 async fn migrate_v33(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -1335,24 +1734,7 @@ async fn migrate_v21(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Phase 2 of the single-daemon plan: introduce a typed `workspace` table
-/// and backfill the previously-NULL `session.workspace_id` column.
-///
-/// Migration strategy:
-/// 1. Create the `workspace` table (id PK, canonical_root UNIQUE,
-///    display_name, time_created, time_last_opened, time_archived).
-/// 2. Backfill one workspace per distinct, *canonicalizable* `directory`
-///    referenced by at least one session. Sessions whose directory does
-///    not resolve to a real directory are left unbound; their
-///    `workspace_id` remains NULL and the daemon must reject turn
-///    submission until an explicit workspace command rebinds them.
-/// 3. Add the `idx_session_workspace_repair` index for cheap lookup of
-///    unbound sessions.
-///
-/// We deliberately use only `directory` (filesystem path) and not
-/// `project_id`: the latter is a stable string identity, while `directory`
-/// carries the filesystem intent. Legacy compatibility fields stay in
-/// place; new code reads `workspace_id`.
+/// Backfill canonicalizable session directories into workspaces; leave unresolved sessions unbound.
 async fn migrate_v22(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
         r#"
@@ -1383,9 +1765,7 @@ async fn migrate_v22(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Phase 4 of the single-daemon plan: introduce durable jobs, attempts,
-/// dependencies, schedules, and schedule occurrences. This migration
-/// creates the full set of tables required by [`crate::jobs`].
+/// Create the durable job, attempt, dependency, schedule, and occurrence tables.
 async fn migrate_v23(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
         r#"
@@ -1423,13 +1803,13 @@ async fn migrate_v23(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
     .map_err(|e| StorageError::Migration(e.to_string()))?;
 
-    // M012-F04/F06: Add parent lineage columns to existing databases.
+    // Add parent lineage columns to existing databases.
     for col in &["parent_job_id", "parent_attempt_id", "parent_call_id"] {
         add_column_ignore_duplicate(&mut *tx, format!("ALTER TABLE job ADD COLUMN {} TEXT", col))
             .await?;
     }
 
-    // M013-F04: Add indexes for lineage queries (parent job, parent attempt,
+    // Add indexes for lineage queries (parent job, parent attempt,
     // parent call, and active descendant queries).
     for idx in &[
         "CREATE INDEX IF NOT EXISTS idx_job_parent_job ON job(parent_job_id)",
@@ -1657,9 +2037,7 @@ async fn migrate_v24(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Domain Identity Milestone 002: additive canonical project/repository
-/// authority. The historical `project` table and string-backed session
-/// fields intentionally remain untouched compatibility projections.
+/// Add canonical project and repository authority; legacy project and session fields remain compatibility projections.
 async fn migrate_v25(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -1773,9 +2151,7 @@ async fn migrate_v25(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Provider Connections Milestone 2: crash-recoverable provisioning state
-/// and bounded health/model catalog metadata. No credential material is
-/// stored in these tables.
+/// Add provisioning state and bounded health/model metadata; credentials are never stored here.
 async fn migrate_v26(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -1837,11 +2213,7 @@ async fn migrate_v26(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Provider Connections Milestone 3: additive session selection fields.
-/// The legacy `agent`/`model` strings are now persisted alongside the
-/// authoritative connection ID + revision + model catalog revision + model
-/// ID. All columns are nullable; existing rows migrate unchanged and the
-/// legacy compatibility adapter resolves them lazily on read.
+/// Add nullable provider-selection fields; legacy agent/model values remain readable through the compatibility adapter.
 async fn migrate_v27(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         "ALTER TABLE session ADD COLUMN provider_connection_id TEXT",
@@ -1861,10 +2233,7 @@ async fn migrate_v27(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Project Catalog Milestone 1: catalog-specific tables, archive timestamp,
-/// description/tags/registration-source columns on logical_project, and the
-/// legacy catalog association marker table. All tables and columns are
-/// additive and idempotent across restart.
+/// Add project catalog metadata and association tables; the migration is additive and idempotent.
 async fn migrate_v28(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         "ALTER TABLE logical_project ADD COLUMN archived_at INTEGER",
@@ -1937,9 +2306,7 @@ async fn migrate_v28(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Project Catalog Milestone 2: bounded discovery roots, scan generations,
-/// and metadata-only observations. The tables are additive and retain catalog
-/// authority when a root becomes unavailable or a scan is cancelled.
+/// Add bounded discovery roots, scan generations, and metadata-only observations; catalog authority survives unavailable roots and cancelled scans.
 async fn migrate_v29(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2026,10 +2393,7 @@ async fn migrate_v29(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Runtime Assets Milestone 3: bounded publication metadata. Snapshot bodies
-/// remain reconstructible from an explicit workspace context; this table only
-/// preserves the last successful generation, fingerprint, and diagnostics
-/// needed for restart/operator continuity.
+/// Store bounded runtime-asset publication metadata; snapshot bodies remain reconstructible from workspace context.
 async fn migrate_v30(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2054,10 +2418,7 @@ async fn migrate_v30(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Provider Connections Milestone 5: additive lifecycle, reference,
-/// tombstone, and audit metadata. The historical provider_connections.state
-/// CHECK constraint remains a compatibility projection; extended lifecycle
-/// states are authoritative in provider_connection_lifecycle.
+/// Add lifecycle, reference, tombstone, and audit metadata; the legacy state column remains a compatibility projection.
 async fn migrate_v31(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2115,7 +2476,7 @@ async fn migrate_v31(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M014-D1: Add typed lineage columns for Tool Program child job
+/// Add typed lineage columns for Tool Program child job
 /// correlation (parent_program_id, parent_instruction_sequence,
 /// relation_kind). These columns are additive and nullable; existing
 /// rows are unaffected.
@@ -2214,7 +2575,7 @@ async fn migrate_v37(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M002: ordered delegated-run control mailbox and bounded stable journal.
+/// Ordered delegated-run control mailbox and bounded stable journal.
 async fn migrate_v38(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2264,7 +2625,7 @@ async fn migrate_v38(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M003: durable CodeGG-managed worktree records and lease history.  Manual
+/// Durable CodeGG-managed worktree records and lease history. Manual
 /// Git worktrees are intentionally not backfilled: without an authoritative
 /// owner and repository relation, claiming them would make cleanup unsafe.
 async fn migrate_v39(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
@@ -2317,7 +2678,7 @@ async fn migrate_v39(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M004: durable structured results are separate from the bounded legacy
+/// Durable structured results are separate from the bounded legacy
 /// result reference on `agent_run`, so callers can retrieve machine-derived
 /// repository facts without treating transcript text as authority.
 async fn migrate_v40(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
@@ -2342,7 +2703,7 @@ async fn migrate_v40(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M005: durable bounded run-group membership and join state.
+/// Durable bounded run-group membership and join state.
 async fn migrate_v41(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2382,7 +2743,7 @@ async fn migrate_v41(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M007: make delegated execution depth durable and authoritative.
+/// Make delegated execution depth durable and authoritative.
 async fn migrate_v42(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     add_column_ignore_duplicate(&mut *tx,
         "ALTER TABLE agent_run ADD COLUMN depth INTEGER NOT NULL DEFAULT 1 CHECK (depth >= 1 AND depth <= 64)".to_string(),
@@ -2390,7 +2751,7 @@ async fn migrate_v42(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
 }
 
-/// M007: persist whether a group is owned by a root turn or a durable run.
+/// Persist whether a group is owned by a root turn or a durable run.
 async fn migrate_v43(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         "ALTER TABLE agent_run_group ADD COLUMN owner_kind TEXT NOT NULL DEFAULT 'run'",
@@ -2402,7 +2763,7 @@ async fn migrate_v43(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M008: retain a bounded immutable request fingerprint beside the canonical
+/// Retain a bounded immutable request fingerprint beside the canonical
 /// call/delegation identity so incompatible idempotent replays fail closed.
 async fn migrate_v44(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     add_column_ignore_duplicate(
@@ -2413,8 +2774,7 @@ async fn migrate_v44(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
 }
 
-/// M012: add a durable monotonic goal revision used to reject stale
-/// host-verification proposals after progress, pause, cancel, or replacement.
+/// Add a monotonic goal revision that rejects stale host-verification proposals.
 async fn migrate_v45(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     add_column_ignore_duplicate(
         &mut *tx,
@@ -2423,7 +2783,7 @@ async fn migrate_v45(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
 }
 
-/// M012: durable checked undo/reapply audit log.
+/// Durable checked undo/reapply audit log.
 async fn migrate_v48(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     // H11: hot query patterns — ORDER BY time_updated DESC (project-scoped
     // listing/search) and per-session event/part scans. The single-column
@@ -2442,7 +2802,7 @@ async fn migrate_v48(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Agent convergence M001: durable bounded convergence specifications and
+/// Durable bounded convergence specifications and
 /// cycle references. Execution remains owned by AgentRun/group/scheduler
 /// services; these tables contain coordination state only.
 async fn migrate_v49(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
@@ -2501,7 +2861,7 @@ async fn migrate_v49(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Identity, authorization, and audit M001: durable canonical principal and
+/// Durable canonical principal and
 /// project-membership domain. The tables store identity metadata only; no
 /// credential secret, token, or key material belongs here. Membership rows are
 /// never physically deleted so a stale writer cannot silently restore revoked
@@ -2544,7 +2904,7 @@ async fn migrate_v51(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Identity, authorization, and audit M002: durable personal-token records.
+/// Durable personal-token records.
 ///
 /// Stores SHA-256 digests, owner, expiry, and revocation — never plaintext.
 /// Revocation is monotonic (`revoked_at` is set once via `COALESCE`) and
@@ -2579,12 +2939,12 @@ async fn migrate_v52(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Identity, authorization, and audit M003: durable originating-principal
+/// Durable originating-principal
 /// attribution.
 ///
 /// One row per attributed scope `(scope_kind, scope_id)` naming the
 /// transport-bound origin principal plus the captured authorization
-/// decision context. The first write wins (immutable origin); pre-M003
+/// decision context. The first write wins (immutable origin); older
 /// records are attributed explicitly through the `legacy-local`
 /// provenance marker, never by fabricating a team identity.
 async fn migrate_v53(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
@@ -2616,7 +2976,7 @@ async fn migrate_v53(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Identity, authorization, and audit M004: append-only structural audit
+/// Append-only structural audit
 /// record/store with content-retention separation.
 ///
 /// `audit_event` rows are append-only: the coordinator assigns `seq` via
@@ -2681,7 +3041,7 @@ async fn migrate_v54(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Project Collaboration M001: durable project channels, messages with
+/// Durable project channels, messages with
 /// append-only revision history, per-principal read markers, and client
 /// idempotency keys.
 ///
@@ -2698,7 +3058,7 @@ async fn migrate_v55(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Collaboration M003: durable structured chat-action projections.
+/// Durable structured chat-action projections.
 ///
 /// `chat_action` rows are reference/status projections only; the job
 /// is canonical durable state in the scheduler/job stores. The
@@ -2714,14 +3074,8 @@ async fn migrate_v56(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Context continuity M001: durable continuation-checkpoint candidates.
-///
-/// A dedicated additive table rather than the historical `checkpoints`
-/// table (a different full-session snapshot contract) or the user-facing
-/// goal Markdown journal. Rows move `prepared -> installed | aborted`;
-/// only `installed` rows are resume authority. The install path commits
-/// the status change together with the durable `ContextCompacted` event
-/// in one transaction, so restart never observes one without the other.
+/// Prepared continuation checkpoints are not resume authority; installation commits with the durable
+/// `ContextCompacted` event in one transaction.
 async fn migrate_v57(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2756,7 +3110,7 @@ async fn migrate_v57(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Execution-reliability M003: daemon-owned principal-scoped runtime
+/// Daemon-owned principal-scoped runtime
 /// preferences for approval mode, sandbox profile, and (reserved) last
 /// provider/model identity.
 ///
@@ -2772,7 +3126,7 @@ async fn migrate_v58(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Long-horizon M002: durable revisioned WorkPlan/WorkItem foundation.
+/// Durable revisioned WorkPlan/WorkItem foundation.
 ///
 /// Additive `IF NOT EXISTS`, safe on existing databases. Pre-WorkPlan
 /// databases open cleanly with no rows; readers treat absence as
@@ -2787,7 +3141,7 @@ async fn migrate_v59(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Project Work Orders M001: durable WorkOrder/Occurrence/SequenceLane
+/// Durable WorkOrder/Occurrence/SequenceLane
 /// foundation.
 ///
 /// Additive `IF NOT EXISTS`, safe on existing databases. Pre-WorkOrder
@@ -2803,7 +3157,7 @@ async fn migrate_v60(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Project Work Orders M001: admit the `work_order` origin-attribution
+/// Admit the `work_order` origin-attribution
 /// scope.
 ///
 /// The v53 `origin_attribution` table pins its scope kinds in a SQL
@@ -2876,7 +3230,7 @@ async fn migrate_v61(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Project Work Orders M003: Task-composer model preference scope.
+/// Task-composer model preference scope.
 ///
 /// Adds nullable `last_task_provider_connection_id`/`last_task_model_id`
 /// columns to `runtime_preferences`. Additive and restart-safe: existing
@@ -2890,7 +3244,7 @@ async fn migrate_v62(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Project Work Orders M005: external task-trigger capability.
+/// External task-trigger capability.
 ///
 /// Adds verifier-only `task_trigger` credentials plus the
 /// `task_trigger_receipt` idempotency ledger. Additive and
@@ -2907,7 +3261,7 @@ async fn migrate_v63(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Team collaboration corrective M002: revisioned project/channel chat
+/// Revisioned project/channel chat
 /// access policy (ADR-0006).
 ///
 /// Additive `IF NOT EXISTS`, safe on existing databases. Pre-policy
@@ -2924,7 +3278,7 @@ async fn migrate_v64(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Team collaboration corrective M004: turn-scoped shared-session
+/// Turn-scoped shared-session
 /// controller lease (ADR-0007).
 ///
 /// Additive `IF NOT EXISTS`, safe on existing databases. Pre-lease
@@ -2943,7 +3297,7 @@ async fn migrate_v65(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Eggwork M001 fixed-target finite-job executor:
+/// Eggwork fixed-target finite-job executor:
 /// durable execution target on `job` and remote execution provenance
 /// on `job_attempt`. Additive columns only; existing rows default to
 /// `Local` (`target_kind = 'local'`, `target_node_id = NULL`).
@@ -2962,12 +3316,7 @@ async fn migrate_v66(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Eggplan M003 repository Plan binding: durable mirror identity,
-/// reconciliation state, the per-item id map, and the host-authored
-/// work-order binding request. Purely additive tables — no historical
-/// plan, work order, job, or item row is modified, and no row is
-/// backfilled. Absent rows mean "unbound", which is exactly the
-/// pre-M003 behavior.
+/// Add repository-plan binding and reconciliation tables without backfilling existing rows; absent rows mean unbound.
 async fn migrate_v68(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in crate::work_plan::WORK_PLAN_REPOSITORY_BINDING_SCHEMA_STATEMENTS {
         sqlx::query(statement)
@@ -2978,21 +3327,8 @@ async fn migrate_v68(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Provider connection qualification axis, M010.
-///
-/// Catalog reachability (`status`) and credential verification are separate
-/// facts. Historically `status = 'healthy'` was written whenever a catalog
-/// probe succeeded, which asserted both reachability *and* that a credential
-/// had been accepted — false for every provider whose `models()` returns a
-/// local/static array, for best-effort compatible discovery that falls back
-/// instead of proving auth, and for publicly readable `/models` endpoints.
-///
-/// `credential_status` makes the second axis explicit and durable. The
-/// default is `'unverified'`, which is the conservative mapping for every
-/// pre-existing row: nothing in the v68 schema recorded authenticated
-/// evidence, so no historical row can be honestly promoted to `'verified'`.
-/// The CHECK constraint values are the persisted contract shared with
-/// `codegg_providers::qualification::CredentialVerification::code()`.
+/// Catalog reachability and credential verification are separate persisted facts.
+/// Missing authentication evidence defaults to `unverified`; it cannot be inferred from a catalog probe.
 async fn migrate_v69(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     add_column_ignore_duplicate(
         &mut *tx,
@@ -3073,7 +3409,7 @@ async fn migrate_v70(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Human execution C004: durable, bounded ownership for redacted shell
+/// Durable, bounded ownership for redacted shell
 /// projections explicitly staged for one session and authenticated principal.
 async fn migrate_v71(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
@@ -3115,11 +3451,11 @@ async fn migrate_v71(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Async background jobs M001: durable generic job background subscriptions
+/// Durable generic job background subscriptions
 /// and terminal notifications.
 ///
 /// Two additive tables, mirroring the Tool Program `tool_program_notification`
-/// shape without mutating its IDs or rows (M017 stays authoritative):
+/// shape without mutating its IDs or rows:
 ///
 /// - `job_background_subscription`: one row per explicitly subscribed
 ///   background job, written after durable job acceptance and before the
@@ -3128,8 +3464,7 @@ async fn migrate_v71(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
 /// - `job_notification`: one row per logical terminal (`notice_id = job_id`),
 ///   with CAS claim/ack state, bounded payload, and durable injection key.
 ///
-/// No historical job row is backfilled: absent subscription means "not a
-/// background job", which is exactly the pre-M001 behavior.
+/// Existing jobs remain unsubscribed; only explicit subscriptions are background jobs.
 async fn migrate_v73(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -3178,7 +3513,7 @@ async fn migrate_v73(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Async background jobs M003: durable single-use continuation leases.
+/// Durable single-use continuation leases.
 ///
 /// One row per terminal notice that opted into `resume_owner` at submit
 /// time (`lease_id = notice_id = job_id`). The lease binds immutable
@@ -3187,8 +3522,7 @@ async fn migrate_v73(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
 /// the lease exactly once via CAS; expiry/cancel/revocation suppresses it.
 /// No inference is ever spent by the lease row itself — consumption only
 /// authorizes one bounded continuation at the next safe, user-authorized
-/// turn boundary. No historical row is backfilled: absent lease means
-/// `notify_only`, the conservative default.
+/// Absent leases default to `notify_only`.
 async fn migrate_v74(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -3222,14 +3556,14 @@ async fn migrate_v74(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Async background jobs M004: durable GitHub Actions watch records.
+/// Durable GitHub Actions watch records.
 ///
 /// One row per explicitly created watch (`watch_id` stable per accepted
 /// invocation). The row carries the frozen immutable target, observation
 /// scheduling state (`next_check_at`, backoff, ETag, attempt budget,
 /// expiry), owner lineage, and the terminal result. No historical row is
 /// backfilled: absent row means "no watch". The terminal CI result is
-/// delivered once through the M001 job-notification table (kind
+/// delivered once through the job-notification table (kind
 /// `ci_watch`); the watch row itself never carries model-visible content.
 async fn migrate_v75(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
@@ -3279,7 +3613,7 @@ async fn migrate_v75(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Async background jobs corrective C001: persisted cross-service observation
+/// Persisted cross-service observation
 /// lease for `ci_watch`.
 ///
 /// Three additive columns, no backfill beyond safe defaults:
@@ -3289,12 +3623,12 @@ async fn migrate_v75(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
 /// - `claim_until` — wall-clock expiry (ms) of that lease (NULL when
 ///   unclaimed). Expired claims are recoverable by any live service.
 /// - `generation` — monotonically increasing claim epoch. Each successful
-///   CAS claim bumps it; a slow old holder whose generation no longer
-///   matches the durable row must fail its stale final update instead of
+///   CAS claim bumps it; a slow holder whose generation differs from the
+///   durable row must fail its stale final update instead of
 ///   overwriting a newer terminal state.
 ///
 /// Existing rows keep `NULL, NULL, 0` (unclaimed, generation zero), which
-/// is exactly the pre-C001 behavior. `record_json` continues to carry the
+/// is exactly the older behavior. `record_json` continues to carry the
 /// full snapshot; the new columns are the cross-service CAS authority.
 async fn migrate_v76(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
@@ -3313,7 +3647,7 @@ async fn migrate_v76(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Async background jobs corrective C002: explicit idle-continuation grants
+/// Explicit idle-continuation grants
 /// and exactly-once dispatch intents.
 ///
 /// Two additive tables, no backfill (absent grant = no autonomous resume):
@@ -3381,7 +3715,7 @@ async fn migrate_v77(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Async Background Jobs C005 (ADR-0031): admit the `continuation_grant`
+/// Admit the `continuation_grant`
 /// origin-attribution scope.
 ///
 /// Same rebuild pattern as v61 (`work_order`): the v53
@@ -3455,7 +3789,7 @@ async fn migrate_v78(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Agent Workstream Blackboard M003: durable responsibility claims and
+/// Durable responsibility claims and
 /// bounded dependency edges. These records describe intent only; they do not
 /// grant filesystem, Git, scheduler, or sandbox authority.
 async fn migrate_v79(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
@@ -3529,19 +3863,20 @@ async fn migrate_v79(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M002a (ADR-0035): durable, bounded, expiring user prompt queue entries.
+/// Durable, bounded, expiring user prompt queue entries (ADR-0035).
 ///
-/// Additive only. The status `CHECK` enumerates all five roadmap values, which
-/// was deliberate while three of them had no producer: SQLite cannot `ALTER` a
-/// `CHECK`, so enumerating them now avoided a create-copy-drop-rename rebuild of
-/// a durable user table later. **M003 gave all five a producer** — `delivering`
-/// on claim, `delivered` on a recorded turn, `failed` on a recorded refusal —
-/// so this constraint no longer admits an unreachable value. A `CHECK` value is
-/// a validation constraint, not a code path; it cannot execute wrongly.
+/// Additive only. The status `CHECK` enumerates all five values, which was
+/// deliberate while three of them had no producer: SQLite cannot `ALTER` a
+/// `CHECK`, so enumerating them up front avoided a create-copy-drop-rename
+/// rebuild of a durable user table later. Every one has a producer now —
+/// `delivering` on claim, `delivered` on a recorded turn, `failed` on a
+/// recorded refusal — so this constraint admits no unreachable value. A
+/// `CHECK` value is a validation constraint, not a code path; it cannot
+/// execute wrongly.
 ///
-/// `run_at_ms` is deliberately absent. Nothing in this milestone writes it, and
-/// M007 adds it as a nullable column through `ALTER TABLE … ADD COLUMN`, which
-/// SQLite performs in place with no rebuild.
+/// `run_at_ms` is deliberately absent here: it is added as a nullable column
+/// through `ALTER TABLE … ADD COLUMN`, which SQLite performs in place with no
+/// rebuild.
 async fn migrate_v80(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
         r#"
@@ -3578,25 +3913,8 @@ async fn migrate_v80(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M002b (ADR-0037, Option B): the durable session-scoped queue-owner binding.
-///
-/// Additive only, and it carries **nothing but** the owner row. v80 is closed
-/// and is never edited; ADR-0037's Compatibility section moved this binding out
-/// of v80 precisely so the shipped queue migration stayed untouched.
-///
-/// The owner row is the authority for queue mutation while the session is
-/// **idle** — the case the turn-scoped controller lease structurally cannot
-/// express, because that row exists only while a turn runs. It is deliberately a
-/// second identity concept sitting beside the turn controller lease; see
-/// `architecture/core.md` for which question each one answers.
-///
-/// `revision` is the concurrency fence for ownership transfer, mirroring
-/// `session_turn_controller.revision`: a transfer carries `expected_revision`
-/// and exactly one of two concurrent transfers wins. `revision >= 0` is a
-/// validation constraint, so it cannot execute wrongly.
-///
-/// `ON DELETE CASCADE` removes the authorization with the session, so a deleted
-/// session cannot leave a dangling mutator behind.
+/// The idle-session queue owner is distinct from the turn controller lease.
+/// Its revision fences transfers, and deletion cascades with the session (ADR-0037).
 async fn migrate_v81(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
         r#"
@@ -3616,31 +3934,8 @@ async fn migrate_v81(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M007: the optional due time for delayed queue delivery (ADR-0039).
-///
-/// This is the column v80's own comment reserved for this milestone, added
-/// through the in-place `ALTER TABLE … ADD COLUMN` that comment specified. v80
-/// and v81 are closed and are never edited.
-///
-/// **No `CHECK`, because none is needed.** A nullable column with no sentinel
-/// admits every value the writer can produce, so there is no invalid state to
-/// constrain. This matters structurally: v80's `status` CHECK cannot be altered
-/// at all by SQLite without a table rebuild, so a design that had wanted a
-/// "scheduled" status could not have got one additively.
-///
-/// **`NULL` means "no due time", not a sentinel.** A pre-v82 row reads back as
-/// an ordinary immediate entry rather than as epoch 0, which is what lets the
-/// eligibility predicate stay a single `(run_at_ms IS NULL OR run_at_ms <= ?)`
-/// with no third case to special-case.
-///
-/// The partial index backs only the *cross-session* advance sweep
-/// (`earliest_due_now` / `sessions_with_due_entries`), which is the one query
-/// that cannot be answered by v80's existing `(session_id, status, ordinal)`
-/// index. It is partial on purpose: its rows are exactly the scheduled pending
-/// entries, bounded per session by `USER_PROMPT_QUEUE_MAX_PENDING`, so a queue
-/// that never schedules anything pays nothing for it. The per-session claim
-/// still filters due-ness through v80's index, scanning at most one queue's
-/// worth of pending rows.
+/// `NULL` means immediate delivery; due times are validated against expiry (ADR-0039).
+/// The partial index covers scheduled pending entries for cross-session due scans.
 async fn migrate_v82(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     add_column_ignore_duplicate(
         &mut *tx,
@@ -3658,7 +3953,7 @@ async fn migrate_v82(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Managed agent scratch M002: durable parent-owned resources, immutable
+/// Durable parent-owned resources, immutable
 /// child grant snapshots, and scheduler attempt leases.
 async fn migrate_v83(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     let has_agent_run_table: bool = sqlx::query_scalar(
@@ -3722,7 +4017,7 @@ async fn migrate_v83(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M005 writer-containment corrective C002: the durable checkout writer permit.
+/// The durable checkout writer permit.
 ///
 /// One row per managed worktree — the checkout is the unit of serialization, so
 /// the permit is keyed by the checkout, not by the writer. A writer that wants
@@ -3743,12 +4038,11 @@ async fn migrate_v83(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
 /// `quarantined` is terminal until an operator releases it; a lease deadline
 /// never frees a permit.
 ///
-/// This migration was **v84** on the writer-containment branch and is **v86**
-/// in the merged tree. `main` had already published v84 (the additive
-/// network-intent preference) and v85 (the private index publication journal),
-/// so the branch yields the lower numbers to `main` — the same rule the ADR
+/// The writer permit migration is **v86**: v84 (the additive network-intent
+/// preference) and v85 (the private index publication journal) were published
+/// first, so this one yields the lower numbers — the same rule the ADR
 /// renumbering follows. No published database changes meaning: v86 is additive
-/// and runs after every version `main` can produce.
+/// and runs after every earlier version.
 async fn migrate_v86(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -3793,7 +4087,7 @@ async fn migrate_v86(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M006: the durable session-launch saga.
+/// The durable session-launch saga.
 ///
 /// A launch spans two resources that cannot share one transaction — a Git
 /// worktree on the filesystem and a session row in SQLite. This table is
@@ -3837,7 +4131,7 @@ async fn migrate_v87(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Provider reasoning control M002: the daemon-owned, principal-scoped
+/// The daemon-owned, principal-scoped
 /// extended-thinking selection.
 ///
 /// This migration was **v84** on the provider-reasoning-control branch and is
@@ -3904,7 +4198,7 @@ async fn migrate_v89(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Milestone C004: the delegated run's append-only attempt record and its
+/// The delegated run's append-only attempt record and its
 /// continuation authorization, whose unique key is the exactly-once swap.
 async fn migrate_v90(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
@@ -3955,7 +4249,7 @@ async fn migrate_v90(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Human execution C004: idempotent durable turn-admission receipts.
+/// Idempotent durable turn-admission receipts.
 async fn migrate_v72(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
         r#"
@@ -4034,7 +4328,7 @@ async fn migrate_v47(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M011: durable edit checkpoints for mutation attribution.
+/// Durable edit checkpoints for mutation attribution.
 async fn migrate_v46(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -4062,8 +4356,7 @@ async fn migrate_v46(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Session Projections Milestone 2: durable projection stream,
-/// event, and checkpoint tables for scoped subscriptions and replay.
+/// Create projection stream, event, and checkpoint tables for scoped subscriptions and replay.
 async fn migrate_v32(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -4127,7 +4420,7 @@ async fn migrate_v32(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Linux execution isolation M005: persist the principal's explicit network
+/// Persist the principal's explicit network
 /// intent. Missing values resolve to the legacy unrestricted behavior.
 async fn migrate_v84(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in crate::approval::RUNTIME_PREFERENCE_NETWORK_INTENT_MIGRATION_STATEMENTS {
@@ -4136,7 +4429,7 @@ async fn migrate_v84(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// C007: the durable journal for private Git index publication.
+/// The durable journal for private Git index publication.
 ///
 /// Additive only — one table and one index. No existing table is altered and
 /// no stored data is rewritten.
@@ -4196,6 +4489,91 @@ mod migration_upgrade_tests {
             )
             .await
             .expect("open migration fixture database")
+    }
+
+    async fn open_pool_with_foreign_keys(path: &Path) -> SqlitePool {
+        SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .expect("open foreign-key-enabled migration fixture database")
+    }
+
+    async fn apply_through_v95(pool: &SqlitePool) {
+        sqlx::query(
+            "CREATE TABLE migration_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(pool)
+        .await
+        .expect("create migration marker");
+        for version in 1..=95 {
+            migrate_and_record(pool, version)
+                .await
+                .unwrap_or_else(|error| panic!("apply migration v{}: {}", version, error));
+        }
+    }
+
+    async fn apply_through_v102(pool: &SqlitePool) {
+        sqlx::query(
+            "CREATE TABLE migration_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(pool)
+        .await
+        .expect("create migration marker");
+        for version in 1..=102 {
+            migrate_and_record(pool, version)
+                .await
+                .unwrap_or_else(|error| panic!("apply migration v{version}: {error}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn v103_defaults_an_existing_empty_session_to_explicit() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("v103-legacy-empty-session.db");
+        let pool = open_pool(&path).await;
+        apply_through_v102(&pool).await;
+
+        sqlx::query(
+            "INSERT INTO project (id, worktree, sandboxes, time_created, time_updated) \
+             VALUES ('project-legacy', '/tmp/legacy', '[]', 1, 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert legacy project");
+        sqlx::query(
+            "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) \
+             VALUES ('session-legacy', 'project-legacy', 'untitled', '/tmp/legacy', 'Untitled', '1', 1, 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert legacy empty session");
+
+        migrate(&pool).await.expect("migrate to the latest schema");
+
+        let origin: String =
+            sqlx::query_scalar("SELECT origin FROM session WHERE id = 'session-legacy'")
+                .fetch_one(&pool)
+                .await
+                .expect("read the defaulted origin");
+        assert_eq!(
+            origin, "explicit",
+            "the migration default must be explicit, or every existing empty session vanishes"
+        );
+
+        let sessions = crate::session::SessionStore::new(pool.clone());
+        let listed = sessions.list("project-legacy", 10).await.expect("list");
+        assert_eq!(
+            listed.len(),
+            1,
+            "an empty session written before the migration must still be listed"
+        );
+        assert_eq!(listed[0].origin, crate::session::SessionOrigin::Explicit);
     }
 
     async fn apply_through_v77(pool: &SqlitePool, with_origin: bool) {
@@ -4329,6 +4707,66 @@ mod migration_upgrade_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn v98_populated_workstream_claim_gains_nullable_p002_fields() {
+        let directory = tempfile::tempdir().expect("claim migration fixture directory");
+        let path = directory.path().join("v98-populated.db");
+        let pool = open_pool(&path).await;
+        sqlx::query(
+            "CREATE TABLE migration_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(&pool)
+        .await
+        .expect("create migration marker");
+        for version in 1..=98 {
+            migrate_and_record(&pool, version)
+                .await
+                .unwrap_or_else(|error| panic!("apply migration v{version}: {error}"));
+        }
+        sqlx::query(
+            "INSERT INTO agent_run_group              (group_id, root_run_id, owner_run_id, join_policy, cancel_remaining, status,               created_at, idempotency_key, owner_kind)              VALUES ('group-a', 'run-a', 'run-a', 'all', 0, 'running', 1, 'legacy-group-key', 'run')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed the claim's group row");
+        sqlx::query(
+            "INSERT INTO workstream_claim              (claim_id, project_id, workspace_id, group_id, claim_kind, target, state,               owner_kind, owner_id, version, lease_generation, lease_expires_at, idempotency_key, created_at, updated_at)              VALUES ('legacy-claim', 'project-a', 'workspace-a', 'group-a', 'path',                      'src/legacy.rs', 'claimed', 'run', 'run-a', 1, 1, NULL, 'legacy-key', 10, 10)",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed a populated v98 claim row");
+
+        migrate(&pool)
+            .await
+            .expect("apply v99 to a populated claim store");
+        let (target, version): (String, i64) = sqlx::query_as(
+            "SELECT target, version FROM workstream_claim WHERE claim_id='legacy-claim'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read preserved claim");
+        assert_eq!(target, "src/legacy.rs");
+        assert_eq!(version, 1);
+        let (note, instruction): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT note, instruction_ref_json FROM workstream_claim WHERE claim_id='legacy-claim'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read additive claim fields");
+        assert_eq!(note, None, "existing claim note defaults to null");
+        assert_eq!(
+            instruction, None,
+            "existing instruction reference defaults to null"
+        );
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id=1")
+            .fetch_one(&pool)
+            .await
+            .expect("read upgraded marker");
+        assert_eq!(marker, STORAGE_LAYOUT_VERSION as i64);
+
+        pool.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn v94_database_gains_the_request_ledger_and_reapplies_idempotently() {
         let directory = tempfile::tempdir().expect("ledger migration fixture directory");
         let path = directory.path().join("v94.db");
@@ -4368,13 +4806,27 @@ mod migration_upgrade_tests {
         .await
         .expect("count post-v95 ledger index");
         assert_eq!(index, 1, "v95 creates the per-session read index");
+        let corpus_bindings: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'plan_corpus_binding'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count v98 corpus binding table");
+        assert_eq!(corpus_bindings, 1, "v98 creates the corpus binding table");
+        let todo_plan_columns: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('todo') WHERE name IN ('plan_ref_json', 'plan_digest')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count v98 todo plan fields");
+        assert_eq!(todo_plan_columns, 2, "v98 adds both optional plan fields");
         let version: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
             .fetch_one(&pool)
             .await
             .expect("read the upgraded marker");
         assert_eq!(version, STORAGE_LAYOUT_VERSION as i64);
         assert_eq!(
-            version, 95,
+            version, STORAGE_LAYOUT_VERSION as i64,
             "the layout marker tracks the highest migration"
         );
 
@@ -4387,6 +4839,353 @@ mod migration_upgrade_tests {
         .expect("recount the ledger table");
         assert_eq!(reapplied, 1, "the re-run creates no second table");
 
+        pool.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn v95_workspace_rebuild_preserves_rows_foreign_keys_indexes_and_target_uniqueness() {
+        use sqlx::Row;
+
+        let directory = tempfile::tempdir().expect("workspace migration fixture directory");
+        let path = directory.path().join("v95-populated.db");
+        let pool = open_pool_with_foreign_keys(&path).await;
+        apply_through_v95(&pool).await;
+        for (id, root, name, archived) in [
+            ("local-a", "/work/a", "A", None),
+            ("local-b", "/work/b", "B", Some(123_i64)),
+        ] {
+            sqlx::query(
+                "INSERT INTO workspace (id, canonical_root, display_name, time_created, time_last_opened, time_archived) VALUES (?, ?, ?, 10, 20, ?)",
+            )
+            .bind(id)
+            .bind(root)
+            .bind(name)
+            .bind(archived)
+            .execute(&pool)
+            .await
+            .expect("seed v95 workspace row");
+        }
+        sqlx::query(
+            "CREATE TABLE workspace_v96_fk_probe (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspace(id) ON DELETE CASCADE)",
+        )
+        .execute(&pool)
+        .await
+        .expect("create populated foreign-key probe");
+        sqlx::query(
+            "INSERT INTO workspace_v96_fk_probe (id, workspace_id) VALUES ('probe-1', 'local-a')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed foreign-key probe row");
+
+        let before: Vec<(String, String, String, i64, i64, Option<i64>)> = sqlx::query_as(
+            "SELECT id, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("capture populated v95 workspace rows");
+        assert_eq!(before.len(), 2, "fixture is populated before migration");
+        let foreign_keys_before: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(foreign_keys_before, 1);
+
+        migrate(&pool)
+            .await
+            .expect("upgrade populated v95 database");
+
+        let after: Vec<(String, String, String, i64, i64, Option<i64>)> = sqlx::query_as(
+            "SELECT id, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("read migrated workspace rows");
+        assert_eq!(
+            after, before,
+            "ids, local roots, names and timestamps are preserved"
+        );
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(marker, STORAGE_LAYOUT_VERSION as i64);
+        let probe: String = sqlx::query_scalar(
+            "SELECT workspace_id FROM workspace_v96_fk_probe WHERE id = 'probe-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("preserve referencing row");
+        assert_eq!(probe, "local-a");
+        let fk_rows = sqlx::query("PRAGMA foreign_key_list(workspace_v96_fk_probe)")
+            .fetch_all(&pool)
+            .await
+            .expect("read preserved foreign key");
+        assert_eq!(fk_rows.len(), 1);
+        assert_eq!(fk_rows[0].get::<String, _>("table"), "workspace");
+        assert!(
+            sqlx::query("PRAGMA foreign_key_check")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the rebuilt database has no foreign-key violations"
+        );
+        let foreign_keys_after: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(foreign_keys_after, 1);
+
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'workspace' ORDER BY name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(indexes.iter().any(|name| name == "idx_workspace_archived"));
+        assert!(indexes
+            .iter()
+            .any(|name| name == "idx_workspace_target_root_unique"));
+
+        let duplicate_local = sqlx::query(
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened) VALUES ('local-duplicate', 'local', '', '/work/a', 'dup', 30, 30)",
+        )
+        .execute(&pool)
+        .await;
+        assert!(
+            duplicate_local.is_err(),
+            "local root uniqueness remains enforced"
+        );
+        sqlx::query(
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened) VALUES ('remote-a', 'ssh', 'host-a', '/srv/project', 'remote-a', 30, 30)",
+        )
+        .execute(&pool)
+        .await
+        .expect("first remote target inserts");
+        let duplicate_remote = sqlx::query(
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened) VALUES ('remote-a-duplicate', 'ssh', 'host-a', '/srv/project', 'duplicate', 30, 30)",
+        )
+        .execute(&pool)
+        .await;
+        assert!(duplicate_remote.is_err(), "same host/root target is unique");
+        sqlx::query(
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened) VALUES ('remote-b', 'ssh', 'host-b', '/srv/project', 'remote-b', 30, 30)",
+        )
+        .execute(&pool)
+        .await
+        .expect("different hosts may use the same remote root");
+        pool.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn failed_v96_workspace_rebuild_rolls_back_and_restores_foreign_keys() {
+        use sqlx::Row;
+
+        let directory = tempfile::tempdir().expect("workspace rollback fixture directory");
+        let path = directory.path().join("v95-rollback.db");
+        let pool = open_pool_with_foreign_keys(&path).await;
+        apply_through_v95(&pool).await;
+        sqlx::query(
+            "INSERT INTO workspace (id, canonical_root, display_name, time_created, time_last_opened) VALUES ('local-kept', '/work/kept', 'kept', 10, 20)",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed v95 row");
+        sqlx::query("CREATE TABLE workspace_v96 (collision INTEGER)")
+            .execute(&pool)
+            .await
+            .expect("force the first v96 DDL statement to fail");
+
+        assert!(migrate(&pool).await.is_err(), "v96 must fail closed");
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(marker, 95, "failed migration leaves the v95 marker");
+        let root: String =
+            sqlx::query_scalar("SELECT canonical_root FROM workspace WHERE id = 'local-kept'")
+                .fetch_one(&pool)
+                .await
+                .expect("original workspace row remains intact");
+        assert_eq!(root, "/work/kept");
+        let columns = sqlx::query("PRAGMA table_info(workspace)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(columns
+            .iter()
+            .all(|row| row.get::<String, _>("name") != "target_kind"));
+        let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(foreign_keys, 1, "foreign-key enforcement is restored");
+        pool.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn populated_v96_todos_receive_deterministic_identity_and_blocker_columns() {
+        use sqlx::Row;
+
+        let directory = tempfile::tempdir().expect("todo migration fixture directory");
+        let path = directory.path().join("v96-todos.db");
+        let pool = open_pool(&path).await;
+        apply_through_v95(&pool).await;
+        migrate_and_record(&pool, 96)
+            .await
+            .expect("apply remote-workspace v96 before todo migration");
+        sqlx::query(
+            "INSERT INTO project (id, worktree, time_created, time_updated, sandboxes)              VALUES ('legacy-project', '/legacy', 10, 10, '[]')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed legacy todo project");
+        sqlx::query(
+            "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated)              VALUES ('legacy-session', 'legacy-project', 'legacy', '/legacy', 'legacy', '1', 10, 10)",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed legacy todo session");
+        for (content, position) in [("first legacy item", 0_i64), ("second legacy item", 1_i64)] {
+            sqlx::query(
+                "INSERT INTO todo (session_id, content, status, priority, position, time_created, time_updated) VALUES (?, ?, 'pending', 'medium', ?, 10, 20)",
+            )
+            .bind("legacy-session")
+            .bind(content)
+            .bind(position)
+            .execute(&pool)
+            .await
+            .expect("seed pre-identity todo row");
+        }
+
+        migrate(&pool)
+            .await
+            .expect("upgrade populated v96 database");
+        let rows = sqlx::query(
+            "SELECT id, blocker, position FROM todo WHERE session_id = ? ORDER BY position",
+        )
+        .bind("legacy-session")
+        .fetch_all(&pool)
+        .await
+        .expect("read backfilled todo rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get::<String, _>("id"), "legacy-0");
+        assert_eq!(rows[0].get::<Option<String>, _>("blocker"), None);
+        assert_eq!(rows[1].get::<String, _>("id"), "legacy-1");
+        assert_eq!(rows[1].get::<Option<String>, _>("blocker"), None);
+
+        let unique_index: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_todo_session_id'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .expect("query todo identity index");
+        assert_eq!(unique_index.as_deref(), Some("idx_todo_session_id"));
+        let duplicate_identity = sqlx::query(
+            "INSERT INTO todo (session_id, id, content, status, priority, position, time_created, time_updated) VALUES ('legacy-session', 'legacy-0', 'duplicate', 'pending', 'medium', 2, 30, 30)",
+        )
+        .execute(&pool)
+        .await;
+        assert!(
+            duplicate_identity.is_err(),
+            "the migrated identity index is unique"
+        );
+
+        migrate(&pool)
+            .await
+            .expect("a second migration pass is a no-op");
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("read final schema marker");
+        assert_eq!(marker, STORAGE_LAYOUT_VERSION as i64);
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM todo WHERE session_id = 'legacy-session'")
+                .fetch_one(&pool)
+                .await
+                .expect("count migrated rows after second run");
+        assert_eq!(count, 2);
+        pool.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn v100_snippet_store_migrates_and_reopens_with_all_fields() {
+        use crate::storage::snippets::{SnippetStore, SnippetUpsert};
+
+        let directory = tempfile::tempdir().expect("snippet migration fixture directory");
+        let path = directory.path().join("v100-snippets.db");
+        let pool = open_pool(&path).await;
+        sqlx::query(
+            "CREATE TABLE migration_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(&pool)
+        .await
+        .expect("create migration marker");
+        for version in 1..=100 {
+            migrate_and_record(&pool, version)
+                .await
+                .unwrap_or_else(|error| panic!("apply migration v{version}: {error}"));
+        }
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("read pre-snippet marker");
+        assert_eq!(marker, 100);
+        pool.close().await;
+
+        let pool = open_pool(&path).await;
+        migrate(&pool)
+            .await
+            .expect("upgrade the reopened v100 database");
+        let snippet_tables: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('user_snippets', 'user_snippet_totals') ORDER BY name",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("list snippet tables after migration");
+        assert_eq!(snippet_tables, ["user_snippets"]);
+        let mut input = SnippetUpsert::new("compile", "echo <name=default>\n");
+        input.id = Some("legacy-id-verbatim".to_string());
+        input.tag = vec!["build".to_string(), "rust".to_string()];
+        input.output = "output is data".to_string();
+        input.folders = vec!["src".to_string()];
+        input.favorite = true;
+        let store = SnippetStore::new(pool.clone());
+        let created = store
+            .upsert(input, None)
+            .await
+            .expect("write migrated store");
+        assert_eq!(created.id, "legacy-id-verbatim");
+        assert_eq!(created.description, "compile");
+        assert_eq!(created.command, "echo <name=default>\n");
+        assert_eq!(created.tag, ["build", "rust"]);
+        assert_eq!(created.output, "output is data");
+        assert_eq!(created.folders, ["src"]);
+        assert!(created.favorite);
+        assert!(created.created_at > 0);
+        assert_eq!(created.updated_at, created.created_at);
+        assert_eq!(created.device_id, "");
+        assert!(!created.deleted);
+        assert_eq!(created.origin_library, "");
+        assert_eq!(created.revision, 1);
+        drop(store);
+        pool.close().await;
+
+        let pool = open_pool(&path).await;
+        migrate(&pool)
+            .await
+            .expect("reopening a v101 store is idempotent");
+        let reopened = SnippetStore::new(pool.clone())
+            .list()
+            .await
+            .expect("read snippet after restart");
+        assert_eq!(reopened, [created]);
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("read reopened marker");
+        assert_eq!(marker, STORAGE_LAYOUT_VERSION as i64);
         pool.close().await;
     }
 }

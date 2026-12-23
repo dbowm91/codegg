@@ -1,9 +1,4 @@
-//! Unified Git execution service.
-//!
-//! This module provides the [`GitExecutionService`] which executes typed
-//! [`GitOperation`]s and returns structured results. It delegates to `egggit`
-//! for read-only operations and falls back to subprocess execution for mutations
-//! and unsupported operations.
+//! Typed Git execution; reads use `egggit`, with subprocess fallback for mutations.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -54,254 +49,160 @@ fn git_test_policy_diagnostic(root: &Path) -> String {
     )
 }
 
-/// The result of executing a git operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitExecutionResult {
-    /// The operation that was executed (display label).
     pub operation: String,
-    /// Structured payload (when available for read operations).
     pub payload: Option<GitPayload>,
-    /// Raw stdout from the git command.
     pub stdout: String,
-    /// Raw stderr from the git command.
     pub stderr: String,
-    /// Exit code (0 = success).
     pub exit_code: i32,
-    /// Repository root where the command was executed.
     pub repository_root: String,
-    /// Whether the operation completed successfully.
     pub success: bool,
-    /// Projection hints for the TUI/model.
     pub projection_hints: ProjectionHints,
-    /// The consistency class the read was obtained under.
-    ///
-    /// The class travels with the result so a consumer cannot receive the
-    /// bytes and forget what it was allowed to assume about them. A read
-    /// that observed one materialized object generation reports
-    /// [`GitReadConsistency::ImmutableGeneration`] or
-    /// [`GitReadConsistency::CapturedNotCurrent`]; a read that consulted no
-    /// object store reports
-    /// [`GitReadConsistency::NoObjectGeneration`]; a read served directly
-    /// from a concurrently mutable repository reports
-    /// [`GitReadConsistency::LiveMutable`].
+    /// Consistency class under which the read was obtained.
     pub consistency: GitReadConsistency,
 }
 
-/// Structured payload variants for different operation types.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GitPayload {
-    /// High-level repo status.
     Status(RepoStatusPayload),
-    /// Diff summary with file changes.
     DiffSummary(DiffSummaryPayload),
-    /// Raw diff text.
     DiffText(String),
-    /// Structured diff result with parsed files and hunks.
     DiffResult(DiffResultPayload),
-    /// Structured show result.
     Show(ShowPayload),
-    /// Changed files list.
     ChangedFiles(Vec<ChangedFilePayload>),
-    /// Log entries.
     Log(Vec<CommitInfoPayload>),
-    /// Branch list.
     Branches(Vec<BranchPayload>),
-    /// Tag list.
     Tags(Vec<String>),
-    /// Remote list.
     Remotes(Vec<RemotePayload>),
-    /// Worktree list.
     Worktrees(Vec<WorktreePayload>),
-    /// Stash list.
     Stashes(Vec<StashPayload>),
-    /// No structured payload (raw output only).
     None,
 }
 
-/// High-level repository status.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RepoStatusPayload {
-    /// Current branch name.
     pub branch: String,
-    /// Whether the working tree has uncommitted changes.
     pub is_dirty: bool,
-    /// HEAD commit hash (if available).
     pub commit_hash: Option<String>,
-    /// Number of stash entries.
     pub stash_count: usize,
 }
 
-/// Diff summary with file-level details.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffSummaryPayload {
-    /// Number of files changed.
     pub files_changed: usize,
-    /// Number of insertions.
     pub insertions: usize,
-    /// Number of deletions.
     pub deletions: usize,
-    /// Per-file change info.
     pub files: Vec<ChangedFilePayload>,
 }
 
-/// A single changed file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangedFilePayload {
-    /// File path relative to repo root.
     pub path: String,
-    /// Kind of change.
     pub kind: String,
 }
 
-/// A structured diff result with parsed files and hunks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffResultPayload {
-    /// Files changed in the diff.
     pub files: Vec<DiffFilePayload>,
-    /// Total insertions across all files.
     pub total_insertions: usize,
-    /// Total deletions across all files.
     pub total_deletions: usize,
 }
 
-/// A single file within a structured diff.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffFilePayload {
-    /// File path.
     pub path: String,
-    /// Old file path (for renames/copies).
     pub old_path: Option<String>,
-    /// Kind of change (added, modified, deleted, renamed, copied).
     pub kind: String,
-    /// Whether this is a binary file.
     pub is_binary: bool,
-    /// Number of lines added.
     pub additions: usize,
-    /// Number of lines removed.
     pub deletions: usize,
-    /// Parsed hunks (empty for binary files or stat-only diffs).
     pub hunks: Vec<DiffHunkPayload>,
 }
 
-/// A single hunk within a diff.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffHunkPayload {
-    /// Old file start line.
     pub old_start: u32,
-    /// Old file line count.
     pub old_lines: u32,
-    /// New file start line.
     pub new_start: u32,
-    /// New file line count.
     pub new_lines: u32,
-    /// Hunk content lines (with +/-/ prefix).
     pub lines: Vec<String>,
 }
 
-/// Structured payload for `git show`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShowPayload {
     /// Commit hash.
     pub hash: String,
-    /// Author name.
     pub author: String,
-    /// Author date.
     pub date: String,
     /// Commit message.
     pub message: String,
-    /// Files changed (if --stat or patch included).
     pub files: Vec<ChangedFilePayload>,
-    /// Raw patch text.
     pub patch: String,
 }
 
-/// A single log commit entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommitInfoPayload {
     /// Commit hash.
     pub hash: String,
-    /// Short commit message.
     pub message: String,
 }
 
-/// A branch entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BranchPayload {
     /// Branch name.
     pub name: String,
-    /// Whether this is the current branch.
     pub current: bool,
 }
 
-/// A remote entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemotePayload {
-    /// Remote name.
     pub name: String,
-    /// Remote URL (if fetched).
     pub url: Option<String>,
 }
 
-/// A worktree entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorktreePayload {
-    /// Worktree path.
     pub path: String,
     /// Branch name.
     pub branch: String,
-    /// Whether this is the current worktree.
     pub is_current: bool,
-    /// Whether HEAD is detached.
     pub is_detached: bool,
 }
 
-/// A stash entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StashPayload {
-    /// Stash ref (e.g. `stash@{0}`).
     pub ref_name: String,
-    /// Branch the stash was created on.
     pub branch: Option<String>,
     /// Commit message.
     pub message: Option<String>,
 }
 
-/// Hints for projection formatting.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProjectionHints {
-    /// Suggested projector route (e.g. "git-status", "git-diff", "git-log").
     pub projector: Option<String>,
-    /// Whether this result is suitable for truncation.
     pub truncatable: bool,
-    /// Estimated output size in bytes.
     pub estimated_size: usize,
 }
 
-/// The unified git execution service.
 #[derive(Clone)]
 pub struct GitExecutionService {
     timeout: Duration,
 }
 
 impl GitExecutionService {
-    /// Create a new service with default 30-second timeout.
     pub fn new() -> Self {
         Self {
             timeout: Duration::from_secs(30),
         }
     }
 
-    /// Create a service with a custom timeout.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// Execute a typed [`GitOperation`] and return structured results.
-    ///
-    /// For read operations, delegates to `egggit` functions for structured
-    /// payloads. For mutations and unsupported operations, falls back to
-    /// raw subprocess execution via [`codegg_git::render_argv`].
+    /// Execute a typed operation with structured read results when available.
     pub async fn execute(
         &self,
         operation: &GitOperation,
@@ -325,7 +226,6 @@ impl GitExecutionService {
         }
 
         match operation {
-            // Read operations → delegate to egggit for structured results
             GitOperation::Status { short } => self.execute_status(*short, repository_root).await,
             GitOperation::Diff { .. } => self.execute_diff(operation, repository_root).await,
             GitOperation::DiffStaged { .. } => self.execute_diff(operation, repository_root).await,
@@ -346,25 +246,12 @@ impl GitExecutionService {
             GitOperation::WorktreeList => self.execute_worktrees(repository_root).await,
             GitOperation::StashList => self.execute_stash_list(repository_root).await,
             GitOperation::Show { rev } => self.execute_show(rev.as_str(), repository_root).await,
-            // Fallback: raw subprocess execution for mutations and unsupported
             _ => self.execute_raw(operation, repository_root).await,
         }
     }
 
-    /// Execute one allowlisted read through the contained live-ODB pilot.
-    ///
-    /// This adapter exists only behind `linux-git-test-support` for native
-    /// qualification. It is not used by ordinary Git dispatch and does not
-    /// provide production authorization or admission. The managed-process
-    /// owner must obtain both M004 process/IPC and M005 offline-network
-    /// enforcement; any missing requirement fails closed.
-    ///
-    /// The returned [`GitReadFact`] carries
-    /// [`GitReadConsistency::LiveMutable`]: this route reads the **original**
-    /// object database of a repository an outside writer may still mutate,
-    /// so it cannot claim an immutable or captured generation. A consumer
-    /// that needs one stable generation must hold the live-read capability
-    /// to admit it.
+    /// Test-only live-ODB pilot; missing process/IPC or offline-network enforcement fails closed.
+    /// It reports `LiveMutable` because external writers may mutate the original object database.
     #[cfg(all(feature = "linux-git-test-support", target_os = "linux"))]
     pub async fn execute_contained_live_read_test_only(
         &self,
@@ -486,15 +373,11 @@ impl GitExecutionService {
                 "test-only live Git launch returned without obtained enforcement".into(),
             ));
         }
-        // The route read the original object database of a repository an
-        // outside writer may still mutate, so the truthful class is
-        // `LiveMutable` — never an immutable or captured generation.
+        // The original object database may change concurrently, so report `LiveMutable`.
         Ok(GitReadFact::new(result, GitReadConsistency::LiveMutable))
     }
 
-    /// Run one private-index `git add` through the managed-process owner for
-    /// the C004 native prototype. This deliberately has no production caller:
-    /// publication, authorization and durable recovery remain test-only.
+    /// Test-only private-index `git add` through the managed-process owner.
     #[cfg(all(feature = "linux-git-test-support", target_os = "linux"))]
     pub async fn execute_private_git_add_staging_test_only(
         &self,
@@ -629,8 +512,6 @@ impl GitExecutionService {
         Ok(result)
     }
 
-    // ── Read operations via egggit ──────────────────────────────────
-
     async fn execute_status(
         &self,
         short: bool,
@@ -639,17 +520,10 @@ impl GitExecutionService {
         let argv = render_argv(&GitOperation::Status { short });
         let op_label = "status".to_string();
 
-        // Structured reads run inside `eggit`, whose own deadline
-        // (`DEFAULT_READ_TIMEOUT`) kills the child. Bound the whole phase by
-        // the service timeout as well, so `with_timeout` is authoritative
-        // and a multi-command read (status runs several) cannot exceed it by
-        // a multiple. An expired outer bound returns promptly; the inner
-        // per-command bound still reaps the process shortly after.
+        // Bound the whole multi-command read by the service timeout; egggit also bounds each child.
         let structured =
             tokio::time::timeout(self.timeout, egggit::status::repo_status(repository_root)).await;
-        // The structured read and the raw read are two separate spawns, each
-        // with its own prepared object view, so the composite class is the
-        // weaker of the two.
+        // Structured and raw reads use separate object views; the result takes the weaker class.
         let (repo_status, structured_class) = match structured {
             Ok(Ok(fact)) => {
                 let status = fact.value();
@@ -710,7 +584,6 @@ impl GitExecutionService {
         let argv = render_argv(operation);
         let op_label = operation.subcommand_name().to_string();
 
-        // Try egggit for structured summary
         let (base_ref, is_stat, is_name_only) = match operation {
             GitOperation::Diff {
                 base_ref,
@@ -725,8 +598,6 @@ impl GitExecutionService {
         };
 
         let (diff_summary, structured_class) = if !is_stat && !is_name_only {
-            // Bounded by the service timeout for the same reason as the
-            // status read above; see `execute_status`.
             match tokio::time::timeout(
                 self.timeout,
                 egggit::diff::diff_summary(repository_root, base_ref),
@@ -769,18 +640,14 @@ impl GitExecutionService {
         };
 
         let (raw, raw_class) = self.run_git_raw(&argv, repository_root).await?;
-        // The diff path combines a structured read and a raw read, each with
-        // its own prepared object view, so the composite class is the weaker
-        // of the two.
+        // The composite diff takes the weaker class of its separate structured and raw reads.
         let composite_class = match structured_class {
             Some(class) => class.weaker(raw_class),
             None => raw_class,
         };
 
-        // For non-stat, non-name-only diffs, try to parse unified diff output
         let payload = if !is_stat && !is_name_only {
             if let Some(summary) = diff_summary {
-                // Try structured parsing of unified diff for richer results
                 if raw.stdout.contains("diff --git ") {
                     match parse_diff_output(&raw.stdout) {
                         Ok(diff_result) => Some(GitPayload::DiffResult(diff_result)),
@@ -796,11 +663,7 @@ impl GitExecutionService {
             Some(GitPayload::DiffText(raw.stdout.clone()))
         };
 
-        // A diff is a generation-bound consumer: its payload must describe
-        // one object generation. The fence refuses a read that observed no
-        // generation at all, and refuses a live-class read unless the caller
-        // holds the live-read capability — which no production build of this
-        // crate can obtain.
+        // A diff requires one generation; missing generation or unqualified live reads are refused.
         let admitted = admit_generation_bound(
             GitReadFact::new(payload, composite_class),
             live_read_capability(),

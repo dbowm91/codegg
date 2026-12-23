@@ -1,0 +1,543 @@
+{
+  "schema_version": 1,
+  "run_id": "p004-live-followup-20261205-000821",
+  "recorded_on": "2026-12-05",
+  "worktree": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923",
+  "branch": "feat/auto-20261128-eff72923",
+  "isolation": {
+    "root": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/",
+    "workspace": "workspace/",
+    "config": "workspace/.codegg/codegg.jsonc (contents: {})",
+    "daemon_home": "daemon/",
+    "data_home": "data/",
+    "tui_home": "home/",
+    "environment": "isolated HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, TMPDIR, CODEGG_DAEMON_HOME and CODEGG_DATA_HOME"
+  },
+  "terminal": {
+    "columns": 150,
+    "rows": 45
+  },
+  "command_results": [
+    {
+      "invocation": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg validate --config /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/workspace/.codegg/codegg.jsonc",
+      "exit_code": 0,
+      "stdout": "Configuration is valid: /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/workspace/.codegg/codegg.jsonc",
+      "stderr": ""
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 run --backend xtermjs --cols 150 --rows 45 --cwd /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/workspace --env PATH=/Users/davidbowman/.minimax/bin/hosts/prod-341301e0ae533e25:/Users/davidbowman/.minimax/bin:/Users/davidbowman/.minimax/shims:/Users/davidbowman/.pi/agent/bin:/opt/homebrew/bin:/Users/davidbowman/.local/bin:/opt/homebrew/opt/node@20/bin:/Users/davidbowman/.minimax-code/bin:/Users/davidbowman/.grok/bin:/usr/local/opt/libxml2/bin:/opt/local/bin:/opt/local/sbin:/Library/Frameworks/Python.framework/Versions/3.14/bin:/Users/davidbowman/.cargo/bin:/Library/Frameworks/Python.framework/Versions/3.11/bin:/Applications/Sublime Text.app/Contents/SharedSupport/bin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/opt/X11/bin:/usr/local/MacGPG2/bin:/usr/local/git/bin:/usr/local/go/bin:/Library/Frameworks/Mono.framework/Versions/Current/Commands:/Users/davidbowman/.lmstudio/bin --env HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/home --env XDG_CONFIG_HOME=/tmp/p004c-37694 --env XDG_DATA_HOME=/tmp/p004x-37694 --env TMPDIR=/tmp/p004t-37694 --env CODEGG_DAEMON_HOME=/tmp/p004d-37694 --env CODEGG_DATA_HOME=/tmp/p004b-37694 --env CODEGG_TUI_CONFIG=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/workspace/.codegg/codegg.jsonc --env TERM=xterm-256color --env LANG=en_US.UTF-8 /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg",
+      "exit_code": 0,
+      "stdout": "{\n  \"pid\": 37697,\n  \"ready\": false,\n  \"recording\": \"\",\n  \"session\": \"p004-live-followup-20261205-000821\",\n  \"shell_pid\": 37717\n}",
+      "stderr": "daemon logging to /tmp/p004h-37694/.tui-test/p004-live-followup-20261205-000821.log"
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 state",
+      "exit_code": 0,
+      "stdout": "bell_count: 0\ncolors: {\"background\":\"#000000\",\"cursor\":\"#c0c0c0\",\"foreground\":\"#c0c0c0\",\"palette\":{}}\ncols: 150\ncursor: {\"color\":\"#c0c0c0\",\"shape\":\"block\",\"visible\":true,\"x\":0,\"y\":0}\ncwd: null\nexit_signal: null\nexited: null\nlast_command: null\nlast_exit: null\nmodes: {\"alternate_screen\":false,\"application_cursor_keys\":false,\"application_keypad\":false,\"bracketed_paste\":false,\"cursor_visible\":true,\"focus_events\":false,\"insert\":false,\"origin\":false,\"wraparound\":true}\nmouse_mode: none\nready: false\nrows: 45\nsession_shell: null\ntimeouts: {\"command\":30000,\"exit\":30000,\"idle\":5000,\"ready\":30000,\"text\":5000}\ntitle: null",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect mode alternate_screen --timeout 30000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 wait idle --timeout 30000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 text",
+      "exit_code": 0,
+      "stdout": "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u250c Session \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502                                                                                                                       \u2502 Session                    \u2502\n\u2502                                                        codegg                                                         \u2502no session                  \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                Type a prompt to begin                                                 \u2502 Git                        \u2502\n\u2502                                                                                                                       \u2502branch: feat/auto-2026112\u2026  \u2502\n\u2502                                  /new new session \u00b7 Ctrl+L change model \u00b7 /help help                                  \u2502status: 236 unstaged, 47 unt\u2502\n\u2502                                                                                                                       \u2502sync: \u219137 \u21930                \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502 Config                     \u2502\n\u2502                                                                                                                       \u2502agent: build                \u2502\n\u2502                                                                                                                       \u2502model:                      \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502[-]  Todos (0)              \u2502\n\u2502                                                                                                                       \u2502  No todos                  \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502[-]  Subagents (0)          \u2502\n\u2502                                                                                                                       \u2502  No subagents              \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502[-]  Jobs (0)               \u2502\n\u2502                                                                                                                       \u2502  No jobs                   \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502 MCP Servers                \u2502\n\u2502                                                                                                                       \u2502  MCP servers unavailable   \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502 Skills                     \u2502\n\u2502                                                                                                                       \u2502  Skills unavailable        \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502 Snippets                   \u2502\n\u2502                                                                                                                       \u2502  No snippets               \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502 \u258c Esc normal \u00b7 type                                                                                                   \u2502                            \u2502\n\u2502                                                           \u250c INFO \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\u2502                            \u2502\n\u2502                                                           \u2502Restored runtime policy: approval=interactive             \u2502\u2502                            \u2502\n\u2502                                                           \u2502sandbox=workspace_write (revision 0). workspace_write     \u2502\u2502                            \u2502\n\u2502                                                           \u2502requested; filesystem enforced (landlock); network        \u2502\u2502                            \u2502\n\u2502                                                           \u2502unrestricted (no OS isolation) No last-used model         \u2502\u2502                            \u2502\n\u2502                                                           \u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\u2502                            \u2502\n\u2502[INS] [build][LLM]  \u276f                                                                                                  \u2502                            \u2502\n\u2502Ask anything\u2026                                                                                                          \u2502                            \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                                 \u21930 \u21910 \u2502                            \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-initial-150x45.png",
+      "exit_code": 0,
+      "stdout": "{\n  \"path\": \"/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-initial-150x45.png\"\n}",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 submit /snippet add",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Tab",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type P004_EMPTY_TITLE_BODY",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Enter",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect text a snippet needs a title --timeout 15000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-empty-title-refusal-150x45.png",
+      "exit_code": 0,
+      "stdout": "{\n  \"path\": \"/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-empty-title-refusal-150x45.png\"\n}",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Esc",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press a",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type P004 revisit",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Tab",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type echo P004_REVISIT_BODY",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Tab",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-editor-tab-return-title-150x45.png",
+      "exit_code": 0,
+      "stdout": "{\n  \"path\": \"/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-editor-tab-return-title-150x45.png\"\n}",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type -- -RETURNED",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Tab",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Enter",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect text P004 revisit-RETURNED --timeout 15000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-editor-tab-return-saved-150x45.png",
+      "exit_code": 0,
+      "stdout": "{\n  \"path\": \"/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-editor-tab-return-saved-150x45.png\"\n}",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press i",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type P004 revisit-RETURNED",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Esc",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press e",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect text P004 revisit-RETURNED --timeout 15000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-editor-e-open-150x45.png",
+      "exit_code": 0,
+      "stdout": "{\n  \"path\": \"/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-editor-e-open-150x45.png\"\n}",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type  revised",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-editor-e-body-revised-150x45.png",
+      "exit_code": 0,
+      "stdout": "{\n  \"path\": \"/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-editor-e-body-revised-150x45.png\"\n}",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Enter",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect text saved P004 revisit-RETURNED --timeout 15000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Esc",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press d",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 text",
+      "exit_code": 0,
+      "stdout": "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u250c Session \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502                                                                                                                       \u2502 Session                    \u2502\n\u2502                                                        codegg                                                         \u2502no session                  \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                Type a prompt to begin                                                 \u2502 Git                        \u2502\n\u2502                                                                                                                       \u2502branch: feat/auto-2026112\u2026  \u2502\n\u2502                                  /new new session \u00b7 Ctrl+L change model \u00b7 /help help                                  \u2502status: 236 unstaged, 47 unt\u2502\n\u2502                                                                                                                       \u2502sync: \u219137 \u21930                \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502 Config                     \u2502\n\u2502                                                                                                                       \u2502agent: build                \u2502\n\u2502                             \u250c Snippets \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\u2502model:                      \u2502\n\u2502                             \u2502No items match the current filter                                                       \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502[-]  Todos (0)              \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  No todos                  \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502[-]  Subagents (0)          \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  No subagents              \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502[-]  Jobs (0)               \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  No jobs                   \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502 MCP Servers                \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  MCP servers unavailable   \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502 Skills                     \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  Skills unavailable        \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502 Snippets (1)               \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  P004 revisit-RETURNED     \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502saved P004 revisit-RETURNED search P004 revisit-RETURNED revised_   NOR                 \u2502\u2502                            \u2502\n\u2502                             \u2514 esc close \u00b7 a add \u00b7 e edit \u00b7 d delete \u00b7 enter insert \u00b7 i filter \u00b7 hjkl move \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\u2502                            \u2502\n\u2502                                                           \u250c INFO \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\u2502                            \u2502\n\u2502                                                           \u2502Restored runtime policy: approval=interactive             \u2502\u2502                            \u2502\n\u2502                                                           \u2502sandbox=workspace_write (revision 0). workspace_write     \u2502\u2502                            \u2502\n\u2502                                                           \u2502requested; filesystem enforced (landlock); network        \u2502\u2502                            \u2502\n\u2502                                                           \u2502unrestricted (no OS isolation) No last-used model         \u2502\u2502                            \u2502\n\u2502                                                           \u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\u2502                            \u2502\n\u2502[INS] [build][LLM]  \u276f                                                                                                  \u2502                            \u2502\n\u2502Ask anything\u2026                                                                                                          \u2502                            \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                                 \u21930 \u21910 \u2502                            \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-delete-confirm-150x45.png",
+      "exit_code": 0,
+      "stdout": "{\n  \"path\": \"/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-delete-confirm-150x45.png\"\n}",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Enter",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 text",
+      "exit_code": 0,
+      "stdout": "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u250c Session \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502                                                                                                                       \u2502 Session                    \u2502\n\u2502                                                        codegg                                                         \u2502no session                  \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                Type a prompt to begin                                                 \u2502 Git                        \u2502\n\u2502                                                                                                                       \u2502branch: feat/auto-2026112\u2026  \u2502\n\u2502                                  /new new session \u00b7 Ctrl+L change model \u00b7 /help help                                  \u2502status: 236 unstaged, 47 unt\u2502\n\u2502                                                                                                                       \u2502sync: \u219137 \u21930                \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502 Config                     \u2502\n\u2502                                                                                                                       \u2502agent: build                \u2502\n\u2502                             \u250c Snippets \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\u2502model:                      \u2502\n\u2502                             \u2502No items match the current filter                                                       \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502[-]  Todos (0)              \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  No todos                  \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502[-]  Subagents (0)          \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  No subagents              \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502[-]  Jobs (0)               \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  No jobs                   \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502 MCP Servers                \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  MCP servers unavailable   \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502 Skills                     \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  Skills unavailable        \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502 Snippets (1)               \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  P004 revisit-RETURNED     \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502saved P004 revisit-RETURNED search P004 revisit-RETURNED revised_   NOR                 \u2502\u2502                            \u2502\n\u2502                             \u2514 esc close \u00b7 a add \u00b7 e edit \u00b7 d delete \u00b7 enter insert \u00b7 i filter \u00b7 hjkl move \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\u2502                            \u2502\n\u2502                                                           \u250c INFO \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\u2502                            \u2502\n\u2502                                                           \u2502Restored runtime policy: approval=interactive             \u2502\u2502                            \u2502\n\u2502                                                           \u2502sandbox=workspace_write (revision 0). workspace_write     \u2502\u2502                            \u2502\n\u2502                                                           \u2502requested; filesystem enforced (landlock); network        \u2502\u2502                            \u2502\n\u2502                                                           \u2502unrestricted (no OS isolation) No last-used model         \u2502\u2502                            \u2502\n\u2502                                                           \u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\u2502                            \u2502\n\u2502[INS] [build][LLM]  \u276f                                                                                                  \u2502                            \u2502\n\u2502Ask anything\u2026                                                                                                          \u2502                            \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                                 \u21930 \u21910 \u2502                            \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press a",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type weekly",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Tab",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type SINGLE_TOKEN_BODY",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Enter",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect text weekly --timeout 15000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Esc",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 submit /snippet weekly",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect text SINGLE_TOKEN_BODY --timeout 15000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-single-token-insert-150x45.png",
+      "exit_code": 0,
+      "stdout": "{\n  \"path\": \"/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-single-token-insert-150x45.png\"\n}",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Backspace Backspace Backspace Backspace Backspace Backspace Backspace Backspace Backspace Backspace Backspace Backspace Backspace Backspace Backspace Backspace Backspace",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 submit /snippet add",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type P004 panel row",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Tab",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type PANEL_ROW_BODY",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Enter",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect text P004 panel row --timeout 15000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Esc",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect text P004 panel row --timeout 15000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-panel-row-before-activation-150x45.png",
+      "exit_code": 0,
+      "stdout": "{\n  \"path\": \"/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-panel-row-before-activation-150x45.png\"\n}",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 mouse click --on-text P004 panel row",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 text",
+      "exit_code": 0,
+      "stdout": "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u250c Session \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502                                                                                                                       \u2502 Session                    \u2502\n\u2502                                                        codegg                                                         \u2502no session                  \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                Type a prompt to begin                                                 \u2502 Git                        \u2502\n\u2502                                                                                                                       \u2502branch: feat/auto-2026112\u2026  \u2502\n\u2502                                  /new new session \u00b7 Ctrl+L change model \u00b7 /help help                                  \u2502status: 236 unstaged, 47 unt\u2502\n\u2502                                                                                                                       \u2502sync: \u219137 \u21930                \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502                                                                                                                       \u2502 Config                     \u2502\n\u2502                                                                                                                       \u2502agent: build                \u2502\n\u2502                             \u250c Snippets \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\u2502model:                      \u2502\n\u2502                             \u2502\u25b8 weekly                                                                                \u2502\u2502                            \u2502\n\u2502                             \u2502  P004 panel row                                                                        \u2502\u2502[-]  Todos (0)              \u2502\n\u2502                             \u2502  P004 revisit-RETURNED                                                                 \u2502\u2502  No todos                  \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502[-]  Subagents (0)          \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  No subagents              \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502[-]  Jobs (0)               \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  No jobs                   \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502 MCP Servers                \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  MCP servers unavailable   \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502 Skills                     \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  Skills unavailable        \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502 Snippets (3)               \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  weekly                    \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  P004 panel row            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502  P004 revisit-RETURNED     \u2502\n\u2502                             \u2502saved P004 panel row i to filter snippets   NOR                                         \u2502\u2502                            \u2502\n\u2502                             \u2514 esc close \u00b7 a add \u00b7 e edit \u00b7 d delete \u00b7 enter insert \u00b7 i filter \u00b7 hjkl move \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\u2502                            \u2502\n\u2502                                                           \u250c INFO \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\u2502                            \u2502\n\u2502                                                           \u2502Restored runtime policy: approval=interactive             \u2502\u2502                            \u2502\n\u2502                                                           \u2502sandbox=workspace_write (revision 0). workspace_write     \u2502\u2502                            \u2502\n\u2502                                                           \u2502requested; filesystem enforced (landlock); network        \u2502\u2502                            \u2502\n\u2502                                                           \u2502unrestricted (no OS isolation) No last-used model         \u2502\u2502                            \u2502\n\u2502                                                           \u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\u2502                            \u2502\n\u2502[INS] [build][LLM]  \u276f                                                                                                  \u2502                            \u2502\n\u2502Ask anything\u2026                                                                                                          \u2502                            \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                                 \u21930 \u21910 \u2502                            \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-panel-row-click-no-insert-150x45.png",
+      "exit_code": 0,
+      "stdout": "{\n  \"path\": \"/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-followup-20261205-000821/p004-panel-row-click-no-insert-150x45.png\"\n}",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 submit /snippet add",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type P004 ambiguous",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Tab",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type DUPLICATE_BODY_1",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Enter",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect text P004 ambiguous --timeout 15000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press a",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type P004 ambiguous",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Tab",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 type DUPLICATE_BODY_2",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Enter",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect text P004 ambiguous --timeout 15000",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 key press Esc",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 submit /snippet P004 ambiguous",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose."
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 expect text 2 snippets are titled P004 ambiguous: --timeout 15000",
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose.\ntimed out after 15s waiting for '2 snippets are titled P004 ambiguous:' to be visible"
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --verbose --session p004-live-followup-20261205-000821 close",
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "invocation": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg daemon stop",
+      "exit_code": 0,
+      "stdout": "Sent SIGTERM to daemon (PID 37719, generation f52be5cc-fa12-46de-a874-712e324ee9d7)",
+      "stderr": ""
+    },
+    {
+      "invocation": "/Users/davidbowman/.local/bin/tui-test --session p004-live-followup-20261205-000821 daemon stop",
+      "exit_code": 3,
+      "stdout": "",
+      "stderr": "no daemon running for session 'p004-live-followup-20261205-000821'"
+    }
+  ],
+  "captures": [
+    "p004-initial-150x45.png",
+    "p004-empty-title-refusal-150x45.png",
+    "p004-editor-tab-return-title-150x45.png",
+    "p004-editor-tab-return-saved-150x45.png",
+    "p004-editor-e-open-150x45.png",
+    "p004-editor-e-body-revised-150x45.png",
+    "p004-delete-confirm-150x45.png",
+    "p004-single-token-insert-150x45.png",
+    "p004-panel-row-before-activation-150x45.png",
+    "p004-panel-row-click-no-insert-150x45.png"
+  ],
+  "live_observations": {
+    "empty_title_refusal": true,
+    "tab_return_to_title": true,
+    "edit_and_confirmed_delete": true,
+    "single_token_insert": true,
+    "panel_row_insert": false,
+    "ambiguous_title_count_and_ids": false
+  },
+  "remaining_live_gates": [
+    "Unknown/Loading versus verified-empty correlation",
+    "controlled failed-list and older-daemon unknown-tag refusal",
+    "compare-and-set conflict and re-list",
+    "title completion rows for /snippet and /snippet edit",
+    "panel-row insertion live",
+    "ambiguous-title count and ids live"
+  ],
+  "error": "['--verbose', '--session', 'p004-live-followup-20261205-000821', 'expect', 'text', '2 snippets are titled P004 ambiguous:', '--timeout', '15000'] exited 1; expected 0: note: daemon for session 'p004-live-followup-20261205-000821' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session p004-live-followup-20261205-000821 close` first, then retry with --verbose.\ntimed out after 15s waiting for '2 snippets are titled P004 ambiguous:' to be visible"
+}

@@ -38,36 +38,36 @@ const NOT_FOUND_CODE: &str = "user_prompt_queue_not_found";
 const NOT_OWNER_CODE: &str = "user_prompt_queue_not_owner";
 const UNOWNED_CODE: &str = "user_prompt_queue_unowned";
 const OWNER_REVISION_CODE: &str = "user_prompt_queue_owner_revision_conflict";
-/// M005. The permutation the client sent named a different live set than the
+/// The permutation the client sent named a different live set than the
 /// one the daemon has — nearly always a stale projection, because another
 /// frontend mutated the queue between this box's read and its write.
 const ORDER_MISMATCH_CODE: &str = "user_prompt_queue_order_mismatch";
-/// M005. The session already holds the maximum number of retained entries.
+/// The session already holds the maximum number of retained entries.
 const TOO_MANY_ENTRIES_CODE: &str = "user_prompt_queue_too_many_entries";
-/// M005. The text exceeded `USER_PROMPT_QUEUE_MAX_ENTRY_BYTES`.
+/// The text exceeded `USER_PROMPT_QUEUE_MAX_ENTRY_BYTES`.
 const ENTRY_TOO_LARGE_CODE: &str = "user_prompt_queue_entry_too_large";
-/// M005. A field failed validation — blank text is the one a user can hit.
+/// A field failed validation — blank text is the one a user can hit.
 const INVALID_CODE: &str = "user_prompt_queue_invalid";
-/// M006. No session is bound, so there is no turn to steer. Raised before the
+/// No session is bound, so there is no turn to steer. Raised before the
 /// request is built rather than by the daemon.
 pub(super) const SESSION_NOT_FOUND_CODE: &str = "session_not_found";
-/// M006. The session has no active turn. The daemon is the authority for this
+/// The session has no active turn. The daemon is the authority for this
 /// one; the box's own pre-flight only avoids a pointless round trip.
 pub(super) const NO_ACTIVE_TURN_CODE: &str = "no_active_turn";
-/// M006. The turn ended between the box reading its id and the daemon reaching
+/// The turn ended between the box reading its id and the daemon reaching
 /// the runtime, so the prompt was never handed over.
 pub(super) const TURN_ID_MISMATCH_CODE: &str = "turn_id_mismatch";
-/// M006. The steering channel's receiver is gone — the turn is finishing.
+/// The steering channel's receiver is gone — the turn is finishing.
 pub(super) const STEER_UNAVAILABLE_CODE: &str = "steer_unavailable";
-/// M006. The steering channel is saturated; the turn is not accepting more.
+/// The steering channel is saturated; the turn is not accepting more.
 pub(super) const STEER_QUEUE_FULL_CODE: &str = "steer_queue_full";
-/// M006. This turn was started without a steering channel at all.
+/// This turn was started without a steering channel at all.
 pub(super) const STEER_NOT_SUPPORTED_CODE: &str = "steer_not_supported";
-/// M006. Another principal holds this session's turn controller (ADR-0007).
+/// Another principal holds this session's turn controller (ADR-0007).
 pub(super) const NOT_CONTROLLER_CODE: &str = "session_control_not_controller";
-/// M006. The turn controller is held by someone else at the claimed revision.
+/// The turn controller is held by someone else at the claimed revision.
 pub(super) const CONTROL_CONFLICT_CODE: &str = "session_control_conflict";
-/// M006. The session has no durable queue to steer out of.
+/// The session has no durable queue to steer out of.
 pub(super) const QUEUE_UNAVAILABLE_CODE: &str = "user_prompt_queue_unavailable";
 
 /// The tone for a send-now outcome: informational when the user's press did
@@ -78,7 +78,7 @@ pub enum SendNowTone {
     Warning,
 }
 
-/// M006: the sentence for a send-now that produced no request.
+/// The sentence for a send-now that produced no request.
 ///
 /// Split from the daemon's answers because these two never reached it: a
 /// `delivering` row and an idle session are both facts this box already holds.
@@ -96,6 +96,24 @@ pub fn send_now_refusal_message(
     }
 }
 
+/// The sentence for a reorder that produced no mutation.
+///
+/// Chosen here rather than in the dialog for the same reason as
+/// [`send_now_refusal_message`]: the input layer owns the notification, and
+/// a value keeps the test able to assert *which* refusal happened.
+pub fn reorder_refusal_message(
+    reason: crate::components::dialogs::queue::QueueReorderRefusal,
+) -> &'static str {
+    use crate::components::dialogs::queue::QueueReorderRefusal;
+    match reason {
+        QueueReorderRefusal::Delivering => {
+            "That prompt is being delivered right now, so it cannot be reordered."
+        }
+        QueueReorderRefusal::AlreadyEarliest => "That prompt is already first in the queue.",
+        QueueReorderRefusal::AlreadyLatest => "That prompt is already last in the queue.",
+    }
+}
+
 /// Who receives a steering payload, and who still holds it if the daemon
 /// refuses.
 ///
@@ -109,11 +127,11 @@ pub fn send_now_refusal_message(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SteerConsequence {
     /// The running turn takes it as its next instruction, and the session's
-    /// durable prompt queue still holds it if refused. M006 send-now.
+    /// durable prompt queue still holds it if refused. send-now.
     DurableQueue,
     /// The **controlling parent agent** takes it as an instruction about one
     /// subagent, and nothing durable holds it if refused — the text is still in
-    /// the composer and the user must press Enter again themselves. C007.
+    /// the composer and the user must press Enter again themselves.
     ComposerOnly,
 }
 
@@ -158,7 +176,7 @@ impl SteerConsequence {
     }
 }
 
-/// M006/C007: the sentence for what the daemon did with a steering payload.
+/// The sentence for what the daemon did with a steering payload.
 ///
 /// **Every sentence says what was accepted, never what the model will do.** A
 /// payload that reaches a turn's steering channel has been *handed over*;
@@ -168,8 +186,8 @@ impl SteerConsequence {
 /// that was full has been lied to, and a user told the same for a closed channel
 /// cannot tell that their message did not go anywhere.
 ///
-/// One vocabulary, two callers. `TurnSteer` (C007, an addressed reply) and
-/// send-now (M006, a queued prompt) fail identically, so they must not render
+/// One vocabulary, two callers. `TurnSteer` and
+/// send-now fail identically, so they must not render
 /// identically-with-a-different-consequence: `consequence` supplies the clauses
 /// that actually differ, rather than a second thinner function that could drift
 /// on the codes this one already gets right.
@@ -187,9 +205,7 @@ pub fn send_now_outcome_message(
             (consequence.accepted(None), SendNowTone::Info)
         }
         UserPromptQueueSendNowResult::AcceptedNotSettled { .. } => (
-            "The running turn took it, but this queue could not record that — so treat \
-             it as sent, and check before sending it again."
-                .to_string(),
+            "The running turn took it, but this queue could not record that.".to_string(),
             SendNowTone::Warning,
         ),
         UserPromptQueueSendNowResult::EntryNotFound => (
@@ -220,7 +236,7 @@ pub fn send_now_outcome_message(
                 // different turn — `check_turn_controller` returns it when
                 // `lease_turn != turn_id`) are different codes with one cause
                 // as far as the user is concerned: the turn they addressed is
-                // no longer this session's current turn. One sentence, because
+                // does not match this session's current turn. One sentence, because
                 // the remedy is identical.
                 TURN_ID_MISMATCH_CODE | CONTROL_CONFLICT_CODE => {
                     "The turn you addressed is no longer this session's current turn, so the \
@@ -248,8 +264,8 @@ pub fn send_now_outcome_message(
                         SendNowTone::Warning,
                     );
                 }
-                // The queue's own vocabulary, reusing the sentences M004/M005
-                // already own rather than restating them differently.
+                // The queue's own vocabulary, reusing the sentences the box
+                // already owns rather than restating them differently.
                 DELIVERING_CODE => {
                     return (
                         "That prompt is being delivered right now — a turn is already \
@@ -332,36 +348,22 @@ pub(super) fn refusal_message(code: &str) -> String {
                 .to_string()
         }
         UNOWNED_CODE => {
-            // ADR-0037: adoption stays an explicit, audited operation, and the
-            // plan puts it outside the box. So the box says plainly that there
-            // is no repair *here*.
-            //
-            // Deliberately does **not** name a slash command for it. The
-            // protocol request exists (`UserPromptQueueAdopt`) but no TUI
-            // command registers one, so naming `/queue-adopt` here would be
-            // this milestone's own version of the dead-key lie — telling the
-            // user to run a command that does not exist. It says what kind of
-            // operation would fix it instead.
+            // Adoption is an explicit, audited operation outside this box (ADR-0037).
+            // No slash command is registered, so the refusal names the operation
+            // rather than sending the user to a nonexistent command.
             "This session's queue has no owner, so nothing can change it from \
              here. Claiming it is a separate, explicit operation outside this box."
                 .to_string()
         }
-        OWNER_REVISION_CODE => {
-            "The queue owner changed while you were looking. Refresh and try again.".to_string()
-        }
+        OWNER_REVISION_CODE => "The queue owner changed while you were looking.".to_string(),
         ORDER_MISMATCH_CODE => {
             "The queue changed underneath that reorder, so it was refused rather \
              than merged. Showing the current order."
                 .to_string()
         }
-        TOO_MANY_ENTRIES_CODE => {
-            "This session's queue is full. Delete or deliver something before adding more."
-                .to_string()
-        }
-        ENTRY_TOO_LARGE_CODE => {
-            "That prompt is too long for one queue entry. Shorten it and save again.".to_string()
-        }
-        INVALID_CODE => "That prompt was refused as invalid. Check it and try again.".to_string(),
+        TOO_MANY_ENTRIES_CODE => "This session's queue is full.".to_string(),
+        ENTRY_TOO_LARGE_CODE => "That prompt is too long for one queue entry.".to_string(),
+        INVALID_CODE => "That prompt was refused as invalid.".to_string(),
         _ => format!("The queue refused that change ({code})."),
     }
 }
@@ -378,20 +380,16 @@ pub fn open_queue_box(app: &mut App) {
         .focus_manager
         .has_dialog(crate::components::component::DialogType::Queue)
     {
-        // `FocusManager::push` refuses a duplicate dialog type, so a second
-        // `/queue` would otherwise silently do nothing while the command
-        // looked like it had been swallowed.
-        app.messages_state
-            .toasts
-            .info("The prompt queue box is already open.");
+        // The existing box is already the visible result of `/queue`.
         return;
     }
 
     let session_id = app.active_session_id().map(str::to_owned);
     let Some(session_id) = session_id else {
-        app.messages_state
-            .toasts
-            .info("No session is bound yet, so there is no prompt queue to show.");
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::OpenQueue,
+        );
         return;
     };
 
@@ -430,6 +428,12 @@ pub fn adopt_queue_projection(
     app.apply_user_prompt_queue_loaded(session_id, entries, None);
 }
 
+fn report_queue_unavailable(app: &mut App) {
+    app.messages_state
+        .toasts
+        .error("Prompt queue unavailable: no core connection");
+}
+
 /// Start `UserPromptQueueDelete` for one entry.
 ///
 /// The `entry_id` is carried from the box rather than re-read from the current
@@ -437,15 +441,10 @@ pub fn adopt_queue_projection(
 /// cannot make the delete name a different prompt.
 pub fn start_queue_delete(app: &mut App, entry_id: String) {
     let Some(session_id) = app.active_session_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .info("No session is bound, so there is nothing to delete from.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .error("Prompt queue unavailable: no core connection");
+        report_queue_unavailable(app);
         return;
     };
 
@@ -534,7 +533,7 @@ pub fn apply_queue_delete_finished(
     adopt_queue_projection(app, session_id, entries);
 }
 
-// ── M005: add, edit, reorder ───────────────────────────────────────────
+// ── Add, edit, reorder ─────────────────────────────────────────────────
 //
 // All three share one shape, and the shape is the point:
 //
@@ -556,9 +555,6 @@ pub fn apply_queue_delete_finished(
 /// queue the same sentence twice.
 pub fn start_queue_add(app: &mut App, text: String, run_at_ms: Option<i64>) {
     let Some(session_id) = app.active_session_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .info("No session is bound, so there is nothing to add to.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -567,9 +563,7 @@ pub fn start_queue_add(app: &mut App, text: String, run_at_ms: Option<i64>) {
             crate::components::component::DialogType::Queue,
             |dialog| dialog.restore_compose(None, text),
         );
-        app.messages_state
-            .toasts
-            .error("Prompt queue unavailable: no core connection");
+        report_queue_unavailable(app);
         return;
     };
 
@@ -664,9 +658,6 @@ pub fn apply_queue_add_finished(
 /// Send `UserPromptQueueEdit` for one entry.
 pub fn start_queue_edit(app: &mut App, entry_id: String, text: String, run_at_ms: Option<i64>) {
     let Some(session_id) = app.active_session_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .info("No session is bound, so there is nothing to edit.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -675,9 +666,7 @@ pub fn start_queue_edit(app: &mut App, entry_id: String, text: String, run_at_ms
             crate::components::component::DialogType::Queue,
             |dialog| dialog.restore_compose(Some(entry_id), text),
         );
-        app.messages_state
-            .toasts
-            .error("Prompt queue unavailable: no core connection");
+        report_queue_unavailable(app);
         return;
     };
 
@@ -766,15 +755,10 @@ pub fn apply_queue_edit_finished(
 /// Send `UserPromptQueueReorder` with the permutation the box built.
 pub fn start_queue_reorder(app: &mut App, entry_ids: Vec<String>) {
     let Some(session_id) = app.active_session_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .info("No session is bound, so there is nothing to reorder.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .error("Prompt queue unavailable: no core connection");
+        report_queue_unavailable(app);
         return;
     };
 
@@ -840,7 +824,7 @@ pub fn apply_queue_reorder_finished(
     adopt_queue_projection(app, session_id, entries);
 }
 
-/// M006: ask the daemon to hand one queued prompt to the running turn.
+/// Ask the daemon to hand one queued prompt to the running turn.
 ///
 /// The request names the entry and nothing else — no text, no turn id. The
 /// daemon loads the stored prompt and resolves the active turn itself, so this
@@ -848,15 +832,10 @@ pub fn apply_queue_reorder_finished(
 /// a turn that ended a moment ago.
 pub fn start_queue_send_now(app: &mut App, entry_id: String) {
     let Some(session_id) = app.active_session_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .info("No session is bound, so there is nothing to send.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .error("Prompt queue unavailable: no core connection");
+        report_queue_unavailable(app);
         return;
     };
 
@@ -889,11 +868,9 @@ pub fn start_queue_send_now(app: &mut App, entry_id: String) {
 
 /// Apply a send-now completion.
 ///
-/// The projection is adopted on **every** outcome, including the refusals: the
-/// daemon attaches it precisely because a refusal may mean another frontend
-/// already moved or removed the row, and leaving the box showing a row the
-/// daemon no longer holds is how a user ends up pressing a key for a prompt
-/// that is no longer there.
+/// Adopt the projection on **every** outcome, including refusals, because
+/// another frontend may have moved or removed the row. This keeps the box from
+/// presenting an entry the daemon does not hold.
 ///
 /// No retry. Every refusal here is a fact about the turn — full, closing,
 /// unsupported, or not yours — and retrying a request whose answer is
@@ -1020,7 +997,7 @@ pub(super) fn apply_refusal(
 /// Unpack a mutation response into `(projection, code, error)`.
 ///
 /// One place so the three paths cannot disagree about what a refusal looks
-/// like — which is how M004's first draft shipped a wire code that did not
+/// like — which is how the first draft shipped a wire code that did not
 /// exist.
 fn queue_mutation_answer(
     answer: Result<CoreResponse, codegg::error::AppError>,
@@ -1047,6 +1024,47 @@ fn queue_mutation_answer(
 mod tests {
     use super::*;
     use codegg_core::session::user_prompt_queue::UserPromptQueueError;
+
+    /// A request behind the in-flight create is queued; once bound, the
+    /// ordinary queue path opens the box as before.
+    #[test]
+    fn opening_the_queue_box_defers_while_session_creation_is_pending() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.session_seam_create_started = true;
+
+        open_queue_box(&mut app);
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(&crate::commands::session_seam::DeferredAction::OpenQueue)
+        );
+        assert!(!app.ui_state.dialog.is_open());
+        assert_eq!(app.messages_state.toasts.len(), 0);
+    }
+
+    #[test]
+    fn opening_the_queue_box_with_a_session_mounts_the_dialog_once() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let tab = app
+            .project_tabs
+            .active_mut()
+            .expect("a testing app has one project tab");
+        tab.session_id = Some("queue-test-session".into());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "queue-test-session".into(),
+            ..Default::default()
+        });
+
+        open_queue_box(&mut app);
+        assert!(
+            matches!(app.ui_state.dialog, Dialog::Queue),
+            "the action must open the box, got {:?}",
+            app.ui_state.dialog
+        );
+        let toast_count = app.messages_state.toasts.len();
+        open_queue_box(&mut app);
+        assert_eq!(app.messages_state.toasts.len(), toast_count);
+    }
 
     /// Every code this module maps is pinned against the daemon's real
     /// `code()`. These are literals on purpose — the TUI must not import the
@@ -1097,8 +1115,7 @@ mod tests {
                 "the TUI matches `{expected}` as a literal; if the daemon renames \
                  it, this refusal silently degrades to the generic sentence"
             );
-            // Every pinned code must also have its own sentence, or the mapping
-            // is dead code that will never run.
+            // Every pinned code must have its own refusal sentence.
             let message = refusal_message(expected);
             assert!(
                 !message.starts_with("The queue refused that change"),
@@ -1110,7 +1127,7 @@ mod tests {
     /// Non-vacuity for the pin above: the codes the TUI does *not* map fall
     /// through, and must still produce an honest sentence rather than nothing.
     ///
-    /// M005 mapped `order_mismatch`, `too_many_entries`, `entry_too_large`, and
+    /// Mapped `order_mismatch`, `too_many_entries`, `entry_too_large`, and
     /// `invalid`, so this list shrank when it did. What is left must still be
     /// reported verbatim — a code this build has never heard of is the case
     /// that matters, because it is the one that will arrive after a daemon

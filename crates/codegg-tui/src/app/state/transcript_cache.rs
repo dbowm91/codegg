@@ -1,6 +1,6 @@
 //! Bounded per-tab cache for a delegated run's recorded transcript.
 //!
-//! The cache is the TUI's half of the M003 live follow. It holds exactly
+//! The cache is the TUI's half of the live follow. It holds exactly
 //! what the daemon authorized for **one** durable run:
 //!
 //! - the canonical durable run id, the session that claims it, and the
@@ -347,8 +347,8 @@ impl TranscriptCache {
             self.high_water = ordinal;
             self.desired_high_water = self.desired_high_water.max(ordinal);
             self.dirty = true;
-            // A new hint starts a new catch-up cycle, so the previous
-            // cycle's page budget no longer applies to it.
+            // A new hint starts a fresh catch-up cycle and resets its page
+            // budget.
             self.pages_in_pass = 0;
         }
         if recording_stopped {

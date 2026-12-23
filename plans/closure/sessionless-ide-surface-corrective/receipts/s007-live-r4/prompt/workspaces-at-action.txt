@@ -1,0 +1,2 @@
+81a9d241-7be2-4ca4-b8f7-63ce46c808e7|/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/target-prompt|5bffb4f3-0c0f-434f-9feb-5fef6d0ddd39|tui-launch
+f15f2a39-038d-4e41-b7ec-2c35937fe2c3|/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/anchor-prompt|96584f35-c80b-4a8b-9628-08377140d47f|tui-launch

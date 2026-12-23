@@ -3,10 +3,10 @@
 The `auth` module is the central seam where providers obtain
 credentials. It owns the typed `AuthConfig`, the resolved `Credential`,
 the `AuthResolver` (priority-based env → config → store lookup), a
-user-level encrypted `CredentialStore`, disabled scaffolding for
-`ExternalCommandProvider` and OAuth device flow, and a `cli` sub-module
-that wires the credential store into `codegg auth status | set-key |
-logout`.
+user-level encrypted `CredentialStore`, daemon-owned embedded Eggpass
+OAuth flows for provider connections (`src/auth/oauth.rs`), disabled
+scaffolding for `ExternalCommandProvider`, and a `cli` sub-module that
+wires the credential store into `codegg auth status | set-key | logout`.
 
 ## Purpose
 
@@ -22,6 +22,13 @@ encrypted secret per provider/account binding. MCP uses the canonical master
 key and crypto implementation for its own versioned whole-store envelope and
 retains a decrypt-only reader for historical `CODEGG_ENC_v1` files.
 
+Provider OAuth connections (x.ai device sign-in and ChatGPT browser
+sign-in) are distinct from both: they persist their eggpass-auth
+`Credentials` through `CredentialStore::put_oauth` in an additive
+encrypted envelope beside the normal bearer secret, refresh through a
+shared `TokenManager`, and are driven by the daemon-owned
+`OAuthFlowService`. See *Provider OAuth Flows (embedded Eggpass)* below.
+
 ## Where It Lives
 
 | Artifact | Location |
@@ -30,7 +37,10 @@ retains a decrypt-only reader for historical `CODEGG_ENC_v1` files.
 | Re-export for backward compat | `src/auth/mod.rs` |
 | CLI (`AuthCli`, `read_key_from_stdin`) | `src/auth/cli.rs` |
 | `ExternalCommandProvider`, `ExternalCredential` | `crates/codegg-providers/src/auth_types.rs` (live) and `src/auth/external.rs` (root-crate copy) |
-| OAuth scaffolding (disabled) | `src/auth/oauth.rs` |
+| Daemon-owned OAuth flow service (`OAuthFlowService`, `OAuthFlowSnapshot`, loopback callback listener, flow cleanup) | `src/auth/oauth.rs` |
+| Embedded Eggpass OAuth bindings, provider profiles and shared token cache (`OAuthBinding`, `OAuthProviderKind`, `StoreOAuthBridge`) | `crates/codegg-providers/src/oauth.rs` |
+| ChatGPT Responses-only adapter (uses `eggpass-provider`) | `crates/codegg-providers/src/chatgpt.rs` |
+| OAuth protocol and ChatGPT shaping upstream crates (pinned git revision) | `eggpass-auth`, `eggpass-provider` in root `Cargo.toml` / `crates/codegg-providers/Cargo.toml` |
 | Test support (`env_lock`, `lock_env`) | `src/auth/mod.rs` (test_support) and `crates/codegg-providers/src/auth_types.rs` (test_support) |
 | Crypto primitives | `crates/codegg-providers/src/crypto.rs` |
 | Master key retrieval | `codegg_config::encryption::get_master_key()` (read-only) |
@@ -79,7 +89,9 @@ back to `ctx.account_id`, and returns `NotFound` when the record or its
 decryption is unavailable.
 
 `AuthConfig::ExternalCommand` → `AuthError::Unsupported`
-`AuthConfig::OAuthDevice` → `AuthError::Unsupported`
+`AuthConfig::OAuthDevice` → `AuthError::Unsupported` (config-declared OAuth
+device auth only parses; provider OAuth sign-in is started through `/connect`
+as a daemon-owned flow, never through this config variant)
 `AuthConfig::None` → `Ok(None)`
 
 > **The connection binding outranks everything.** Above the resolver
@@ -94,14 +106,18 @@ decryption is unavailable.
 > **Stored bearer tokens are capability-scoped.** Both the
 > `AuthConfig::Stored` arm and the no-auth fallback's store lookup
 > select records according to the target provider's
-> `CredentialCapability` (`ApiKeyOnly` vs `ApiKeyOrBearer`, see
-> `crates/codegg-providers/src/auth_types.rs` and the matrix in
-> `credential_capability_for`). A stored `BearerToken` resolves for
-> `ApiKeyOrBearer` providers, is rejected with typed
-> `AuthError::Unsupported` for `ApiKeyOnly` providers, and expired
-> records of either kind fail with `AuthError::Expired` before network
-> access. The store enforces one record per `(provider_id, account_id)`
-> binding, so selection is deterministic.
+> `CredentialCapability` (`ApiKeyOnly`, `ApiKeyOrBearer`, or
+> `BearerOnly`, see `crates/codegg-providers/src/auth_types.rs` and the
+> matrix in `credential_capability_for`). A stored `BearerToken`
+> resolves for `ApiKeyOrBearer` and `BearerOnly` providers, is rejected
+> with typed `AuthError::Unsupported` for `ApiKeyOnly` providers, and
+> static API keys are rejected for `BearerOnly` providers (the OAuth
+> setup entries advertise that capability). Expired static records fail
+> with `AuthError::Expired` before network access; a refreshable OAuth
+> record (`encrypted_oauth` present) resolves and refreshes through its
+> `OAuthBinding` instead of failing as expired. The store enforces one
+> record per `(provider_id, account_id)` binding, so selection is
+> deterministic.
 >
 > **Ambiguity is refused, not guessed.** `AuthError::AmbiguousCredential`
 > exists because the store keeps every record a rotation or `/connect`
@@ -234,11 +250,15 @@ pub struct Credential {
     pub kind: CredentialKind,           // ApiKey | BearerToken
     pub secret: String,
     pub expires_at: Option<DateTime<Utc>>,
+    pub oauth: Option<Arc<OAuthBinding>>,
 }
 ```
 
-`Debug` impl masks the secret via `mask_secret()`.
-`authorization_header_value()` returns `Bearer {secret}` for both kinds.
+`Debug` masks the secret via `mask_secret()` and prints only the OAuth
+binding's provider id. `authorization_header_value()` returns
+`Bearer {secret}` for both kinds. `Credential::oauth_bearer` builds the
+OAuth-backed bearer credential; `is_oauth()` reports whether a binding is
+attached.
 
 ### CredentialKind (`auth_types.rs:88`)
 
@@ -330,19 +350,21 @@ outranks every other source (see *Resolution Priority Order*).
 ### CredentialCapability (`auth_types.rs:102`)
 
 ```rust
-pub enum CredentialCapability { ApiKeyOnly, ApiKeyOrBearer }
+pub enum CredentialCapability { ApiKeyOnly, ApiKeyOrBearer, BearerOnly }
 ```
 
 `accepts(kind)` is the single predicate for stored-credential selection.
 `incompatible_credential_message()` builds the typed
-`Unsupported` diagnostic without secret material.
+`Unsupported` diagnostic without secret material. `BearerOnly` is the
+OAuth setup-entry capability: the stored credential must be a bearer
+envelope with an embedded OAuth binding, and static API keys are refused
+with a hint to complete OAuth sign-in through `/connect`.
 
 ### CredentialStore (`auth_types.rs:610`)
 
 ```rust
 pub struct CredentialStore {
-    path: PathBuf,
-    records: Mutex<Vec<StoredCredentialRecord>>,
+    inner: Arc<CredentialStoreInner>, // path, records, oauth_host_id
 }
 ```
 
@@ -372,6 +394,17 @@ Key methods:
   on-disk order; the caller's tool for proving a choice is unambiguous
 - `remove(provider_id, account_id)` — `Some("*")` removes all accounts
 - `list()` — returns all records (metadata only, deliberately unsorted)
+- `put_oauth(provider_id, account_id, kind, credentials)` — persists one
+  exact OAuth account binding: versioned eggpass-auth envelope encrypted
+  into `encrypted_oauth`, current access token also written to the normal
+  encrypted secret
+- `load_oauth_credentials(provider_id, account_id, expected_kind)` —
+  decrypts and validates the OAuth envelope; corrupt or mismatched material
+  returns typed `AuthError::Invalid` so the caller can report re-auth
+- `oauth_credentials(provider_id, account_id)` — best-effort read used by
+  deletion/revocation (corrupt material yields `Ok(None)`)
+- `oauth_host_id()` — returns the installation-stable host id, generating
+  and persisting one on first use
 
 ### StoredCredentialRecord (`auth_types.rs:590`)
 
@@ -385,8 +418,14 @@ pub struct StoredCredentialRecord {
     pub scopes: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub encrypted_oauth: Option<String>, // encrypted eggpass-auth envelope
 }
 ```
+
+`StoreFile` beside the records carries an optional `oauth_host_id` persisted
+once for the installation (ChatGPT requires it on every authorization
+request). Both fields are additive and serde-defaulted so existing records
+load unchanged.
 
 ### ExternalCommandProvider (`auth_types.rs:298`)
 
@@ -440,7 +479,7 @@ args = ["get-api-key"]
 timeout_ms = 5000                # not enforced (disabled)
 
 [provider.openai.auth]
-type = "oauth_device"            # not implemented
+type = "oauth_device"            # parsed but not resolved; provider OAuth uses /connect
 client_id = "..."
 auth_url = "..."
 token_url = "..."
@@ -512,13 +551,20 @@ the presence of another provider's config entry.
 1. **ExternalCommand is disabled.** Both `AuthResolver::resolve` and
    `ExternalCommandProvider::fetch` return `AuthError::Unsupported`
    until async timeout plumbing exists.
-2. **OAuth device flow is disabled.** Returns
-   `AuthError::Unsupported`.
+2. **Config-declared OAuth device auth is disabled.**
+   `AuthConfig::OAuthDevice` returns `AuthError::Unsupported`. Provider
+   OAuth connections are created only by the daemon-owned `/connect` flow
+   (`ProviderOAuthBegin`/`Status`/`Cancel`) and persist through
+   `CredentialStore::put_oauth`; never route a config-declared OAuth
+   variant into the provider setup flow.
 3. **Stored bearer tokens are capability-scoped.** Store lookups
    filter by the target `CredentialCapability`. A stored `BearerToken`
-   resolves for `ApiKeyOrBearer` providers and is a typed
+   resolves for `ApiKeyOrBearer` and `BearerOnly` providers and is a typed
    `Unsupported` error (not a silent miss) for `ApiKeyOnly` providers.
-   Expired records of either kind fail with `Expired` before transport.
+   Static API keys are refused for `BearerOnly` OAuth entries. Expired
+   static records fail with `Expired` before transport; refreshable OAuth
+   records (`encrypted_oauth` present) resolve and refresh through their
+   `OAuthBinding` instead.
 4. **Master key required to store.** Reading plaintext without a master
    key returns `Ok(None)` (no decryption), so env/config paths still
    work.
@@ -581,13 +627,91 @@ completion events/results are secret-free. A clean local profile needs
 no preconfigured encryption environment variable: the first protected
 write self-initializes the managed master key (M001).
 
+## Provider OAuth Flows (embedded Eggpass)
+
+Provider OAuth connections use the pinned upstream `eggpass-auth` and
+`eggpass-provider` crates for every protocol primitive and for ChatGPT
+request shaping. CodeGG owns only the host side: flow lifecycle, the
+loopback listener, credential persistence, non-secret snapshots, daemon
+routing and connection cleanup.
+
+- **Setup catalog.** `provider_setup_catalog()` carries `xai_oauth`
+  (`SetupAuthFlow::OAuthDevice`, `SetupConstruction::XaiOAuth`) and
+  `chatgpt_oauth` (`SetupAuthFlow::OAuthLoopback`,
+  `SetupConstruction::ChatGptOAuth`). Both are fixed-endpoint,
+  `CredentialCapability::BearerOnly` entries. A static
+  `ProviderConnectionCreate` for either is refused with
+  `oauth_flow_required`; `ProviderConnectionProvisioner::create_oauth_connection`
+  is the daemon path that probes and publishes the connection after a flow
+  completes.
+- **OAuth flow service.** `OAuthFlowService` (`src/auth/oauth.rs`) holds
+  in-memory `FlowRecord` state keyed by a bounded, safe flow id; startup,
+  status, cancel, duplicate-start replacement, pending-flow cancellation
+  for a provider and best-effort credential revocation are all owned there.
+  `Drop` cancels every pending flow, aborts its task and releases the
+  loopback listener, so transient flow state never survives restart as an
+  orphan listener. Terminal snapshots are retained for late polls and
+  bounded in count (oldest terminal evicted first).
+- **x.ai** uses the eggpass-auth device flow: `begin` returns the
+  verification URI, user code and instructions from upstream, polls the
+  device token endpoint at the upstream interval, and exchanges the issued
+  device code through `eggpass-auth`. **ChatGPT** uses the
+  authorization-code flow with PKCE, state, the installation's persisted
+  host id and a loopback callback listener bound to `127.0.0.1:0` on the
+  exact callback path. Callback requests have a bounded read; a bad state,
+  malformed query or invalid callback is answered with HTTP 400 and a
+  non-loopback peer with HTTP 403 while the flow stays pending. Browser
+  loopback flows expire after a bounded timeout.
+- **Persistence and refresh.** On completion the issued `Credentials` are
+  written with `CredentialStore::put_oauth` at the connection's exact
+  account binding. A versioned envelope (provider kind plus upstream
+  `Credentials`, including refresh token and issued client id) is
+  encrypted into the additive `StoredCredentialRecord::encrypted_oauth`
+  field; the current access token also populates the normal encrypted
+  secret so metadata/hint/redaction paths are unchanged. The ChatGPT
+  installation host id is generated once and persisted in
+  `StoreFile::oauth_host_id`. `OAuthBinding::from_store` hands the record
+  to the shared `TokenManager` cache (single-flight proactive refresh and
+  bounded 401 refresh-and-retry; rotated refresh tokens are persisted back
+  through `StoreOAuthBridge`). Missing or corrupt OAuth material produces
+  a typed `AuthError::Invalid` re-auth error rather than a crash or a token
+  leak.
+- **Protocol and authorization.** `ProviderOAuthBegin`,
+  `ProviderOAuthStatus` and `ProviderOAuthCancel` are routed in
+  `daemon_providers.rs` to the daemon's `oauth_flows` service and return
+  `ProviderOAuthFlowDto` snapshots (`flow_id`, `provider_id`, state,
+  `authorization_url`, `verification_uri`, `user_code`, `instructions`,
+  `connection_id`, typed error code/message). The snapshots never carry
+  tokens, authorization codes, device codes, PKCE verifiers or client
+  secrets; `authorization_url` necessarily contains the public state and
+  PKCE challenge the browser echoes. Authorization classifies begin/cancel
+  as `ScopeKind::Opaque` + `ProjectConfigure` and status as
+  `ScopeKind::Opaque` + `ProjectRead`.
+- **Deletion cleanup.** Deleting or purging a connection captures the
+  connection's secret context first, cancels any pending flows bound to
+  that provider, removes the stored credential through the provisioner, and
+  runs a bounded best-effort revocation with the stored refresh token and
+  issued client id. Local deletion succeeds even when revocation fails or
+  times out.
+- **Adapters.** `chatgpt.rs` is transport around upstream protocol code:
+  it encodes the request, translates Chat Completions to Responses with
+  `chat_request_to_responses`, applies the upstream `REQUEST_POLICY`
+  (forced `stream: true`, `store: false`, input array, forbidden request
+  fields stripped/refused), consumes `ResponsesToChat`, and normalizes the
+  catalog through `normalize_catalogue`. x.ai OAuth uses the generic
+  `OpenAiCompatibleProvider` at `https://api.x.ai/v1` with the OAuth
+  bearer credential. Tests may redirect fixed OAuth origins through
+  `set_oauth_test_base`/`OAuthTestBaseGuard` only under `cfg(test)` or
+  the `capture-test-support` feature; shipped builds compile no override.
+
 ## Intentionally Not Implemented
 
-- **SuperGrok, Claude, ChatGPT, Copilot, other consumer-session /
-  app-token flows.** They require account-token reuse not part of any
-  provider's documented public API.
-- **OAuth device-code / PKCE** (`AuthConfig::OAuthDevice`). Reserved
-  for providers that publish a stable, public contract.
+- **Other consumer-session / app-token flows beyond the reviewed x.ai
+  device and ChatGPT OAuth setup entries** (for example SuperGrok, Claude,
+  Copilot). Adding one requires a pinned upstream eggpass profile and a
+  setup-catalog entry; do not build an ad-hoc local token flow.
+- **Config-declared OAuth device auth** (`AuthConfig::OAuthDevice`).
+  Provider OAuth sign-in is the daemon-owned `/connect` flow above.
 - **External command** (`AuthConfig::ExternalCommand`). Async timeout
   plumbing is a follow-up.
 
@@ -602,6 +726,11 @@ cargo test -p codegg --lib auth::cli
 
 # Full auth module tests
 cargo test -p codegg --lib auth
+
+# Embedded OAuth provider bindings and daemon flow tests
+cargo test -p codegg-providers --lib -- oauth
+cargo test -p codegg --lib -- oauth
+cargo test -p codegg-tui --lib -- connect
 ```
 
 Key test patterns:
@@ -715,3 +844,22 @@ lifecycle; the master-key precedence chain and
 `CODEGG_MASTER_KEY_FILE` override; the CLI's `[A-Za-z0-9_-]` id
 validation with `*` allowed only for `logout`; and
 `capability_for_provider_kind()` / `validate_rotation_kind()`.
+
+Verified 2026-12-16 for embedded Eggpass provider OAuth against
+`CredentialStore::put_oauth`, `load_oauth_credentials`, `oauth_credentials`,
+`get_credential` and `oauth_host_id`, `Credential`, `CredentialCapability`
+and `StoredCredentialRecord` in `crates/codegg-providers/src/auth_types.rs`;
+`OAuthProviderKind`, `OAuthBinding`, `StoreOAuthBridge` and the envelope
+codec in `crates/codegg-providers/src/oauth.rs`; `ChatGptProvider` in
+`crates/codegg-providers/src/chatgpt.rs`; `SetupAuthFlow`, `CHATGPT_OAUTH_ID`
+and `XAI_OAUTH_ID` in `crates/codegg-providers/src/setup_catalog.rs`;
+`OAuthFlowService` and the loopback callback listener in `src/auth/oauth.rs`;
+`CoreRequest::ProviderOAuthBegin`/`Status`/`Cancel` and
+`ProviderOAuthFlowDto`/`OAuthFlowStateDto` in
+`crates/codegg-protocol/src/{core,provider}.rs`; the OAuth descriptors in
+`crates/codegg-core/src/authorization/policy.rs`; and the matching arms in
+`src/core/daemon_providers.rs` and `src/core/eggpool.rs`.
+
+Scope note: live interactive provider sign-in was not performed; tests use
+local loopback stub OAuth servers and verify only the host wiring, redaction,
+validation and persistence. Live consent steps remain unverified.

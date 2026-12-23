@@ -1,9 +1,7 @@
 //! Row-precise disclosure: a click reaches the part under the cursor.
 //!
-//! The click used to be answered by the *message*, and the message's
-//! reasoning arm won: in a message carrying both a reasoning block and a
-//! tool call, click one expanded the reasoning, click two collapsed it
-//! again, and the tool call could never be reached by clicking at all.
+//! Clicks target the row under the cursor, so a tool call remains reachable
+//! even when its message also contains a reasoning block.
 //!
 //! **What is observable here.**
 //!
@@ -60,6 +58,7 @@ fn tool_part(id: &str) -> MsgPart {
         output: TOOL_OUTPUT.to_string(),
         status: ToolStatus::Completed,
         duration_ms: Some(12),
+        started_at: None,
         exit_code: Some(0),
         output_lines: Some(3),
         expanded: false,
@@ -234,9 +233,7 @@ fn clicking_each_header_expands_that_part_independently() {
     );
 }
 
-/// A row that holds nothing expandable changes nothing. It must not fall
-/// back to the message-level toggle: that fallback is the defect this
-/// milestone fixes.
+/// Rows without expandable content do not toggle message-level disclosure.
 #[test]
 fn clicking_a_prose_row_changes_nothing() {
     let mut app = app_with_transcript();

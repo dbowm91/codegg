@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf,
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf,
+    WriteHalf,
 };
 #[cfg(unix)]
 use tokio::net::UnixStream;
@@ -23,6 +24,7 @@ const EVENT_CAPACITY: usize = 256;
 /// report.
 const GAP_CAPACITY: usize = 64;
 const REQUEST_CAPACITY: usize = 1024;
+const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 trait LocalIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> LocalIo for T {}
 type BoxLocalIo = Box<dyn LocalIo>;
@@ -389,13 +391,12 @@ impl LocalSocketClient {
         let connection_generation = Arc::clone(&self.connection_generation);
         let generation = connection_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let task = tokio::spawn(async move {
-            let mut line = String::new();
+            let mut line = Vec::new();
             loop {
-                line.clear();
-                match reader.read_line(&mut line).await {
+                match read_bounded_line(&mut reader, &mut line).await {
                     Ok(0) => break,
-                    Ok(_) if line.trim().is_empty() => continue,
-                    Ok(_) => match serde_json::from_str::<CoreFrame>(line.trim()) {
+                    Ok(_) if line.iter().all(|byte| byte.is_ascii_whitespace()) => continue,
+                    Ok(_) => match serde_json::from_slice::<CoreFrame>(&line) {
                         Ok(CoreFrame::Response {
                             request_id,
                             response,
@@ -516,6 +517,40 @@ fn fail_pending_waiters(pending: &DashMap<String, PendingRequest>) {
     }
 }
 
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+) -> Result<usize, ClientError> {
+    line.clear();
+    loop {
+        let (bytes_read, has_newline) = {
+            let available = reader.fill_buf().await.map_err(ClientError::Transport)?;
+            if available.is_empty() {
+                return Ok(line.len());
+            }
+            let newline = available.iter().position(|byte| *byte == b'\n');
+            let bytes_read = newline.map_or(available.len(), |index| index + 1);
+            let frame_bytes = line.len().saturating_add(if newline.is_some() {
+                bytes_read - 1
+            } else {
+                bytes_read
+            });
+            if frame_bytes > MAX_FRAME_BYTES {
+                return Err(ClientError::Transport(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("native protocol frame exceeds {MAX_FRAME_BYTES} bytes"),
+                )));
+            }
+            line.extend_from_slice(&available[..bytes_read]);
+            (bytes_read, newline.is_some())
+        };
+        reader.consume(bytes_read);
+        if has_newline {
+            return Ok(line.len());
+        }
+    }
+}
+
 async fn open_local(endpoint: &str) -> Result<BoxLocalIo, ClientError> {
     let endpoint = crate::LocalEndpoint::parse(endpoint).map_err(ClientError::InvalidEndpoint)?;
     #[cfg(unix)]
@@ -541,7 +576,8 @@ async fn open_local(endpoint: &str) -> Result<BoxLocalIo, ClientError> {
 
 #[cfg(test)]
 mod tests {
-    use super::open_local;
+    use super::{open_local, read_bounded_line, MAX_FRAME_BYTES};
+    use tokio::io::BufReader;
 
     #[tokio::test]
     async fn rejects_nonlocal_endpoint_schemes() {
@@ -553,5 +589,21 @@ mod tests {
             open_local(endpoint).await,
             Err(crate::ClientError::InvalidEndpoint(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn rejects_unterminated_frame_over_limit() {
+        let payload = vec![b'x'; MAX_FRAME_BYTES + 1];
+        let mut reader = BufReader::new(payload.as_slice());
+        let mut line = Vec::new();
+        let error = read_bounded_line(&mut reader, &mut line)
+            .await
+            .expect_err("an over-cap frame must be rejected before its newline");
+        assert!(matches!(
+            error,
+            crate::ClientError::Transport(ref source)
+                if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+        assert!(line.len() <= MAX_FRAME_BYTES);
     }
 }

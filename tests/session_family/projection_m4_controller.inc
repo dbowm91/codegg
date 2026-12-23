@@ -41,11 +41,8 @@ use codegg_protocol::projection::{
     MAX_PROJECTION_RECENT_TOOLS, MAX_PROJECTION_RUNS, MAX_PROJECTION_SUBAGENTS,
 };
 
-/// A digest shape used to compare logical state across consumers.
-///
-/// Fields are derived from a `SessionProjectionSnapshot`. The digest
-/// is intentionally small and stable so it can be serialized, logged,
-/// and asserted in tests.
+/// Compact, stable digest of a `SessionProjectionSnapshot` for serialization,
+/// logging, and test assertions.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ProjectionDigest {
     active_turn_id: Option<String>,

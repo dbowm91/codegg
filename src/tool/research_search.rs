@@ -37,6 +37,10 @@ impl ResearchSearchTool {
 
 #[async_trait]
 impl Tool for ResearchSearchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "research_search"
     }
@@ -93,7 +97,7 @@ impl Tool for ResearchSearchTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: specialist evidence tool is deferred; discover via `tool_search`.
+    /// Specialist evidence tool is deferred; discover via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }

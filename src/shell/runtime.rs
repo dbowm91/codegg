@@ -7,11 +7,11 @@ use tokio_util::sync::CancellationToken;
 use super::types::{ShellCommandId, ShellEvent, ShellRequest, DEFAULT_TIMEOUT_SECS};
 
 pub struct ShellRuntime {
-    /// M005 corrective C005: the process admission policy for the shell's
+    /// The process admission policy for the shell's
     /// execution scope.
     ///
     /// `None` means the runtime was built without a resolved scope, which
-    /// is the pre-C005 behavior.
+    /// is the older behavior.
     process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
     shell: String,
     plugin_service: Option<Arc<crate::plugin::service::PluginService>>,
@@ -46,7 +46,7 @@ impl ShellRuntime {
         self
     }
 
-    /// M005 corrective C005: install the process admission policy.
+    /// Install the process admission policy.
     ///
     /// The policy is scoped to the execution's checkout, so a shell that
     /// would run in a checkout reserved by a live agent-run group is
@@ -152,7 +152,7 @@ impl ShellRuntime {
             crate::managed_process::ProcessProvenance::default(),
         );
         process_request.environment_policy = environment_policy;
-        // M005 corrective C005: the shell's process is refused under the
+        // The shell's process is refused under the
         // restricted shared profile before the child exists.
         process_request.process_admission = self.process_admission.clone();
         process_request.process_kind = codegg_core::process_admission::ProcessKind::Command;

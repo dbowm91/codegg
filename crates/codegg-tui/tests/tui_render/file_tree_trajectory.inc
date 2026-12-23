@@ -1,4 +1,4 @@
-//! M006-D trajectory: a file discovered by the bounded workspace tree
+//! Trajectory: a file discovered by the bounded workspace tree
 //! opens through the same controller-backed path as `/open`.
 //!
 //! This is the qualification that the tree is a *navigator* rather than a
@@ -21,8 +21,13 @@ use async_trait::async_trait;
 use codegg_client::{DocumentController, DocumentState, DocumentTransport};
 use codegg_protocol::core::{CoreRequest, CoreResponse};
 use codegg_protocol::document::DocumentSnapshotDto;
-use codegg_tui::app::state::file_tree::FileTreeState;
+use codegg_tui::app::state::file_tree::{FileTreeState, InlineEditKind};
+use codegg_tui::components::file_tree::FileTreeView;
+use codegg_tui::file_icons::{self, FileIconStyle};
 use codegg_tui::file_tree::{build_tree, visible_rows, TreeNodeKind};
+use codegg_tui::theme::Theme;
+use ratatui::backend::TestBackend;
+use ratatui::Terminal;
 use tokio::sync::Mutex;
 
 /// A transport that serves exactly the documents the workspace actually
@@ -230,4 +235,129 @@ async fn a_symlinked_file_is_not_offered_as_an_openable_document() {
         !rows.iter().any(|row| row.name == "linked.txt"),
         "a symlinked file must not be offered for opening"
     );
+}
+
+fn render_tree(state: &FileTreeState, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| {
+            FileTreeView::new(state, true, Arc::new(Theme::default())).render(frame, frame.area());
+        })
+        .expect("draw");
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn workspace_tree() -> (tempfile::TempDir, FileTreeState) {
+    let root = workspace();
+    let listing = build_tree(root.path());
+    let mut state = FileTreeState::default();
+    state.visible = true;
+    let (generation, request_id) = state.begin_rebuild(root.path().to_path_buf());
+    assert!(state.apply_listing(generation, request_id, root.path().to_path_buf(), listing));
+    (root, state)
+}
+
+#[test]
+fn an_inline_file_name_renders_by_its_icon_under_the_selected_directory_and_cancel_removes_it() {
+    let (_root, mut state) = workspace_tree();
+    state.selected = Some("src".to_string());
+    assert!(state.begin_inline_create(InlineEditKind::NewFile));
+    for ch in "draft.rs".chars() {
+        state.inline_push(ch);
+    }
+
+    let during = render_tree(&state, 52, 18);
+    let icon = file_icons::glyph(
+        TreeNodeKind::File,
+        "draft.rs",
+        false,
+        FileIconStyle::active(),
+    );
+    let line = during
+        .lines()
+        .find(|line| line.contains("draft.rs"))
+        .unwrap_or_else(|| panic!("the inline name must render, got:\n{during}"));
+    assert!(
+        line.contains(icon),
+        "the inline name sits beside its file icon {icon:?}:\n{during}"
+    );
+    assert!(line.contains('█'), "the field draws its caret:\n{during}");
+    let src_line = during
+        .lines()
+        .position(|line| line.contains("src"))
+        .expect("the selected directory row");
+    let draft_line = during
+        .lines()
+        .position(|line| line.contains("draft.rs"))
+        .expect("the inline row");
+    assert!(
+        draft_line > src_line,
+        "a new child draws under the selected directory:\n{during}"
+    );
+
+    assert!(state.cancel_inline_edit());
+    let after = render_tree(&state, 52, 18);
+    assert!(
+        !after.contains("draft.rs") && !after.contains('█'),
+        "cancelling removes the input row and its icon:\n{after}"
+    );
+    assert!(after.contains("lib.rs"), "the listing stays in place");
+}
+
+#[test]
+fn an_inline_rename_replaces_the_row_by_its_icon_and_cancel_restores_the_name() {
+    let (_root, mut state) = workspace_tree();
+    state.selected = Some("README.md".to_string());
+    let before = render_tree(&state, 52, 18);
+    let before_index = before
+        .lines()
+        .position(|line| line.contains("README.md"))
+        .expect("the original row");
+
+    assert!(state.begin_inline_rename());
+    for _ in 0.."README.md".len() {
+        state.inline_backspace();
+    }
+    for ch in "NOTES.md".chars() {
+        state.inline_push(ch);
+    }
+    let during = render_tree(&state, 52, 18);
+    let icon = file_icons::glyph(
+        TreeNodeKind::File,
+        "NOTES.md",
+        false,
+        FileIconStyle::active(),
+    );
+    let renamed_line = during
+        .lines()
+        .position(|line| line.contains("NOTES.md"))
+        .unwrap_or_else(|| panic!("the renamed buffer must render, got:\n{during}"));
+    assert_eq!(
+        renamed_line, before_index,
+        "rename replaces its row in place"
+    );
+    assert!(
+        during
+            .lines()
+            .any(|line| line.contains("NOTES.md") && line.contains(icon)),
+        "the renamed row keeps its icon:{during}"
+    );
+    assert!(!during.contains("README.md"));
+
+    assert!(state.cancel_inline_edit());
+    let after = render_tree(&state, 52, 18);
+    assert!(
+        after.lines().any(|line| line.contains("README.md")),
+        "cancelling restores the original name:\n{after}"
+    );
+    assert!(!after.contains("NOTES.md"));
 }

@@ -1,4 +1,4 @@
-//! M001: daemon-owned admission policy for explicit remote job targets.
+//! Daemon-owned admission policy for explicit remote job targets.
 //!
 //! A job or schedule that names an Eggwork node crosses a trust
 //! boundary: the work leaves the local machine and runs on a host the
@@ -46,7 +46,7 @@ pub enum RemoteTargetRejection {
         /// The node id the caller asked for.
         node_id: String,
     },
-    /// The node is approved but no longer configured.
+    /// The node is approved but not configured.
     ///
     /// This is an administrator-facing configuration error, not a
     /// caller error.

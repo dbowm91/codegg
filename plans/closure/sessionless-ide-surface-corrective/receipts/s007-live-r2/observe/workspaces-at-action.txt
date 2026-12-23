@@ -1,0 +1,2 @@
+b72c5e59-9120-4999-8c93-be0a4aaa8752|/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/w/target-observe|ff864975-cd97-4cf8-b9cc-4889f1350f8b|tui-launch
+239c0d1a-558c-454a-88e0-19b8c8d6388e|/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/w/anchor-observe|9df9b07c-e59a-4cc4-9921-7361552da840|tui-launch

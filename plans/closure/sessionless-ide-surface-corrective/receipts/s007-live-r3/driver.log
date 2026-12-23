@@ -1,0 +1,288 @@
+[2026-12-14T21:27:04Z] mock provider listening on 127.0.0.1:62248 pid=28986
+[2026-12-14T21:27:04Z] === surface: fresh launch in never-seen directory ===
+{
+  "pid": 29020,
+  "ready": false,
+  "recording": "",
+  "session": "f1",
+  "shell_pid": 29021
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/fresh/fresh-trust-box.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/fresh/fresh-first-frame.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/fresh/fresh-workspace.png"
+}
+no daemon running for session 'f1'
+Sent SIGTERM to daemon (PID 29083, generation 6743f523-648e-4b7c-9994-224a90f1ae0e)
+[2m2026-12-14T21:27:13.837816Z[0m [33m WARN[0m [2mcodegg_config::schema[0m[2m:[0m No config files found, using defaults
+[2026-12-14T21:27:13Z] fresh surface complete
+[2026-12-14T21:27:13Z] === surface: prompt ===
+{
+  "pid": 29268,
+  "ready": false,
+  "recording": "",
+  "session": "p1",
+  "shell_pid": 29269
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/seed-trust-box.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/seed-first-frame.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/seed-turn.png"
+}
+[2026-12-14T21:27:17Z] prompt seed identity: session=651320d0-c6bb-4cf7-ba42-68e79c6eeba7 target_project=854b8cc5-5c01-44f6-8892-f2a9624ad190
+request failed: connection closed before request
+{
+  "pid": 29410,
+  "ready": false,
+  "recording": "",
+  "session": "p2",
+  "shell_pid": 29411
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/anchor-trust-box.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/anchor-launch.png"
+}
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/manifest-bootstrap.json
+mode=target_absent
+target_project_id=854b8cc5-5c01-44f6-8892-f2a9624ad190
+anchor_project_id=5aecfeeb-9a1c-492d-b442-d8755c107444
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['5aecfeeb-9a1c-492d-b442-d8755c107444']
+active_project_id=5aecfeeb-9a1c-492d-b442-d8755c107444
+active_session_id=None
+{
+  "pid": 29508,
+  "ready": false,
+  "recording": "",
+  "session": "p3",
+  "shell_pid": 29509
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/anchor-launch-restored.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/workspace-anchor-selected.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/before.png"
+}
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/before-tab-manifest.json
+mode=target_absent
+target_project_id=854b8cc5-5c01-44f6-8892-f2a9624ad190
+anchor_project_id=5aecfeeb-9a1c-492d-b442-d8755c107444
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['5aecfeeb-9a1c-492d-b442-d8755c107444']
+active_project_id=5aecfeeb-9a1c-492d-b442-d8755c107444
+active_session_id=None
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/after.png"
+}
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/prompt/after-tab-manifest.json
+mode=target_present_session
+target_project_id=854b8cc5-5c01-44f6-8892-f2a9624ad190
+anchor_project_id=5aecfeeb-9a1c-492d-b442-d8755c107444
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['5aecfeeb-9a1c-492d-b442-d8755c107444', '854b8cc5-5c01-44f6-8892-f2a9624ad190']
+active_project_id=854b8cc5-5c01-44f6-8892-f2a9624ad190
+active_session_id=d6f5f530-1d52-4d55-a865-2d5125663f66
+target_tab={'project_id': '854b8cc5-5c01-44f6-8892-f2a9624ad190', 'workspace_id': '51864593-33e3-44de-a509-07e559420015', 'session_id': 'd6f5f530-1d52-4d55-a865-2d5125663f66', 'label_hint': 'target-prompt', 'selected_model_id': None, 'selected_agent': None, 'order_key': '0001#8c2f3a3d-0f15-4d07-890f-251d96d139b8'}
+no daemon running for session 'p3'
+Sent SIGTERM to daemon (PID 29271, generation f3d80737-2510-43af-993e-451299fe7d43)
+[2m2026-12-14T21:27:26.938775Z[0m [33m WARN[0m [2mcodegg_config::schema[0m[2m:[0m No config files found, using defaults
+[2026-12-14T21:27:26Z] prompt surface complete
+[2026-12-14T21:27:26Z] === surface: observe ===
+{
+  "pid": 29802,
+  "ready": false,
+  "recording": "",
+  "session": "o1",
+  "shell_pid": 29803
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/seed-trust-box.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/seed-first-frame.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/seed-turn.png"
+}
+[2026-12-14T21:27:30Z] observe seed identity: session=d6832e59-a990-49af-b7c3-4f2193676fa7 target_project=f685830e-4460-4fdc-88b6-b412360c3e21
+request failed: connection closed before request
+{
+  "pid": 29964,
+  "ready": false,
+  "recording": "",
+  "session": "o2",
+  "shell_pid": 29965
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/anchor-trust-box.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/anchor-launch.png"
+}
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/manifest-bootstrap.json
+mode=target_absent
+target_project_id=f685830e-4460-4fdc-88b6-b412360c3e21
+anchor_project_id=e6ceb9b9-a844-4ee9-be05-42c4c4d121bf
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['e6ceb9b9-a844-4ee9-be05-42c4c4d121bf']
+active_project_id=e6ceb9b9-a844-4ee9-be05-42c4c4d121bf
+active_session_id=None
+{
+  "pid": 30061,
+  "ready": false,
+  "recording": "",
+  "session": "o3",
+  "shell_pid": 30081
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/anchor-launch-restored.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/workspace-anchor-selected.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/before.png"
+}
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/before-tab-manifest.json
+mode=target_absent
+target_project_id=f685830e-4460-4fdc-88b6-b412360c3e21
+anchor_project_id=e6ceb9b9-a844-4ee9-be05-42c4c4d121bf
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['e6ceb9b9-a844-4ee9-be05-42c4c4d121bf']
+active_project_id=e6ceb9b9-a844-4ee9-be05-42c4c4d121bf
+active_session_id=None
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/after.png"
+}
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/observe/after-tab-manifest.json
+mode=target_present
+target_project_id=f685830e-4460-4fdc-88b6-b412360c3e21
+anchor_project_id=e6ceb9b9-a844-4ee9-be05-42c4c4d121bf
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['e6ceb9b9-a844-4ee9-be05-42c4c4d121bf', 'f685830e-4460-4fdc-88b6-b412360c3e21']
+active_project_id=f685830e-4460-4fdc-88b6-b412360c3e21
+active_session_id=None
+target_tab={'project_id': 'f685830e-4460-4fdc-88b6-b412360c3e21', 'workspace_id': 'da240dce-ca98-4454-916e-1cc12bf94d51', 'session_id': None, 'label_hint': 'target-observe', 'selected_model_id': None, 'selected_agent': None, 'order_key': '0001#4cb3d83a-91ce-485d-acfc-14373a903f9f'}
+no daemon running for session 'o3'
+Sent SIGTERM to daemon (PID 29805, generation 804d783b-f19c-48c6-8615-401a5064d3b5)
+[2m2026-12-14T21:27:39.786227Z[0m [33m WARN[0m [2mcodegg_config::schema[0m[2m:[0m No config files found, using defaults
+[2026-12-14T21:27:39Z] observe surface complete
+[2026-12-14T21:27:39Z] === surface: task sheet ===
+{
+  "pid": 30347,
+  "ready": false,
+  "recording": "",
+  "session": "t1",
+  "shell_pid": 30348
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/seed-trust-box.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/seed-first-frame.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/seed-turn.png"
+}
+[2026-12-14T21:27:43Z] task seed identity: session=6e42c3db-7b4c-45af-9900-3b8549816dff target_project=94493cd6-d576-48ea-89e1-c6a9fe3629bc
+no daemon running for session 't1'
+{
+  "pid": 30489,
+  "ready": false,
+  "recording": "",
+  "session": "t2",
+  "shell_pid": 30509
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/anchor-trust-box.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/anchor-launch.png"
+}
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/manifest-bootstrap.json
+mode=target_absent
+target_project_id=94493cd6-d576-48ea-89e1-c6a9fe3629bc
+anchor_project_id=28d613ac-f14b-4016-8c26-e8a0b4611364
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['28d613ac-f14b-4016-8c26-e8a0b4611364']
+active_project_id=28d613ac-f14b-4016-8c26-e8a0b4611364
+active_session_id=None
+{
+  "pid": 30586,
+  "ready": false,
+  "recording": "",
+  "session": "t3",
+  "shell_pid": 30606
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/anchor-launch-restored.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/workspace-anchor-selected.png"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/before.png"
+}
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/before-tab-manifest.json
+mode=target_absent
+target_project_id=94493cd6-d576-48ea-89e1-c6a9fe3629bc
+anchor_project_id=28d613ac-f14b-4016-8c26-e8a0b4611364
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['28d613ac-f14b-4016-8c26-e8a0b4611364']
+active_project_id=28d613ac-f14b-4016-8c26-e8a0b4611364
+active_session_id=None
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/task-mode.png"
+}
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/task-mode-tab-manifest.json
+mode=target_present
+target_project_id=94493cd6-d576-48ea-89e1-c6a9fe3629bc
+anchor_project_id=28d613ac-f14b-4016-8c26-e8a0b4611364
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['28d613ac-f14b-4016-8c26-e8a0b4611364', '94493cd6-d576-48ea-89e1-c6a9fe3629bc']
+active_project_id=94493cd6-d576-48ea-89e1-c6a9fe3629bc
+active_session_id=None
+target_tab={'project_id': '94493cd6-d576-48ea-89e1-c6a9fe3629bc', 'workspace_id': '74d0b55f-3b34-450f-bd50-67f811d3491a', 'session_id': None, 'label_hint': 'target-task', 'selected_model_id': None, 'selected_agent': None, 'order_key': '0001#ebbdfc72-7e8f-4041-9839-d1ce30cda812'}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/after.png"
+}
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/after-tab-manifest.json
+mode=target_present
+target_project_id=94493cd6-d576-48ea-89e1-c6a9fe3629bc
+anchor_project_id=28d613ac-f14b-4016-8c26-e8a0b4611364
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['28d613ac-f14b-4016-8c26-e8a0b4611364', '94493cd6-d576-48ea-89e1-c6a9fe3629bc']
+active_project_id=94493cd6-d576-48ea-89e1-c6a9fe3629bc
+active_session_id=None
+target_tab={'project_id': '94493cd6-d576-48ea-89e1-c6a9fe3629bc', 'workspace_id': '74d0b55f-3b34-450f-bd50-67f811d3491a', 'session_id': None, 'label_hint': 'target-task', 'selected_model_id': None, 'selected_agent': None, 'order_key': '0001#ebbdfc72-7e8f-4041-9839-d1ce30cda812'}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/task/after-cancel.png"
+}
+no daemon running for session 't3'
+Sent SIGTERM to daemon (PID 30350, generation df387f88-2c11-46ad-8c24-80ccae51c244)
+[2m2026-12-14T21:27:55.247062Z[0m [33m WARN[0m [2mcodegg_config::schema[0m[2m:[0m No config files found, using defaults
+[2026-12-14T21:27:55Z] task surface complete
+[2026-12-14T21:27:55Z] all requested surfaces complete: fresh prompt observe task

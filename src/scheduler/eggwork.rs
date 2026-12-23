@@ -34,52 +34,32 @@ use crate::scheduler::executor::{
     JobExecutionContext, JobExecutor,
 };
 
-/// Maximum workspace manifest entries (matches the Eggwork server bound).
 const MAX_WORKSPACE_ENTRIES: usize = 4096;
-/// Maximum total logical bytes transferred for one attempt.
 const MAX_WORKSPACE_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
-/// Maximum bytes read/uploaded for a single file.
 const MAX_WORKSPACE_FILE_BYTES: u64 = 64 * 1024 * 1024;
-/// Maximum traversal depth below the workspace root.
 const MAX_WORKSPACE_DEPTH: usize = 128;
-/// Upper bound for the mapped remote timeout (Eggwork maximum is 7 days).
 const MAX_REMOTE_TIMEOUT_MILLIS: u64 = 7 * 24 * 60 * 60 * 1000;
-/// Remote timeout when the job carries none.
 const DEFAULT_REMOTE_TIMEOUT_MILLIS: u64 = 300_000;
-/// Maximum progress messages forwarded to the sink per execution.
 const MAX_PROGRESS_MESSAGES: usize = 200;
-/// Maximum characters per forwarded progress message.
 const MAX_PROGRESS_MESSAGE_CHARS: usize = 2048;
-/// Maximum characters in the terminal summary.
 const MAX_SUMMARY_CHARS: usize = 2000;
-/// Maximum artifacts imported into the RunStore per execution.
 const MAX_ARTIFACTS: usize = 16;
-/// Maximum bytes imported per artifact.
 const MAX_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
-/// Interval between lease renewals while the remote execution is live.
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(30);
-/// Per-operation network bound (the scheduler also wraps `execute`).
 const OP_TIMEOUT: Duration = Duration::from_secs(60);
-/// Eggwork feature the node must advertise for argv execution.
 const REQUIRED_EXEC_FEATURE: &str = "exec.argv.v1";
 const REQUIRED_ISOLATION_FEATURE: &str = "isolation.landlock.workspace-rw.v1";
 const NETWORK_DISABLED_FEATURE: &str = "network.disabled.v1";
 const NETWORK_UNRESTRICTED_FEATURE: &str = "network.unrestricted.v1";
-/// Eggwork feature advertising derived-workspace materialization (M003).
 const DERIVE_FEATURE: &str = "workspace.derive.v1";
-/// Typed server signal for an unknown/expired retained base (M003 fallback).
 const BASE_MANIFEST_MISSING_CODE: &str = "base_manifest_missing";
-/// Bound on acknowledged bases retained per node (M003 optimization cache).
 const MAX_DERIVED_BASES_PER_NODE: usize = 8;
-/// Global bound on acknowledged bases across all nodes.
 const MAX_DERIVED_BASES_TOTAL: usize = 64;
 const POSTURE_CACHE_TTL: Duration = Duration::from_secs(30);
 const POSTURE_FAILURE_CACHE_TTL: Duration = Duration::from_secs(3);
 const MAX_POSTURE_FEATURES: usize = 128;
 
-/// One resolved Eggwork node: endpoint plus local file references for TLS
-/// trust and client identity. Key material is never loaded into this
-/// struct — paths are handed to `eggwork-client` at use time.
+/// Resolved endpoint and TLS file paths; key material loads only at use time.
 #[derive(Debug, Clone)]
 pub struct ResolvedEggworkNode {
     pub node_id: String,
@@ -90,21 +70,16 @@ pub struct ResolvedEggworkNode {
     pub required_capabilities: Vec<String>,
     pub isolation_policy: codegg_config::schema::EggworkIsolationPolicy,
     pub network_policy: codegg_config::schema::EggworkNetworkPolicy,
-    /// Operator ceiling for the resource limits this node may be asked to
-    /// enforce. Absent means "no limits configured", which preserves the
-    /// pre-M003 behavior of running remote work unconstrained.
+    /// Operator ceiling for node-enforced resource limits; absent means unrestricted.
     pub resource_limits: Option<codegg_config::schema::RemoteResourceLimits>,
 }
 
-/// Executor configuration: named nodes plus the durable store used for
-/// remote-handle persistence and restart reconciliation.
+/// Named nodes and durable remote-handle store.
 pub struct EggworkExecutorConfig {
     pub nodes: HashMap<String, ResolvedEggworkNode>,
     pub store: Option<Arc<dyn JobStore>>,
-    /// Interval between lease renewals while the remote execution is live.
     pub lease_renew_interval: Duration,
-    /// Bounded wait budget for a remote attempt that hits node contention
-    /// or a transient node outage. The wait always stays on the same node.
+    /// Bounded retry wait on the same node for contention or transient outage.
     pub remote_retry: codegg_config::schema::ResolvedRemoteRetryPolicy,
 }
 
@@ -120,9 +95,7 @@ impl Default for EggworkExecutorConfig {
 }
 
 impl EggworkExecutorConfig {
-    /// Resolve the daemon `eggwork` table. Relative secret paths are
-    /// rejected (fail closed): node trust material must be absolute so a
-    /// daemon working-directory change can never redirect trust.
+    /// Resolve the daemon table; reject relative trust paths to prevent cwd redirection.
     pub fn from_daemon_config(cfg: &codegg_config::schema::EggworkConfig) -> Result<Self, String> {
         let mut nodes = HashMap::new();
         if let Some(ref table) = cfg.nodes {
@@ -180,46 +153,30 @@ impl EggworkExecutorConfig {
     }
 }
 
-/// Boxed live event stream from one remote execution.
 pub type BoxEventStream =
     futures_util::stream::BoxStream<'static, Result<ExecutionEvent, EggworkClientError>>;
 
-/// Maximum number of argv entries accepted for a remote command.
 pub const MAX_REMOTE_ARGV_ENTRIES: usize = 64;
 
-/// Maximum byte length of a single remote argv entry.
 pub const MAX_REMOTE_ARGV_ENTRY_BYTES: usize = 32 * 1024;
 
-/// Why a job cannot run on a remote Eggwork node.
-///
-/// Produced at the host boundary before anything is enqueued, so a
-/// caller learns *why* a remote submission was refused instead of
-/// watching the job fail after it was already durable.
+/// Typed pre-enqueue refusal for a remote job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteJobRejection {
-    /// The job kind has no remote executor at all.
     UnsupportedKind {
-        /// Wire name of the rejected kind.
         kind: &'static str,
     },
-    /// The kind is recognized, but remote execution of it is deferred.
     Deferred {
-        /// Wire name of the rejected kind.
         kind: &'static str,
-        /// Why the kind is deferred.
         reason: &'static str,
     },
-    /// The payload does not carry a command the remote node can run.
     InvalidPayload {
-        /// Wire name of the rejected kind.
         kind: &'static str,
-        /// What is wrong with the payload.
         reason: &'static str,
     },
 }
 
 impl RemoteJobRejection {
-    /// Stable wire code for `CoreResponse::Error`.
     pub fn code(&self) -> &'static str {
         match self {
             Self::UnsupportedKind { .. } => "remote_target_unsupported_kind",
@@ -228,7 +185,6 @@ impl RemoteJobRejection {
         }
     }
 
-    /// Actionable operator-facing explanation.
     pub fn message(&self) -> String {
         match self {
             Self::UnsupportedKind { kind } => format!(
@@ -245,54 +201,19 @@ impl RemoteJobRejection {
     }
 }
 
-/// Why a remote attempt could not start on its target node.
-///
-/// The distinction that matters is **contention** versus **policy**. A
-/// busy node is a transient condition on the *same* node: waiting and
-/// trying again is reasonable, and it is bounded. A draining node, a
-/// missing capability, or a refused limit is a policy decision: waiting
-/// changes nothing, so the attempt fails immediately with a typed reason.
+/// Remote start failure: only same-node contention is retryable; policy failures are terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteAdmissionOutcome {
-    /// The node is at its own execution capacity.
-    NodeBusy {
-        /// Executions the node reports as active.
-        active: u32,
-        /// Executions the node accepts at once.
-        max: u32,
-    },
-    /// The node is draining and will not accept new work.
+    NodeBusy { active: u32, max: u32 },
     NodeDraining,
-    /// The node could not be reached.
-    NodeUnreachable {
-        /// What the transport reported.
-        detail: String,
-    },
-    /// The node did not advertise a capability the attempt requires.
-    CapabilityMismatch {
-        /// The capability that is missing.
-        capability: String,
-    },
-    /// The node answered with a different identity than configured.
-    IdentityMismatch {
-        /// The node id the daemon configured.
-        expected: String,
-        /// The node id the node reported.
-        observed: String,
-    },
-    /// The node's resource limits could not be honored.
-    LimitRefused {
-        /// Stable code of the underlying refusal.
-        code: &'static str,
-        /// What the refusal said.
-        detail: String,
-    },
-    /// The attempt was cancelled while waiting for the node.
+    NodeUnreachable { detail: String },
+    CapabilityMismatch { capability: String },
+    IdentityMismatch { expected: String, observed: String },
+    LimitRefused { code: &'static str, detail: String },
     Cancelled,
 }
 
 impl RemoteAdmissionOutcome {
-    /// Stable machine-readable code for the outcome.
     pub fn code(&self) -> &'static str {
         match self {
             Self::NodeBusy { .. } => "remote_node_busy",
@@ -305,17 +226,11 @@ impl RemoteAdmissionOutcome {
         }
     }
 
-    /// `true` when the outcome is transient contention on the same node.
-    ///
-    /// Only contention is worth waiting on. A draining node, a missing
-    /// capability, a refused limit, and an identity mismatch are policy
-    /// outcomes: retrying them would burn the wait budget and then fail
-    /// the same way.
+    /// True only for retryable contention on the same node.
     pub fn is_retryable(&self) -> bool {
         matches!(self, Self::NodeBusy { .. } | Self::NodeUnreachable { .. })
     }
 
-    /// Bounded, operator-facing explanation.
     pub fn message(&self) -> String {
         match self {
             Self::NodeBusy { active, max } => {
@@ -337,26 +252,14 @@ impl RemoteAdmissionOutcome {
     }
 }
 
-/// M001: host-boundary admission for a job that targets a remote node.
-///
-/// This is the single policy for "can this job run remotely". The
-/// executor calls it too, so a job that is refused here can never be
-/// dispatched remotely either, and a job admitted here is still
-/// re-checked at execution time against the node's live posture.
-///
-/// The kinds that can run remotely are the ones whose payload is a
-/// typed command: `build`, `lint`, `format`, `shell`, and
-/// `managed_process`. Everything else is refused — `test` is deferred
-/// because remote execution cannot preserve TestRunner durable
-/// evidence, and the agent-facing kinds (`agent_turn`, `subagent`,
-/// `python`, `tool_program`) have no remote executor at all.
+/// Shared host/executor admission for typed command jobs; rechecks live node posture at execution.
 pub fn validate_remote_job(
     kind: codegg_core::jobs::JobKind,
     payload: &codegg_core::jobs::JobPayload,
 ) -> Result<(), RemoteJobRejection> {
     use codegg_core::jobs::{JobKind, JobPayload};
 
-    let argv: Option<&Vec<String>> = match (kind, payload) {
+    let argv: Option<&[String]> = match (kind, payload) {
         (
             JobKind::Build
             | JobKind::Lint
@@ -437,9 +340,7 @@ pub fn validate_remote_job(
     Ok(())
 }
 
-/// Seam over the Eggwork node API. The production implementation wraps
-/// [`NodeClient`]; tests substitute a scripted fake so no TLS fixture or
-/// live node is required.
+/// Eggwork API seam; production wraps [`NodeClient`].
 #[async_trait]
 // Stable >=1.99 flags the #[must_use] injected by the async-trait expansion
 // (the desugared future is already must_use). Suppressed at the macro site;
@@ -448,16 +349,7 @@ pub fn validate_remote_job(
 pub trait EggworkNodeClient: Send + Sync {
     async fn capabilities(&self) -> Result<NodeCapabilities, EggworkClientError>;
     async fn status(&self) -> Result<NodeStatus, EggworkClientError>;
-    /// Read the node's authenticated host telemetry (Eggwork M002).
-    ///
-    /// `expected` is the node identity the caller asked for. An
-    /// implementation MUST refuse a document addressed to a different node
-    /// rather than return it, so the observation is joined to the requested
-    /// node only after an authenticated identity check.
-    ///
-    /// A node that does not implement the telemetry contract answers with
-    /// [`EggworkClientError::TelemetryUnsupported`]; that is distinct from
-    /// an authorized node whose provider is merely absent or unavailable.
+    /// Read authenticated telemetry for `expected`; refuse identity mismatch and distinguish unsupported telemetry.
     async fn telemetry(&self, expected: &NodeId) -> Result<NodeTelemetry, EggworkClientError>;
     async fn find_missing_blobs(
         &self,
@@ -475,11 +367,7 @@ pub trait EggworkNodeClient: Send + Sync {
         handle: &ExecutionHandle,
         manifest: &WorkspaceManifest,
     ) -> Result<eggwork_client::WorkspaceReady, EggworkClientError>;
-    /// Derived materialization against a retained base manifest (M003).
-    /// Only called when the node advertises [`DERIVE_FEATURE`]; the caller
-    /// owns base selection, size comparison, and `base_manifest_missing`
-    /// fallback. The returned digest MUST be verified against the local
-    /// full manifest before any execution is submitted.
+    /// Materialize from an acknowledged base; verify the returned digest against the local full manifest before submit.
     async fn create_workspace_derived(
         &self,
         workspace_id: &EggworkWorkspaceId,
@@ -518,12 +406,10 @@ pub trait EggworkNodeClient: Send + Sync {
     ) -> Result<BoxBytesStream, EggworkClientError>;
 }
 
-/// Builds the node client for a resolved profile.
 pub trait EggworkClientFactory: Send + Sync {
     fn client_for(&self, node: &ResolvedEggworkNode) -> Result<Arc<dyn EggworkNodeClient>, String>;
 }
 
-/// Production factory: mutual-TLS [`NodeClient`] from profile file paths.
 pub struct NodeClientFactory;
 
 impl EggworkClientFactory for NodeClientFactory {
@@ -657,15 +543,12 @@ impl EggworkNodeClient for NodeClientAdapter {
     }
 }
 
-/// Fixed-target Eggwork executor. Construct with resolved daemon config;
-/// register on the scheduler so `ExecutorKind::Eggwork` dispatches here.
+/// Fixed-target remote executor registered as `ExecutorKind::Eggwork`.
 pub struct EggworkExecutor {
     config: EggworkExecutorConfig,
     factory: Arc<dyn EggworkClientFactory>,
     posture_cache: Mutex<HashMap<String, CachedNodePosture>>,
-    /// Optimization-only acknowledged bases keyed by
-    /// `(node_id, workspace key)`. Never persisted; cold after restart or
-    /// config replacement, which simply returns the executor to full mode.
+    /// In-memory acknowledged bases keyed by node and workspace; never execution authority.
     derived_bases: Mutex<HashMap<(String, String), AcknowledgedBase>>,
 }
 
@@ -695,10 +578,7 @@ struct CachedNodePosture {
     value: EggworkNodePosture,
 }
 
-/// One server-acknowledged full manifest usable as a derived-transfer base
-/// (M003). The manifest itself stays the local optimization hint: execution
-/// input and provenance authority always remain the freshly constructed
-/// full current manifest. No file bodies, TLS paths, or secrets are stored.
+/// Acknowledged manifest is an optimization hint only; current local snapshot remains authoritative.
 #[derive(Clone)]
 struct AcknowledgedBase {
     manifest: WorkspaceManifest,
@@ -728,22 +608,17 @@ impl EggworkExecutor {
         }
     }
 
-    /// Replace daemon-owned node configuration and discard snapshots derived
-    /// from the previous trust/profile set.
+    /// Replace node configuration and discard snapshots from the prior trust profile.
     pub fn replace_config(&mut self, config: EggworkExecutorConfig) {
         self.config = config;
         if let Ok(mut cache) = self.posture_cache.lock() {
             cache.clear();
         }
-        // Optimization bases are node-scoped: a config replacement
-        // invalidates every entry and returns to full materialization.
         if let Ok(mut bases) = self.derived_bases.lock() {
             bases.clear();
         }
     }
 
-    /// Refresh and return a bounded, secret-free operator view of configured
-    /// nodes. Execution admission never consumes this cache.
     pub async fn node_postures(&self) -> Vec<EggworkNodePosture> {
         let mut out = Vec::with_capacity(self.config.nodes.len().min(64));
         for node in self.config.nodes.values() {
@@ -908,7 +783,6 @@ impl EggworkExecutor {
         }
     }
 
-    /// Extract the canonical argv/cwd/timeout from an eligible payload.
     fn remote_command(job: &JobRecord) -> Option<(Vec<String>, Option<String>, Option<Duration>)> {
         match &job.payload {
             JobPayload::ManagedArgv { argv, cwd, .. } => {
@@ -923,7 +797,6 @@ impl EggworkExecutor {
                 if argv.is_empty() {
                     return None;
                 }
-                // Shell payloads carry no separate cwd; run at the workspace root.
                 Some((argv.clone(), None, job.timeout))
             }
             _ => None,
@@ -963,9 +836,7 @@ impl JobExecutor for EggworkExecutor {
                 "eggwork target node id is empty".to_string(),
             ));
         }
-        // One policy, two call sites: the host boundary refuses the same
-        // jobs this executor would refuse, so a job that was admitted
-        // remotely is always dispatchable remotely.
+        // Host admission and execution use the same remote-job policy.
         match validate_remote_job(job.kind, &job.payload) {
             Ok(()) => Ok(()),
             Err(rejection) => Err(ExecutorValidationError::InvalidPayload(rejection.message())),
@@ -1092,9 +963,7 @@ impl EggworkExecutor {
             Err(e) => return ExecutionOutcome::Failed(format!("eggwork: {e}")),
         };
 
-        // Restart reconciliation: a persisted handle for this attempt means a
-        // previous execute() already bound a remote identity. Observe it
-        // instead of submitting a second execution.
+        // Reconcile a persisted handle instead of submitting a second execution.
         if let Some(handle) = self.persisted_handle(job, &ctx.attempt_id).await {
             if handle.node_id != node_id {
                 return ExecutionOutcome::Failed(format!(
@@ -1107,8 +976,7 @@ impl EggworkExecutor {
                 .await;
         }
 
-        // Fresh path: derive the deterministic handle and persist it before
-        // any upload/execute side effect.
+        // Persist the deterministic handle before any remote side effect.
         let (handle, durable) = match derive_handle(job, &ctx.attempt_id) {
             Ok(pair) => pair,
             Err(e) => return ExecutionOutcome::Failed(format!("eggwork: {e}")),
@@ -1122,12 +990,7 @@ impl EggworkExecutor {
             .await
     }
 
-    /// Probe the node, waiting out transient contention on the *same* node.
-    ///
-    /// The wait is bounded in every dimension: a wait count, a per-wait
-    /// ceiling, and a total deadline. It never re-targets another node
-    /// and never falls back to local execution, so an explicitly targeted
-    /// job stays on the node its operator chose.
+    /// Retry transient contention on the same node within count and deadline bounds; never fall back locally.
     async fn preflight_with_wait(
         &self,
         client: &Arc<dyn EggworkNodeClient>,
@@ -1137,7 +1000,6 @@ impl EggworkExecutor {
         let budget = self.config.remote_retry;
         let started = Instant::now();
         let mut waits = 0u32;
-        let mut backoff = budget.initial_backoff_ms;
         loop {
             match preflight(client, node).await {
                 Ok(policy) => return Ok(policy),
@@ -1150,23 +1012,25 @@ impl EggworkExecutor {
                         return Err(outcome);
                     }
                     let remaining = budget.deadline_ms.saturating_sub(elapsed);
+                    let backoff = codegg_core::backoff::capped_exponential(
+                        budget.initial_backoff_ms,
+                        waits,
+                        budget.max_backoff_ms,
+                    );
                     let wait = backoff.min(budget.max_backoff_ms).min(remaining);
                     if wait == 0 {
                         return Err(outcome);
                     }
-                    // A cancelled job must not sit out the whole budget.
                     if ctx.cancellation.is_cancelled() {
                         return Err(RemoteAdmissionOutcome::Cancelled);
                     }
                     waits += 1;
                     tokio::time::sleep(Duration::from_millis(wait)).await;
-                    backoff = backoff.saturating_mul(2).min(budget.max_backoff_ms);
                 }
             }
         }
     }
 
-    /// Load the persisted remote handle for this attempt, if any.
     async fn persisted_handle(
         &self,
         job: &JobRecord,
@@ -1194,11 +1058,7 @@ impl EggworkExecutor {
             .map_err(|e| e.to_string())
     }
 
-    /// Reconcile a persisted handle: observe the accepted execution instead
-    /// of resubmitting. Terminal snapshots map to completions; a still-live
-    /// execution is cancelled under its own handle and reported interrupted
-    /// so a requeue creates a fresh attempt (and therefore a fresh remote
-    /// identity).
+    /// Observe a persisted execution; cancel live handles and report interrupted rather than resubmit.
     async fn reconcile_persisted(
         &self,
         ctx: &JobExecutionContext,
@@ -1245,8 +1105,7 @@ impl EggworkExecutor {
                 .await;
             return ExecutionOutcome::Done(completion);
         }
-        // Still live: cancel under the exact persisted handle, then report
-        // interrupted. Never resubmit under a new identity for this attempt.
+        // Cancel a live handle and report interrupted; never resubmit this attempt.
         let _ = op_timeout(client.cancel(&eggwork_handle)).await;
         ExecutionOutcome::Interrupted(format!(
             "eggwork: persisted execution '{}' was still live after restart; cancelled under its own handle",
@@ -1254,8 +1113,6 @@ impl EggworkExecutor {
         ))
     }
 
-    /// Full fresh-execution path: pre-flight, snapshot/upload, submit,
-    /// stream, terminal mapping, artifact import.
     #[allow(clippy::too_many_arguments)]
     async fn run_remote(
         &self,
@@ -1284,10 +1141,7 @@ impl EggworkExecutor {
                 ));
             }
         };
-        // Resolve the effective resource limits against the operator's
-        // ceiling and the node's *fresh* capabilities. This happens before
-        // the workspace upload, so a required limit the node cannot
-        // enforce never reaches the node at all.
+        // Resolve limits against fresh capabilities before uploading the workspace.
         let limits = match crate::scheduler::eggwork_limits::resolve_remote_limits(
             node.resource_limits.as_ref(),
             ctx.job.resource_request.remote.as_ref(),
@@ -1334,8 +1188,7 @@ impl EggworkExecutor {
             Ok(snapshot) => snapshot,
             Err(e) => return ExecutionOutcome::Failed(format!("eggwork: workspace snapshot: {e}")),
         };
-        // The remote subject is sealed around the immutable source snapshot,
-        // before upload or submit. Later local edits do not change this input.
+        // Seal the remote subject to the immutable snapshot before upload or submit.
         if ctx
             .source_subject_started
             .as_ref()
@@ -1385,9 +1238,7 @@ impl EggworkExecutor {
             )
             .await;
         let workspace_id = deterministic_workspace_id(&ctx.job.job_id, &ctx.attempt_id);
-        // Transfer planning (M003): the full current manifest stays the
-        // correctness authority; derived mode only reuses an acknowledged
-        // base as a transfer optimization under the fresh preflight probe.
+        // Derived mode only optimizes transfer; the full current manifest remains authoritative.
         let transfer = match self
             .materialize_workspace(
                 ctx,
@@ -1454,7 +1305,6 @@ impl EggworkExecutor {
                 }
             };
 
-        // Lease renewal for the execution lifetime.
         let renewal = spawn_renewal(
             client.clone(),
             handle.clone(),
@@ -1492,8 +1342,7 @@ impl EggworkExecutor {
         renewal.abort();
         drop(events);
 
-        // The stream ending is not itself terminal evidence: the
-        // authoritative snapshot decides.
+        // The authoritative snapshot, not stream closure, decides terminal state.
         let snapshot = match op_timeout(
             client.observe_generation(&handle.execution_id, handle.generation.get()),
         )
@@ -1524,8 +1373,6 @@ impl EggworkExecutor {
         ExecutionOutcome::Done(completion)
     }
 
-    /// Cancellation before any remote side effect: no execution was
-    /// submitted, so there is nothing to cancel remotely.
     async fn cancel_before_submit(
         &self,
         ctx: &JobExecutionContext,
@@ -1535,8 +1382,6 @@ impl EggworkExecutor {
         ExecutionOutcome::Cancelled(format!("eggwork: {detail}"))
     }
 
-    /// Map an authoritative terminal snapshot to an `ExecutorCompletion`,
-    /// importing artifacts into the RunStore.
     #[allow(clippy::too_many_arguments)]
     async fn finish_from_snapshot(
         &self,
@@ -1588,9 +1433,7 @@ impl EggworkExecutor {
         }
     }
 
-    /// Import declared artifacts plus bounded captured stdio into the
-    /// RunStore. Best-effort: import failures are reported in the returned
-    /// note, never in place of the terminal status.
+    /// Best-effort artifact import; failures never replace terminal status.
     #[allow(clippy::too_many_arguments)]
     async fn import_artifacts(
         &self,
@@ -1650,8 +1493,6 @@ impl EggworkExecutor {
         };
         let mut imported = 0usize;
         let mut skipped = 0usize;
-        // Bounded captured stdio from the event stream is unavailable here
-        // by design (streaming sink only); declared artifacts carry output.
         let records: Vec<ArtifactRecord> =
             op_timeout(client.artifacts(&handle.execution_id, handle.generation.get()))
                 .await
@@ -1730,16 +1571,7 @@ impl EggworkExecutor {
     }
 }
 
-/// Derive the deterministic Eggwork identity for one CodeGG attempt:
-/// stable across retransmission, distinct across attempts.
-///
-/// The lease token is generated exactly once per fresh attempt and shared
-/// verbatim between the live [`ExecutionHandle`] and the durable
-/// [`RemoteExecutionHandle`]. Eggwork stores `lease_hash(lease_id)` at
-/// acceptance and fences cancel/renew against it, so minting a second
-/// token for the durable record would leave restart reconciliation
-/// unauthorized (`invalid_lease`). Retransmission of the same attempt must
-/// NOT call this again: the persisted handle is the identity.
+/// Derive one stable identity per attempt; the same lease token fences live and persisted handles.
 fn derive_handle(
     job: &JobRecord,
     attempt_id: &AttemptId,
@@ -1761,9 +1593,6 @@ fn derive_handle(
         ExecutionTarget::EggworkNode { node_id } => node_id.clone(),
         ExecutionTarget::Local => return Err("job has no EggworkNode target".to_string()),
     };
-    // Single-source lease identity: the durable record copies the exact
-    // execution id, generation, and lease id from the live handle built
-    // above. No second random token is minted here.
     let live = ExecutionHandle {
         execution_id: eggwork_id,
         generation,
@@ -1778,12 +1607,7 @@ fn derive_handle(
     Ok((live, durable))
 }
 
-/// Rebuild the fenced Eggwork handle from durable provenance.
-///
-/// The reconstruction is byte-exact: execution id, generation, and lease
-/// id are copied verbatim so the rebuilt handle authorizes cancel/renew
-/// against the accepted execution. Any divergence is a typed validation
-/// failure, never a silent reinterpretation.
+/// Rebuild the exact execution, generation, and lease tuple from durable provenance.
 pub fn to_eggwork_handle(handle: &RemoteExecutionHandle) -> Result<ExecutionHandle, String> {
     Ok(ExecutionHandle {
         execution_id: ExecutionId::new(&handle.execution_id)
@@ -1794,8 +1618,7 @@ pub fn to_eggwork_handle(handle: &RemoteExecutionHandle) -> Result<ExecutionHand
     })
 }
 
-/// Pre-flight: node reachable, protocol compatible (enforced by the
-/// client), required capabilities present, node not draining or saturated.
+/// Require a reachable, compatible node with required capabilities and capacity.
 async fn preflight(
     client: &Arc<dyn EggworkNodeClient>,
     node: &ResolvedEggworkNode,
@@ -1885,9 +1708,7 @@ async fn preflight(
         isolation,
         network,
         derive_supported: consistent_features.contains(DERIVE_FEATURE),
-        // The *fresh* advertised feature set. Resource limits are gated
-        // on exactly this set, so a limit that the node cannot enforce is
-        // refused before any workspace upload.
+        // Gate resource limits on fresh features before workspace upload.
         features: consistent_features.into_iter().map(str::to_owned).collect(),
     })
 }
@@ -1896,16 +1717,12 @@ async fn preflight(
 struct ExecutionPolicy {
     isolation: IsolationRequirement,
     network: NetworkRequirement,
-    /// The fresh preflight probe advertised `workspace.derive.v1` (M003).
-    /// Capability is never inferred from version strings.
+    /// Derived-workspace support from the fresh preflight probe.
     derive_supported: bool,
-    /// The fresh, mutually-consistent advertised feature set.
     features: BTreeSet<String>,
 }
 
-/// Map a payload cwd to an Eggwork-relative cwd rooted at the workspace
-/// lease root. Absolute paths must stay inside the lease root; anything
-/// else is a typed failure, never silent reinterpretation.
+/// Map cwd under the workspace lease root; reject paths outside it.
 fn map_remote_cwd(
     workspace_root: &Path,
     cwd: Option<&str>,
@@ -1946,9 +1763,7 @@ struct WorkspaceSnapshot {
     total_bytes: u64,
 }
 
-/// Build a bounded workspace manifest from the scheduler-owned lease
-/// root. Symlinks and non-regular files are skipped (never followed);
-/// traversal outside the root is a hard failure.
+/// Build a bounded manifest without following symlinks or escaping the lease root.
 fn build_snapshot(root: &Path) -> Result<WorkspaceSnapshot, String> {
     let mut files: HashMap<String, SnapshotFile> = HashMap::new();
     let mut dirs: HashSet<String> = HashSet::new();
@@ -1972,8 +1787,6 @@ fn build_snapshot(root: &Path) -> Result<WorkspaceSnapshot, String> {
         let rel_str = rel
             .to_str()
             .ok_or_else(|| "workspace entry path is not UTF-8".to_string())?;
-        // Reject `..` even though strip_prefix succeeded (defense in depth;
-        // walkdir never yields these, but the manifest must not).
         if rel_str.split('/').any(|c| c == "..") {
             return Err("workspace entry escapes the lease root".to_string());
         }
@@ -2018,7 +1831,6 @@ fn build_snapshot(root: &Path) -> Result<WorkspaceSnapshot, String> {
         files.insert(rel_str.to_string(), SnapshotFile { bytes, executable });
     }
 
-    // Parent directories must exist in the manifest.
     let rels: Vec<String> = files.keys().chain(dirs.iter()).cloned().collect();
     for rel in &rels {
         let mut current = Path::new(rel.as_str());
@@ -2075,8 +1887,6 @@ fn build_snapshot(root: &Path) -> Result<WorkspaceSnapshot, String> {
 }
 
 impl EggworkExecutor {
-    /// Clone the acknowledged base for `(node_id, workspace_key)`, if any.
-    /// A missing entry (or a poisoned lock) simply means full mode.
     fn acknowledged_base(&self, node_id: &str, workspace_key: &str) -> Option<AcknowledgedBase> {
         self.derived_bases.lock().ok().and_then(|bases| {
             bases
@@ -2085,9 +1895,7 @@ impl EggworkExecutor {
         })
     }
 
-    /// Record a server-acknowledged full manifest as a future derived base,
-    /// enforcing the per-node and global bounds with oldest-first eviction.
-    /// File bodies are never stored; only the manifest (paths + digests).
+    /// Cache acknowledged manifests under per-node and global bounds; never store file bodies.
     fn acknowledge_base(
         &self,
         node_id: &str,
@@ -2106,7 +1914,6 @@ impl EggworkExecutor {
                 observed: Instant::now(),
             },
         );
-        // Per-node bound first: keep the freshest entries for this node.
         let mut node_keys: Vec<(String, String)> = bases
             .keys()
             .filter(|(node, _)| node == node_id)
@@ -2121,7 +1928,6 @@ impl EggworkExecutor {
                 bases.remove(key);
             }
         }
-        // Then the global bound across all nodes.
         if bases.len() > MAX_DERIVED_BASES_TOTAL {
             let mut keys: Vec<(String, String)> = bases.keys().cloned().collect();
             keys.sort_by_key(|key| bases.get(key).map(|base| base.observed));
@@ -2132,7 +1938,6 @@ impl EggworkExecutor {
     }
 }
 
-/// Sorted, deduplicated blob digests for every file in the snapshot.
 fn snapshot_digests(snapshot: &WorkspaceSnapshot) -> Vec<BlobDigest> {
     let mut digests: Vec<BlobDigest> = snapshot
         .files
@@ -2144,9 +1949,7 @@ fn snapshot_digests(snapshot: &WorkspaceSnapshot) -> Vec<BlobDigest> {
     digests
 }
 
-/// Sorted, deduplicated blob digests referenced by `File` upserts in a patch.
-/// Unchanged base digests are never reprobed under the qualified upstream
-/// retention contract.
+/// Digests for patch upserts only; unchanged base digests are not reprobed.
 fn patch_file_digests(patch: &WorkspaceManifestPatch) -> Vec<BlobDigest> {
     let mut digests: Vec<BlobDigest> = patch
         .entries
@@ -2161,11 +1964,7 @@ fn patch_file_digests(patch: &WorkspaceManifestPatch) -> Vec<BlobDigest> {
     digests
 }
 
-/// Derive the deterministic [`WorkspaceManifestPatch`] that transforms the
-/// acknowledged `base` into `current`, then prove locally that
-/// `apply(base, patch)` reproduces `current` exactly (digest equality)
-/// before the patch may be sent. Any divergence is a hard error: the patch
-/// is never trusted over the locally constructed full manifest.
+/// Derive and locally verify a patch before sending; the full current manifest remains authoritative.
 fn derive_patch(
     base: &WorkspaceManifest,
     base_digest: &BlobDigest,
@@ -2189,9 +1988,6 @@ fn derive_patch(
         if base_by_path.get(path) == Some(&current_entry) {
             continue;
         }
-        // Added path, or any digest/size/executable change: upsert.
-        // `RelativePath` values come from validated manifests, so the
-        // revalidation inside `apply_to` cannot reject them.
         let relative = RelativePath::new(path)
             .map_err(|e| format!("eggwork: derived patch path invalid: {e:?}"))?;
         match current_entry {
@@ -2211,9 +2007,7 @@ fn derive_patch(
                     executable: *executable,
                 });
             }
-            // CodeGG snapshots never contain symlinks; a symlink here
-            // means the local manifest escaped the snapshot contract.
-            // Fail closed rather than synthesizing a patch entry.
+            // Reject symlink entries rather than synthesizing a patch.
             WorkspaceEntry::Symlink { .. } => {
                 return Err("eggwork: derived patch cannot represent symlink entries".to_string());
             }
@@ -2228,7 +2022,6 @@ fn derive_patch(
             entries.push(WorkspacePatchEntry::Remove { path: relative });
         }
     }
-    // Deterministic path ordering across the whole patch.
     entries.sort_by(|a, b| a.path().as_str().cmp(b.path().as_str()));
     let patch = WorkspaceManifestPatch {
         schema_version: 1,
@@ -2238,8 +2031,6 @@ fn derive_patch(
     patch
         .validate()
         .map_err(|e| format!("eggwork: derived patch invalid: {e:?}"))?;
-    // Recomposition proof: the patch applied to the base must yield the
-    // current manifest exactly.
     let recomposed = patch
         .apply_to(base)
         .map_err(|e| format!("eggwork: derived patch recomposition failed: {e:?}"))?;
@@ -2257,9 +2048,7 @@ fn derive_patch(
     Ok(patch)
 }
 
-/// True only for the typed upstream missing-base signal. Every other
-/// derived-mode failure (auth, digest, quota, identity, protocol, timeout,
-/// transport) must NOT fall back to full mode.
+/// Only the typed missing-base signal may fall back to full materialization.
 fn is_base_manifest_missing(error: &EggworkClientError) -> bool {
     matches!(
         error,
@@ -2267,8 +2056,7 @@ fn is_base_manifest_missing(error: &EggworkClientError) -> bool {
     )
 }
 
-/// Bounded transfer facts for operator diagnostics (M003 §13). Counts and
-/// byte sizes only: no manifest contents, paths, bodies, or secrets.
+/// Secret-free transfer counts and byte sizes for operator diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TransferFacts {
     mode: &'static str,
@@ -2283,12 +2071,7 @@ struct TransferFacts {
 }
 
 impl EggworkExecutor {
-    /// Materialize the snapshot's workspace on the node, choosing derived
-    /// mode only when a usable acknowledged base exists, the node
-    /// advertises [`DERIVE_FEATURE`], and the patch is strictly smaller
-    /// than the full manifest. Verifies the returned manifest digest
-    /// against the local full manifest in BOTH modes before any execution
-    /// may be submitted, and records the acknowledged base on success.
+    /// Use a smaller derived patch only with a fresh capability and acknowledged base; verify the full digest before submit.
     #[allow(clippy::too_many_arguments)]
     async fn materialize_workspace(
         &self,
@@ -2351,9 +2134,7 @@ impl EggworkExecutor {
                         });
                     }
                     Err(e) if is_base_manifest_missing(&e) => {
-                        // Typed miss: the server created no workspace. Fall
-                        // through to full mode with the same deterministic
-                        // attempt workspace id/owner before any submit.
+                        // A typed missing-base response safely falls back before submit.
                         let facts = self
                             .materialize_full(
                                 ctx,
@@ -2392,8 +2173,6 @@ impl EggworkExecutor {
         .await
     }
 
-    /// Full-mode materialization: probe/upload every digest, create the
-    /// full workspace, verify the returned digest, acknowledge the base.
     #[allow(clippy::too_many_arguments)]
     async fn materialize_full(
         &self,
@@ -2438,9 +2217,7 @@ impl EggworkExecutor {
     }
 }
 
-/// The server-ready digest must equal the local current-manifest digest
-/// before `execute_in_workspace`. Mismatch is a hard failure: no command
-/// is submitted on a workspace the server describes differently.
+/// Verify the server-ready digest against the local manifest before execution.
 fn verify_ready_digest(ready_digest: &BlobDigest, local_digest: &BlobDigest) -> Result<(), String> {
     if ready_digest != local_digest {
         return Err(
@@ -2451,8 +2228,7 @@ fn verify_ready_digest(ready_digest: &BlobDigest, local_digest: &BlobDigest) -> 
     Ok(())
 }
 
-/// Probe-then-upload for exactly `digests`, returning the server-reported
-/// missing count and their bytes for diagnostics.
+/// Probe and upload the requested digests; return missing-count and byte totals.
 async fn upload_snapshot(
     client: &Arc<dyn EggworkNodeClient>,
     ctx: &JobExecutionContext,
@@ -2492,7 +2268,6 @@ async fn upload_snapshot(
     Ok((missing.len(), uploaded_bytes))
 }
 
-/// Deterministic remote workspace id for one attempt.
 fn deterministic_workspace_id(
     job_id: &codegg_core::jobs::JobId,
     attempt_id: &AttemptId,
@@ -2507,11 +2282,7 @@ fn deterministic_workspace_id(
         .expect("workspace id charset is fixed")
 }
 
-/// Build the remote command: argv boundaries preserved exactly, explicit
-/// (empty) environment allowlist, mapped timeout, no shell reconstruction.
-///
-/// Isolation/network posture follows the fresh dual-view policy decision
-/// made by `preflight`; this helper cannot infer capabilities or downgrade.
+/// Preserve argv boundaries and use fresh preflight posture; never reconstruct a shell command.
 fn build_spec(
     argv: &[String],
     cwd: Option<RelativePath>,
@@ -2531,10 +2302,7 @@ fn build_spec(
         timeout_millis,
         output: OutputPolicy::default(),
         declared_outputs: Vec::new(),
-        // The limits the operator authorized for this node, already
-        // resolved against the job's request and the node's advertised
-        // capabilities. The node's own `cpu_millis` is a CPU *quota* in
-        // milli-percent of one CPU, not a CPU-time budget.
+        // `cpu_millis` is a CPU quota, not a CPU-time budget.
         resources,
         isolation: policy.isolation,
         network: policy.network,
@@ -2549,7 +2317,6 @@ fn build_spec(
     Ok(spec)
 }
 
-/// Bounded collector for live progress plus truncated stdio capture.
 struct StreamCollector<'a> {
     job_id: codegg_core::jobs::JobId,
     node_id: String,
@@ -2605,8 +2372,7 @@ impl<'a> StreamCollector<'a> {
     }
 }
 
-/// Spawn lease renewal for the execution lifetime. The renewal id is
-/// stable per attempt, so renewal replay is idempotent server-side.
+/// Renew with a stable per-attempt id so replay is idempotent.
 fn spawn_renewal(
     client: Arc<dyn EggworkNodeClient>,
     handle: ExecutionHandle,
@@ -2625,9 +2391,7 @@ fn spawn_renewal(
             match op_timeout(client.renew(&handle, &renewal_id)).await {
                 Ok(snapshot) if is_terminal(&snapshot.state) => break,
                 Ok(_) => {}
-                // Renewal failure is advisory: the authoritative snapshot
-                // at the end decides. Stop renewing on transport loss to
-                // avoid log spam; execution continues under its lease.
+                // The final authoritative snapshot decides; renewal failure is advisory.
                 _ => break,
             }
         }
@@ -3039,7 +2803,7 @@ mod tests {
             handle: &ExecutionHandle,
             _workspace_id: &EggworkWorkspaceId,
         ) -> Result<BoxEventStream, EggworkClientError> {
-            // Mirror the real node's fail-closed admission (C001): only
+            // Mirror the real node's fail-closed admission: only
             // unrestricted specs are accepted. A restricted spec here means
             // the executor drifted from the qualified contract.
             let admitted = matches!(spec.command.isolation, IsolationRequirement::None)
@@ -3400,7 +3164,7 @@ mod tests {
         assert!(exec.validate(&job).is_ok());
     }
 
-    /// C001 regression: the live handle and the durable record must carry
+    /// Regression: the live handle and the durable record must carry
     /// one identical lease token. The pre-corrective implementation minted
     /// two independent random tokens, so this equality fails against it.
     #[test]
@@ -3657,7 +3421,7 @@ mod tests {
         assert!(fake.cancelled.lock().unwrap().is_empty());
     }
 
-    // ── M003: content-aware derived workspace transfer ────────────────────
+    // ── Content-aware derived workspace transfer ──────────────────────────
 
     fn manifest_file(path: &str, content: &[u8], executable: bool) -> WorkspaceEntry {
         WorkspaceEntry::File {

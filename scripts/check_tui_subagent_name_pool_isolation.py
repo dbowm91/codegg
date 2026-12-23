@@ -47,6 +47,10 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import rust_test_scan  # noqa: E402  (path is set above)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "crates" / "codegg-tui" / "src"
 
@@ -74,20 +78,16 @@ class Finding:
     line_text: str
 
 
-def strip_comments(source: str) -> list[str]:
-    """Return `source` line-aligned with comments blanked out.
+def strip_comments(source: str):
+    """Comment-free Rust, through the shared scanner.
 
-    Comment text is deliberately exempt: a doc comment that says the frontend
-    must not resolve names is documenting the invariant, not breaking it. A
-    guard that fired on that prose would be silenced by deleting the
-    explanation, which is the opposite of what a guard is for.
+    The private stripper this replaced could not tell a double-slash
+    inside a string literal from a comment, and a hand-rolled scanner
+    cannot decide where a block comment ends. rust_test_scan.strip_comments
+    blanks every comment, keeps the literals, and preserves the newline
+    count so a reported line number stays true.
     """
-    without_blocks = BLOCK_COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), source)
-    out = []
-    for line in without_blocks.splitlines():
-        out.append(LINE_COMMENT.sub("", line))
-    return out
-
+    return rust_test_scan.strip_comments(source).splitlines()
 
 def scan_text(path: Path, lines: list[str]) -> list[Finding]:
     findings = []

@@ -1,0 +1,6 @@
+surface=observe
+seed_session_id=ff36c625-adf0-471c-9512-7bb4a2bfe393
+target_project_id=996b2fbc-8600-4860-b2fd-9d6ecd58e99c
+target_workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/target-observe
+seed_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/os
+daemon_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/od

@@ -92,7 +92,7 @@ single batched query:
 |--------|-------|---------|
 | `journal_mode` | `WAL` | Write-Ahead Logging for concurrency |
 | `wal_autocheckpoint` | `1000` | Checkpoint every 1000 pages |
-| `busy_timeout` | `30000` ms (builder) / `5000` (post-connect) | 30s builder timeout applied to every pooled connection; the post-connect batch re-asserts a 5s value on the opening connection |
+| `busy_timeout` | `30000` ms | Builder timeout applied to every pooled connection; no post-connect override |
 | `synchronous` | `NORMAL` | Balanced performance/safety |
 | `mmap_size` | `268435456` | 256MB memory-mapped I/O |
 | `cache_size` | `-2000` | 2MB page cache |
@@ -107,7 +107,8 @@ single batched query:
 > turn + subscription load in M004 E2E). The builder sets
 > `busy_timeout(30s)`, `foreign_keys(true)`, `journal_mode(WAL)`, and
 > `synchronous(NORMAL)` for every connection the pool opens; the
-> post-connect batch then applies the remaining pragmas.
+> post-connect batch then applies the remaining pragmas and never
+> overrides `busy_timeout`.
 
 ### Connection Pool
 
@@ -468,10 +469,16 @@ Corrections made in this pass:
 Verified accurate, no change: the pragma table and the blockquote
 explaining why per-connection pragmas must ride `SqliteConnectOptions` (the
 builder sets `busy_timeout(30s)`/`foreign_keys(true)`/`journal_mode(WAL)`/
-`synchronous(NORMAL)`; the post-connect batch re-asserts `busy_timeout=5000`),
+`synchronous(NORMAL)`; no post-connect `busy_timeout` override remains),
 the pool sizes (10 normal / 1 migration) and the 30 s acquire timeout, the
 `Database` method set (`new`, `pool`, `migrate`, `health_check`, `close`),
 the WAL-checkpoint-then-background-`quick_check` startup sequence with its
 5 s delay and non-fatal policy, the `DaemonPaths` struct and all eleven
 accessor line refs, the `UserPreferences` API and its two known keys, and
 the `CODEGG_DATA_HOME` override.
+
+Verified 2026-12-22: `connect_and_configure()` in
+`crates/codegg-core/src/storage/mod.rs` sets `busy_timeout(30s)` on
+`SqliteConnectOptions` and the post-connect batch no longer contains a
+`PRAGMA busy_timeout`, so the 30 s builder value governs every pooled
+connection.

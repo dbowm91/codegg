@@ -117,6 +117,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import rust_test_scan  # noqa: E402  (path is set above)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import check_tui_editor_key_authority as key_authority  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -217,10 +221,16 @@ class Expectation:
     rules: tuple[int, ...] = ()
 
 
-def strip_comment(line: str) -> str:
-    """Drop a trailing `//` comment, respecting string and char literals."""
-    return key_authority.strip_comment(line)
+def strip_comment(line: str):
+    """Comment-free Rust, through the shared scanner.
 
+    The private stripper this replaced could not tell a double-slash
+    inside a string literal from a comment, and a hand-rolled scanner
+    cannot decide where a block comment ends. rust_test_scan.strip_comments
+    blanks every comment, keeps the literals, and preserves the newline
+    count so a reported line number stays true.
+    """
+    return rust_test_scan.strip_comments(line)
 
 def strip_all_comments(lines: list[str]) -> list[str]:
     """Comment-free lines with the same indices, so line numbers stay true."""

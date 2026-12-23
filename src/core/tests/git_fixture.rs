@@ -76,6 +76,11 @@ fn temp_git_repo_with_remote(branch: &str, with_remote: bool) -> (tempfile::Temp
     (dir, root)
 }
 
+/// Run one arbitrary git command against a fixture repository.
+pub fn run_git(root: &Path, args: &[&str]) {
+    git(root, args);
+}
+
 /// Write one skill package under `<project_root>/.codegg/skills/<name>/`.
 pub fn write_project_skill(project_root: &Path, name: &str, description: &str) {
     let package = project_root.join(".codegg").join("skills").join(name);

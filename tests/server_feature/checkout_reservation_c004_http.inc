@@ -1,4 +1,4 @@
-//! C004 qualification: the HTTP checkout writers are mediated.
+//! Qualification: the HTTP checkout writers are mediated.
 //!
 //! The HTTP file and workspace routes are a human surface: they carry a
 //! transport-bound principal and never a run. They live in the server

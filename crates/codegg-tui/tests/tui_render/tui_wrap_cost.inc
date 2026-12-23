@@ -1,25 +1,22 @@
-//! M006: the shared wrap engines, counted.
+//! The shared wrap engines, counted.
 //!
-//! `tui_render_cost.inc` measures the caches C006 introduced,
-//! `tui_frame_cost.inc` the frame composition M001 removed, and the M002–M005
-//! members the surfaces above them. This member measures the **wrap engines**
+//! `tui_render_cost.inc` measures the content caches, `tui_frame_cost.inc`
+//! the frame composition, and the other members the surfaces above them. This
+//! member measures the **wrap engines**
 //! themselves — `wrap_styled_spans_by_word_rows` and `wrap_to_strings`, which
 //! the composer, the main buffer and the chat body all share:
 //!
-//! * `wrap_span_rescans` — spans the styled wrap's lookup examined. It used to
-//!   rescan the span list from index 0 for every word and every separator, so
-//!   the work was `words x spans`; one cursor now walks the spans beside the
-//!   segments, which `tokenize` emits in source order.
-//! * `wrap_width_measures` — display-width passes the styled item builder
-//!   made over a word's pieces. `chunk_word` used to measure every piece a
-//!   second time to learn a width the builder already knew.
+//! * `wrap_span_rescans` — spans examined by the styled wrap. One cursor walks
+//!   spans alongside the source-ordered segments emitted by `tokenize`.
+//! * `wrap_width_measures` — display-width passes over a word's pieces. The
+//!   builder's measurements are reused by `chunk_word`.
 //!
 //! Both counts are the work of **one** call, read as the difference of two
 //! `RenderCost` snapshots, so the number a test asserts is the operation's own
 //! work and not whatever else ran on the thread.
 //!
 //! The tests are written against the *after* state, and each failure message
-//! prints the count it measured, so on the pre-M006 engine the failure output
+//! prints the count it measured, so on the pre- engine the failure output
 //! is the before-count.
 
 use std::sync::Arc;
@@ -110,7 +107,7 @@ fn one_span_costs_one_examination_per_word_and_separator() {
 
 /// Twenty spans are examined once each, not once per word.
 ///
-/// The pre-M006 lookup started at index 0 for every word and every separator,
+/// The pre- lookup started at index 0 for every word and every separator,
 /// so word `i` examined `i + 1` spans and the wrap examined 420 of them. The
 /// cursor advances with the segments, so the same wrap examines 59.
 #[test]
@@ -135,7 +132,7 @@ fn twenty_spans_are_examined_once_each() {
 /// A hundred spans are examined once each: the lookup is linear in the span
 /// list, not quadratic in it.
 ///
-/// The counted failure on the pre-M006 engine is `10100` examinations for
+/// The counted failure on the pre- engine is `10100` examinations for
 /// this fixture — `words x spans` with the separators counted too.
 #[test]
 fn a_hundred_spans_are_examined_once_each() {
@@ -158,9 +155,8 @@ fn a_hundred_spans_are_examined_once_each() {
 
 /// A word that has to be hard-broken is measured once, not once per fragment.
 ///
-/// The builder measures the piece; the chunker used to measure the piece again
-/// and then measure every fragment it cut — four passes for this fixture, and
-/// one after the change.
+/// The chunker reuses the builder's piece-width measurement, so a hard-broken
+/// word is measured once.
 #[test]
 fn a_hard_broken_word_is_measured_once() {
     let spans = vec![Span::raw(LONG_WORD)];

@@ -9,6 +9,50 @@ use crate::provider::{ChatRequest, ProviderRequestContext, ResponseFormat};
 
 const MEMORY_PROMPT_BLOCK_LABEL: &str = "memory:user-and-current-project";
 
+fn assign_turn_media_capabilities(
+    wire_policy: &mut crate::provider::ProviderWirePolicy,
+    config: &Config,
+    provider_name: &str,
+    model_name: &str,
+    selected_model_info: Option<&crate::provider::ModelInfo>,
+) {
+    let override_caps = config
+        .provider
+        .as_ref()
+        .and_then(|providers| providers.get(provider_name))
+        .and_then(|provider| provider.models.as_ref())
+        .and_then(|models| models.get(model_name))
+        .and_then(|model| model.capabilities.as_ref())
+        .map(|capabilities| crate::provider::MediaCapabilities {
+            image: capabilities
+                .image
+                .map(crate::provider::MediaSupport::from)
+                .unwrap_or_default(),
+            audio: capabilities
+                .audio
+                .map(crate::provider::MediaSupport::from)
+                .unwrap_or_default(),
+            video: capabilities
+                .video
+                .map(crate::provider::MediaSupport::from)
+                .unwrap_or_default(),
+            document: capabilities
+                .document
+                .map(crate::provider::MediaSupport::from)
+                .unwrap_or_default(),
+        });
+    let discovered_image = match selected_model_info {
+        None => None,
+        Some(selected_model_info) => selected_model_info.image_discovery(),
+    };
+    wire_policy.media = crate::provider::media_capability::resolve(
+        provider_name,
+        model_name,
+        override_caps,
+        discovered_image,
+    );
+}
+
 fn build_memory_prompt_block(
     store: &codegg_core::memory::MemoryStore,
     scope: &codegg_core::memory::MemoryReadScope,
@@ -28,54 +72,26 @@ fn build_memory_prompt_block(
     ))
 }
 
-/// Task-aware metadata for assembling LSP context for a single turn.
+/// Optional workflow metadata for task-aware LSP context collection.
 ///
-/// Pass-through of workflow metadata that the LSP context pipeline
-/// can use to collect *task-specific* evidence (rather than the
-/// generic status-only section the runtime injects when no
-/// metadata is supplied).
-///
-/// All fields are optional. The runtime behaves as follows:
-///
-/// - **All fields empty / `None`** — emit a generic LSP status
-///   section (current Phase 5 behavior).
-/// - **Some `changed_files` or `hunks`** — collect a real
-///   [`egglsp::LspContextPacket`] via the production evidence
-///   adapter, then render it through
-///   [`egglsp::render_lsp_context_for_agent`] using the supplied
-///   model tier.
-/// - **`review_mode = true`** — also tag collected evidence with
-///   [`egglsp::AgentContextSource::SecurityContext`] for security
-///   review workflows (the security-context path consumes this in
-///   Pass 5).
-/// - **`security_review_mode = true`** — escalates the request and
-///   surfaces security-relevant diagnostics + symbols first.
-///
-/// All other fields are passed through unchanged.
+/// Changed files, hunks, or an active file trigger collection; review flags
+/// shape downstream evidence but do not trigger it by themselves.
 #[derive(Debug, Default, Clone)]
 pub struct LspAgentContextInput {
-    /// Files changed in this turn (from a diff or pending edits).
     pub changed_files: Vec<std::path::PathBuf>,
-    /// Hunk descriptors (old_start, new_start, etc.) for each
-    /// `changed_files` entry. Optional — when present, hunk-local
-    /// evidence is boosted in the context packet.
+    /// Hunk ranges for changed files; hunk-local evidence receives priority.
     pub hunks: Vec<egglsp::hunk_context::HunkDescriptor>,
-    /// The file the agent is currently focused on, if any.
     pub active_file: Option<std::path::PathBuf>,
-    /// Cursor position in the active file (0-indexed line/col).
+    /// Zero-based cursor position in the active file.
     pub cursor_position: Option<egglsp::lsp_types::Position>,
-    /// Whether this turn is a generic review workflow.
     pub review_mode: bool,
-    /// Whether this turn is the `/security-review` flow.
     pub security_review_mode: bool,
-    /// Optional explicit model tier override. When `None`, the
-    /// runtime derives a tier from the resolved model profile.
+    /// Renderer-tier override; `None` uses the resolved model profile.
     pub model_tier: Option<egglsp::ModelTier>,
 }
 
 impl LspAgentContextInput {
-    /// `true` when no task-specific metadata is set — the runtime
-    /// should fall back to status-only.
+    /// Whether file, hunk, and cursor metadata are absent.
     pub fn is_empty(&self) -> bool {
         self.changed_files.is_empty()
             && self.hunks.is_empty()
@@ -83,175 +99,174 @@ impl LspAgentContextInput {
             && self.cursor_position.is_none()
     }
 
-    /// `true` when this input has enough metadata to drive a
-    /// task-specific context collection (changed files, hunks, or
-    /// an active file).
+    /// Whether changed files, hunks, or an active file can drive task-specific collection.
     ///
-    /// Mode flags (`review_mode`, `security_review_mode`) are
-    /// signals for downstream consumers (security review workflow,
-    /// hunk/source navigation) — they do **not** by themselves
-    /// trigger task-specific LSP context collection. Use the
-    /// presence of `changed_files`/`hunks`/`active_file` to decide
-    /// whether to emit a richer LSP section.
+    /// Review flags shape downstream evidence but do not trigger collection.
     pub fn has_workflow_metadata(&self) -> bool {
         !self.changed_files.is_empty() || !self.hunks.is_empty() || self.active_file.is_some()
     }
 }
 
-/// Everything needed to execute one agent turn.
-///
-/// This struct captures the raw inputs from a `TurnSubmit` request so the
-/// runtime provider can build tool registries, permission checkers, system
-/// prompts, and the agent loop without the daemon knowing about those types.
+pub(crate) fn security_review_lsp_context_input(
+    mut input: LspAgentContextInput,
+    bundle: &crate::security::runtime::SecurityEvidenceBundle,
+) -> LspAgentContextInput {
+    input.security_review_mode = true;
+    input.review_mode = true;
+    input.changed_files = bundle
+        .targets
+        .iter()
+        .map(|target| target.file_path.clone())
+        .collect();
+    input.hunks = bundle
+        .targets
+        .iter()
+        .enumerate()
+        .map(|(index, target)| egglsp::hunk_context::HunkDescriptor {
+            id: format!("security-target-{index}"),
+            file_path: target.file_path.to_string_lossy().into_owned(),
+            old_range: None,
+            new_range: target.line.map(|line| egglsp::hunk_context::HunkLineRange {
+                start_line: line.saturating_sub(1),
+                end_line: line.saturating_sub(1),
+            }),
+            header: None,
+            added_lines: 0,
+            removed_lines: 0,
+            context_lines: 0,
+        })
+        .collect();
+    input
+}
+
+pub(crate) fn create_m004_lsp_service_scope(
+    profile: codegg_core::approval::SandboxProfile,
+    network_intent: codegg_core::approval::NetworkIntent,
+    workspace_root: std::path::PathBuf,
+    lsp_config: crate::config::schema::LspConfig,
+    live_process_budget: Option<Arc<egglsp::launch::LspLiveProcessBudget>>,
+) -> Option<Arc<crate::lsp::m004::M004LspServiceScope>> {
+    if !profile.requires_filesystem_containment() {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match crate::lsp::m004::M004LspServiceScope::new_with_network_intent_and_live_process_budget(
+            profile,
+            network_intent,
+            workspace_root,
+            crate::lsp::config_lsp_to_egglsp(lsp_config),
+            live_process_budget,
+        ) {
+            Ok(scope) => Some(scope),
+            Err(error) => {
+                tracing::warn!(%error, "constrained LSP service could not be constructed");
+                None
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (
+            network_intent,
+            workspace_root,
+            lsp_config,
+            live_process_budget,
+        );
+        None
+    }
+}
+
+/// Inputs captured by the daemon for one agent turn.
 pub struct TurnRunInput {
     /// Session identifier.
     pub session_id: String,
-    /// C002 (ADR-0060): the session's pending compaction request, shared
-    /// with the session's runtime so a request that arrives mid-turn
-    /// reaches this loop.
+    /// Shared compaction signal, including requests arriving mid-turn.
     pub compaction_requested: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// Raw agent DTOs from the protocol layer.
     pub agents_dto: Vec<codegg_protocol::dto::Agent>,
-    /// Index into `agents_dto` for the active agent this turn.
+    /// Index of the active agent in `agents_dto`.
     pub current_agent_idx: usize,
-    /// Provider/model string, e.g. `"openai/gpt-4o"` or just `"gpt-4o"`.
+    /// Provider/model identifier, or a bare model identifier.
     pub model: String,
-    /// Raw message DTOs from the protocol layer (provider messages).
+    pub selected_model_info: Option<crate::provider::ModelInfo>,
     pub messages_dto: Vec<codegg_protocol::dto::ProviderMessage>,
-    /// Whether plan-mode is active for this turn.
     pub plan_mode: bool,
-    /// Per-turn extended-thinking override chosen in the TUI.
-    ///
-    /// `None` inherits the agent / model-profile default, which is the
-    /// pre-existing behavior.
+    /// Per-turn thinking override; `None` uses the agent/model default.
     pub reasoning_override: Option<crate::protocol::core::ReasoningOverride>,
-    /// Loaded configuration.
     pub config: Config,
-    /// SQLite connection pool.
     pub pool: Option<sqlx::SqlitePool>,
-    /// Sub-agent pool for task-tool registration.
     pub subagent_pool: Option<Arc<crate::agent::worker::SubAgentPool>>,
-    /// Memory store for user preferences / learned context.
     pub memory_store: Option<Arc<crate::memory::MemoryStore>>,
-    /// Whether this daemon consolidates memories after successful turns.
     pub memory_auto_consolidate: bool,
-    /// Event log for publishing turn lifecycle events to remote clients.
     pub event_log: Arc<super::super::core::event_log::EventLog>,
-    /// Daemon-owned store of the session's own tool contracts.
     pub session_tool_contracts: Arc<SessionToolContractStore>,
-    /// Unique identifier for this turn, used in event publishing.
     pub turn_id: String,
-    /// Shared LSP service for injecting LSP context into the system prompt.
-    /// `None` when LSP is not available (e.g. socket mode).
+    /// Shared LSP service; absent when LSP is unavailable.
     pub lsp_service: Option<Arc<crate::lsp::service::LspService>>,
     pub lsp_process_budget: Option<Arc<egglsp::launch::LspLiveProcessBudget>>,
-    /// Daemon-owned canonical editor buffers for checked preview gating.
+    /// Daemon-owned editor buffers used for checked preview gating.
     pub document_service: Option<Arc<crate::document_service::DocumentService>>,
-    /// Optional task-aware metadata for assembling LSP context.
-    /// When absent, the runtime injects a generic status section.
-    /// When present, the runtime collects an `LspContextPacket`
-    /// using the production evidence adapter and renders it.
+    /// Optional metadata for task-aware LSP context collection.
     pub lsp_context_input: Option<LspAgentContextInput>,
-    /// Shared plugin service for lifecycle hook dispatch.
-    /// `None` when plugin system is disabled.
+    /// Shared lifecycle-hook dispatcher; absent when plugins are disabled.
     pub plugin_service: Option<Arc<crate::plugin::service::PluginService>>,
-    /// Phase 2: immutable daemon-resolved execution context. Replaces
-    /// any `std::env::current_dir()` reasoning in this runtime. The
-    /// workspace root is the single source of truth for filesystem
-    /// and process execution. Required: callers that build a turn
-    /// outside `CoreDaemon::TurnSubmit` should construct a context
-    /// via `codegg_core::workspace::ExecutionContext::new`.
+    /// Immutable daemon-resolved context; its workspace root governs filesystem
+    /// and process operations. Construct it with `ExecutionContext::new` outside
+    /// `CoreDaemon::TurnSubmit`.
     pub execution: Arc<codegg_core::workspace::ExecutionContext>,
-    /// Daemon-owned heavy-job submission boundary.
+    /// Remote execution binding, present only for SSH-target turns.
+    pub remote_execution: Option<Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
     pub submission: Option<Arc<crate::scheduler::JobSubmissionService>>,
-    /// Lease retaining the active workspace service and its shared mutation
-    /// lock table while the detached turn executes.
+    /// Retains the workspace service and shared mutation lock while the turn runs.
     pub workspace_service_lease: Option<codegg_core::workspace_services::WorkspaceServicesLease>,
-    /// Durable ownership store shared by daemon TaskTool instances and the
-    /// scheduler's subagent executor.
+    /// Durable ownership store used by TaskTool and the scheduler's subagent executor.
     pub agent_run_store: Arc<dyn codegg_core::agent_run::AgentRunStore>,
     pub convergence_store: Arc<dyn codegg_core::agent_convergence::ConvergenceStore>,
     pub run_control: Arc<crate::agent::run_control::RunControlService>,
     pub run_group_service: Arc<codegg_core::agent_run_group::AgentRunGroupService>,
     pub project_id: Option<codegg_core::identity::ProjectId>,
     pub repository_id: Option<codegg_core::identity::RepositoryId>,
-    /// Immutable runtime-asset snapshot captured before this turn starts.
-    /// Active turns retain this `Arc` even when the daemon publishes a later
-    /// generation for the same workspace.
+    /// Immutable snapshot pinned for this turn, even if a newer workspace generation is published.
     pub asset_snapshot: Option<Arc<crate::agent::asset_snapshot::ProjectAssetSnapshot>>,
-    /// Bounded audit identity for the captured asset snapshot. This is kept
-    /// separate from the `Arc` so run/agent metadata can record provenance
-    /// without serializing asset bodies or paths.
+    /// Bounded asset provenance for run metadata; it contains no asset bodies or paths.
     pub asset_pin: Option<Arc<std::sync::Mutex<crate::agent::asset_snapshot::RuntimeAssetPin>>>,
-    /// M003: resolved effective approval mode for this turn. `None` means
-    /// the `Interactive` default; the daemon resolves the persisted
-    /// principal preference before spawning the turn.
+    /// Resolved approval mode; `None` uses the interactive default.
     pub approval_mode: Option<codegg_core::approval::ApprovalMode>,
-    /// M003: sandbox profile preference, separate from approval mode.
+    /// Sandbox profile, independent of approval mode.
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// M005: principal network intent, captured with the immutable turn
-    /// policy and passed to canonical process owners.
+    /// Immutable network intent passed to canonical process owners.
     pub network_intent: Option<codegg_core::approval::NetworkIntent>,
-    /// M010: runtime inference feedback bound to one concrete durable provider
-    /// connection revision. `None` when the turn is not bound to a durable
-    /// connection, in which case no credential verdict is inferred or
-    /// written.
+    /// Live policy projection used by permission decisions and pending approvals.
+    pub live_policy: Option<std::sync::Arc<codegg_core::approval::LivePolicyRegistry>>,
+    pub policy_principal_id: Option<String>,
+    /// Credential feedback scoped to one durable connection revision; absent
+    /// turns infer and persist no credential verdict.
     pub credential_observer:
         Option<crate::agent::provider_qualification::SharedProviderCredentialObserver>,
-    /// C001 daemon-scoped singleton notifier. `Some` in production daemon
-    /// turns (injected from `CoreRuntimeDeps`); `None` in legacy/test turns
-    /// where the runtime constructs a per-turn fallback. When present, the
-    /// runtime must reuse the shared `Arc` (pointer identity) and must not
-    /// create a competing notifier that would reset scheduler pointers.
+    /// Daemon-scoped notifier; production turns reuse its `Arc` to preserve
+    /// scheduler pointers. Legacy and test turns may use a per-turn fallback.
     pub shared_job_notification_service:
         Option<Arc<crate::scheduler::job_notifications::JobNotificationService>>,
-    /// C001 daemon-scoped singleton watch service. Same lifetime rules as
-    /// the notifier above; closing one turn must leave watchers live.
+    /// Shared daemon watch service; turn cleanup must leave its watchers running.
     pub shared_ci_watch_service: Option<Arc<crate::scheduler::ci_watch::CiWatchService>>,
-    /// Credential-store locator for the durable provider connection this turn
-    /// resolved to, when the session has one.
-    ///
-    /// `Some` makes that account the turn's only admissible credential:
-    /// config, env, and other stored records are ignored for the provider the
-    /// connection names, so rotating a connection takes effect on the next
-    /// turn instead of being undone by whichever record sits first in
-    /// `credentials.json`. `None` (no durable selection) leaves the store
-    /// fallback in place, where several usable records for the turn's provider
-    /// are refused as ambiguous rather than picked by file order.
+    /// Selected durable provider connection, when present. Its account is the
+    /// only accepted credential for that provider; unbound turns refuse
+    /// ambiguous stored credentials rather than selecting by file order.
     pub credential_locator: Option<crate::provider::TurnCredentialLocator>,
-    /// M005 corrective C005: the process admission policy for this turn.
-    ///
-    /// The policy is built by the daemon over the turn's daemon-resolved
-    /// workspace root. `None` means the turn is not under the restricted
-    /// shared profile, and processes behave exactly as they did before
-    /// C005.
+    /// Process admission policy shared by this turn's process-capable tools.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
 }
 
-/// Minimal output from a turn execution.
-///
-/// Contains the control channels the daemon needs to store in the session
-/// runtime's `TurnHandle` so external cancel/steer requests can be delivered.
+/// Cancel and steer channels stored in the session's turn handle.
 pub struct TurnRunOutput {
-    /// Sender to signal the agent loop to cancel.
     pub cancel_tx: tokio::sync::watch::Sender<bool>,
-    /// Sender to deliver steering instructions to the agent loop.
     pub steer_tx: tokio::sync::mpsc::Sender<String>,
 }
 
-/// Classify a failed turn into a stable, secret-safe category.
+/// Map a turn error to a coarse, secret-safe failure category.
 ///
-/// This is the single producer of [`TurnFailureCategory`] for the agent-loop
-/// failure path. It never reads the failure's message: the message embeds
-/// upstream provider text and can carry credentials, so the category is
-/// derived from the typed error only.
-///
-/// The mapping is deliberately coarse. A consumer needs to distinguish
-/// "the provider was unreachable" from "the provider rejected us" from
-/// "we stopped on our own terms"; anything finer would either leak provider
-/// detail or guess. A class the taxonomy does not name falls back to
-/// [`TurnFailureCategory::ProviderApi`], which is the honest reading of an
-/// unrecognised provider-side failure.
+/// Categories derive from the typed error, never provider text. Unknown provider
+/// classes map to [`TurnFailureCategory::ProviderApi`].
 pub fn classify_turn_failure(error: &AppError) -> codegg_protocol::core::TurnFailureCategory {
     use codegg_protocol::core::TurnFailureCategory;
     match error {
@@ -263,10 +278,6 @@ pub fn classify_turn_failure(error: &AppError) -> codegg_protocol::core::TurnFai
             "connect" | "tls" | "io" | "transport" | "stream_interrupted" | "circuit_open" => {
                 TurnFailureCategory::ProviderTransport
             }
-            // "api", "server", "invalid_request", "model_not_found",
-            // "not_found", and anything else the provider taxonomy adds
-            // later: an unrecognised provider class is still a provider-side
-            // API failure, not an unknown native failure.
             _ => TurnFailureCategory::ProviderApi,
         },
         AppError::Cancelled => TurnFailureCategory::Cancelled,
@@ -275,17 +286,8 @@ pub fn classify_turn_failure(error: &AppError) -> codegg_protocol::core::TurnFai
     }
 }
 
-/// Derive the terminal usage payload from the run-scoped usage accumulator.
-///
-/// The three provenance states are distinct facts and must stay distinct:
-///
-/// - no provider response reported usage → [`UsageAvailability::NotObserved`]
-/// - a provider response arrived but reported no tokens →
-///   [`UsageAvailability::NotProvided`]
-/// - a provider response reported tokens → [`UsageAvailability::Reported`]
-///
-/// The aggregate is over EVERY provider response in the run, not the last
-/// one: a turn that made two metered calls and then failed spent both.
+/// Aggregate run-wide usage while preserving whether usage was not observed,
+/// not provided, or reported.
 pub fn turn_usage_from_run(
     snapshot: &crate::agent::r#loop::RunUsageSnapshot,
 ) -> codegg_protocol::core::TurnUsage {
@@ -325,13 +327,7 @@ pub fn turn_usage_from_run(
     }
 }
 
-/// The session's tool-contract summary, taken from the registry the turn
-/// runs against.
-///
-/// The strings are the ones the TUI's `/tool-contracts` renders: the
-/// caller policy as `direct`, `direct+program` or `program-only`, and the
-/// effect class, the idempotency class and the implementation id in their
-/// `Debug` form.
+/// Project the turn's effective registry contracts for the session.
 pub fn tool_contract_projections(
     registry: &crate::tool::ToolRegistry,
 ) -> Vec<crate::protocol::projection::dto::ToolContractProjection> {
@@ -360,25 +356,16 @@ pub fn tool_contract_projections(
         .collect()
 }
 
-/// The turn runtime trait abstracts the full agent turn lifecycle.
+/// Runs one agent turn.
 #[async_trait::async_trait]
-// Stable >=1.99 flags the #[must_use] injected by the async-trait expansion
-// (the desugared future is already must_use). Suppressed at the macro site;
-// no behavior change.
+// async_trait marks the expanded future as must_use; suppress the duplicate warning at the macro site.
 #[allow(clippy::double_must_use)]
 pub trait TurnRuntime: Send + Sync {
-    /// Execute one agent turn.
-    ///
-    /// On success, returns [`TurnRunOutput`] containing the cancel/steer
-    /// senders the caller must store in the session runtime.
+    /// Run one turn and return channels for its session handle.
     async fn run_turn(&self, input: TurnRunInput) -> Result<TurnRunOutput, AppError>;
 }
 
-/// Default implementation that delegates to the existing factory functions.
-///
-/// Builds the tool registry, permission checker, agent loop, assembles the
-/// system prompt, bootstraps the search backend, and spawns the agent loop
-/// in a background task.
+/// Default daemon implementation of the agent-turn pipeline.
 pub struct DefaultTurnRuntime;
 
 #[async_trait::async_trait]
@@ -386,36 +373,38 @@ impl TurnRuntime for DefaultTurnRuntime {
     async fn run_turn(&self, input: TurnRunInput) -> Result<TurnRunOutput, AppError> {
         use crate::agent::agent_loop_factory::AgentLoopBuildInput;
 
+        let is_remote = input.execution.target.remote_parts().is_some();
+        if is_remote {
+            let Some(binding) = input.remote_execution.as_ref() else {
+                return Err(AppError::Other(anyhow::anyhow!(
+                    "remote turn is missing its remote execution binding"
+                )));
+            };
+            binding
+                .validate_execution(&input.execution)
+                .map_err(|error| AppError::Other(anyhow::anyhow!(error)))?;
+        } else if input.remote_execution.is_some() {
+            return Err(AppError::Other(anyhow::anyhow!(
+                "local turn must not carry a remote execution binding"
+            )));
+        }
         let profile = input
             .sandbox_profile
             .unwrap_or(codegg_core::approval::SandboxProfile::WorkspaceWrite);
-        let m004_lsp_scope: Option<Arc<crate::lsp::m004::M004LspServiceScope>> = if profile
-            .requires_filesystem_containment()
-        {
-            #[cfg(target_os = "linux")]
-            {
-                match crate::lsp::m004::M004LspServiceScope::new_with_network_intent_and_live_process_budget(
-                    profile,
-                    input.network_intent.unwrap_or_default(),
-                    input.execution.workspace_root.clone(),
-                    crate::lsp::config_lsp_to_egglsp(input.config.lsp.clone().unwrap_or_default()),
-                    input.lsp_process_budget.clone(),
-                ) {
-                    Ok(scope) => Some(scope),
-                    Err(error) => {
-                        tracing::warn!(%error, "constrained LSP service could not be constructed");
-                        None
-                    }
-                }
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                None
-            }
-        } else {
+        let m004_lsp_scope = if is_remote {
             None
+        } else {
+            create_m004_lsp_service_scope(
+                profile,
+                input.network_intent.unwrap_or_default(),
+                input.execution.workspace_root.clone(),
+                input.config.lsp.clone().unwrap_or_default(),
+                input.lsp_process_budget.clone(),
+            )
         };
-        let lsp_service = if profile.requires_filesystem_containment() {
+        let lsp_service = if is_remote {
+            None
+        } else if profile.requires_filesystem_containment() {
             m004_lsp_scope.as_ref().map(|scope| scope.service())
         } else {
             input.lsp_service.clone()
@@ -427,7 +416,8 @@ impl TurnRuntime for DefaultTurnRuntime {
             agents_dto,
             current_agent_idx,
             model,
-            messages_dto,
+            selected_model_info,
+            mut messages_dto,
             plan_mode,
             reasoning_override,
             config,
@@ -444,6 +434,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             lsp_context_input,
             plugin_service,
             execution,
+            remote_execution,
             submission,
             workspace_service_lease,
             agent_run_store,
@@ -457,6 +448,8 @@ impl TurnRuntime for DefaultTurnRuntime {
             approval_mode,
             sandbox_profile,
             network_intent,
+            live_policy,
+            policy_principal_id,
             credential_observer,
             shared_job_notification_service,
             shared_ci_watch_service,
@@ -469,42 +462,77 @@ impl TurnRuntime for DefaultTurnRuntime {
         let canonical_session_id = codegg_core::context::SessionId::parse(&session_id)
             .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
         let session_id = canonical_session_id.as_str().to_owned();
-        // Each turn captures the durable session default once. If the stored
-        // directory has disappeared or now resolves outside its immutable
-        // workspace, refuse the turn rather than silently reverting to root.
-        let working_directory = match (pool.as_ref(), execution.workspace_root.canonicalize()) {
-            (Some(pool), Ok(root)) => {
+        // Refuse a missing or out-of-workspace session directory; never fall back to the workspace root.
+        let working_directory: Option<std::path::PathBuf> = if is_remote {
+            None
+        } else {
+            match (pool.as_ref(), execution.workspace_root.canonicalize()) {
+                (Some(pool), Ok(root)) => {
+                    let state =
+                        codegg_core::session::SessionWorkingDirectoryStore::new(pool.clone())
+                            .get(&session_id)
+                            .await
+                            .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
+                    let candidate = root.join(&state.relative_path);
+                    let canonical = candidate.canonicalize().map_err(|_| {
+                        AppError::Other(anyhow::anyhow!(
+                            "stored session working directory is unavailable; reset it before continuing"
+                        ))
+                    })?;
+                    if !canonical.starts_with(&root) || !canonical.is_dir() {
+                        return Err(AppError::Other(anyhow::anyhow!(
+                            "stored session working directory is outside the session workspace"
+                        )));
+                    }
+                    Some(canonical)
+                }
+                (None, Ok(root)) => Some(root),
+                (_, Err(error)) => {
+                    return Err(AppError::Other(anyhow::anyhow!(
+                        "session workspace root is unavailable: {error}"
+                    )))
+                }
+            }
+        };
+        let execution = if is_remote {
+            let mut execution = execution;
+            if let Some(pool) = pool.as_ref() {
                 let state = codegg_core::session::SessionWorkingDirectoryStore::new(pool.clone())
                     .get(&session_id)
                     .await
                     .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
-                let candidate = root.join(&state.relative_path);
-                let canonical = candidate.canonicalize().map_err(|_| {
-                    AppError::Other(anyhow::anyhow!(
-                        "stored session working directory is unavailable; reset it before continuing"
-                    ))
-                })?;
-                if !canonical.starts_with(&root) || !canonical.is_dir() {
+                let relative = state.relative_path.trim();
+                if !relative.is_empty() && relative != "." {
+                    // Node tools run at the attached workspace root; the invoke envelope carries no cwd.
                     return Err(AppError::Other(anyhow::anyhow!(
-                        "stored session working directory is outside the session workspace"
+                        "remote session working directory changes are not supported; remote tools run at the workspace root"
                     )));
                 }
-                Some(canonical)
             }
-            (None, Ok(root)) => Some(root),
-            (_, Err(error)) => {
-                return Err(AppError::Other(anyhow::anyhow!(
-                    "session workspace root is unavailable: {error}"
-                )))
+            if execution.remote_working_directory.is_none() {
+                let root = execution
+                    .target
+                    .remote_parts()
+                    .map(|(_, root)| root.clone())
+                    .ok_or_else(|| {
+                        AppError::Other(anyhow::anyhow!(
+                            "session workspace root is unavailable for a remote turn"
+                        ))
+                    })?;
+                execution = execution
+                    .with_remote_working_directory(root)
+                    .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
             }
+            execution
+        } else {
+            execution
+                .with_working_directory(working_directory.clone().ok_or_else(|| {
+                    AppError::Other(anyhow::anyhow!(
+                        "session working directory was not resolved"
+                    ))
+                })?)
+                .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?
         };
-        let execution = execution
-            .with_working_directory(working_directory.clone().ok_or_else(|| {
-                AppError::Other(anyhow::anyhow!(
-                    "session working directory was not resolved"
-                ))
-            })?)
-            .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
         let session_scratch = crate::scratch::session_scratch_dir(&session_id)
             .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
         let mut provider_context = ProviderRequestContext {
@@ -519,8 +547,7 @@ impl TurnRuntime for DefaultTurnRuntime {
         if let Err(error) = notification_service.recover_from_pool().await {
             tracing::warn!(error = %error, "failed to recover tool-program notifications");
         }
-        // M001/C001: generic job terminal notices share the daemon pool; the
-        // injected daemon handle is reused by pointer identity.
+        // Reuse the daemon notification service; legacy and test callers get a per-turn fallback.
         let job_notification_service = match shared_job_notification_service {
             Some(shared) => shared,
             None => Arc::new(match pool.clone() {
@@ -530,17 +557,14 @@ impl TurnRuntime for DefaultTurnRuntime {
                 None => crate::scheduler::job_notifications::JobNotificationService::new(),
             }),
         };
-        // Install the service on the scheduler so every durable terminal
-        // transition attempts one idempotent notice for subscribed jobs.
+        // Route durable terminal transitions through the subscribed-job notifier.
         if let Some(submission) = submission.clone() {
             submission
                 .scheduler()
                 .set_job_notification_service(job_notification_service.clone())
                 .await;
         }
-        // M004/C001: daemon-owned CI watch service over the same pool and the
-        // M001 notifier. The daemon singleton is reused when injected; the
-        // fallback constructs a per-turn instance for legacy/test paths.
+        // Reuse the daemon CI watch service; legacy and test callers get a per-turn fallback.
         let ci_watch_service = match shared_ci_watch_service {
             Some(shared) => shared,
             None => Arc::new(match pool.clone() {
@@ -557,38 +581,35 @@ impl TurnRuntime for DefaultTurnRuntime {
         };
         let workspace_locks = workspace_service_lease.as_ref().map(|lease| lease.locks());
 
-        // ── Provider resolution ──────────────────────────────────────
         let semantic_router = crate::agent::semantic_router::SemanticRouter::from_config(&config)
             .map_err(|error| {
             AppError::Config(crate::error::ConfigError::Invalid(error.to_string()))
         })?;
         let is_semantic_model = semantic_router.has_virtual_model(&model);
         let execution_model = if let Some(router) = semantic_router.registry().get(&model) {
-            // The default route supplies the already-selected execution
-            // provider; the selector provider is read-only.
+            // Execute with the selected provider; the selector provider is read-only.
             router.default_model.clone()
         } else {
             model.clone()
         };
-        // Provider identity is read through the one helper that knows the
-        // runtime `<provider>/<model>` grammar; a durable model id carries
-        // the connection-scoped provider kind (`other:opencode_go`), which
-        // is not a registry id.
+        // Use the runtime grammar helper: a durable model id carries a connection-scoped provider kind, not a registry id.
         let provider_name =
             crate::core::session_selection::runtime_model_provider_segment(&execution_model)
                 .to_string();
+        // Provider instances use kind-keyed builtins, config entries, and model profiles.
+        let provider_kind =
+            codegg_core::session::qualified_model::kind_of_segment(&provider_name).to_string();
         let model_name = match execution_model.split_once('/') {
             Some((_, model_id)) => model_id.to_string(),
             None => execution_model.clone(),
         };
 
-        // The registry is built under this turn's credential authority: the
-        // connection binding pins its own account, and an unbound turn
-        // refuses an ambiguous store instead of guessing.
+        // Bind registry credentials to the selected account, or refuse ambiguous unbound credentials.
         let mut registry = crate::provider::ProviderRegistry::new();
         crate::provider::register_builtin_with_config_for_turn(
             &mut registry,
             &config,
+            &provider_kind,
             &provider_name,
             credential_locator.as_ref(),
             None,
@@ -614,9 +635,8 @@ impl TurnRuntime for DefaultTurnRuntime {
         })?;
         let provider = base_provider.clone_box();
 
-        // ── Model profile / task-state policy ────────────────────────
         let resolved_adapter = crate::model_profile::ModelProfileResolver::new(&config)
-            .resolve_adapter(Some(&provider_name), &model_name);
+            .resolve_adapter(Some(&provider_kind), &model_name);
         let mut wire_policy = crate::provider::ProviderWirePolicy {
             tool_aliases: resolved_adapter.tool_aliases.clone(),
             argument_aliases: resolved_adapter.argument_aliases.clone(),
@@ -624,6 +644,14 @@ impl TurnRuntime for DefaultTurnRuntime {
             max_parallel_tools: resolved_adapter.max_parallel_tools,
             ..Default::default()
         };
+        // Use the selection record's discovery fact; this path does not query `models()`.
+        assign_turn_media_capabilities(
+            &mut wire_policy,
+            &config,
+            &provider_kind,
+            &model_name,
+            selected_model_info.as_ref(),
+        );
         for transform in &resolved_adapter.transforms {
             match transform {
                 crate::model_profile::RequestTransform::SetRequestField { field, .. }
@@ -644,16 +672,11 @@ impl TurnRuntime for DefaultTurnRuntime {
         let model_profile = resolved_adapter.profile.clone();
         let task_state_policy = model_profile.task_state_policy.clone();
 
-        // ── Search backend bootstrap ─────────────────────────────
-        // M005: bootstrap BEFORE the tool registry so wrappers are
-        // constructed with the explicit runtime context (owned config
-        // snapshot + shared daemon MCP handle) and never consult the
-        // deprecated process-global slots at execution time.
+        // Bootstrap before the tool registry so wrappers share this runtime's config and MCP context.
         let (search_runtime_base, _search_report) =
             crate::search_backend::bootstrap::bootstrap_search_runtime(&config).await;
 
-        // Derive one turn-scoped MCP view before the native tools or the agent
-        // loop, so both observe the same plugin contributions.
+        // Share one turn-scoped MCP view across native tools and the agent loop.
         let configured_mcp_service = search_runtime_base.mcp();
         let mcp_service = if let Some(global_mcp) = configured_mcp_service {
             let configured = global_mcp.read().await.clone_configured_servers();
@@ -673,68 +696,96 @@ impl TurnRuntime for DefaultTurnRuntime {
             crate::plugin::marketplace::MarketplaceService::new(),
         ));
 
-        // ── Tool registry ────────────────────────────────────────────
         let task_tool_runtime = subagent_pool
             .as_ref()
             .map(crate::agent::task_tool_runtime::TaskToolRuntime::from_subagent_pool);
-        let memory_prompt_scope = codegg_core::memory::MemoryReadScope::resolve(
-            project_id.as_ref(),
-            Some(&execution.workspace_root),
-        )
+        let memory_prompt_scope = if is_remote {
+            codegg_core::memory::MemoryReadScope::resolve(project_id.as_ref(), None)
+        } else {
+            codegg_core::memory::MemoryReadScope::resolve(
+                project_id.as_ref(),
+                Some(&execution.workspace_root),
+            )
+        }
         .with_session_id(session_id.clone());
         let memory_project_identity = project_id
             .as_ref()
             .map(|project| project.as_str().to_owned())
-            .or_else(|| Some(execution.workspace_root.to_string_lossy().into_owned()));
-        let (mut tool_registry, artifact_store) = crate::tool::factory::build_session_tool_registry(
-            &config,
-            pool.clone(),
-            &session_id,
-            task_tool_runtime.as_ref(),
-            task_state_policy.clone(),
-            Some(model.clone()),
-            Arc::clone(&execution),
-            crate::tool::factory::SessionToolContext {
-                working_directory: working_directory.clone(),
-                submission: submission.clone(),
-                agent_run_store: Some(agent_run_store.clone()),
-                run_control: Some(run_control.clone()),
-                run_group_service: Some(run_group_service.clone()),
-                convergence_store: Some(convergence_store.clone()),
-                project_id,
-                repository_id,
-                turn_id: Some(turn_id.clone()),
-                notification_service: Some(notification_service.clone()),
-                job_notification_service: Some(job_notification_service.clone()),
-                ci_watch_service: Some(ci_watch_service.clone()),
-                workspace_locks,
-                lsp_service: lsp_service.clone(),
-                document_service,
-                runtime_assets: crate::tool::factory::RuntimeAssetContext {
-                    snapshot: asset_snapshot.clone(),
-                    pin: asset_pin.clone(),
+            .or_else(|| {
+                if is_remote {
+                    Some(execution.workspace_id.as_str().to_owned())
+                } else {
+                    Some(execution.workspace_root.to_string_lossy().into_owned())
+                }
+            });
+        let (template_execution, remote_run_store_root) = if is_remote {
+            let template_root = session_scratch.join("remote-coordinator");
+            std::fs::create_dir_all(&template_root).map_err(|error| {
+                AppError::Other(anyhow::anyhow!(format!(
+                    "failed to prepare remote coordinator scratch directory: {error}"
+                )))
+            })?;
+            let template_execution = crate::core::remote_execution::coordinator_template_execution(
+                &execution.workspace_id,
+                &session_id,
+                template_root,
+                tokio_util::sync::CancellationToken::new(),
+            );
+            (
+                template_execution,
+                Some(session_scratch.join("remote-coordinator-runs")),
+            )
+        } else {
+            (Arc::clone(&execution), None)
+        };
+        let (mut tool_registry, artifact_store) =
+            crate::tool::factory::build_session_tool_registry_with_run_store_root(
+                &config,
+                pool.clone(),
+                &session_id,
+                task_tool_runtime.as_ref(),
+                task_state_policy.clone(),
+                Some(model.clone()),
+                template_execution,
+                crate::tool::factory::SessionToolContext {
+                    working_directory: working_directory.clone(),
+                    submission: submission.clone(),
+                    agent_run_store: Some(agent_run_store.clone()),
+                    run_control: Some(run_control.clone()),
+                    run_group_service: Some(run_group_service.clone()),
+                    convergence_store: Some(convergence_store.clone()),
+                    project_id,
+                    repository_id,
+                    turn_id: Some(turn_id.clone()),
+                    notification_service: Some(notification_service.clone()),
+                    job_notification_service: Some(job_notification_service.clone()),
+                    ci_watch_service: Some(ci_watch_service.clone()),
+                    workspace_locks,
+                    lsp_service: lsp_service.clone(),
+                    document_service,
+                    runtime_assets: crate::tool::factory::RuntimeAssetContext {
+                        snapshot: asset_snapshot.clone(),
+                        pin: asset_pin.clone(),
+                    },
+                    search_runtime: Some(search_runtime.clone()),
+                    // Keep evidence research on this turn's resolved provider and model.
+                    research_provider: Some(Arc::from(provider.clone_box())),
+                    research_model: Some(model.clone()),
+                    // Bind sandbox policy to the daemon-resolved authoritative workspace root.
+                    sandbox_profile,
+                    memory_store: memory_store.clone(),
+                    project_identity: memory_project_identity,
+                    extension_catalog,
+                    // Broker and process-capable tools share this admission authority.
+                    process_admission: if is_remote {
+                        None
+                    } else {
+                        process_admission.clone()
+                    },
+                    remote_execution: remote_execution.clone(),
                 },
-                search_runtime: Some(search_runtime.clone()),
-                // Hand the research tool this turn's own provider and model
-                // (the ones the title background task reuses) so evidence
-                // extraction and semantic verification stay model-backed.
-                research_provider: Some(Arc::from(provider.clone_box())),
-                research_model: Some(model.clone()),
-                // M005: thread the daemon-resolved sandbox profile into
-                // ToolRegistry/BashTool construction so constrained turns
-                // receive the Landlock policy for the authoritative
-                // workspace root. `None` falls back to WorkspaceWrite.
-                sandbox_profile,
-                memory_store: memory_store.clone(),
-                project_identity: memory_project_identity,
-                extension_catalog,
-                // M005 corrective C005: the turn's process admission policy.
-                // The registry carries it so the broker's final dispatch and
-                // every process-capable tool's own pre-spawn check consult
-                // the same authority.
-                process_admission: process_admission.clone(),
-            },
-        );
+                remote_run_store_root,
+            );
 
         if let Some(plugin_svc) = plugin_service.as_ref() {
             let descriptors = if let Some(activation) = plugin_svc.pinned_activation() {
@@ -752,9 +803,15 @@ impl TurnRuntime for DefaultTurnRuntime {
                 ));
             }
         }
+        if let Some(binding) = remote_execution.as_ref() {
+            tool_registry = binding.remote_registry(tool_registry).map_err(|error| {
+                AppError::Other(anyhow::anyhow!(format!(
+                    "remote tool registry could not be constructed: {error}"
+                )))
+            })?;
+        }
 
-        // The registry is complete: the contracts the turn runs against are
-        // recorded for the daemon and published for every subscriber.
+        // Publish the turn's effective tool contracts to the session.
         let contracts = tool_contract_projections(&tool_registry);
         session_tool_contracts.set(&session_id, contracts.clone());
         event_log
@@ -768,12 +825,10 @@ impl TurnRuntime for DefaultTurnRuntime {
             )
             .await;
 
-        // ── Memory prompt block ───────────────────────────────────────
         let memory_prompt_block = memory_store
             .as_ref()
             .and_then(|store| build_memory_prompt_block(store, &memory_prompt_scope));
 
-        // ── System prompt assembly ───────────────────────────────────
         let agents = crate::protocol_conversions::dtos_to_agents(agents_dto.clone())?;
 
         let selected_agent = asset_snapshot
@@ -784,9 +839,20 @@ impl TurnRuntime for DefaultTurnRuntime {
                 crate::protocol_conversions::dto_to_agent(agents_dto[current_agent_idx].clone())
             })?;
 
-        // SecurityReview is a host-owned preparation stage over the ordinary
-        // AgentLoop: it supplies bounded deterministic evidence and turns it
-        // into task-aware LSP context.
+        if is_remote
+            && matches!(
+                selected_agent.runtime_kind,
+                Some(crate::agent::AgentRuntimeKind::SecurityReview)
+                    | Some(crate::agent::AgentRuntimeKind::Research)
+            )
+        {
+            return Err(AppError::Other(anyhow::anyhow!(format!(
+                "agent '{}' requires a local workspace and cannot run on a remote host",
+                selected_agent.name
+            ))));
+        }
+
+        // Security review prepares bounded evidence for the ordinary agent loop.
         let mut lsp_context_input = lsp_context_input;
         let security_bundle = if selected_agent.runtime_kind
             == Some(crate::agent::AgentRuntimeKind::SecurityReview)
@@ -803,40 +869,16 @@ impl TurnRuntime for DefaultTurnRuntime {
                 AppError::Other(anyhow::anyhow!("security review scope failed: {error}"))
             })?;
 
-            let mut security_context = lsp_context_input.take().unwrap_or_default();
-            security_context.security_review_mode = true;
-            security_context.review_mode = true;
-            security_context.changed_files = bundle
-                .targets
-                .iter()
-                .map(|target| target.file_path.clone())
-                .collect();
-            security_context.hunks = bundle
-                .targets
-                .iter()
-                .enumerate()
-                .map(|(index, target)| egglsp::hunk_context::HunkDescriptor {
-                    id: format!("security-target-{index}"),
-                    file_path: target.file_path.to_string_lossy().into_owned(),
-                    old_range: None,
-                    new_range: target.line.map(|line| egglsp::hunk_context::HunkLineRange {
-                        start_line: line.saturating_sub(1),
-                        end_line: line.saturating_sub(1),
-                    }),
-                    header: None,
-                    added_lines: 0,
-                    removed_lines: 0,
-                    context_lines: 0,
-                })
-                .collect();
-            lsp_context_input = Some(security_context);
+            lsp_context_input = Some(security_review_lsp_context_input(
+                lsp_context_input.take().unwrap_or_default(),
+                &bundle,
+            ));
             Some(bundle)
         } else {
             None
         };
 
-        // Research is a host-owned bounded coordinator over the same AgentLoop.
-        // The plan only describes the evidence work.
+        // Research coordinates bounded evidence work for the ordinary agent loop.
         let research_plan =
             if selected_agent.runtime_kind == Some(crate::agent::AgentRuntimeKind::Research) {
                 let question = latest_user_question(&messages_dto)
@@ -853,12 +895,25 @@ impl TurnRuntime for DefaultTurnRuntime {
         let specialized_prepared = if let Some(bundle) = security_bundle.clone() {
             Some(crate::agent::specialized_runtime::PreparedSpecializedRuntime::Security { bundle })
         } else if let Some(plan) = research_plan.clone() {
+            let research_authority = crate::agent::specialized_runtime::SpecializedChildAuthority {
+                workspace_id: workspace_service_lease
+                    .as_ref()
+                    .map(|lease| lease.workspace_id().clone()),
+                workspace_locks: workspace_service_lease.as_ref().map(|lease| lease.locks()),
+                parent_sandbox_profile: sandbox_profile,
+                parent_approval_mode: approval_mode,
+                process_admission: process_admission.clone(),
+                writer_fence: None,
+                execution_audit: None,
+                remote_execution: remote_execution.clone(),
+            };
             let ledger = crate::agent::specialized_runtime::coordinate_research(
                 &plan,
                 subagent_pool.as_ref(),
                 &session_id,
                 &execution.workspace_root,
                 &model,
+                &research_authority,
             )
             .await?;
             Some(
@@ -908,7 +963,7 @@ impl TurnRuntime for DefaultTurnRuntime {
                     .collect()
             })
             .unwrap_or_default();
-        // Collect every behavior-affecting runtime context before compilation.
+        // Resolve behavior-affecting context before prompt compilation.
         let mut runtime_blocks = Vec::new();
         runtime_blocks.push(crate::agent::prompt::PromptBlock::required(
             crate::agent::prompt::PromptBlockKind::CapabilityContract,
@@ -947,8 +1002,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             ));
         }
 
-        // Current-state projection (M002 §6.8): typed Goal fields are the
-        // authority.
+        // Typed Goal fields are authoritative for the current-state projection.
         let goal_context = if let Some(ref p) = pool {
             let goal_store = crate::goal::GoalStore::new(p.clone());
             match goal_store.active_for_session(&session_id).await {
@@ -1009,7 +1063,11 @@ impl TurnRuntime for DefaultTurnRuntime {
                 ));
             }
         }
-        let git_ctx = build_git_context_for_path(&execution.workspace_root).await;
+        let git_ctx = if is_remote {
+            String::new()
+        } else {
+            build_git_context_for_path(&execution.workspace_root).await
+        };
         if !git_ctx.trim().is_empty() {
             runtime_blocks.push(crate::agent::prompt::PromptBlock::optional(
                 crate::agent::prompt::PromptBlockKind::GitContext,
@@ -1023,6 +1081,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             .and_then(|pin| pin.try_lock().ok().map(|guard| guard.clone()));
         let compiled_prompt = crate::agent::prompt::PromptCompiler::compile(
             crate::agent::prompt::PromptCompilerInput {
+                subject: crate::agent::prompt::PromptSubject::Primary,
                 agent: &selected_agent,
                 model_profile: &model_profile,
                 config: &config,
@@ -1031,7 +1090,6 @@ impl TurnRuntime for DefaultTurnRuntime {
                 agents: &agents,
                 is_plan_mode: plan_mode,
                 snapshot: asset_snapshot.as_deref(),
-                // The mutable runtime pin is owned by AgentLoop.
                 pin: pin.as_ref(),
                 execution: Some(&execution),
                 adapter_fingerprint: Some(&resolved_adapter.fingerprint),
@@ -1040,22 +1098,14 @@ impl TurnRuntime for DefaultTurnRuntime {
         );
         let system = compiled_prompt.text.clone();
 
-        // ── Agent loop construction ──────────────────────────────────
-        // Title-agent auto-naming handles: clone the one-shot inputs
-        // before they move into the loop. The background title task
-        // reuses the turn's own provider/model with the title prompt;
-        // no sub-agent dispatch, no scheduler work.
+        // The background title task reuses this turn's provider/model without subagent dispatch.
         let title_provider = provider.clone_box();
         let title_pool = pool.clone();
         let title_user_excerpt = latest_user_question(&messages_dto).unwrap_or_default();
         let title_is_specialized = selected_agent.name == crate::agent::title::TITLE_AGENT_NAME
             || selected_agent.runtime_kind == Some(crate::agent::AgentRuntimeKind::Title);
 
-        // Early async title: name the session while the turn still runs — a
-        // long agentic turn can take minutes, and waiting would leave every
-        // fresh session "Untitled" for the whole run. This attempt uses the
-        // user excerpt only; the retry below uses the full assistant output,
-        // and the helper re-checks the stored title so a manual rename wins.
+        // Name new sessions while the turn runs; the helper preserves manual renames.
         if !title_is_specialized {
             if let Some(pool) = title_pool.clone() {
                 if !title_user_excerpt.trim().is_empty() {
@@ -1083,6 +1133,9 @@ impl TurnRuntime for DefaultTurnRuntime {
                 }
             }
         }
+        if !is_remote {
+            append_workspace_root_disclosure(&mut messages_dto, execution.workspace_root.as_path());
+        }
         let agent_loop_input = AgentLoopBuildInput {
             agents,
             provider,
@@ -1106,22 +1159,23 @@ impl TurnRuntime for DefaultTurnRuntime {
             approval_mode,
             sandbox_profile,
             network_intent,
+            live_policy,
+            policy_principal_id,
             credential_observer,
-            // M005 corrective C005: the turn's process admission policy.
-            process_admission: process_admission.clone(),
+            // The turn's process admission policy.
+            process_admission: if is_remote {
+                None
+            } else {
+                process_admission.clone()
+            },
         };
         let mut agent_loop = crate::agent::agent_loop_factory::build_agent_loop(agent_loop_input);
-        // P2: seed plan-mode from the turn input. The loop also toggles it via
-        // `plan_enter`/`plan_exit` markers, but the initial turn must start in
-        // the requested mode so the tool-batch + broker gates enforce from the
-        // first call.
+        // Seed plan mode from the request so tool-batch and broker gates apply on the first call.
         if plan_mode {
             agent_loop.enter_plan_mode(None);
         }
         agent_loop.set_prompt_compiler_fingerprint(compiled_prompt.fingerprint.clone());
-        // The ledger records this prompt's section identity. Computing it here,
-        // from the blocks whose text became `request.system`, is the only place
-        // the sections still exist; the seam must not recompile to recover them.
+        // Hash the compiled blocks here; rebuilding the prompt would lose their identities.
         agent_loop.set_prompt_section_digests(crate::agent::prompt::section_digests(
             &compiled_prompt.blocks,
         ));
@@ -1129,12 +1183,10 @@ impl TurnRuntime for DefaultTurnRuntime {
         agent_loop.set_runtime_asset_pin(asset_pin);
         agent_loop.load_persisted_todos().await;
 
-        // ── Plugin service ────────────────────────────────────────────
         if let Some(plugin_svc) = plugin_service {
             agent_loop.set_plugin_service(plugin_svc);
         }
 
-        // ── Chat request ─────────────────────────────────────────────
         let incoming_prefix_identities =
             crate::context::rollover::provider_visible_prefix_identities(&messages_dto)
                 .unwrap_or_default();
@@ -1170,7 +1222,6 @@ impl TurnRuntime for DefaultTurnRuntime {
             context: provider_context,
         };
 
-        // ── Cancel / steer channels ──────────────────────────────────
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
         agent_loop.set_cancel_receiver(cancel_rx);
 
@@ -1190,7 +1241,6 @@ impl TurnRuntime for DefaultTurnRuntime {
             )
             .await;
 
-        // ── Spawn agent loop ─────────────────────────────────────────
         let session_id_for_spawn = session_id.clone();
         let turn_id_for_spawn = turn_id.clone();
         let memory_store_for_spawn = memory_store.clone();
@@ -1201,8 +1251,7 @@ impl TurnRuntime for DefaultTurnRuntime {
         let m004_lsp_scope_for_spawn = m004_lsp_scope;
         let title_model = request.model.clone();
         tokio::spawn(async move {
-            // A panic in the agent-loop task must not vanish: catch it and
-            // surface TurnFailed.
+            // Surface task panics as turn failures.
             let outcome = std::panic::AssertUnwindSafe(async {
                 let result = agent_loop.run(request).await;
                 result.and_then(|events| {
@@ -1230,10 +1279,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             match result {
                 Err(e) => {
                     tracing::error!("Agent loop error: {}", e);
-                    // The category and the usage are attached HERE: this is
-                    // the only place that still knows what the failure was
-                    // and what the run had spent. The message keeps the
-                    // provider text; the category never carries it.
+                    // Publish typed failure category and cumulative usage alongside the provider message.
                     let failure_category = classify_turn_failure(&e);
                     let failure_usage = turn_usage_from_run(&agent_loop.run_usage());
                     event_log_for_spawn
@@ -1257,8 +1303,7 @@ impl TurnRuntime for DefaultTurnRuntime {
                     );
                 }
                 Ok(events) => {
-                    // Usage rides along on the completion event: the TUI footer
-                    // is the only consumer that crosses the process boundary.
+                    // Completion events carry usage to the TUI footer.
                     let (stop_reason, input_tokens, output_tokens, cached_tokens, reasoning_tokens) =
                         crate::agent::turn_completion::turn_usage(
                             &events,
@@ -1266,7 +1311,7 @@ impl TurnRuntime for DefaultTurnRuntime {
                         );
                     let provider_allowance_micros =
                         agent_loop.run_usage().provider_allowance_micros;
-                    // The resolved context window travels with the usage.
+                    // Include the resolved context limit with usage.
                     let context_limit = agent_loop.context_limit();
                     event_log_for_spawn
                         .publish(
@@ -1332,9 +1377,7 @@ impl TurnRuntime for DefaultTurnRuntime {
                             });
                         }
                     }
-                    // Title-agent auto-naming retry: best-effort background
-                    // title when the session still carries the creation default.
-                    // It never fails the turn, and a manual rename still wins.
+                    // Retry title generation best-effort; a manual rename takes precedence.
                     if !title_is_specialized {
                         if let Some(pool) = title_pool {
                             let terminal =
@@ -1386,6 +1429,44 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+const WORKSPACE_ROOT_DISCLOSURE_PREFIX: &str =
+    "CodeGG session context (provided once): workspace root (literal path): ";
+
+fn workspace_root_disclosure(root: &std::path::Path) -> Option<String> {
+    let root = root.to_str()?;
+    Some(format!(
+        "{WORKSPACE_ROOT_DISCLOSURE_PREFIX}{root}\nTool-output path redaction is display-only: <workspace> and <home> are placeholders, not filesystem paths. Use the literal root for file-tool paths and shell commands."
+    ))
+}
+
+fn append_workspace_root_disclosure(
+    messages: &mut [codegg_protocol::dto::ProviderMessage],
+    root: &std::path::Path,
+) -> bool {
+    let Some(disclosure) = workspace_root_disclosure(root) else {
+        return false;
+    };
+    let already_disclosed = messages.iter().any(|message| match message {
+        codegg_protocol::dto::ProviderMessage::User { content } => content.iter().any(|part| {
+            matches!(part, codegg_protocol::dto::ContentPart::Text { text } if text.contains(&disclosure))
+        }),
+        _ => false,
+    });
+    if already_disclosed {
+        return false;
+    }
+    let Some(content) = messages.iter_mut().rev().find_map(|message| match message {
+        codegg_protocol::dto::ProviderMessage::User { content } => Some(content),
+        _ => None,
+    }) else {
+        return false;
+    };
+    content.push(codegg_protocol::dto::ContentPart::Text {
+        text: format!("\n\n{disclosure}"),
+    });
+    true
+}
+
 fn latest_user_question(messages: &[codegg_protocol::dto::ProviderMessage]) -> Option<String> {
     messages
         .iter()
@@ -1396,7 +1477,9 @@ fn latest_user_question(messages: &[codegg_protocol::dto::ProviderMessage]) -> O
                     .iter()
                     .filter_map(|part| match part {
                         codegg_protocol::dto::ContentPart::Text { text } => Some(text.as_str()),
-                        codegg_protocol::dto::ContentPart::Image { .. } => None,
+                        codegg_protocol::dto::ContentPart::Image { .. }
+                        | codegg_protocol::dto::ContentPart::Audio { .. }
+                        | codegg_protocol::dto::ContentPart::Document { .. } => None,
                     })
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -1432,19 +1515,7 @@ fn research_plan_prompt_context(plan: &crate::research::runtime::BoundedResearch
     out
 }
 
-// ---------------------------------------------------------------------------
-// LSP context assembly helpers
-// ---------------------------------------------------------------------------
-
-/// Resolve the renderer tier for a turn's LSP context input.
-///
-/// Precedence chain:
-/// 1. Explicit per-request tier override (`input.model_tier` already set)
-/// 2. Model family heuristic (via [`egglsp::model_tier_for_profile`])
-/// 3. Default to Workhorse
-///
-/// Exposed `pub(crate)` so turn-runtime tests can verify the wiring
-/// without spinning up an agent loop.
+/// Resolve the LSP tier from an explicit override, model family, or Workhorse default.
 pub(crate) fn resolve_lsp_context_tier(
     input: Option<&mut LspAgentContextInput>,
     model_family: &str,
@@ -1497,9 +1568,7 @@ fn infer_workflow_from_input(
     }
 }
 
-/// Build a brief git context block for the system prompt.
-///
-/// Returns an empty string if not in a git repo or if git info is unavailable.
+/// Build the prompt's Git summary, or return empty when repository status is unavailable.
 async fn build_git_context_for_path(cwd: &std::path::Path) -> String {
     let root = match egggit::worktree::find_git_root(cwd) {
         Some(r) => r,
@@ -1585,25 +1654,8 @@ async fn build_git_context_for_path(cwd: &std::path::Path) -> String {
     ctx
 }
 
-/// Build the LSP context section that gets appended to the system
-/// prompt for a turn.
-///
-/// This is the production assembly path used by
-/// [`DefaultTurnRuntime::run_turn`]. It:
-///
-/// 1. Resolves the renderer tier from the model profile family
-///    (unless the caller set an explicit override).
-/// 2. Builds an [`egglsp::LspContextPolicy`] from the resolved
-///    tier, inferred workflow, and task risk.
-/// 3. Routes to the task-aware collection path when the input has
-///    workflow metadata, otherwise to the status-only path.
-/// 4. Returns the rendered section or `None` when the LSP service
-///    has no clients and the empty-packet fallback path produces
-///    nothing.
-///
-/// `pub(crate)` so turn-runtime tests can exercise the path
-/// directly. The `model_family` argument is the resolved
-/// [`crate::model_profile::ResolvedModelProfile::family`] string.
+/// Resolve the tier and workflow, collect task-aware or status-only LSP evidence,
+/// and render the turn's prompt section. Returns `None` for an empty result.
 pub(crate) async fn assemble_lsp_context_for_turn(
     lsp_service: &Arc<crate::lsp::service::LspService>,
     lsp_context_input: Option<LspAgentContextInput>,
@@ -1642,10 +1694,6 @@ pub(crate) async fn assemble_lsp_context_for_turn(
         tool.lsp_context_for_agent().await
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests — Pass 5: tier-resolution wiring
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod failure_classification_tests {
@@ -1957,10 +2005,6 @@ mod tier_resolution_tests {
 
     #[test]
     fn turn_runtime_truncation_notes_visible_for_small_model() {
-        // Small tier must keep truncation notes visible — Small is a
-        // content-breadth filter, not a verbosity filter — so we assert it
-        // at the renderer level with the `model_tier: Small` config the
-        // runtime produces for a tool-fragile model.
         use egglsp::context::{
             LspContextItem, LspContextItemKind, LspContextPacket, LspContextPacketMode,
             LspContextRequest, LspContextScore, LspContextTruncation, LspEvidenceFreshness,
@@ -1997,7 +2041,6 @@ mod tier_resolution_tests {
             },
             payload: None,
         };
-        // A cross-file reference that Small tier must drop.
         let cross_ref = LspContextItem {
             kind: LspContextItemKind::Reference,
             file: PathBuf::from("other.rs"),
@@ -2051,24 +2094,20 @@ mod tier_resolution_tests {
             truncation,
         };
 
-        // Simulate the runtime-produced Small-tier config.
         let small_config = egglsp::LspContextRenderConfig {
             model_tier: egglsp::ModelTier::Small,
             ..Default::default()
         };
         let rendered = egglsp::render_lsp_context_for_agent(&packet, &small_config);
 
-        // Truncation notes are visible.
         assert!(
             rendered.contains("references truncated"),
             "Small tier must keep truncation notes visible: {rendered}"
         );
-        // Hunk-local diagnostics/definitions are present.
         assert!(
             rendered.contains("## Definitions (hunk-local)"),
             "Small tier must show hunk-local definitions section: {rendered}"
         );
-        // Cross-file broad references are absent.
         assert!(
             !rendered.contains("## References"),
             "Small tier must omit cross-file references: {rendered}"
@@ -2081,9 +2120,6 @@ mod tier_resolution_tests {
 
     #[test]
     fn turn_runtime_frontier_tier_keeps_references_visible() {
-        // Frontier tier keeps the references section when the
-        // packet contains reference items. Mirrors the runtime
-        // wiring for frontier_reasoning family.
         use egglsp::context::{
             LspContextItem, LspContextItemKind, LspContextPacket, LspContextPacketMode,
             LspContextRequest, LspContextScore, LspEvidenceFreshness, LspEvidenceProvenance,
@@ -2154,12 +2190,6 @@ mod tier_resolution_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn turn_runtime_assemble_helper_returns_none_without_clients() {
-        // End-to-end smoke for `assemble_lsp_context_for_turn` with
-        // an empty LspService: with no clients and no metadata the
-        // status-only path returns None, matching the pre-refactor
-        // behavior. The key invariant: the helper compiles and
-        // resolves the tier without panicking, and the no-metadata
-        // path still routes to status-only.
         use std::path::PathBuf;
         let service = crate::lsp::service::LspService::new_arc(crate::lsp::config_lsp_to_egglsp(
             crate::config::schema::LspConfig::default(),
@@ -2175,6 +2205,173 @@ mod tier_resolution_tests {
 }
 
 #[cfg(test)]
+mod media_capability_turn_tests {
+    use super::*;
+
+    #[test]
+    fn resolved_media_capability_is_carried_on_the_request_wire_policy() {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "provider": {
+                "openai": {
+                    "models": {
+                        "gpt-4o": {
+                            "capabilities": {
+                                "image": false,
+                                "audio": true,
+                                "document": false
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+        .expect("media override parses");
+        let mut wire_policy = crate::provider::ProviderWirePolicy::default();
+        assign_turn_media_capabilities(&mut wire_policy, &config, "openai", "gpt-4o", None);
+        let request = crate::provider::ChatRequest {
+            messages: Vec::new(),
+            model: "gpt-4o".to_string(),
+            tools: None,
+            system: None,
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
+            response_format: None,
+            thinking_budget: None,
+            reasoning_effort: None,
+            context: crate::provider::ProviderRequestContext {
+                wire_policy: Some(Arc::new(wire_policy)),
+                ..Default::default()
+            },
+        };
+        let media = &request
+            .context
+            .wire_policy
+            .as_ref()
+            .expect("wire policy is attached to the request")
+            .media;
+        assert_eq!(media.image, crate::provider::MediaSupport::Unsupported);
+        assert_eq!(media.audio, crate::provider::MediaSupport::Supported);
+        assert_eq!(media.video, crate::provider::MediaSupport::Unknown);
+        assert_eq!(media.document, crate::provider::MediaSupport::Unsupported);
+    }
+
+    fn selected_model_info(supports_vision: bool) -> crate::provider::ModelInfo {
+        crate::provider::ModelInfo {
+            id: "unlisted-model".to_string(),
+            name: "unlisted-model".to_string(),
+            provider: "unlisted-provider".to_string(),
+            context_window: 0,
+            max_output_tokens: None,
+            supports_tools: false,
+            supports_vision,
+            variants: Vec::new(),
+            reasoning_capability: None,
+        }
+    }
+
+    fn resolved_image(
+        selected_model_info: Option<&crate::provider::ModelInfo>,
+    ) -> crate::provider::MediaSupport {
+        let mut wire_policy = crate::provider::ProviderWirePolicy::default();
+        assign_turn_media_capabilities(
+            &mut wire_policy,
+            &Config::default(),
+            "unlisted-provider",
+            "unlisted-model",
+            selected_model_info,
+        );
+        wire_policy.media.image
+    }
+
+    #[test]
+    fn positive_selected_model_fact_reaches_turn_resolver() {
+        let selected_model_info = selected_model_info(true);
+        assert_eq!(
+            resolved_image(Some(&selected_model_info)),
+            crate::provider::MediaSupport::Supported
+        );
+    }
+
+    #[test]
+    fn absent_selection_does_not_fabricate_image_support() {
+        assert_eq!(resolved_image(None), crate::provider::MediaSupport::Unknown);
+    }
+
+    #[test]
+    fn inaccessible_selected_model_fact_withholds_image() {
+        let selected_model_info = selected_model_info(false);
+        assert_eq!(selected_model_info.image_discovery(), None);
+        assert_eq!(
+            resolved_image(Some(&selected_model_info)),
+            crate::provider::MediaSupport::Unknown
+        );
+    }
+}
+
+#[cfg(test)]
+mod workspace_root_disclosure_tests {
+    use super::*;
+    use crate::tool::Tool;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn disclosure_is_one_time_and_usable_as_the_file_tool_root() {
+        let workspace = tempfile::tempdir().expect("create workspace");
+        let expected = "read through the disclosed root";
+        std::fs::write(workspace.path().join("root-check.txt"), expected)
+            .expect("write root-check file");
+        let mut messages = vec![codegg_protocol::dto::ProviderMessage::User {
+            content: vec![codegg_protocol::dto::ContentPart::Text {
+                text: "Read root-check.txt".to_string(),
+            }],
+        }];
+
+        assert!(append_workspace_root_disclosure(
+            &mut messages,
+            workspace.path()
+        ));
+        assert!(!append_workspace_root_disclosure(
+            &mut messages,
+            workspace.path()
+        ));
+        let notice = messages
+            .iter()
+            .find_map(|message| match message {
+                codegg_protocol::dto::ProviderMessage::User { content } => {
+                    content.iter().find_map(|part| match part {
+                        codegg_protocol::dto::ContentPart::Text { text }
+                            if text.contains(WORKSPACE_ROOT_DISCLOSURE_PREFIX) =>
+                        {
+                            Some(text.as_str())
+                        }
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .expect("session notice is part of the user message history");
+        assert_eq!(notice.matches(WORKSPACE_ROOT_DISCLOSURE_PREFIX).count(), 1);
+        assert!(notice.contains("display-only"), "{notice}");
+        let disclosed_root = notice
+            .split(WORKSPACE_ROOT_DISCLOSURE_PREFIX)
+            .nth(1)
+            .and_then(|suffix| suffix.lines().next())
+            .expect("notice contains a literal root");
+        assert_eq!(
+            disclosed_root,
+            workspace.path().to_str().expect("UTF-8 workspace")
+        );
+        let read_tool = crate::tool::read::ReadTool::new()
+            .with_allowed_root(std::path::PathBuf::from(disclosed_root));
+        let output = read_tool
+            .execute(serde_json::json!({"path": "root-check.txt"}))
+            .await
+            .expect("file tool resolves paths from the disclosed root");
+        assert!(output.contains(expected), "{output}");
+    }
+}
+
+#[cfg(test)]
 mod tool_contract_summary_tests {
     use super::*;
     use crate::tool::contract::{
@@ -2186,6 +2383,9 @@ mod tool_contract_summary_tests {
 
     #[async_trait::async_trait]
     impl Tool for ProbeTool {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             "probe_read"
         }

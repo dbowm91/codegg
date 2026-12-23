@@ -1,0 +1,45 @@
+┌ Terminal ──────────────────┐┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+│                            │││ Read notes.txt in the workspace, then reply with exactly DONE-CAP and nothing else.
+│no terminal attached to this││
+│workspace                   ││CodeGG session context (provided once): workspace root (literal path): /private/tmp/a009fix-20261208T1832Z/workspace
+│                            ││Tool-output path redaction is display-only: <workspace> and <home> are placeholders, not filesystem paths. Use the
+│                            │││ literal root for file-tool paths and shell commands.
+│                            ││I'll read the file first.
+│                            ││  ✓ read /private/tmp/a009fix-20261208T1832Z/workspace/notes.txt (+3 lines) expand
+│                            ││DONE-CAP
+│                            │││ Reply with exactly TWO-CAP and nothing else.
+│                            ││TWO-CAP
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││ ▌ Esc normal · type
+│                            ││[INS] [build][LLM]  ❯
+│                            ││Ask anything…
+│                            ││
+│                            ││ idle   workspace  /private/tmp/a009fix-20261208T1832Z/workspace                                    ↓26.2k ↑6 20%  20%
+└────────────────────────────┘└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

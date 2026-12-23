@@ -15,6 +15,8 @@ CodeGG requires two distinct planning horizons:
 
 These horizons MUST remain separate. Interim plans may discover evidence that warrants a long-term change, but they MUST NOT silently edit long-term direction to match the easiest implementation.
 
+The planning tools serve distinct scopes: `goal` is session intent; `work_plan` is the durable actionable slice and revision; `work_order` is the future-session queue; `todowrite`/`todoread` track bounded in-turn steps; and `task` manages live delegated runs. The checklist is a progress projection, not the durable plan database. Use the goal tools for session objectives, WorkPlan for the active durable slice, WorkOrder for queued future work, and todo tools for steps completed within the current turn.
+
 ## 2. Document classes
 
 ### 2.1 Canonical long-term documents
@@ -314,3 +316,22 @@ The long-term roadmap is expected to produce subsystem roadmaps approximately al
 - operational hardening and ecosystem bridges.
 
 This is an initial decomposition, not a fixed release list. A subsystem boundary MAY be split when ownership or dependency analysis warrants it.
+
+## 13. Planning corpus documents and anchors
+
+For projects using the planning corpus defined by ADR-0074:
+
+- The corpus is one repository per project, outside the workspace checkout, with a read-only root.
+  Do not treat the checkout as the corpus root or grant ordinary tools corpus write authority.
+- A section address uses a normalized Markdown path relative to the corpus root and a heading anchor,
+  never an absolute path or stored line number. For example:
+  `plans/implementation/example.md#acceptance-criteria`.
+- Use the resolver's heading-slug convention for stable headings. For a heading likely to be renamed,
+  add an explicit stable id in `{#id}` form, such as `## Ownership {#ownership}`. The explicit id
+  takes precedence over the generated slug. Missing or ambiguous anchors are refused; do not rely on
+  first-match behavior.
+- The section body remains in the corpus document. A checklist address is a reference, not a place to
+  copy instructions; consult the ordinary read surface when the body is needed.
+
+See `plans/adrs/ADR-0074-planning-corpus-authority-and-delegated-assignment.md` and the active P001
+implementation plan for the resolver and address contract.

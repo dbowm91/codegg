@@ -73,6 +73,7 @@ flate2.workspace = true
 tar.workspace = true
 xz2 = "0.1"
 walkdir.workspace = true
+globset = "0.4"
 dirs.workspace = true
 eggfetch-core = { workspace = true, features = ["http1", "tls-rustls"] }
 similar.workspace = true

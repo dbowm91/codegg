@@ -135,6 +135,18 @@ async fn project_discovery_with_engine(
 /// This enables on-demand tool discovery - the LLM can search for tools
 /// based on the current context, and only relevant tools need to be
 /// sent to the LLM.
+fn concise_listing_description(description: &str) -> String {
+    const MAX_CHARS: usize = 160;
+    let one_line = description.lines().next().unwrap_or("").trim();
+    if one_line.chars().count() <= MAX_CHARS {
+        one_line.to_string()
+    } else {
+        let mut short: String = one_line.chars().take(MAX_CHARS - 3).collect();
+        short.push_str("...");
+        short
+    }
+}
+
 #[derive(Clone)]
 pub struct ToolSearchTool {
     catalog: Arc<ToolCatalog>,
@@ -331,6 +343,10 @@ fn meets_search_threshold(
 
 #[async_trait]
 impl Tool for ToolSearchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "tool_search"
     }
@@ -497,7 +513,7 @@ impl Tool for ToolSearchTool {
                     json!({
                         "canonical_name": metadata.name,
                         "name": metadata.name,
-                        "description": metadata.description,
+                        "description": concise_listing_description(&metadata.description),
                         "defer_load": metadata.defer_load,
                         "schema_available": true,
                         "category": metadata.category,
@@ -635,7 +651,7 @@ impl Tool for ToolSearchTool {
                 json!({
                     "canonical_name": metadata.name,
                     "name": metadata.name,
-                    "description": metadata.description,
+                    "description": concise_listing_description(&metadata.description),
                     "defer_load": metadata.defer_load,
                     "schema_available": true,
                     "category": metadata.category,
@@ -687,6 +703,9 @@ mod tests {
 
     #[async_trait]
     impl Tool for MockTool {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             self.name
         }

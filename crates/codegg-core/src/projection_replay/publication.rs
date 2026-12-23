@@ -7,7 +7,7 @@ pub fn projection_events_from_core(
 ) -> Vec<(ProjectionStreamKind, ProjectionEnvelope)> {
     let mut result = Vec::new();
 
-    // M006-B: LSP diagnostics are project-scoped and are emitted on the
+    // LSP diagnostics are project-scoped and are emitted on the
     // `Project` stream only. Handled before the session-keyed match.
     if let CoreEvent::LspDiagnosticsUpdated {
         project_id, file, ..
@@ -308,7 +308,7 @@ pub fn projection_events_from_core(
                 at: envelope.timestamp_ms,
             },
         )),
-        // M002: the body-free transcript-advanced hint. It carries the run
+        // The body-free transcript-advanced hint. It carries the run
         // id, the committed high-water ordinal, and the recording-stopped
         // flag — and nothing else. There is no body to copy here, which is
         // the point: the hint cannot leak what the page read is gated on.
@@ -344,7 +344,7 @@ pub fn projection_events_from_core(
                 group: group.clone(),
             },
         )),
-        CoreEvent::FileChanged { path, action } => {
+        CoreEvent::FileChanged { path, action, .. } => {
             let change = match action.as_str() {
                 "created" => codegg_protocol::projection::dto::FileChangeProjection::Created {
                     path: path.clone(),
@@ -477,7 +477,7 @@ pub fn projection_events_from_core(
             };
             Some((session_id.clone(), None, event))
         }
-        // M007-H (D3, D4): the daemon owns the plan and the test runner, so
+        // The daemon owns the plan and the test runner, so
         // it publishes both and a frontend reads the published answer.
         CoreEvent::WorkPlanUpdated { session_id, plan } => {
             let event = ProjectionEvent::WorkPlanUpdated {
@@ -742,7 +742,7 @@ pub fn projection_events_from_core(
                 },
             ))
         }
-        // Idle-delivery completion (C004 fanout, ADR-0031): one
+        // Idle-delivery completion: one
         // `BackgroundJobCompleted` per logical terminal adapts to the
         // existing session job list so consumers observe the terminal
         // with no new event type and no new authority. `workspace_id`
@@ -870,7 +870,7 @@ pub fn projection_events_from_core(
             };
             Some((session_id.clone().unwrap_or_default(), None, event))
         }
-        // M006-B: project-scoped, routed on the **Project** stream only.
+        // Project-scoped, routed on the **Project** stream only.
         //
         // Every other arm above is session-keyed and pushed to both streams.
         // Diagnostics must not be: the session reducer has no place for
@@ -1166,5 +1166,23 @@ mod tests {
             })
             .expect("a ModelSelected projection event");
         assert_eq!(published, "anthropic/claude");
+    }
+
+    #[test]
+    fn attention_notification_has_no_projection_mapping() {
+        let envelope = EventEnvelope {
+            protocol_version: 1,
+            event_seq: 13,
+            timestamp_ms: 1_700_000_000_003,
+            session_id: Some("session-beta".into()),
+            turn_id: None,
+            payload: CoreEvent::AttentionNotification {
+                session_id: "session-beta".into(),
+                project_id: "project-beta".into(),
+                class: codegg_protocol::core::AttentionClass::AgentQuestion,
+                label: "Beta Project / Beta Session".into(),
+            },
+        };
+        assert!(projection_events_from_core(&envelope).is_empty());
     }
 }

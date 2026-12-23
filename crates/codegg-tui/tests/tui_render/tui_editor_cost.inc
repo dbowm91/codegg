@@ -1,7 +1,7 @@
-//! M005: the editor's draw path, counted.
+//! The editor's draw path, counted.
 //!
-//! `tui_render_cost.inc` measures the content caches C006 introduced and
-//! `tui_frame_cost.inc` the frame composition M001 removed. This member
+//! `tui_render_cost.inc` measures the content caches and `tui_frame_cost.inc`
+//! the frame composition. This member
 //! measures the **editor's** draw path: the per-row read and its character
 //! walk, the viewport's horizontal clamp, the semantic-token scan, and the
 //! highlight cache's prefix check.
@@ -87,7 +87,11 @@ fn draw(fixture: &mut Fixture, snapshot: &DocumentSnapshot, width: u16, height: 
     terminal
         .draw(|frame| {
             EditorWidget {
+                changed_lines: &[],
+                breakpoints: &[],
+                execution_line: None,
                 path: "src/lib.rs",
+                profile: "",
                 status: "synced",
                 status_caveat: false,
                 notice: None,
@@ -96,7 +100,6 @@ fn draw(fixture: &mut Fixture, snapshot: &DocumentSnapshot, width: u16, height: 
                 mode: EditorMode::Normal,
                 buffer_focused: true,
                 pending_prefix: EditorPrefix::Idle,
-                menu: None,
                 command_active: false,
                 command_line: "",
                 command_selection: 0,
@@ -206,9 +209,7 @@ fn rows_of_short_lines() -> String {
         .collect()
 }
 
-/// Sixty 4,000-byte lines: long enough that reading one whole is the cost
-/// this milestone removes, and short enough that the frame budget renders
-/// all forty rows.
+/// Sixty 4,000-byte lines make whole-line reads expensive while keeping forty rows within the frame budget.
 fn rows_of_long_lines() -> String {
     (0..60)
         .map(|_| format!("{}\n", "x".repeat(4_000)))
@@ -277,10 +278,8 @@ fn five_thousand_lines() -> (DocumentBuffer, EditorHighlight) {
 
 /// A warm frame reads each visible row **once**.
 ///
-/// Two passes read the visible window — the viewport's horizontal clamp
-/// measures every visible line, and the draw reads every row — so an
-/// unchanged frame used to pay the height twice. The clamp is memoized, so
-/// the second pass is the only one left.
+/// The viewport clamp measures visible lines and drawing reads visible rows.
+/// A memoized clamp leaves one row read per warm frame.
 #[test]
 fn a_warm_frame_reads_each_visible_row_once() {
     let snapshot = DocumentBuffer::new(rows_of_short_lines()).snapshot();
@@ -969,11 +968,8 @@ fn buffer_text(buffer: &Buffer) -> String {
 
 /// A warm frame after an edit draws what a cold frame draws.
 ///
-/// This is the clamp cache's correctness case with the **revision** moving
-/// under it: the edit makes the document longer, so the horizontal clamp has
-/// to re-measure and let the view scroll further right. A cache that kept
-/// the old width would clamp the scroll at the old document's edge — the
-/// view can no longer reach the end of a line that grew.
+/// After an edit increases document width, the view can scroll to the end of
+/// the longer line because the clamp cache measures the new revision.
 #[test]
 fn a_frame_after_an_edit_draws_what_a_cold_frame_draws() {
     let mut buffer = DocumentBuffer::new("x".repeat(200));

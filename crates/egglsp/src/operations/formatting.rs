@@ -208,7 +208,7 @@ impl LspOperations {
         Ok(edits)
     }
 
-    // ── Phase 4 Pass 8: typed format-preview surface ────────────────
+    // ── Typed format-preview surface ────────────────
 
     /// Preview-only `textDocument/formatting` returning a typed
     /// [`FormattingPreview`] DTO. Capability-gated: returns
@@ -519,7 +519,7 @@ mod tests {
             .is_none());
     }
 
-    // ---- Pass 8: base-freshness semantics ----
+    // ---- Base-freshness semantics ----
 
     #[test]
     fn versioned_file_evidence_round_trips_through_serde() {
@@ -595,7 +595,7 @@ mod tests {
         assert_eq!(preview.before_hash, preview.final_disk_hash);
     }
 
-    // ---- Pass 4: raw edit hash integrity ----
+    // ---- Raw edit hash integrity ----
 
     #[test]
     fn formatting_long_replacement_hash_uses_full_text() {

@@ -22,90 +22,10 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio::sync::Mutex;
 
-// The scripted provider lives in the shared test tree because the M011
-// composed race needs it too. This family's root binds that tree as
-// `common`, so the harness reaches the provider through it. A private
-// `#[path]` include here would compile a second copy of the same file — and
-// its path is relative to *this file's* directory, so it breaks the moment
-// the family moves.
+// Shared through this family's `common` module to avoid compiling a duplicate provider.
 use super::common::scripted_provider::ScriptedProvider;
 
-// =============================================================================
-// HARNESS DOCUMENTATION
-// =============================================================================
-//
-// This test module harnesses AgentLoop with scripted providers and fake
-// tools: transcript validity, tool execution, permissions, retries, and compaction.
-//
-// HOW TO SCRIPT PROVIDER TURNS
-// ----------------------------
-// Create a ScriptedProvider with a vec of response vecs. Each inner vec is one
-// provider turn; the harness advances to the next response on each call.
-//
-// Example:
-//   let responses = vec![
-//       vec![ChatEvent::ToolCall(...), ChatEvent::Finish {...}],  // Turn 1
-//       vec![ChatEvent::TextDelta(...), ChatEvent::Finish {...}], // Turn 2
-//   ];
-//   let provider = Box::new(ScriptedProvider::new(responses));
-//
-// For more complex sequencing, use FollowUpProvider or implement your own Provider
-// that records calls and returns scripted responses based on call count.
-//
-// HOW TO INSPECT RECORDED REQUESTS
-// --------------------------------
-// ScriptedProvider and similar test providers record all ChatRequest objects
-// sent to stream(). Access them via get_requests():
-//
-//   let requests = scripted_provider.get_requests()
-//   assert_eq!(requests.len(), 2);
-//   // Second request should contain tool result from first turn:
-//   let has_tool_result = requests[1].messages.iter().any(|m| matches!(m, Message::Tool { .. }));
-//
-// Each ChatRequest contains messages, model, tools, etc. Inspect the fields you
-// need to verify the transcript is valid for the provider being tested.
-//
-// HOW TO ADD FAKE TOOLS
-// ---------------------
-// Implement the Tool trait for your struct. The harness uses ToolRegistry which
-// you can populate before building the AgentLoop:
-//
-//   struct MyTool;
-//   #[async_trait]
-//   impl Tool for MyTool {
-//       fn name(&self) -> &str { "my_tool" }
-//       fn description(&self) -> &str { "Does something" }
-//       fn parameters(&self) -> serde_json::Value { ... }
-//       async fn execute(&self, input: serde_json::Value) -> Result<String, ToolError> { ... }
-//   }
-//
-//   let mut registry = ToolRegistry::new();
-//   registry.register(MyTool);
-//
-// TRANSCRIPT INVARIANTS
-// ---------------------
-// The following invariants MUST be preserved by AgentLoop for valid provider transcripts:
-//
-// 1. ASSISTANT TOOL CALLS: When a provider emits ToolCall events, the subsequent
-//    Message::Assistant in the next request MUST contain matching tool_calls with
-//    the same id, name, and arguments.
-//
-// 2. TOOL RESULT MATCHING: Every Message::Tool must have a tool_call_id that matches
-//    a prior assistant tool_calls[].id. The tool result should follow the assistant
-//    message in the message sequence.
-//
-// 3. MESSAGE ORDER: For tool-using turns, the sequence must be:
-//    [... prior messages ..., Assistant{content, tool_calls}, Tool{tool_call_id, content}, ...]
-//
-// 4. PERMISSION DENIAL: When a tool is denied, the next provider request must contain
-//    a Tool result with an error message (starts with "Error:" or contains "denied").
-//
-// 5. MISSING TOOL: When a tool is not found, the next provider request must contain
-//    a Tool result with an error message (contains "not found" or "Error").
-//
-// =============================================================================
-//
-// See `architecture/agent.md` for the harness's place in the agent loop.
+// AgentLoop test harness for scripted providers and fake tools. See `architecture/agent.md`.
 
 /// Helper to collect events from the GlobalEventBus during tests.
 /// Optionally filters events by session_id to avoid cross-test contamination.
@@ -356,6 +276,7 @@ impl Provider for PeerEvidenceDuringStreamProvider {
             id: "test/model".into(),
             name: "Test Model".into(),
             provider: "test".into(),
+            reasoning_capability: None,
             context_window: 4096,
             max_output_tokens: Some(2048),
             supports_tools: true,
@@ -369,6 +290,9 @@ struct CountedWriteTool(Arc<AtomicUsize>);
 
 #[async_trait]
 impl Tool for CountedWriteTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "write"
     }
@@ -404,6 +328,9 @@ impl EchoArgsTool {
 
 #[async_trait]
 impl Tool for EchoArgsTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "echo_args"
     }
@@ -443,6 +370,9 @@ impl SlowEchoTool {
 
 #[async_trait]
 impl Tool for SlowEchoTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "slow_echo"
     }
@@ -499,6 +429,9 @@ fn update_peak(peak: &AtomicUsize, current: usize) {
 
 #[async_trait]
 impl Tool for BatchOwnerTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -541,6 +474,9 @@ impl ParallelTool {
 
 #[async_trait]
 impl Tool for ParallelTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         &self.tool_name
     }
@@ -597,6 +533,9 @@ impl QuestionTool {
 
 #[async_trait]
 impl Tool for QuestionTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "question"
     }
@@ -688,6 +627,7 @@ pub async fn build_test_agent_loop_with_pool_and_config(
 ) -> AgentLoop {
     let agents = vec![Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: "build".to_string(),
         role: None,
         description: "Test agent".to_string(),
@@ -702,6 +642,9 @@ pub async fn build_test_agent_loop_with_pool_and_config(
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -759,6 +702,7 @@ async fn build_test_agent_loop_with_permissions(
 ) -> AgentLoop {
     let agents = vec![Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: "build".to_string(),
         role: None,
         description: "Test agent".to_string(),
@@ -773,6 +717,9 @@ async fn build_test_agent_loop_with_permissions(
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -939,6 +886,7 @@ async fn pinned_eggsearch_agent_loop_uses_each_accepted_workspace_root() {
         registry.register(RepoSearchTool::with_search_runtime(runtime));
         let agents = vec![Agent {
             git_read_only: true,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".into(),
             role: None,
             description: "Pinned Eggsearch pair qualification".into(),
@@ -953,6 +901,9 @@ async fn pinned_eggsearch_agent_loop_uses_each_accepted_workspace_root() {
             system_prompt: None,
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -1146,6 +1097,7 @@ async fn verify_and_two_explicit_in_progress_todos_reach_the_model_through_agent
     let mut agent_loop = AgentLoop::new(
         vec![Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".into(),
             role: None,
             description: "C007 same-session workflow qualification".into(),
@@ -1160,6 +1112,9 @@ async fn verify_and_two_explicit_in_progress_todos_reach_the_model_through_agent
             system_prompt: None,
             permissions: Default::default(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -1235,6 +1190,7 @@ async fn build_test_agent_loop_with_config(
 ) -> AgentLoop {
     let agents = vec![Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: "build".to_string(),
         role: None,
         description: "Test agent".to_string(),
@@ -1249,6 +1205,9 @@ async fn build_test_agent_loop_with_config(
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -1465,7 +1424,7 @@ fn assert_no_orphan_tool_results(msgs: &[Message]) {
 }
 
 // =============================================================================
-// PROGRESS-RECOVERY INTEGRATION (milestone C001)
+// PROGRESS-RECOVERY INTEGRATION
 // =============================================================================
 //
 // These drive the *real* `AgentLoop` observation path — the construction site in
@@ -1480,6 +1439,9 @@ struct ReadProbeTool;
 
 #[async_trait]
 impl Tool for ReadProbeTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "probe_read"
     }
@@ -1519,6 +1481,9 @@ struct LargeSourceReadTool;
 
 #[async_trait]
 impl Tool for LargeSourceReadTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "read"
     }
@@ -1557,6 +1522,9 @@ struct FailingBuildTool;
 
 #[async_trait]
 impl Tool for FailingBuildTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "probe_build"
     }
@@ -1596,6 +1564,9 @@ struct ShellProbeTool;
 
 #[async_trait]
 impl Tool for ShellProbeTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "probe_shell"
     }
@@ -1638,6 +1609,9 @@ struct DeferredSchemaTool;
 
 #[async_trait]
 impl Tool for DeferredSchemaTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "deferred_probe"
     }
@@ -1694,6 +1668,7 @@ impl Provider for DeferredSchemaRejectingProvider {
             id: "test/model".into(),
             name: "Test Model".into(),
             provider: "anthropic".into(),
+            reasoning_capability: None,
             context_window: 4096,
             max_output_tokens: Some(2048),
             supports_tools: true,
@@ -1889,25 +1864,7 @@ async fn first_use_apply_patch_create_then_grep_runs_through_agent_broker() {
     );
 }
 
-/// The regression, through the real loop: one provider turn emitting a batch of
-/// ten *distinct* failing builds.
-///
-/// At baseline the `EquivalentError` arm matched on tool name plus error class
-/// alone, so these ten different commands — ten different crates, ten different
-/// error messages — read as one repeating incident and climbed Nudge → Correct
-/// → RestoreBasePalette → Replan → Stall. The turn was terminated and the model
-/// was told "Agent stalled" while it was bisecting a build failure.
-///
-/// Note the shape matters: the failures must be consecutive. An intervening
-/// successful read is progress and resets the ladder, which is why a
-/// read-then-fail-per-round sequence does *not* reproduce this — it only hides
-/// it. The batch below is the honest reproduction.
-///
-/// The signal is how many provider turns were consumed, not a bus event: the
-/// global event bus is process-global, so asserting on it from a parallel test
-/// binary would be racy. A stalled turn breaks out of the loop, so the scripted
-/// provider stops being called and the turn count falls short of the two this
-/// sequence needs.
+/// Distinct failing build inputs remain distinct progress incidents in the real agent loop.
 #[tokio::test]
 async fn a_batch_of_distinct_failing_commands_does_not_stall_the_turn() {
     const ATTEMPTS: usize = 10;
@@ -1942,10 +1899,7 @@ async fn a_batch_of_distinct_failing_commands_does_not_stall_the_turn() {
     );
 }
 
-/// Coverage for the ordinary explore shape: many reads interleaved with
-/// successful shell calls, none of them repeating. This is the shape the removed
-/// `ShortCycle` arm used to kill, so it stays pinned even though that arm is
-/// long gone.
+/// Ordinary exploration with non-repeating reads and successful shell calls stays within budget.
 #[tokio::test]
 async fn exploring_with_alternating_reads_and_shell_never_stalls() {
     const ROUNDS: usize = 8;
@@ -2040,7 +1994,7 @@ async fn repeated_unknown_outcomes_remain_bounded_by_the_hard_turn_limit() {
         .await
         .expect("hard turn exhaustion is a normal bounded completion");
     // Three bounded provider iterations, then exactly one tool-stripped
-    // summary call (C001). The fourth scripted response itself offers a tool
+    // summary call. The fourth scripted response itself offers a tool
     // call; it is not dispatched, which is why there is no fifth request.
     assert_eq!(
         provider.request_count().await,
@@ -2197,6 +2151,8 @@ async fn peer_evidence_arriving_during_provider_stream_fences_returned_tool_batc
             version: 1,
             lease_generation: 1,
             lease_expires_at: None,
+            note: None,
+            instruction: None,
             updated_at: 1,
         },
         action: "claimed".into(),
@@ -2272,10 +2228,10 @@ async fn peer_evidence_arriving_during_provider_stream_fences_returned_tool_batc
 }
 
 // =============================================================================
-// M008 — THE PEER-OBSERVATION CONTRACT
+// THE PEER-OBSERVATION CONTRACT
 // =============================================================================
 //
-// M008 freezes the contract every comparison arm runs against
+// Freezes the contract every comparison arm runs against
 // (`architecture/blackboard_contract_matrix.md`). The peer-observation arm of
 // that contract has three clauses this module pins:
 //
@@ -2318,6 +2274,8 @@ mod m008_peer_observation_contract {
                 version,
                 lease_generation: 1,
                 lease_expires_at: None,
+                note: None,
+                instruction: None,
                 updated_at: version as i64,
             },
             action: "claimed".into(),
@@ -2713,6 +2671,8 @@ async fn unrelated_peer_change_does_not_fence_or_notify_member() {
             version: 1,
             lease_generation: 1,
             lease_expires_at: None,
+            note: None,
+            instruction: None,
             updated_at: 1,
         },
         action: "claimed".into(),
@@ -3020,13 +2980,10 @@ async fn test_post_tool_soft_stop_retries_and_continues_for_repo_task() {
             usage: TokenUsage::default(),
         },
     ];
-    let response2 = vec![
-        ChatEvent::TextDelta("Let me continue".to_string().into()),
-        ChatEvent::Finish {
-            stop_reason: "stop".to_string().into(),
-            usage: TokenUsage::default(),
-        },
-    ];
+    let response2 = vec![ChatEvent::Finish {
+        stop_reason: "stop".to_string().into(),
+        usage: TokenUsage::default(),
+    }];
     let response3 = vec![
         ChatEvent::ToolCall(ToolCall {
             id: "call_2".to_string().into(),
@@ -3073,6 +3030,45 @@ async fn test_post_tool_soft_stop_retries_and_continues_for_repo_task() {
     assert!(
         has_second_tool_result,
         "Expected a tool result for call_2 in a later provider request"
+    );
+}
+
+#[tokio::test]
+async fn test_post_tool_soft_stop_with_visible_text_ends_the_turn() {
+    let response1 = vec![
+        ChatEvent::ToolCall(ToolCall {
+            id: "call_1".to_string().into(),
+            name: "echo_args".to_string().into(),
+            arguments: serde_json::json!({"value": "first"}),
+        }),
+        ChatEvent::Finish {
+            stop_reason: "tool_calls".to_string().into(),
+            usage: TokenUsage::default(),
+        },
+    ];
+    let response2 = vec![
+        ChatEvent::TextDelta("Here is the layout".to_string().into()),
+        ChatEvent::Finish {
+            stop_reason: "stop".to_string().into(),
+            usage: TokenUsage::default(),
+        },
+    ];
+
+    let scripted_provider = Box::new(ScriptedProvider::new(vec![response1, response2]));
+    let mut registry = ToolRegistry::new();
+    registry.register(EchoArgsTool::new());
+
+    let mut agent_loop = build_test_agent_loop(scripted_provider.clone(), registry).await;
+    agent_loop
+        .run(make_chat_request("Review this codebase layout"))
+        .await
+        .expect("a soft stop that answered ends the turn");
+
+    let requests = scripted_provider.get_requests().await;
+    assert_eq!(
+        requests.len(),
+        2,
+        "a soft stop carrying visible text is the answer, so the recovery arm must not fire"
     );
 }
 
@@ -3759,6 +3755,7 @@ impl Provider for RetryThenSuccessProvider {
             supports_tools: true,
             supports_vision: false,
             variants: vec![],
+            reasoning_capability: None,
         }])
     }
 }
@@ -3965,6 +3962,7 @@ fn build_agent_loop_with_error_config(
 ) -> AgentLoop {
     let agents = vec![Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: "build".to_string(),
         role: None,
         description: "Test agent".to_string(),
@@ -3979,6 +3977,9 @@ fn build_agent_loop_with_error_config(
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -4191,6 +4192,7 @@ impl Provider for FollowUpProvider {
             supports_tools: true,
             supports_vision: false,
             variants: vec![],
+            reasoning_capability: None,
         }])
     }
 }
@@ -4219,24 +4221,12 @@ async fn test_no_follow_up_latency() {
     let elapsed = start.elapsed();
 
     assert!(result.is_ok(), "Should complete successfully");
-    // The agent loop uses non-blocking try_recv() to drain follow-ups, so a
-    // run with no queued follow-up must not block. We bound wall-clock to a
-    // generous 15s ceiling (well under the legacy 30s blocking wait) while
-    // remaining strict enough to catch regressions like a stray blocking
-    // recv(). A real blocking recv() would push elapsed to the stream idle
-    // timeout (120s), so 15s is comfortably above cold-start / contention
-    // jitter (the agent_loop runs at ~0.7s isolated, ~5-10s under heavy
-    // parallel load from other tests in this binary) yet well below any
-    // possible blocking-regression signature.
+    // A no-follow-up run must finish before the provider idle timeout; the 15s bound allows parallel-test load.
     assert!(
         elapsed < std::time::Duration::from_secs(15),
         "No-follow-up run should complete quickly, took {:?}",
         elapsed
     );
-    // Behavioral check: no follow-up was sent, so the provider must have been
-    // called exactly once. This is the deterministic core of the test — the
-    // timing bound above is a sanity check that catches blocking-receive
-    // regressions, while this assertion proves the loop did not loop.
     let provider_calls = scripted_provider.request_count().await;
     assert_eq!(
         provider_calls, 1,
@@ -4676,6 +4666,262 @@ async fn test_permission_ask_deny_once() {
     assert_no_orphan_tool_results(&req2.messages);
 }
 
+#[cfg(feature = "browser-real-chrome-tests")]
+async fn run_browser_act_approval_case(
+    session_id: &str,
+    tool_call_id: &str,
+    args: serde_json::Value,
+    decision: codegg::bus::PermissionDecision,
+) -> Result<(String, Option<serde_json::Value>, String), String> {
+    use codegg::bus::PermissionRegistry;
+    use codegg::permission::{PermissionLevel, PermissionRuleset, ToolRule};
+    use codegg::tool::browser::tools::BrowserActTool;
+
+    let permission_id = format!("{tool_call_id}-browser_act");
+    let responses = vec![
+        vec![
+            ChatEvent::ToolCall(ToolCall {
+                id: tool_call_id.to_owned().into(),
+                name: "browser_act".to_owned().into(),
+                arguments: args,
+            }),
+            ChatEvent::Finish {
+                stop_reason: "tool_calls".to_owned().into(),
+                usage: TokenUsage::default(),
+            },
+        ],
+        vec![
+            ChatEvent::TextDelta("approval case complete".to_owned().into()),
+            ChatEvent::Finish {
+                stop_reason: "stop".to_owned().into(),
+                usage: TokenUsage::default(),
+            },
+        ],
+    ];
+    let scripted_provider = Box::new(ScriptedProvider::new(responses));
+    let mut registry = ToolRegistry::new();
+    registry.register(BrowserActTool::new(None));
+    let permission_checker =
+        PermissionChecker::new(None, None).with_agent_rules(PermissionRuleset {
+            default: PermissionLevel::Allow,
+            tool_rules: vec![ToolRule {
+                tool: "browser_act".to_owned(),
+                level: PermissionLevel::Ask,
+                paths: None,
+                bash_patterns: None,
+            }],
+            path_rules: vec![],
+        });
+    let mut agent_loop = build_test_agent_loop_with_permissions(
+        scripted_provider.clone(),
+        registry,
+        permission_checker,
+    )
+    .await;
+    agent_loop.set_session_id(session_id);
+    let mut events = GlobalEventBus::subscribe();
+    let handle = tokio::spawn(async move {
+        agent_loop
+            .run(make_chat_request("approve browser action"))
+            .await
+    });
+
+    let pending = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match events.recv().await {
+                Ok(AppEvent::PermissionPending {
+                    session_id: event_session,
+                    perm_id,
+                    tool,
+                    args,
+                    ..
+                }) if event_session == session_id && perm_id == permission_id => {
+                    return Ok((tool, args));
+                }
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(count)) => {
+                    return Err(format!("permission event receiver lagged by {count}"));
+                }
+                Err(broadcast::error::RecvError::Closed) => {
+                    return Err("permission event bus closed".to_owned());
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| "timed out waiting for browser_act PermissionPending".to_owned())??;
+    let (pending_tool, pending_args) = pending;
+    if pending_tool != "browser_act" {
+        return Err(format!(
+            "pending tool was {pending_tool:?}, not browser_act"
+        ));
+    }
+
+    if !PermissionRegistry::respond_scoped(session_id, &permission_id, decision) {
+        return Err("scoped permission response was not accepted".to_owned());
+    }
+    handle
+        .await
+        .map_err(|error| format!("agent loop task failed: {error}"))?
+        .map_err(|error| format!("agent loop failed: {error}"))?;
+
+    let requests = scripted_provider.get_requests().await;
+    let result_request = requests
+        .iter()
+        .find(|request| {
+            request.messages.iter().any(|message| {
+                matches!(message, Message::Tool { tool_call_id: id, .. } if id.as_ref() == tool_call_id)
+            })
+        })
+        .ok_or_else(|| format!("no provider request recorded tool result {tool_call_id}"))?;
+    let content = match find_tool_message(&result_request.messages, tool_call_id) {
+        Some(Message::Tool { content, .. }) => content.to_string(),
+        _ => return Err(format!("missing tool result message for {tool_call_id}")),
+    };
+    Ok((pending_tool, pending_args, content))
+}
+
+#[cfg(feature = "browser-real-chrome-tests")]
+#[tokio::test(flavor = "current_thread")]
+async fn browser_act_approval_records_grant_deny_and_pending_args() {
+    use codegg::bus::PermissionDecision;
+    use codegg::tool::backend::{ToolBackendKind, ToolExecutionContext};
+    use codegg::tool::browser::tools::{BrowserActTool, BrowserTool};
+    use codegg::tool::Tool;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback browser fixture");
+    listener
+        .set_nonblocking(true)
+        .expect("make fixture server stoppable");
+    let address = listener.local_addr().expect("fixture server address");
+    let stopping = Arc::new(AtomicBool::new(false));
+    let server_stopping = Arc::clone(&stopping);
+    let fixture = include_str!("../fixtures/browser-review/index.html").to_owned();
+    let server = std::thread::spawn(move || {
+        while !server_stopping.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut request = [0_u8; 4096];
+                    let count = stream.read(&mut request).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..count]);
+                    let path = request
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (status, content_type, body) = if path == "/" {
+                        ("200 OK", "text/html; charset=utf-8", fixture.as_str())
+                    } else {
+                        ("404 Not Found", "application/json", "{}")
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let session_id = "browser-act-approval-gate";
+    let browser = BrowserTool::new(None);
+    let mut context = ToolExecutionContext::with_backend(ToolBackendKind::Native);
+    context.session_id = Some(session_id.to_owned());
+    let case_results = async {
+        let opened = browser
+            .execute_structured(
+                serde_json::json!({"action":"open","url":format!("http://{address}/")}),
+                Some(context.clone()),
+            )
+            .await
+            .map_err(|error| format!("open local fixture: {error}"))?;
+        if !opened.output.contains("Browser review fixture") {
+            return Err(format!("local fixture title missing: {}", opened.output));
+        }
+
+        let grant_args = serde_json::json!({
+            "action":"evaluate",
+            "expression":"(() => { document.body.dataset.granted = 'grant-ran'; return document.body.dataset.granted; })()"
+        });
+        let grant = run_browser_act_approval_case(
+            session_id,
+            "browser_act_grant",
+            grant_args,
+            PermissionDecision::AllowOnce,
+        )
+        .await?;
+
+        let deny_args = serde_json::json!({
+            "action":"evaluate",
+            "expression":"(() => { document.body.dataset.denied = 'deny-ran'; return document.body.dataset.denied; })()"
+        });
+        let deny = run_browser_act_approval_case(
+            session_id,
+            "browser_act_deny",
+            deny_args,
+            PermissionDecision::DenyOnce,
+        )
+        .await?;
+        let probe = BrowserActTool::new(None)
+            .execute_structured(
+                serde_json::json!({
+                    "action":"evaluate",
+                    "expression":"document.body.dataset.denied || 'not-executed'"
+                }),
+                Some(context.clone()),
+            )
+            .await
+            .map_err(|error| format!("probe denied browser action: {error}"))?;
+        Ok::<_, String>((grant, deny, probe.output))
+    }
+    .await;
+
+    let _ = browser
+        .execute_structured(serde_json::json!({"action":"close"}), Some(context))
+        .await;
+    stopping.store(true, Ordering::SeqCst);
+    server.join().expect("loopback fixture server exits");
+
+    let (grant, deny, probe) =
+        case_results.expect("browser approval cases complete against the local fixture");
+    assert_eq!(grant.0, "browser_act", "pending grant names browser_act");
+    eprintln!(
+        "MED-P005 browser_act grant PermissionPending.tool={} args={}",
+        grant.0.as_str(),
+        if grant.1.is_some() { "Some" } else { "None" }
+    );
+    eprintln!("MED-P005 browser_act grant result: {}", grant.2);
+    assert!(
+        grant.2.contains("grant-ran"),
+        "granted browser_act execution is recorded in the tool result: {}",
+        grant.2
+    );
+    assert_eq!(deny.0, "browser_act", "pending denial names browser_act");
+    eprintln!(
+        "MED-P005 browser_act deny PermissionPending.tool={} args={}",
+        deny.0.as_str(),
+        if deny.1.is_some() { "Some" } else { "None" }
+    );
+    eprintln!("MED-P005 browser_act deny result: {}", deny.2);
+    assert!(
+        deny.2.contains("denied"),
+        "denial is recorded as a refusal: {}",
+        deny.2
+    );
+    eprintln!("MED-P005 browser_act denied-action probe: {probe}");
+    assert!(
+        probe.contains("not-executed"),
+        "denied browser_act must not apply its requested DOM mutation: {probe}"
+    );
+}
+
 // =============================================================================
 // Packet 5: Mixed Multi-Tool Ordering And Concurrency
 // =============================================================================
@@ -5003,6 +5249,7 @@ async fn parent_and_subagent_batches_keep_independent_permit_owners() {
         AgentLoop::new(
             vec![Agent {
                 git_read_only: false,
+                capability: codegg::agent::AgentCapability::Full,
                 name: name.into(),
                 role: None,
                 description: name.into(),
@@ -5017,6 +5264,9 @@ async fn parent_and_subagent_batches_keep_independent_permit_owners() {
                 system_prompt: None,
                 permissions: Default::default(),
                 hidden: false,
+                selectable: true,
+                subagent: false,
+                default: false,
                 thinking_budget: None,
                 reasoning_effort: None,
                 fallback_model: None,
@@ -5221,6 +5471,7 @@ impl Provider for RequestRecordingProvider {
     async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         Ok(vec![ModelInfo {
             id: "recording/recording-model".to_string(),
+            reasoning_capability: None,
             name: "Recording Model".to_string(),
             provider: "recording".to_string(),
             context_window: 4096,
@@ -5275,6 +5526,7 @@ impl Provider for DeterministicSubagentProvider {
     async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         Ok(vec![ModelInfo {
             id: "deterministic-subagent/subagent-model".to_string(),
+            reasoning_capability: None,
             name: "Subagent Model".to_string(),
             provider: "deterministic-subagent".to_string(),
             context_window: 4096,
@@ -5313,6 +5565,7 @@ async fn test_task_tool_integration_with_subagent() {
     let agents = vec![
         Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".to_string(),
             role: None,
             description: "Main agent".to_string(),
@@ -5327,6 +5580,9 @@ async fn test_task_tool_integration_with_subagent() {
             system_prompt: None,
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -5334,6 +5590,7 @@ async fn test_task_tool_integration_with_subagent() {
         },
         Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "subagent".to_string(),
             role: None,
             description: "Subagent".to_string(),
@@ -5348,6 +5605,9 @@ async fn test_task_tool_integration_with_subagent() {
             system_prompt: Some("You are a subagent".to_string()),
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: false,
+            subagent: true,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -5854,6 +6114,7 @@ async fn tool_program_foreground_and_background_run_through_agent_broker_and_sch
     let mut agent = AgentLoop::new(
         vec![Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".into(),
             role: None,
             description: "test agent".into(),
@@ -5868,6 +6129,9 @@ async fn tool_program_foreground_and_background_run_through_agent_broker_and_sch
             system_prompt: None,
             permissions: Default::default(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -5998,6 +6262,7 @@ async fn tool_program_foreground_and_background_run_through_agent_broker_and_sch
     let mut denied_agent = AgentLoop::new(
         vec![Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".into(),
             role: None,
             description: "test agent".into(),
@@ -6012,6 +6277,9 @@ async fn tool_program_foreground_and_background_run_through_agent_broker_and_sch
             system_prompt: None,
             permissions: Default::default(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -6187,6 +6455,7 @@ async fn test_task_tool_denied_tools_passthrough() {
     let agents = vec![
         Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "main".to_string(),
             role: None,
             description: "Main agent".to_string(),
@@ -6201,6 +6470,9 @@ async fn test_task_tool_denied_tools_passthrough() {
             system_prompt: None,
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -6208,6 +6480,7 @@ async fn test_task_tool_denied_tools_passthrough() {
         },
         Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "subagent".to_string(),
             role: None,
             description: "Subagent".to_string(),
@@ -6222,6 +6495,9 @@ async fn test_task_tool_denied_tools_passthrough() {
             system_prompt: Some("You are a subagent".to_string()),
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: false,
+            subagent: true,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -6568,9 +6844,7 @@ async fn test_missing_structured_tool_calls_emits_diagnostic_error_event() {
 
     let request = make_chat_request("analyze this repository");
     let result = agent_loop.run(request).await;
-    // C003: the model asked to call tools and none could be parsed, so the
-    // turn failed. It used to publish `TurnCompleted` with the `tool_calls`
-    // finish reason and only an error toast.
+    // An unparseable tool-call stop fails the turn with a bounded diagnostic.
     let error = result.expect_err("an unparseable tool-call stop must fail the turn");
     assert!(
         error.to_string().contains("stop_reason=tool_calls"),
@@ -6665,6 +6939,9 @@ impl ProvenanceRecordingTool {
 
 #[async_trait]
 impl Tool for ProvenanceRecordingTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "record_provenance"
     }
@@ -6920,10 +7197,7 @@ async fn test_live_dispatcher_passes_native_backend_in_context() {
 
 #[tokio::test]
 async fn test_live_dispatcher_model_output_shape_is_plain_string() {
-    // Phase 7 regression: the Message::Tool content returned to the
-    // provider must not contain provenance JSON. Use a legacy tool
-    // that does NOT override execute_structured, so the result is
-    // exactly what `execute()` returns.
+    // Legacy tools expose raw output to the provider, not provenance JSON.
     let counter = Arc::new(AtomicUsize::new(0));
     let tool_call = ToolCall {
         id: "call_plain".to_string().into(),
@@ -6990,7 +7264,7 @@ async fn test_live_dispatcher_model_output_shape_is_plain_string() {
 }
 
 // =============================================================================
-// M001 — provider retry attempt safety and error taxonomy
+// Provider retry attempt safety and error taxonomy
 // =============================================================================
 
 #[derive(Clone)]
@@ -7101,6 +7375,9 @@ impl M001CountingTool {
 
 #[async_trait]
 impl Tool for M001CountingTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "counting_tool"
     }
@@ -7509,11 +7786,7 @@ async fn shell_escalation_ask_waits_for_explicit_approval_before_dispatch() {
 
     let temp = tempfile::tempdir().unwrap();
     let marker = temp.path().join("shell-dispatched");
-    // ADR-0028: plain `$(...)` substitution alone is ordinary shell
-    // programming and no longer raises an advisory Ask signal, so this
-    // approval-path regression uses a benign sentinel plus an explicitly
-    // configured `bash_ask_patterns` rule. The command writes only inside
-    // the fresh TempDir and cannot affect host-global resources.
+    // ADR-0028: the explicit bash pattern triggers Ask; the sentinel stays in the temporary directory.
     let command = format!("printf probe-sentinel > '{}'", marker.display());
     let ask_ruleset = PermissionRuleset {
         default: PermissionLevel::Ask,
@@ -7685,7 +7958,7 @@ async fn m001_secret_bearing_transport_stays_redacted_and_permanent() {
 }
 
 // =============================================================================
-// M006: Automatic approval reviewer loop integration
+// Automatic approval reviewer loop integration
 // =============================================================================
 
 /// Build an `Automatic`-mode loop whose reviewer is served by the same
@@ -7899,7 +8172,7 @@ async fn test_approval_automatic_reviewer_deny_returns_feedback_without_human() 
 }
 
 // =============================================================================
-// M007: Yolo/Automatic/FullHost user-surface loop integration
+// Yolo/Automatic/FullHost user-surface loop integration
 // =============================================================================
 
 /// Build a loop with an explicit approval mode and sandbox profile whose
@@ -8074,7 +8347,7 @@ async fn test_approval_yolo_explicit_deny_remains_denied() {
 }
 
 // =============================================================================
-// M005: the temp-root redirect offer answers the model before the human
+// The temp-root redirect offer answers the model before the human
 // =============================================================================
 
 /// A structured write of a recognized host temporary root that is not an
@@ -8338,7 +8611,7 @@ async fn temp_root_write_following_the_offer_needs_no_human() {
 }
 
 // =============================================================================
-// C002 (ADR-0060): A FRONTEND'S COMPACTION REQUEST REACHES THE AGENT LOOP
+// A FRONTEND'S COMPACTION REQUEST REACHES THE AGENT LOOP
 // =============================================================================
 
 /// One plain message, marked so the test can tell a compacted history from an
@@ -8359,8 +8632,7 @@ fn c002_message(marker: &str, assistant: bool) -> Message {
     }
 }
 
-/// Six plain messages — far below any threshold. The compaction policy keeps
-/// the first two and the last two, so `c002-m3` is what a compaction drops.
+/// Six messages stay below threshold; forced compaction drops the middle pair.
 fn c002_history() -> Vec<Message> {
     vec![
         c002_message("c002-m1", false),
@@ -8414,7 +8686,7 @@ async fn c002_model_saw_the_middle(requested: Option<Arc<AtomicBool>>) -> bool {
         .any(|message| c002_text(message).contains("c002-m3"))
 }
 
-/// C002 (ADR-0060): a frontend's compaction request reaches the agent loop
+/// A frontend's compaction request reaches the agent loop
 /// and forces a compaction the threshold would have kept.
 ///
 /// The two turns differ in one thing: the request flag the daemon binds to a

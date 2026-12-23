@@ -1,4 +1,4 @@
-//! Integration test for M008: the record-less scratch tree, driven through a
+//! Integration test for the record-less scratch tree, driven through a
 //! **full sweep pass**.
 //!
 //! The unit tests in `src/core/scratch_sweep.rs` decide a candidate

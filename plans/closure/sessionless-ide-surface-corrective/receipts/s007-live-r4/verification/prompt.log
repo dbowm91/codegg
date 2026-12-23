@@ -1,0 +1,525 @@
+warning: unused workspace dependency `codegg-sdk`
+  --> Cargo.toml:34:1
+   |
+34 | codegg-sdk = { version = "=0.1.0", path = "crates/codegg-sdk" }
+   | ^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `codegg-sdk`
+warning: workspace (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sandbox/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sandbox` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+   --> Cargo.toml
+    = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+    |
+583 ~ strip = "debuginfo"
+584 + [lints]
+585 + workspace = true
+    |
+help: to clarify your intent to not inherit, add:
+    |
+583 ~ strip = "debuginfo"
+584 + [lints]
+    |
+warning: `package.homepage` is redundant with `package.repository`
+   --> Cargo.toml:104:1
+    |
+103 | repository.workspace = true
+    | ----------
+104 | homepage.workspace = true
+    | ^^^^^^^^
+    |
+    = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-document/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-document` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-core/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-core` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-client/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-client` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-host-protocol/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json.workspace = true
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json.workspace = true
+15 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-host-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-host-protocol` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-cli/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-cli` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/eggcontext/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tiktoken = "3.1"
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tiktoken = "3.1"
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/eggcontext/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `eggcontext` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-tui/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-tui` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-git/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+19 ~ serde_json.workspace = true
+20 + [lints]
+21 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+19 ~ serde_json.workspace = true
+20 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-git/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-git` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/egglsp/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+86 ~ tempfile.workspace = true
+87 + [lints]
+88 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+86 ~ tempfile.workspace = true
+87 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/egglsp/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `egglsp` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-sandbox-helper/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tempfile.workspace = true
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tempfile.workspace = true
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sandbox-helper/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sandbox-helper` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/eggsentry/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+29 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/eggsentry/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `eggsentry` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-config/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+29 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-config/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-config` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-providers/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+65 ~ capture-test-support = []
+66 + [lints]
+67 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+65 ~ capture-test-support = []
+66 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-providers/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-providers` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-node-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-node-protocol` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-protocol/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ thiserror.workspace = true
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ thiserror.workspace = true
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-protocol` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-sdk/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync", "time"] }
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync", "time"] }
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sdk/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sdk` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/egggit/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+36 ~ rustix = { version = "1.1.4", features = ["fs"] }
+37 + [lints]
+38 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+36 ~ rustix = { version = "1.1.4", features = ["fs"] }
+37 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/egggit/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `egggit` (manifest) generated 2 warnings
+warning: linker stderr: ld: __eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table, performance of exception handling might be affected
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `codegg-tui` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running unittests src/lib.rs (target/debug/build/codegg-tui/4d2ea6dc5f6976a0/out/codegg_tui-4d2ea6dc5f6976a0)
+
+running 126 tests
+test app::user_prompt_queue_projection_tests::user_prompt_queue_projection_preserves_daemon_ordinal_order ... ok
+test app::user_prompt_queue_projection_tests::user_prompt_queue_projection_seeds_empty_and_applies_absent_response ... ok
+test app::user_prompt_queue_projection_tests::user_prompt_queue_projection_drops_superseded_session_completion ... ok
+test app::turn_submit::tests::a_refusal_restores_the_prompt_and_stashes_the_newer_draft ... ok
+test commands::prompt::tests::delayed_session_create_is_registered_without_blocking_caller ... ok
+test commands::prompt::tests::create_failure_restores_prompt_without_duplicate_message_on_retry ... ok
+test commands::queue::tests::user_prompt_queue_delivering_refusal_names_the_condition ... ok
+test commands::queue::tests::user_prompt_queue_every_mapped_code_matches_the_daemon ... ok
+test commands::queue::tests::user_prompt_queue_refusals_do_not_share_a_sentence ... ok
+test commands::queue::tests::user_prompt_queue_unknown_code_still_produces_a_message ... ok
+test commands::queue::tests::user_prompt_queue_unmapped_codes_are_reported_verbatim ... ok
+test commands::tasks::tests::schedule_label_and_row_keep_long_prompt_bounded_at_presentation_boundary ... ok
+test commands::tasks::tests::schedule_label_extracts_prompt_from_durable_subagent_record ... ok
+test app::turn_submit::tests::restoring_a_long_prompt_is_bounded_never_truncated ... ok
+test async_cmd_tests::an_empty_load_does_not_erase_the_prompt_a_new_session_just_sent ... ok
+test app::user_prompt_queue_projection_tests::user_prompt_queue_projection_failure_preserves_previous_value ... ok
+test app::turn_submit::tests::resubmitting_a_restored_prompt_does_not_duplicate_its_transcript_entry ... ok
+test app::turn_submit::tests::a_socket_daemon_frontend_reports_a_missing_connection_without_losing_the_prompt ... ok
+test components::dialogs::queue::tests::user_prompt_queue_a_bare_number_is_refused_rather_than_guessed ... ok
+test components::dialogs::queue::tests::user_prompt_queue_a_delivering_row_elsewhere_does_not_block_a_reorder ... ok
+test components::dialogs::queue::tests::user_prompt_queue_a_full_buffer_refuses_rather_than_truncating ... ok
+test components::dialogs::queue::tests::user_prompt_queue_a_projection_mid_edit_preserves_the_buffer ... ok
+test components::dialogs::queue::tests::user_prompt_queue_a_refusal_restores_the_composed_text ... ok
+test components::dialogs::queue::tests::user_prompt_queue_action_letters_are_live_outside_a_text_step ... ok
+test components::dialogs::queue::tests::user_prompt_queue_add_advances_to_a_duration_step_before_committing ... ok
+test components::dialogs::queue::tests::user_prompt_queue_add_commits_text_without_an_entry_id ... ok
+test components::dialogs::queue::tests::user_prompt_queue_add_of_blank_text_is_not_a_commit ... ok
+test components::dialogs::queue::tests::user_prompt_queue_an_unbound_key_still_does_nothing ... ok
+test components::dialogs::queue::tests::user_prompt_queue_backspace_edits_text_and_never_deletes ... ok
+test components::dialogs::queue::tests::user_prompt_queue_browsing_actions_are_inert_in_the_duration_step ... ok
+test components::dialogs::queue::tests::user_prompt_queue_delete_is_still_offered_for_a_delivering_row ... ok
+test components::dialogs::queue::tests::user_prompt_queue_delete_names_the_selected_entry ... ok
+test components::dialogs::queue::tests::user_prompt_queue_delete_on_an_empty_queue_is_not_an_action ... ok
+test components::dialogs::queue::tests::user_prompt_queue_dialog_type_is_the_queue_box ... ok
+test components::dialogs::queue::tests::user_prompt_queue_due_marker_covers_exactly_three_states ... ok
+test components::dialogs::queue::tests::user_prompt_queue_duration_hint_names_the_grammar_and_the_empty_case ... ok
+test components::dialogs::queue::tests::user_prompt_queue_duration_step_resolves_a_parsed_delay_to_an_instant ... ok
+test components::dialogs::queue::tests::user_prompt_queue_edit_commits_the_same_entry_id ... ok
+test components::dialogs::queue::tests::user_prompt_queue_edit_is_seeded_with_the_selected_text ... ok
+test components::dialogs::queue::tests::user_prompt_queue_edit_on_an_empty_queue_does_nothing ... ok
+test components::dialogs::queue::tests::user_prompt_queue_edit_opens_seeded_with_the_entries_remaining_time ... ok
+test components::dialogs::queue::tests::user_prompt_queue_editing_an_unscheduled_entry_stays_immediate ... ok
+test components::dialogs::queue::tests::user_prompt_queue_empty_projection_selects_nothing_and_deletes_nothing ... ok
+test components::dialogs::queue::tests::user_prompt_queue_empty_state_does_not_promise_a_close_verb ... ok
+test commands::prompt::tests::double_submit_is_coalesced_before_session_create_starts ... ok
+test components::dialogs::queue::tests::user_prompt_queue_esc_closes ... ok
+test components::dialogs::queue::tests::user_prompt_queue_escape_from_a_text_step_is_never_a_close ... ok
+test components::dialogs::queue::tests::user_prompt_queue_escape_in_the_duration_step_returns_to_the_text ... ok
+test components::dialogs::queue::tests::user_prompt_queue_escaping_a_text_step_discards_it ... ok
+test components::dialogs::queue::tests::user_prompt_queue_empty_state_names_add_and_nothing_it_cannot_do ... ok
+test components::dialogs::queue::tests::user_prompt_queue_every_hinted_key_reaches_an_action ... ok
+test components::dialogs::queue::tests::user_prompt_queue_hint_follows_the_step ... ok
+test components::dialogs::queue::tests::user_prompt_queue_identical_text_is_not_a_duplicate ... ok
+test components::dialogs::queue::tests::user_prompt_queue_keymap_hint_names_only_keys_it_handles ... ok
+test commands::work_orders::tests::composer_toggle_preserves_input_mode_and_prompt ... ok
+test components::dialogs::queue::tests::user_prompt_queue_permutation_at_the_ends_is_refused ... ok
+test components::dialogs::queue::tests::user_prompt_queue_permutation_is_a_neighbour_swap_not_a_resort ... ok
+test components::dialogs::queue::tests::user_prompt_queue_remaining_time_never_renders_negative ... ok
+test components::dialogs::queue::tests::user_prompt_queue_permutation_omits_delivering_rows ... ok
+test commands::work_orders::tests::create_failure_restores_prompt_exactly_once ... ok
+test components::dialogs::queue::tests::user_prompt_queue_reorder_at_an_end_names_which_end ... ok
+test components::dialogs::queue::tests::user_prompt_queue_reorder_of_a_delivering_row_is_refused_locally ... ok
+test components::dialogs::queue::tests::user_prompt_queue_restoring_an_add_returns_to_the_add_step ... ok
+test components::dialogs::queue::tests::user_prompt_queue_pages_when_rows_exceed_the_visible_height ... ok
+test components::dialogs::queue::tests::user_prompt_queue_renders_the_delivering_status_from_the_dto ... ok
+test components::dialogs::queue::tests::user_prompt_queue_select_entry_id_moves_the_cursor_by_identity ... ok
+test components::dialogs::queue::tests::user_prompt_queue_renders_a_single_row_with_its_status ... ok
+test components::dialogs::queue::tests::user_prompt_queue_selection_clamps_when_the_selected_entry_is_gone ... ok
+test components::dialogs::queue::tests::user_prompt_queue_selection_follows_the_entry_id_not_the_index ... ok
+test components::dialogs::queue::tests::user_prompt_queue_selection_moves_with_jk_and_arrows_and_clamps ... ok
+test components::dialogs::queue::tests::user_prompt_queue_the_local_buffer_bound_is_above_the_daemon_limit ... ok
+test components::dialogs::queue::tests::user_prompt_queue_text_step_swallows_every_action_letter ... ok
+test components::dialogs::queue::tests::user_prompt_queue_unparseable_duration_is_refused_locally_and_preserved ... ok
+test components::dialogs::queue::tests::user_prompt_queue_scheduled_rows_are_marked_without_depending_on_colour ... ok
+test components::dialogs::queue::tests::user_prompt_queue_truncates_a_long_prompt_and_says_so ... ok
+test commands::work_orders::tests::create_success_clears_prompt_records_history_and_remembers_model ... ok
+test components::prompt::tests::a_backward_word_motion_in_normal_mode_selects_the_word_it_lands_on ... ok
+test components::prompt::tests::a_clamped_vertical_motion_drops_the_held_selection ... ok
+test commands::prompt::tests::stale_route_completion_cannot_bind_or_submit ... ok
+test components::prompt::tests::a_composer_whose_content_overflows_its_box_is_multiline ... ok
+test components::prompt::tests::a_composer_whose_content_wraps_to_exactly_the_box_height_is_multiline ... ok
+test components::prompt::tests::a_movement_in_select_mode_grows_the_held_selection ... ok
+test components::prompt::tests::a_movement_in_normal_mode_drops_the_held_selection ... ok
+test components::prompt::tests::a_paste_inserts_the_text_at_the_caret ... ok
+test components::prompt::tests::a_selection_spanning_a_newline_is_painted_on_both_lines ... ok
+test components::prompt::tests::a_selected_range_is_painted_with_the_selection_colours ... ok
+test components::prompt::tests::a_word_forward_motion_does_not_select_a_word ... ok
+test components::prompt::tests::a_word_motion_in_normal_mode_selects_the_word_it_lands_on ... ok
+test components::prompt::tests::a_token_wider_than_the_row_is_hard_broken ... ok
+test components::prompt::tests::a_word_motion_in_select_mode_grows_the_held_selection ... ok
+test components::prompt::tests::an_edit_ends_the_select_mode ... ok
+test components::prompt::tests::a_word_that_does_not_fit_moves_to_the_next_row_whole ... ok
+test components::prompt::tests::an_unselected_composer_renders_as_before ... ok
+test components::prompt::tests::one_row_of_text_is_one_row_of_the_box ... ok
+test components::prompt::tests::the_apps_insert_mode_ends_the_select_mode ... ok
+test components::prompt::tests::the_caret_cell_moves_one_column_when_a_space_is_typed ... ok
+test components::prompt::tests::the_composer_paints_a_block_in_normal_mode ... ok
+test components::prompt::tests::the_composer_returns_to_normal_mode_when_it_loses_the_keyboard ... ok
+test components::prompt::tests::the_caret_cell_is_the_cell_of_its_byte ... ok
+test components::prompt::tests::the_fit_is_unknown_until_the_layout_measures_it ... ok
+test components::prompt::tests::the_marker_rows_are_inside_the_ten_row_cap ... ok
+test components::prompt::tests::the_page_motion_does_nothing_when_the_content_fits ... ok
+test components::prompt::tests::the_page_size_is_the_visible_height_minus_two ... ok
+test components::prompt::tests::the_page_motion_pages_the_window_and_the_caret_together ... ok
+test commands::prompt::tests::supplied_prompt_target_must_match_the_live_active_tab ... ok
+test components::prompt::tests::the_placeholder_path_is_unaffected ... ok
+test components::prompt::tests::the_pane_budget_wins_over_the_cap ... ok
+test components::prompt::tests::the_select_verb_toggles_the_select_mode ... ok
+test components::prompt::tests::the_visual_row_motion_clamps_at_the_first_visual_row ... ok
+test components::prompt::tests::the_visual_row_motion_leaves_the_caret_on_the_cell_it_names ... ok
+test components::prompt::tests::the_visual_row_motion_lands_on_the_geometrys_answer_at_every_byte ... ok
+test components::prompt::tests::the_visual_row_motion_clamps_at_the_last_visual_row ... ok
+test components::prompt::tests::the_visual_row_motion_moves_the_caret_down_one_visual_row ... ok
+test components::prompt::tests::the_widget_reports_the_selection_the_delete_verb_removes ... ok
+test layout::tests::prompt_claims_are_capped_to_the_frame_prompt_budget ... ok
+test commands::workspace_dashboard::tests::workspace_chat_modal_enter_sends_chat_without_submitting_model_prompt ... ok
+test commands::prompt::tests::session_create_uses_captured_workspace_instead_of_compatibility_directory ... ok
+test commands::workspace_dashboard::tests::deferred_prompt_submit_materializes_the_selected_workspace_and_captures_route ... ok
+test commands::prompt::tests::prompt_for_workspace_b_does_not_reuse_workspace_a_session ... ok
+test components::editor::tests::inline_prompt_band_is_omitted_when_it_cannot_leave_a_document_row ... ok
+test components::editor::tests::inline_prompt_band_fits_below_the_last_document_line ... ok
+test components::editor::tests::inline_prompt_band_keeps_every_gutter_number_on_its_shifted_line ... ok
+test components::editor::tests::inline_prompt_band_splices_below_cursor_and_preserves_document_rows ... ok
+test commands::interactive_terminal::tests::a_new_terminal_shows_the_processes_own_prompt_without_a_keystroke ... ok
+test commands::editor::tests::cancelling_the_rename_prompt_issues_no_request ... ok
+test commands::interactive_terminal::tests::a_cleared_terminal_is_replaced_by_a_prompt_the_process_printed ... ok
+
+test result: ok. 126 passed; 0 failed; 0 ignored; 0 measured; 3742 filtered out; finished in 0.40s
+
+EXIT=0

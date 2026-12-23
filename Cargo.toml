@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/codegg-core", "crates/codegg-config", "crates/codegg-protocol", "crates/codegg-host-protocol", "crates/codegg-sdk", "crates/codegg-client", "crates/codegg-providers", "crates/eggsentry", "crates/eggcontext", "crates/egggit", "crates/egglsp", "crates/codegg-git", "crates/codegg-document", "crates/codegg-sandbox", "crates/codegg-sandbox-helper", "crates/codegg-tui", "crates/codegg-cli"]
+members = [".", "crates/codegg-core", "crates/codegg-config", "crates/codegg-protocol", "crates/codegg-host-protocol", "crates/codegg-sdk", "crates/codegg-client", "crates/codegg-providers", "crates/eggsentry", "crates/eggcontext", "crates/egggit", "crates/egglsp", "crates/codegg-git", "crates/codegg-document", "crates/codegg-sandbox", "crates/codegg-sandbox-helper", "crates/codegg-tui", "crates/codegg-cli", "crates/codegg-node-protocol"]
 # The product bin lives in `codegg-cli`. It stays a default member so
 # `cargo build --bin codegg` still resolves. `cargo build -p codegg --bin codegg`
 # does not, and a root shim must not restore it.
@@ -30,6 +30,7 @@ homepage = "https://github.com/dbowm91/codegg"
 codegg-config = { version = "=0.1.0", path = "crates/codegg-config" }
 codegg-protocol = { version = "=0.1.0", path = "crates/codegg-protocol" }
 codegg-host-protocol = { version = "=0.1.0", path = "crates/codegg-host-protocol" }
+codegg-node-protocol = { version = "=0.1.0", path = "crates/codegg-node-protocol" }
 codegg-sdk = { version = "=0.1.0", path = "crates/codegg-sdk" }
 codegg-document = { version = "=0.1.0", path = "crates/codegg-document" }
 codegg-client = { version = "=0.1.0", path = "crates/codegg-client" }
@@ -59,6 +60,7 @@ url = { version = "2" }
 uuid = { version = "1", features = ["v4"] }
 async-trait = "0.1"
 futures-util = { version = "0.3" }
+chromiumoxide = { version = "0.9" }
 futures-executor = "0.3"
 tokio-util = { version = "0.7" }
 tempfile = "3"
@@ -79,10 +81,13 @@ flate2 = "1"
 tar = "0.4"
 walkdir = "2"
 eggfetch-core = { version = "0.2.2", default-features = false }
+eggpass-auth = { git = "https://github.com/eggstack/eggpass", rev = "85b843c3bbe149e9f9c0c56c4f490fde08a5d648" }
+eggpass-provider = { git = "https://github.com/eggstack/eggpass", rev = "85b843c3bbe149e9f9c0c56c4f490fde08a5d648" }
 http = "1"
 tokio-stream = { version = "0.1", features = ["sync"] }
 parking_lot = "0.12"
 bytes = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 proptest = "1"
 
 [workspace.lints.rust]
@@ -142,10 +147,16 @@ tracing.workspace = true
 
 # HTTP / Streaming
 eggfetch-core = { workspace = true, features = ["http1", "tls-rustls", "json"] }
+eggpass-auth.workspace = true
+eggpass-provider.workspace = true
 
 # Async / Streams
 tokio-stream = { workspace = true, optional = true }
 futures-util = { workspace = true, features = ["sink"] }
+chromiumoxide.workspace = true
+# Media decoding for tool attachments: one authoritative version, decoders the
+# root package needs and no default feature set.
+image.workspace = true
 futures-executor.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
@@ -255,6 +266,7 @@ once_cell.workspace = true
 codegg-config.workspace = true
 codegg-protocol.workspace = true
 codegg-host-protocol.workspace = true
+codegg-node-protocol.workspace = true
 codegg-document.workspace = true
 codegg-client.workspace = true
 codegg-providers.workspace = true
@@ -304,7 +316,7 @@ sdm-runtime = { git = "https://github.com/dbowm91/sdm.git", rev = "8139b064bdcf3
 
 # Process group management (Unix only)
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.29", features = ["signal", "process", "fs"] }
+nix = { version = "0.29", features = ["signal", "process", "fs", "socket", "user"] }
 
 [dev-dependencies]
 # Virtual time, for `tool_batch::batch_admission_tests::admission_deadline_edge_*`:
@@ -331,6 +343,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # `cargo build` and from the shipped binary, and it has no config, protocol,
 # environment, or CLI setter.
 codegg-providers = { workspace = true, features = ["capture-test-support"] }
+# C005 test-only seam: the legacy provider-connection definition authors, which
+# the configuration file replaced. Dev-dependency-only: under resolver = "2"
+# the feature is absent from `cargo build` and from the shipped binary.
+codegg-core = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
@@ -368,6 +384,8 @@ server = [
 ]
 lsp-test-support = ["egglsp/lsp-test-support"]
 lsp-real-server-tests = ["egglsp/lsp-real-server-tests"]
+# Opt-in live browser tests require a verified managed Chrome-for-Testing pin.
+browser-real-chrome-tests = []
 decision-runtime-sdm = ["dep:sdm-core", "dep:sdm-runtime"]
 # Test-only seams for the extracted TUI's unit tests; not enabled in shipped builds.
 tui-test-support = []
@@ -401,6 +419,11 @@ tui-test-support = []
 
 # Gated families: every member is gated on the same feature.
 [[test]]
+name = "browser_real_chrome"
+path = "tests/browser_real_chrome/mod.rs"
+required-features = ["browser-real-chrome-tests"]
+
+[[test]]
 name = "lsp_test_support"
 path = "tests/lsp_test_support/mod.rs"
 required-features = ["lsp-test-support"]
@@ -421,6 +444,14 @@ path = "tests/linux_git_test_support/mod.rs"
 required-features = ["linux-git-test-support"]
 
 # Ungated families.
+[[test]]
+name = "browser_surface"
+path = "tests/browser_surface/mod.rs"
+
+[[test]]
+name = "browser_review"
+path = "tests/browser_review/mod.rs"
+
 [[test]]
 name = "tool_programs"
 path = "tests/tool_programs/mod.rs"
@@ -507,6 +538,10 @@ path = "tests/projection_replay/mod.rs"
 [[test]]
 name = "session_family"
 path = "tests/session_family/mod.rs"
+
+[[test]]
+name = "remote_workspace"
+path = "tests/remote_workspace.rs"
 
 [profile.release]
 lto = "thin"

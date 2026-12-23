@@ -1,0 +1,7 @@
+provider_pid=67393
+provider_port=55902
+provider_bind=127.0.0.1 (IPv4 loopback only)
+provider_model=openai/s007-synthetic
+provider_credentials=dummy token s007-local-dummy-token; no real credentials
+provider_script=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/provider/mock_provider.py
+provider_config=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/provider/config.jsonc

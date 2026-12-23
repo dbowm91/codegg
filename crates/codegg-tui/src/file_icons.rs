@@ -1,29 +1,8 @@
-//! Per-entry icons for the workspace navigators (the Ctrl+T tree pane and
-//! the `/files` box).
+//! Shared entry icons and indentation for the workspace tree and `/files` box.
 //!
-//! One table, two callers. The tree pane and the `/files` box used to draw
-//! their own `▾ `/`▸ `/`  ` markers inline, so a change to one was not a
-//! change to the other and a file type was distinguishable only by its
-//! extension being visible. This module is the single answer to "what glyph
-//! and what colour does this row get", for both surfaces — and, since the
-//! indentation that says *which directory a row belongs to* was a third thing
-//! each renderer computed on its own, to "how deep is this row drawn" too.
-//!
-//! ## Font support
-//!
-//! A terminal without a patched font renders those code points as tofu, so
-//! [`FileIconStyle::Plain`] exists and is a complete, readable fallback — the
-//! exact markers that shipped before. Select it with `CODEGG_FILE_ICONS=plain`
-//! (also `ascii`, `none`, or `0`). It is an environment switch rather than a
-//! config key on purpose: this is a terminal-capability question, not a user
-//! preference the config schema should carry, and a wrong-shaped key in a
-//! layered config discards more than it selects.
-//!
-//! The tree guide ([`indent_prefix`]) is deliberately **not** part of this
-//! switch. It is box-drawing, which every terminal has, because "which
-//! directory does this row belong to" cannot depend on a font the user may not
-//! have — so plain and Nerd render the same hierarchy, only the icons differ.
-//!
+//! `FileIconStyle::Plain` provides a readable fallback when a terminal lacks
+//! patched-font glyphs. Select it with `CODEGG_FILE_ICONS=plain` (also `ascii`,
+//! `none`, or `0`). Box-drawing indentation remains font-independent.
 //! ## No I/O, no state
 //!
 //! Every function here is pure over `(kind, name, expanded, theme)`. The
@@ -233,12 +212,24 @@ pub const INDENT_LEVEL_COLS: usize = 3;
 /// row belongs to, so that is the part that survives.
 pub fn tree_indent(rows: &[TreeRow], index: usize, inner_width: usize) -> String {
     let indent = crate::app::state::file_tree::indent_for(rows, index);
-    // Char count rather than display width: it under-counts a CJK name, which
-    // can leave the guide one column wider than the budget.
-    let name_cols = rows.get(index).map_or(0, |row| row.name.chars().count());
+    let name_cols = rows.get(index).map_or(0, |row| {
+        unicode_width::UnicodeWidthStr::width(row.name.as_str())
+    });
     indent_prefix(
         indent.depth,
         indent.last,
+        inner_width.saturating_sub(name_cols + ICON_COLS),
+    )
+}
+
+/// The guide for an inline name field at `depth`.
+///
+/// Same budget rule as [`tree_indent`]: the icon and the typed name are what
+/// must survive a narrow column, so the guide gives way first.
+pub fn inline_indent(depth: usize, last: bool, name_cols: usize, inner_width: usize) -> String {
+    indent_prefix(
+        depth,
+        last,
         inner_width.saturating_sub(name_cols + ICON_COLS),
     )
 }
@@ -679,6 +670,34 @@ mod tests {
     /// End to end through the state: real scope, drawn from the same
     /// `tree_indent` both surfaces call.
     #[test]
+    fn tree_indent_accounts_for_a_wide_filename() {
+        let rows = vec![
+            TreeRow {
+                path: "root".to_string(),
+                name: "root".to_string(),
+                depth: 0,
+                kind: TreeNodeKind::File,
+                expanded: false,
+            },
+            TreeRow {
+                path: "root/界".to_string(),
+                name: "界".to_string(),
+                depth: 1,
+                kind: TreeNodeKind::File,
+                expanded: false,
+            },
+        ];
+        let guide = tree_indent(&rows, 1, 6);
+        let width = unicode_width::UnicodeWidthStr::width(guide.as_str())
+            + unicode_width::UnicodeWidthStr::width(rows[1].name.as_str())
+            + ICON_COLS;
+        assert!(
+            width <= 6,
+            "rendered row used {width} columns of a 6-column budget"
+        );
+    }
+
+    #[test]
     fn tree_indent_counts_the_scope_a_subtree_walk_restarted() {
         use crate::app::state::file_tree::FileTreeState;
         use crate::file_tree::TreeRow;
@@ -717,12 +736,7 @@ mod tests {
         );
 
         assert!(state.set_root_prefix("src"));
-        // The indent is **relative to the scope**. A subtree walk restarts the
-        // depth count at the subtree, so a scoped listing's top level carries
-        // the same number the workspace root's top level carries — and adding
-        // the scope's own depth back on top of it is what used to make a
-        // scoped listing render identically to the root, and what flattened
-        // every deep scope to the same cap.
+        // Subtree indentation starts at its own root; do not add the scope depth back.
         let scoped = vec![row("src/lib.rs", "lib.rs", 1)];
         assert_eq!(
             state.indent_for(&scoped, 0).depth,

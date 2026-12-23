@@ -1,14 +1,7 @@
-//! Minimal TUI ownership adapter for the shared document controller.
-//!
-//! This is an M005 seam only: presentation position is separate from text,
-//! and no widget or second mutable text buffer lives here.
-//!
-//! M006-A makes this the real ownership seam for the TUI editor. The
-//! controller remains the sole owner of canonical text; the presentation
-//! record below holds cursor, selection, viewport, buffer mode, and a
-//! bounded frontend undo history — and **no text**. See
-//! `crate::editor` for the model and the static guard in
-//! `scripts/check_tui_editor_text_authority.py`.
+//! Minimal TUI ownership adapter for the shared document controller. The
+//! controller remains the sole owner of canonical text; the presentation record
+//! holds cursor, selection, viewport, buffer mode, and a bounded frontend undo
+//! history — and **no text**. See `scripts/check_tui_editor_text_authority.py`.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -52,283 +45,134 @@ pub struct TuiDocumentSession {
     presentation: TuiDocumentPresentation,
 }
 
-/// Editor presentation state owned by the frontend.
-///
-/// Holds no document text. Every offset is a position into the replica
-/// owned by [`DocumentController`]; text is read on demand through
-/// [`DocumentController::try_snapshot`] and dropped at the end of the call
-/// that needed it.
+/// Editor presentation state owned by the frontend. Holds no document text:
+/// offsets point into the replica owned by [`DocumentController`], read on
+/// demand via [`DocumentController::try_snapshot`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TuiDocumentPresentation {
     /// Cursor position as a UTF-8 byte offset into the local replica.
     pub cursor_byte: usize,
-    /// The last repeatable **selection** motion, for `Alt-.`.
-    ///
-    /// A second slot beside `last_find`, not a widening of it: `f x` records a
-    /// find with a `char` to scan for, and `C` records "put a cursor on the
-    /// next line". Widening `last_find` would mean a motion that is not a
-    /// find wearing a find's type, and `find_note` — which reports on the
-    /// *attempt* — would have to learn about motions it cannot describe.
-    ///
-    /// One slot, every motion overwrites it, exactly as Helix's single repeat
-    /// slot does. `note_motion` clears it, so `j` between two `C` presses
-    /// disarms the repeat and the gap is predictable rather than surprising.
+    /// The last repeatable **selection** motion, for `Alt-.`. A second slot
+    /// beside `last_find`: `f x` records a find with a `char`, and `C` records
+    /// a line motion. One slot; `note_motion` clears it.
     pub last_selection_motion: Option<SelectionMotion>,
-    /// The last repeatable **unimpaired** motion, for `Alt-.`.
-    ///
-    /// Helix's keymap calls `Alt-.` "repeat last motion (`f`, `t`, `m`, `[` or
-    /// `]`)", so the unimpaired paragraph motions belong in the repeat path and
-    /// not only on their own keys.
-    ///
-    /// A third slot for the same reason [`last_selection_motion`](Self) is a
-    /// second one: `FindMotion` carries a `char` to scan for and
-    /// [`SelectionMotion`](Self) names one of M008's verbs, and neither can
-    /// describe "move to the next paragraph" without becoming a union of three
-    /// unrelated things. One slot, every motion overwrites it, exactly as
-    /// Helix's does — `note_motion` clears it, so `j` between two `]p` presses
-    /// disarms the repeat.
-    ///
-    /// The three slots are **mutually exclusive by construction**: whichever
-    /// recorder runs last clears the other two. `Alt-.` may therefore consult
-    /// them in any order without inventing a precedence between two motions
-    /// that were never both the last one.
+    /// The last repeatable **unimpaired** motion, for `Alt-.`. Helix's `Alt-.`
+    /// repeats `f`, `t`, `m`, `[` or `]`, so paragraph motions belong in the
+    /// repeat path; a third slot because `FindMotion` and `SelectionMotion`
+    /// cannot describe it. The three slots are **mutually exclusive by
+    /// construction**: whichever recorder runs last clears the other two.
     pub last_unimpaired: Option<EditorCommand>,
-    /// Why the last unimpaired paragraph motion did not land, if it did not.
-    ///
-    /// The paragraph analogue of [`find_note`](Self::find_note), and it exists
-    /// for the same reason: `]p` at the last paragraph and `]p` on a buffer
-    /// whose scan hit its byte budget both leave the cursor exactly where it
-    /// was, and only one of them is a true "there is none".
-    ///
-    /// Written by [`editor::apply_motion`](super::editor::apply_motion) next to
-    /// the resolution that produced it, and lifted into the notice by the
-    /// command layer immediately after — so it describes exactly one keystroke
-    /// and cannot survive to be re-read as the answer to the next one.
+    /// Why the last unimpaired paragraph motion did not land, if it did not: the
+    /// paragraph analogue of [`find_note`](Self::find_note). `]p` at the last
+    /// paragraph and `]p` hitting the byte budget both leave the cursor still,
+    /// and only one means "there is none". Written next to the resolution.
     pub paragraph_note: ParagraphNote,
-    /// Why the last bracket-match motion did not land, if it did not.
-    ///
-    /// The third member of the same family as [`find_note`](Self::find_note)
-    /// and [`paragraph_note`](Self::paragraph_note): a motion that scans can
-    /// fail, and a failure the status row cannot see is a keypress that looks
-    /// like a dropped one.
-    ///
-    /// Written by [`editor::apply_motion`](super::editor::apply_motion) next to
-    /// the resolution that produced it, and lifted into the notice by the
-    /// command layer immediately after — so it describes exactly one keystroke
-    /// and cannot survive to be re-read as the answer to the next one.
+    /// Why the last bracket-match motion did not land, if it did not: the third
+    /// member of the [`find_note`](Self::find_note) family. A scan that fails
+    /// must not look like a dropped keypress.
     pub match_note: MatchNote,
-    /// The held Helix selections, in document order, or empty when nothing is
-    /// selected.
-    ///
-    /// Points are byte offsets paired with their line — see
-    /// [`EditorPoint`](super::editor::EditorPoint). Stored as the shared
-    /// [`Selection`] rather than a bare range so `v` stays a mode and `x` an
-    /// action here exactly as they are in `/terminal`; resolving them to
-    /// ranges is [`editor::selection_ranges`](super::editor::selection_ranges)'s
-    /// job, and only the effects consume a range.
-    ///
-    /// This is a *set*, not an optional one, because Helix selection is:
-    /// `d` over several selections must delete all of them in one gesture, and
-    /// that is undefined rather than merely unbound while there is room for
-    /// exactly one. [`primary_index`](Self::primary_index) names the member
-    /// every single-selection accessor resolves to.
+    /// The held Helix selections, in document order, or empty. Points are byte
+    /// offsets paired with their line, stored as the shared [`Selection`] so `v`
+    /// stays a mode and `x` an action. This is a *set* because Helix selection
+    /// is: `d` over several selections deletes all of them.
+    /// [`primary_index`](Self::primary_index) names the resolved member.
     pub selections: Vec<Selection<EditorPoint>>,
     /// Index into [`selections`](Self::selections) of the distinguished member.
-    ///
-    /// Meaningless while the set is empty; the single-selection accessors on
-    /// the editor resolve the primary, which is why they keep answering for
-    /// "the" selection after this milestone replaced the optional one.
+    /// Meaningless while the set is empty; single-selection accessors resolve
+    /// the primary.
     pub primary_index: usize,
     /// First visible line, zero-based. The hard-wrap viewport is one
     /// screen row per logical line.
     pub viewport_line: usize,
-    /// The text area's height in rows, as last measured by the renderer.
-    ///
-    /// A page motion needs the **real** height: a half page in a twelve-row
-    /// pane is six rows, and the ten a fixed guess would give is more than
-    /// half of what the reader can see. Zero means "not measured yet" — the
-    /// first frame has not been drawn — and the nominal height stands in
-    /// until it is.
+    /// The text area's height in rows, as last measured by the renderer. A page
+    /// motion needs the **real** height; `0` means "not measured yet", and the
+    /// nominal height stands in until the first frame.
     pub visible_lines: usize,
     /// The first visible line when the view has been scrolled **away from the
-    /// cursor**.
-    ///
-    /// `None` is the ordinary case: the view follows the cursor. `Some` is
-    /// Helix's view mode — the page moves and the cursor stays where it is.
-    /// A cursor motion clears it, because a view that has been scrolled away
-    /// is only meaningful while the reader is reading it.
+    /// cursor**. `None` follows the cursor; `Some` is Helix's view mode, and a
+    /// cursor motion clears it.
     pub view_scroll: Option<usize>,
-    /// The editor's **command palette**, while it is open.
-    ///
-    /// A centred box with a filter bar, the way Helix's is. The `:` line is
-    /// the same matcher on one row; the palette is the same matcher with
-    /// room to read.
+    /// The editor's **command palette**, while it is open: a centred box with
+    /// a filter bar, the same matcher as the `:` line with room to read.
     pub command_palette: Option<crate::editor_palette::EditorCommandPalette>,
     /// The visited-position history — Helix's **jumplist** — and its picker.
-    ///
-    /// Chronological, oldest first, and deliberately **not** normalized the
-    /// way [`selections`](Self::selections) is: a jumplist is a history, so its
-    /// order is the order things happened. Sorting it into document order
-    /// would answer "where have I been" with "what is in the file".
-    ///
-    /// Positions only — a daemon document identity plus a byte offset, never
-    /// text — bounded by [`MAX_JUMPLIST_ENTRIES`], and cleared by the same
-    /// transitions that clear the undo history: `clear_history` is the single
-    /// clearing point, and `reset_for_open` calls it.
+    /// Chronological, oldest first, deliberately **not** normalized into document
+    /// order. Positions only (identity plus byte offset, never text).
     pub jumplist: Jumplist,
     /// The document's **registers** — Helix's `"` targets, and the unnamed
-    /// register bare `p` reads.
-    ///
-    /// Frontend-local presentation state: nothing here is persisted, nothing
-    /// is shared with another document, and the whole store is cleared by the
-    /// same transitions that clear the undo history
-    /// ([`clear_history`](super::editor::clear_history), which
-    /// [`reset_for_open`](Self::reset_for_open) calls).
-    ///
-    /// **Not a second text buffer.** An entry is a bounded fragment the reader
-    /// deliberately yanked, capped per entry by [`MAX_REGISTER_BYTES`], and
-    /// the store holds at most twenty-seven of them. The shape is
-    /// `BTreeMap<char, String>` rather than a `Vec<String>` because the
-    /// text-authority guard reads a materialized collection as a document
-    /// copy — and it is right to: the map is a sparse set of named slots, not
-    /// an ordered document.
-    ///
-    /// The **selected** register is not a field here. It is
-    /// [`EditorPrefix::RegisterNamed`](super::editor::EditorPrefix), the
-    /// prefix machine's second level, so a selection cannot outlive the
-    /// keystroke that follows it and there is no second field to clear.
+    /// register bare `p` reads. Cleared with the undo history; **not a second
+    /// text buffer**: each entry is a bounded yanked fragment capped by
+    /// [`MAX_REGISTER_BYTES`]. The selected register lives in
+    /// [`EditorPrefix::RegisterNamed`](super::editor::EditorPrefix).
     pub registers: Registers,
-    /// The **keystroke recorder** — the bounded key log `.` repeats.
-    ///
-    /// Frontend-local, like the registers, and cleared by the same transitions:
-    /// [`clear_history`](super::editor::clear_history) forgets both, so a
-    /// recording cannot outlive the text it was made against. Keys, never
-    /// document text.
+    /// The **keystroke recorder** — the bounded key log `.` repeats. Frontend-
+    /// local, cleared by `clear_history`, and holds keys, never document text.
     pub recorder: KeyRecorder,
     /// Horizontal scroll in display columns.
     pub viewport_column: usize,
-    /// The horizontal clamp's memo (M005).
-    ///
-    /// An **integer** — the widest visible line, in columns — and nothing
-    /// else: no text, no cached document, no second buffer. See
-    /// [`ClampCache`](super::editor::ClampCache) for its key and why each part
-    /// of it is there. It is dropped with this record, which is what makes
-    /// closing a document drop it; nothing outside the viewport resolver
-    /// writes it.
+    /// The horizontal clamp's memo: an **integer** (the widest visible line, in
+    /// columns) and nothing else. See [`ClampCache`](super::editor::ClampCache);
+    /// dropped with this record and written only by the viewport resolver.
     pub clamp_cache: Option<ClampCache>,
     /// Buffer edit mode.
     pub mode: EditorMode,
-    /// The multi-key grammar the editor is waiting on.
-    ///
-    /// Idle, or one armed [`EditorPrefix`] consumed by the next key. See that
-    /// type for the grammar rule — one pending prefix, one terminal key, and
-    /// a disarm whenever the thing it was aimed at changes.
+    /// The multi-key grammar the editor is waiting on: idle, or one armed
+    /// [`EditorPrefix`] consumed by the next key. Disarmed whenever its target
+    /// changes.
     pub pending_prefix: EditorPrefix,
-    /// The count being typed, or `None` when no count is pending.
-    ///
-    /// A count begins with `1`–`9`, and `0` only *extends* one: `0` with
-    /// nothing pending is `LineStart`, and `10` is a count of ten. It saturates
-    /// at [`MAX_COUNT`](super::editor::MAX_COUNT) and the motion it applies to
-    /// clamps at the document.
-    ///
-    /// It lives **beside** the prefix machine rather than inside it: a count is
-    /// a modifier that survives arming a prefix (`3gg`, `3ge`) and is consumed
-    /// by the leaf that completes the gesture, so it would widen
-    /// [`pending_prefix`](Self::pending_prefix)'s one-slot grammar.
+    /// The count being typed, or `None` when no count is pending. Begins with
+    /// `1`–`9`; `0` only extends one (`0` alone is `LineStart`), and it saturates
+    /// at [`MAX_COUNT`](super::editor::MAX_COUNT). Beside the prefix machine
+    /// because a count survives arming a prefix (`3gg`).
     ///
     /// **Clearing contract.** [`clear_count`](Self::clear_count) is the one
-    /// clearing write, and it runs at every transition that replaces the buffer
-    /// or the keyboard: `reset_for_open` (open and document switch), the
-    /// reconciliation path (`clear_history`: reload, resync, reconnect, close),
-    /// leaving the editor route, moving focus to the tree, and `Esc`. The
-    /// Normal-mode dispatch tail calls it for every key that is neither a count
-    /// digit nor a prefix that will carry the count; the motion path consumes
-    /// it. So a count cannot survive a mode change, a document switch, or a
-    /// gesture that did not consume it.
+    /// clearing write, run by `reset_for_open`, reconciliation, leaving the
+    /// editor route, focusing the tree, and `Esc`.
     pub pending_count: Option<usize>,
-    /// Byte column a vertical run is aiming for, or `None` when there is no
-    /// run in progress.
-    ///
-    /// Without it, `j` onto a short line and back up returns to the short
-    /// line's end column instead of where the run started — which is how a
-    /// reader scrolling a ragged file loses their place every time the file
-    /// narrows. It is a **byte** column, matching the editor's byte offsets,
-    /// and is clamped into the target line at use time so a column recorded
-    /// against older text can never place the cursor outside a line or inside
-    /// a multi-byte character.
-    ///
-    /// Not a flag on a grammar, and not a second source of truth: it is
-    /// rewritten by every motion through [`apply_motion`](super::editor::apply_motion)
-    /// in one step, so it cannot disagree with the cursor it describes.
+    /// Byte column a vertical run is aiming for, or `None` when none is in
+    /// progress. Without it, `j` onto a short line and back up returns to the
+    /// short line's end column. A **byte** column matching the editor's offsets,
+    /// clamped into the target line at use time and rewritten by every motion
+    /// through [`apply_motion`](super::editor::apply_motion).
     pub desired_column: Option<usize>,
-    /// The find-char motion `Alt-.` repeats, or `None` when there is none.
-    ///
-    /// Helix keeps one *motion* slot that every motion overwrites, so this
-    /// is cleared by any other motion rather than only by another find — the
-    /// gap between `f x`, `j`, and `Alt-.` is exactly what makes `Alt-.`
-    /// predictable. A reconciliation clears it for the same reason
-    /// `disarm_prefix` exists: the character it was aimed at may not be in
-    /// the text any more.
+    /// The find-char motion `Alt-.` repeats, or `None`. Helix keeps one motion
+    /// slot overwritten by every motion; reconciliation clears it when the
+    /// target character is absent from the current text.
     pub last_find: Option<FindMotion>,
-    /// Why the last find motion did not land, if it did not.
-    ///
-    /// Disclosed in the status row. A find that stops because the character
-    /// is absent and one that stops at [`MAX_EDITOR_FIND_BYTES`] otherwise
-    /// look identical — like a dropped keypress — and they call for
-    /// different answers, so the bound is stated rather than hidden.
+    /// Why the last find motion did not land, if it did not: disclosed in the
+    /// status row, since absence and the byte bound call for different answers.
     pub find_note: FindNote,
     /// The `:` command line while command mode is open, without the leading
-    /// `:`. Empty when command mode is closed.
-    ///
-    /// Bounded to [`MAX_EDITOR_COMMAND_LINE`](super::editor::MAX_EDITOR_COMMAND_LINE).
-    /// This is a command *name*, never document text, so it is exempt from
-    /// the text-authority guard for the same reason
-    /// [`pending_prefix`](Self::pending_prefix) is.
+    /// `:`. Bounded to [`MAX_EDITOR_COMMAND_LINE`](super::editor::MAX_EDITOR_COMMAND_LINE)
+    /// and a command *name*, never document text.
     pub command_line: String,
     /// Whether the `:` command line is open.
     pub command_active: bool,
     /// Index into [`complete_editor_command`](super::editor::complete_editor_command)
     /// for the highlighted palette row.
     pub command_selection: usize,
-    /// The `/` search line while search mode is open, without the leading
-    /// `/`. Empty when search mode is closed.
-    ///
-    /// A *needle*, never document text: it is bounded by
-    /// [`MAX_EDITOR_SEARCH_LINE`](super::editor::MAX_EDITOR_SEARCH_LINE) and
-    /// capped at the keystroke, so it cannot grow into a second buffer.
+    /// The `/` search line while search mode is open, without the leading `/`.
+    /// A *needle*, bounded by [`MAX_EDITOR_SEARCH_LINE`](super::editor::MAX_EDITOR_SEARCH_LINE),
+    /// never document text.
     pub search_line: String,
     /// Whether the `/` search line is open and owns the keyboard.
     pub search_active: bool,
     /// Absolute byte **spans** of every retained match for
-    /// [`search_line`](Self::search_line), ascending and non-overlapping.
-    ///
-    /// Positions, not text — the renderer resolves each against the row it is
-    /// painting. Bounded by
-    /// [`MAX_EDITOR_SEARCH_MATCHES`](super::editor::MAX_EDITOR_SEARCH_MATCHES).
+    /// [`search_line`](Self::search_line), ascending and non-overlapping;
+    /// bounded by [`MAX_EDITOR_SEARCH_MATCHES`](super::editor::MAX_EDITOR_SEARCH_MATCHES).
     pub search_matches: Vec<std::ops::Range<usize>>,
     /// Index into [`search_matches`](Self::search_matches) the cursor is
     /// parked on. Only meaningful when there is at least one match.
     pub search_index: usize,
     /// Which way the open search adopts a match: `true` for `/`, `false` for
-    /// `?`.
-    ///
-    /// State rather than an argument because it has to survive between
-    /// keystrokes of a live search — every refinement re-adopts, and a
-    /// reverse search that re-adopted forwards would walk the reader away
-    /// from the occurrence they are narrowing in on. `n`/`N` do not read it:
-    /// their direction is their own chord's argument.
+    /// `?`. State so a live refinement keeps direction; `n`/`N` use their own.
     pub search_forward: bool,
-    /// Whether a search dropped matches past its bound or stopped scanning
-    /// before the end of the document. Disclosed in the status row: a
-    /// partial match list that reads as complete is the same defect as
-    /// unvalidated LSP coverage.
+    /// Whether a search dropped matches past its bound or stopped early;
+    /// disclosed so a partial list does not read as complete.
     pub search_partial: bool,
-    /// Frontend-local edit history: the nodes of the undo **tree**, in
-    /// creation order.
-    ///
-    /// A node names its parent, so it never moves between containers and
-    /// undo/redo are one edge travelled both ways. List order *is* creation
-    /// order, which is how `u`/`U` and `Alt-u`/`Alt-U` read one structure.
+    /// Frontend-local edit history: the undo **tree** nodes in creation order.
+    /// Each node names its parent, so undo/redo are one edge travelled both
+    /// ways; list order *is* creation order.
     pub history: Vec<EditorUndoEntry>,
     /// Retained history payload bytes, for the history memory bound.
     pub history_bytes: usize,
@@ -342,45 +186,27 @@ pub struct TuiDocumentPresentation {
     /// cleared it: the disclosed fallback.
     pub history_bound_cleared: bool,
     /// Whether the **last edit** pruned the history to stay under its caps.
-    ///
-    /// Derived, not latched: the prune sets it and an edit that does not prune
-    /// clears it, so the row describes what the history is doing *now* rather
-    /// than reporting one historical event forever. While the history sits at
-    /// its bound every edit prunes, and the row says so — that is a standing
-    /// property of a full history, not noise. Silence is the failure mode this
-    /// replaces: a reader lost the oldest undo point and was never told.
+    /// Derived, not latched: a non-pruning edit clears it; silence would hide
+    /// that the oldest undo point was lost.
     pub history_trimmed: bool,
-    /// The open insert session, if insert mode has typed anything.
-    ///
-    /// Held beside the history because it *is* history that has not been
-    /// written yet: the edits of one typing burst become one undo entry
-    /// when the burst ends. The name deliberately does not contain
-    /// `prefix` — the prefix-state guard allows exactly one such field on
-    /// this struct, and the pending prefix already holds it.
+    /// The open insert session, if insert mode has typed anything: history not
+    /// yet written, becoming one undo entry when the burst ends. The name
+    /// avoids `prefix` because the prefix-state guard allows one such field.
     pub insert_session: Option<crate::editor::InsertSession>,
 }
 
 impl TuiDocumentPresentation {
-    /// Reset to a post-open presentation: cursor at the start of the
-    /// document, no selection, no history. Undo never survives opening a
-    /// different document.
-    ///
-    /// Keyboard ownership is deliberately *not* recorded here. It used to be
-    /// (`focus`), and that second axis is exactly why opening a file rendered
-    /// a buffer no key could reach: focus defaulted to the composer, so the
-    /// editor claimed nothing and the bare-text gate swallowed everything else.
-    /// The one axis is `App::ui_state.input_mode` — Insert puts the keyboard
-    /// in the document, Normal leaves it with the Helix verbs and the bottom
-    /// input box.
+    /// Reset to a post-open presentation: cursor at the start, no selection,
+    /// no history. Undo never survives opening another document. Keyboard
+    /// ownership is deliberately not recorded here: the one axis is
+    /// `App::ui_state.input_mode`.
     pub fn reset_for_open(&mut self) {
         self.cursor_byte = 0;
         self.clear_selections();
         self.viewport_line = 0;
         self.viewport_column = 0;
-        // A memo of the previous document's widest line is the one piece of
-        // measured state that could survive an open at the *same* revision —
-        // a fresh attachment is revision zero — and clamp this document's
-        // scroll to the previous one's width.
+        // The widest-line memo could survive an open at the *same* revision (a
+        // fresh attachment is revision zero) and clamp scroll to the old width.
         self.clamp_cache = None;
         self.mode = EditorMode::Normal;
         self.desired_column = None;
@@ -391,11 +217,8 @@ impl TuiDocumentPresentation {
         self.cancel_search();
     }
 
-    /// Begin or extend the pending count with `digit`.
-    ///
-    /// Returns `true` when it saturated at
-    /// [`MAX_COUNT`](super::editor::MAX_COUNT), so the caller can disclose the
-    /// bound rather than letting a truncated count read as the typed one.
+    /// Begin or extend the pending count with `digit`. Returns `true` when it
+    /// saturated at [`MAX_COUNT`](super::editor::MAX_COUNT).
     pub fn extend_count(&mut self, digit: char) -> bool {
         let digit = digit.to_digit(10).unwrap_or(0) as usize;
         let combined = self
@@ -407,53 +230,36 @@ impl TuiDocumentPresentation {
         combined > super::editor::MAX_COUNT
     }
 
-    /// Take the pending count down.
-    ///
-    /// The single clearing write every path calls — see
-    /// [`pending_count`](Self::pending_count) for the contract. One operation
-    /// rather than a scatter of assignments, because a count left behind is a
-    /// count the *next* gesture silently inherits.
+    /// Take the pending count down: the single clearing write every path calls
+    /// (see [`pending_count`](Self::pending_count)).
     pub fn clear_count(&mut self) {
         self.pending_count = None;
     }
 
-    /// Arm `prefix`, waiting for its next key.
-    ///
-    /// Replacing rather than stacking is the grammar: one pending prefix at a
-    /// time, so no gesture can ever need a third key.
+    /// Arm `prefix`, waiting for its next key. Replacing rather than stacking
+    /// keeps one pending prefix at a time.
     pub fn arm_prefix(&mut self, prefix: EditorPrefix) {
         self.pending_prefix = prefix;
     }
 
-    /// Disarm any armed prefix, leaving the key that armed it unaffected.
-    ///
-    /// Called wherever the pending key's target stops being the thing on
-    /// screen: opening a document, leaving the editor route, moving focus to
-    /// the tree pane, and every reconciliation that rewrites the text.
+    /// Disarm any armed prefix. Called wherever the pending key's target stops
+    /// being on screen: opening a document, leaving the editor route, focusing
+    /// the tree, and every reconciliation.
     pub fn disarm_prefix(&mut self) {
         self.pending_prefix = EditorPrefix::Idle;
     }
 
-    /// Drop every held selection, leaving the cursor where it is.
-    ///
-    /// The reset point for every place the set must not survive: opening a
-    /// document, leaving Insert, and every accepted edit. Kept as one
-    /// operation rather than two field writes because a set that kept its
-    /// members while losing `primary_index` would silently resolve every
-    /// primary-scoped accessor to a different member than the one it resolved
-    /// to a moment earlier.
+    /// Drop every held selection, leaving the cursor where it is. One operation
+    /// because a set that kept members while losing `primary_index` would
+    /// resolve accessors to a different member.
     pub fn clear_selections(&mut self) {
         self.selections.clear();
         self.primary_index = 0;
     }
 
-    /// Put back a set recorded before an edit — undo and redo only.
-    ///
-    /// The recorded members address the **pre-edit** bytes, and undo/redo
-    /// restore exactly those bytes, so they need no re-clamping: the offsets
-    /// are correct again by the time this runs. Ordering and the primary are
-    /// re-derived through the shared normalizer so a restored set obeys the
-    /// same "document order, primary names a member" rule a live one does.
+    /// Put back a set recorded before an edit — undo and redo only. Members
+    /// address the restored bytes, so no re-clamping is needed; ordering and
+    /// the primary are re-derived through the shared normalizer.
     pub fn restore_selections(&mut self, selections: &[Selection<EditorPoint>]) {
         let (selections, primary) =
             super::helix_selection::normalize_set(selections.to_vec(), self.primary_index);
@@ -461,13 +267,9 @@ impl TuiDocumentPresentation {
         self.primary_index = primary;
     }
 
-    /// Where the history cursor is standing, when that is not the only tip.
-    ///
-    /// `(applied, retained)`: the nodes on the path to the text on screen, and
-    /// every node the tree still holds. `None` when the two agree and nothing
-    /// is redoable from here — the tip of a history with no other branch,
-    /// which is where a reader stands almost all the time. A time cursor
-    /// nobody can see is a rename, so a branch or a redo is disclosed.
+    /// Where the history cursor is standing, when that is not the only tip:
+    /// `(applied, retained)` nodes. `None` when the two agree and nothing is
+    /// redoable; a branch or a redo is disclosed.
     pub fn history_position(&self) -> Option<(usize, usize)> {
         let applied = super::editor::history_depth(self, self.history_cursor);
         if applied == self.history.len() && super::editor::redo_entry(self).is_none() {
@@ -477,27 +279,16 @@ impl TuiDocumentPresentation {
         }
     }
 
-    /// Forget the repeatable find and clear its disclosure.
-    ///
-    /// Called whenever something else becomes the last motion, which is how
-    /// Helix's single repeat slot behaves: `f x`, `j`, `Alt-.` finds nothing
-    /// to repeat, because `j` overwrote the motion `f x` recorded. Also
-    /// called on a reconciliation, where the recorded character may no longer
-    /// exist in the text at all.
-    ///
-    /// Kept as one operation rather than two assignments because the two
-    /// halves have no meaning apart from each other: a disclosure about a
-    /// find that cannot be repeated, or a repeatable find whose disclosure is
-    /// missing, are both a status row lying about the last keystroke.
+    /// Forget the repeatable find and clear its disclosure, whenever another
+    /// motion becomes last or on reconciliation since the character may no
+    /// longer exist. One operation because the halves are meaningless apart.
     pub fn forget_find(&mut self) {
         self.last_find = None;
         self.find_note = FindNote::None;
     }
 
-    /// Open the `:` command line, optionally seeded with `prefix`.
-    ///
-    /// Opening resets the selection to the best match so `Enter` on a fresh
-    /// `:` runs the first palette row rather than nothing.
+    /// Open the `:` command line, optionally seeded with `prefix`. Opening
+    /// resets the selection to the best match.
     pub fn open_command_line(&mut self, prefix: &str) {
         self.command_active = true;
         self.command_line = prefix
@@ -521,10 +312,7 @@ impl TuiDocumentPresentation {
 
     /// Append one character to the command line, bounded by
     /// [`MAX_EDITOR_COMMAND_LINE`](super::editor::MAX_EDITOR_COMMAND_LINE).
-    ///
-    /// Returns `false` when the bound is already reached, so the caller can
-    /// leave the line untouched rather than silently dropping the keystroke
-    /// after mutating the cursor.
+    /// Returns `false` at the bound without mutating.
     pub fn push_command_char(&mut self, ch: char) -> bool {
         if self.command_line.chars().count() >= super::editor::MAX_EDITOR_COMMAND_LINE {
             return false;
@@ -565,17 +353,9 @@ impl TuiDocumentPresentation {
 
     // ── `/` search ──────────────────────────────────────────────────────────
 
-    /// Open the `/` or `?` search line, seeded with `seed`.
-    ///
-    /// Seeding is why `host_status` on the cursor and `/` are the same
-    /// gesture: the common case is refining a word you are already looking
-    /// at, and starting from an empty line makes the first keystrokes
-    /// redundant. `?` seeds from the last accepted pattern instead, so
-    /// reversing a search never needs the pattern retyped.
-    ///
-    /// `forward` is the chord's own direction, and it is part of opening the
-    /// line rather than a second call so no caller can open a reverse search
-    /// that adopts forwards.
+    /// Open the `/` or `?` search line, seeded with `seed`: `/` seeds from the
+    /// cursor word and `?` from the last accepted pattern. `forward` is part of
+    /// opening so no caller can open a reverse search that adopts forwards.
     pub fn open_search_line(&mut self, seed: &str, forward: bool) {
         self.search_active = true;
         self.search_forward = forward;
@@ -586,18 +366,13 @@ impl TuiDocumentPresentation {
         self.search_index = 0;
     }
 
-    /// Close the `/` line and keep the highlight.
-    ///
-    /// What `Enter` does: the search is a thing you did, not a thing you
-    /// cancelled, so the matches stay painted and `n`/`N` keep working.
+    /// Close the `/` line and keep the highlight: the search is a thing you
+    /// did, so matches stay painted and `n`/`N` keep working.
     pub fn close_search_line(&mut self) {
         self.search_active = false;
     }
 
-    /// Close the `/` line and drop the highlight entirely.
-    ///
-    /// What `Esc` does. The match set is derived state — leaving it behind
-    /// would highlight text the user has explicitly disowned.
+    /// Close the `/` line and drop the highlight: `Esc` disowns the matches.
     pub fn cancel_search(&mut self) {
         self.search_active = false;
         self.search_line.clear();
@@ -609,9 +384,7 @@ impl TuiDocumentPresentation {
 
     /// Append one character to the search line, bounded by
     /// [`MAX_EDITOR_SEARCH_LINE`](super::editor::MAX_EDITOR_SEARCH_LINE).
-    ///
-    /// Returns `false` at the bound so the caller can leave the line
-    /// untouched rather than dropping the keystroke after mutating it.
+    /// Returns `false` at the bound without mutating.
     pub fn push_search_char(&mut self, ch: char) -> bool {
         if self.search_line.chars().count() >= super::editor::MAX_EDITOR_SEARCH_LINE {
             return false;
@@ -625,17 +398,9 @@ impl TuiDocumentPresentation {
         self.search_line.pop();
     }
 
-    /// Adopt a resolved search and park the cursor on its first match.
-    ///
-    /// Returns the offset the cursor should move to, or `None` when nothing
-    /// matched — a search that finds nothing must leave the cursor alone
-    /// rather than yanking it to the top of the file.
-    ///
-    /// The match chosen is the first one in the direction the line was opened
-    /// with ([`search_forward`](Self::search_forward)), and it is inclusive
-    /// at both ends: a cursor already sitting on a match must stay on it
-    /// while the pattern is being refined, or every keystroke walks the
-    /// search further away.
+    /// Adopt a resolved search and park the cursor on its first match. Returns
+    /// the offset to move to, or `None` when nothing matched. The match is the
+    /// first in the opened direction and inclusive at both ends.
     pub fn adopt_search(
         &mut self,
         outcome: super::editor::SearchOutcome,
@@ -654,10 +419,8 @@ impl TuiDocumentPresentation {
             .map(|span| span.start)
     }
 
-    /// Move to the next/previous match, wrapping at either end.
-    ///
-    /// Returns the new offset so the caller can move the cursor and scroll
-    /// the viewport; `None` means there is nothing to move to.
+    /// Move to the next/previous match, wrapping at either end. Returns the
+    /// new offset, or `None` when there is nothing to move to.
     pub fn step_search(&mut self, forward: bool) -> Option<usize> {
         let index = if forward {
             super::editor::next_match_index(&self.search_matches, self.cursor_byte)
@@ -675,24 +438,16 @@ impl TuiDocumentPresentation {
 
     // ── Registers ───────────────────────────────────────────────────────────
 
-    /// Store one yank or delete in `register`.
-    ///
-    /// The one write path, so the cap, the blackhole rule and the search
-    /// register's read-only rule cannot be bypassed by a second caller. The
-    /// returned outcome is what lets the command layer disclose a truncated
-    /// write instead of letting it read as a complete yank.
+    /// Store one yank or delete in `register`: the one write path, so the cap,
+    /// blackhole and read-only search rules cannot be bypassed. The outcome
+    /// lets the command layer disclose a truncated write.
     pub fn write_register(&mut self, register: RegisterName, text: &str) -> RegisterWrite {
         self.registers.write(register, text)
     }
 
-    /// The text `register` currently holds, as a **borrow**.
-    ///
-    /// A borrow rather than a copy, and not a second buffer: the named slots
-    /// live in [`registers`](Self::registers) and the search register is a
-    /// projection of [`search_line`](Self::search_line) — the same bytes the
-    /// search line owns, read where they already are. Refuses with a reason
-    /// rather than answering empty, because a paste from a register nobody
-    /// wrote must say so instead of inserting nothing.
+    /// The text `register` currently holds, as a **borrow** (not a second
+    /// buffer): named slots live in [`registers`](Self::registers) and `/`
+    /// projects [`search_line`](Self::search_line). Refuses with a reason.
     pub fn read_register(&self, register: RegisterName) -> Result<&str, RegisterRefusal> {
         match register {
             RegisterName::Search => {
@@ -706,12 +461,9 @@ impl TuiDocumentPresentation {
         }
     }
 
-    /// Seed the unnamed register from the system clipboard.
-    ///
-    /// D1 of the M007 plan: the buffer never reads the clipboard, so the App
-    /// layer reads it **once**, at document open, and hands the bytes here.
-    /// That is what makes `p` paste what the reader copied in another
-    /// application while the paste path stays synchronous and clipboard-free.
+    /// Seed the unnamed register from the system clipboard: the App layer reads
+    /// the clipboard **once** at document open and hands the bytes here, so the
+    /// paste path stays synchronous and clipboard-free.
     pub fn seed_unnamed_register(&mut self, text: &str) -> RegisterWrite {
         self.registers.write(RegisterName::Unnamed, text)
     }
@@ -719,21 +471,13 @@ impl TuiDocumentPresentation {
 
 // ── The jumplist ───────────────────────────────────────────────────────────
 
-/// Most visited positions the jumplist keeps.
-///
-/// Named rather than written into the store: the bound is a claim about the
-/// surface, and the picker states it. A push past it drops the **oldest**
-/// entry — the one a chronological history can best spare — and reports that
-/// it did, so the drop is disclosed rather than silent.
+/// Most visited positions the jumplist keeps. A push past it drops the
+/// **oldest** entry and reports that it did, so the drop is disclosed.
 pub const MAX_JUMPLIST_ENTRIES: usize = 32;
 
-/// Which attached document a jumplist entry addresses.
-///
-/// One document is attached at a time, so the store never spans documents.
-/// An entry still records its identity so the picker can **refuse** an offset
-/// made against a document the reader is no longer looking at, instead of
-/// applying it to whatever is attached now. An identity is a daemon id plus
-/// the locator and scope the daemon resolved — never document text.
+/// Which attached document a jumplist entry addresses: a daemon id plus the
+/// locator and scope, never document text. The picker **refuses** an offset
+/// made against an unattached document.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JumplistIdentity {
     /// The daemon's id for the attachment.
@@ -773,9 +517,8 @@ pub enum JumplistPush {
     DroppedOldest,
 }
 
-/// A bounded, chronological history of visited positions.
-///
-/// The cursor highlights a row in the picker; it does not step through history.
+/// A bounded, chronological history of visited positions. The cursor highlights
+/// a row in the picker; it does not step through history.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Jumplist {
     /// Oldest first: a history, not a set.
@@ -827,10 +570,7 @@ impl Jumplist {
         self.picker_open
     }
 
-    /// Open the picker on the **newest** entry.
-    ///
-    /// The most recent jump is the one a reader most often wants back, so the
-    /// highlight starts there rather than on the oldest.
+    /// Open the picker on the **newest** entry, the one most often wanted back.
     pub fn open_picker(&mut self) {
         self.picker_open = true;
         self.cursor = 0;
@@ -857,11 +597,9 @@ impl Jumplist {
         self.row(self.cursor)
     }
 
-    /// Move the highlight by `delta`, clamped to the rows that exist.
-    ///
-    /// Clamped rather than wrapped: a picker that jumped from the newest row
-    /// to the oldest on one `k` would make `Enter` land somewhere the reader
-    /// did not walk to.
+    /// Move the highlight by `delta`, clamped to existing rows rather than
+    /// wrapped: a picker jumping newest-to-oldest would make `Enter` land
+    /// somewhere the reader did not walk to.
     pub fn move_cursor(&mut self, delta: isize) {
         let next = if delta.is_negative() {
             self.cursor.saturating_sub(delta.unsigned_abs())
@@ -874,22 +612,13 @@ impl Jumplist {
 
 // ── The register store ─────────────────────────────────────────────────────
 
-/// Most bytes one register stores.
-///
-/// A register is a **bounded fragment**, not a buffer. Sixteen kibibytes is
-/// far more than a line, a paragraph or a function body — the things a reader
-/// yanks to put somewhere else — and it is small enough that twenty-seven of
-/// them cannot be a document copy. A write that would exceed the cap stores
-/// the first [`MAX_REGISTER_BYTES`] bytes, stopping on a character boundary,
-/// and reports the truncation: the bound is disclosed at write time rather
-/// than left for the reader to notice that a paste came out short.
+/// Most bytes one register stores. A register is a **bounded fragment**, not a
+/// buffer: a write past the cap stores the first [`MAX_REGISTER_BYTES`] bytes
+/// on a character boundary and reports the truncation.
 pub const MAX_REGISTER_BYTES: usize = 16 * 1024;
 
-/// One register name, as `"` accepts it.
-///
-/// A **closed set**, parsed once at the capture, so every consumer after it —
-/// the store, the read refusal, the message a refusal carries — has one
-/// vocabulary rather than a `char` and a rule about which chars are legal.
+/// One register name, as `"` accepts it: a **closed set**, parsed once at
+/// capture so the store and its refusals share one vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegisterName {
     /// `"` — the unnamed register, which every yank and every delete also
@@ -905,11 +634,9 @@ pub enum RegisterName {
 }
 
 impl RegisterName {
-    /// Parse one captured character, or `None` when it is not a register.
-    ///
-    /// The one place the register set is written down. The dispatch reports an
-    /// invalid name with the same set, so a key that is not a register is a
-    /// stated refusal rather than a silent non-selection.
+    /// Parse one captured character, or `None` when it is not a register. The
+    /// one place the register set is written down; an invalid name is a stated
+    /// refusal rather than a silent non-selection.
     pub fn parse(name: char) -> Option<Self> {
         match name {
             '"' => Some(RegisterName::Unnamed),
@@ -945,12 +672,9 @@ pub enum RegisterWrite {
     ReadOnly,
 }
 
-/// Why a register could not be read.
-///
-/// A refusal rather than an empty string, because "the blackhole holds
-/// nothing" and "you never yanked into `a`" are answers a paste owes the
-/// reader. An empty paste that silently inserts nothing is the failure this
-/// enum exists to prevent.
+/// Why a register could not be read: a refusal rather than an empty string,
+/// because "the blackhole holds nothing" and "you never yanked into `a`" are
+/// answers a paste owes the reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegisterRefusal {
     /// `_` — the blackhole never holds anything.
@@ -981,22 +705,12 @@ impl RegisterRefusal {
 
 /// The bounded, document-local set of registers.
 ///
-/// Sparse by construction: a reader who yanks to `a` and `q` allocates two
-/// slots, not twenty-eight. The unnamed register is a field rather than a map
-/// key because every yank and every delete writes it, so it would be the one
-/// entry the map always has.
-///
-/// Three rules live here rather than at each caller:
-///
-/// - **The cap.** [`MAX_REGISTER_BYTES`] per entry, applied on every write and
-///   reported as [`RegisterWrite::Truncated`].
-/// - **The blackhole writes nothing.** `_` is [`RegisterWrite::Discarded`] and
-///   [`RegisterRefusal::Blackhole`] — never a stored empty string, which would
-///   read back as "empty" rather than "this register refuses".
-/// - **The search register is read-only.** The store cannot project the search
-///   line ([`TuiDocumentPresentation::read_register`] does, from the line's own
-///   state), so a write to `/` is refused here and a read of it is refused
-///   here only when a caller bypassed the presentation.
+/// Sparse by construction: named slots allocate only when written, while the
+/// unnamed register is a field because every yank and delete writes it.
+/// [`MAX_REGISTER_BYTES`] per entry is applied on every write and reported as
+/// [`RegisterWrite::Truncated`]; the blackhole writes nothing
+/// ([`RegisterWrite::Discarded`], [`RegisterRefusal::Blackhole`]); and `/` is
+/// read-only, projected by [`TuiDocumentPresentation::read_register`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registers {
     /// The named slots, keyed by letter.
@@ -1025,11 +739,9 @@ impl Registers {
         }
     }
 
-    /// The text `register` holds, borrowed from the store.
-    ///
-    /// `/` is answered by [`TuiDocumentPresentation::read_register`], which is
-    /// where the search line lives; reaching here with it is a caller error
-    /// and gets the same refusal as an empty search rather than a panic.
+    /// The text `register` holds, borrowed from the store. `/` is answered by
+    /// [`TuiDocumentPresentation::read_register`]; reaching here with it gets
+    /// the same refusal as an empty search rather than a panic.
     pub fn read(&self, register: RegisterName) -> Result<&str, RegisterRefusal> {
         let stored = match register {
             RegisterName::Unnamed => Some(self.unnamed.as_str()),
@@ -1078,13 +790,9 @@ impl Registers {
     }
 }
 
-/// Bound one register write, returning the stored prefix and — when it was
-/// cut — how many bytes survived.
-///
-/// The cut walks back to a character boundary, so a cap reached inside a
-/// multi-byte character stores one byte less rather than panicking on a
-/// `&str` slice. This is the one place the cap is applied; a second one would
-/// be a second answer to what a bounded register holds.
+/// Bound one register write, returning the stored prefix and — when cut — how
+/// many bytes survived. The cut walks back to a character boundary so a cap
+/// inside a multi-byte character never panics; the one place the cap applies.
 fn bounded_register_text(text: &str) -> (&str, Option<usize>) {
     if text.len() <= MAX_REGISTER_BYTES {
         return (text, None);
@@ -1098,10 +806,8 @@ fn bounded_register_text(text: &str) -> (&str, Option<usize>) {
 
 // ── The keystroke recorder ─────────────────────────────────────────────────
 
-/// One recorded key: the chord a replay feeds back through the dispatch.
-///
-/// The event's *kind* (press, repeat, release) is transport detail and is not
-/// recorded — a chord is what a replay reproduces.
+/// One recorded key: the chord a replay feeds back through the dispatch. The
+/// event's *kind* is transport detail and is not recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordedKey {
     /// The key code.
@@ -1124,11 +830,8 @@ impl RecordedKey {
         KeyEvent::new(self.code, self.modifiers)
     }
 
-    /// Whether this key is `Esc`.
-    ///
-    /// The one key a replay reads as an **interrupt** rather than as a
-    /// gesture: the `Esc` that ended the insert is never recorded, so an `Esc`
-    /// in the log can only be the reader stopping a replay.
+    /// Whether this key is `Esc`: the one key a replay reads as an **interrupt**
+    /// rather than a gesture, since the `Esc` ending an insert is never recorded.
     pub fn is_escape(self) -> bool {
         self.code == KeyCode::Esc
     }
@@ -1148,21 +851,11 @@ pub enum RecorderBound {
     AtCap,
 }
 
-/// A bounded log of key events — the insert gesture `.` repeats.
-///
-/// **Capture happens after dispatch.** The reader's key is recorded only once
-/// the dispatch has run, so a replayed key is never recorded (a replay that
-/// recorded itself would grow the log on every press) and a key the buffer
-/// refused is still recorded — the reader pressed it, and a replay owes them
-/// the same refusal rather than a silently shorter gesture.
-///
-/// **Bounded by [`MAX_RECORDED_KEYS`](super::editor::MAX_RECORDED_KEYS).**
-/// Reaching the bound **discards the gesture** instead of replaying its
-/// prefix, because half an insert is a different edit, and it is disclosed
-/// rather than dropped silently.
-///
-/// The open capture and the last completed gesture are two states of one
-/// recorder, not two stores: `.` sees a gesture only once it has ended.
+/// A bounded log of key events — the insert gesture `.` repeats. **Capture
+/// happens after dispatch**, so a replayed key is never recorded and a key the
+/// buffer refused is still recorded. Reaching
+/// [`MAX_RECORDED_KEYS`](super::editor::MAX_RECORDED_KEYS) **discards the
+/// gesture** rather than replaying a prefix, and discloses it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyRecorder {
     /// The gesture being captured, oldest first.
@@ -1186,9 +879,7 @@ impl KeyRecorder {
         self.overflowed = false;
     }
 
-    /// Append `key` to the open capture.
-    ///
-    /// Refuses rather than truncating at
+    /// Append `key` to the open capture. Refuses rather than truncating at
     /// [`MAX_RECORDED_KEYS`](super::editor::MAX_RECORDED_KEYS); see
     /// [`RecorderBound`].
     pub fn record(&mut self, key: RecordedKey) -> RecorderBound {
@@ -1208,11 +899,9 @@ impl KeyRecorder {
         RecorderBound::Recorded
     }
 
-    /// Close the capture, keeping it for `.` when it did not overflow.
-    ///
-    /// Returns whether a gesture is now repeatable. An **empty** capture keeps
-    /// the gesture `.` already had: `i` then `Esc` typed nothing, so it is not
-    /// a repeatable insert.
+    /// Close the capture, keeping it for `.` when it did not overflow. Returns
+    /// whether a gesture is now repeatable; an **empty** capture keeps the one
+    /// `.` already had.
     pub fn finish(&mut self) -> bool {
         self.recording = false;
         let kept = !self.overflowed && !self.keys.is_empty();
@@ -1225,12 +914,9 @@ impl KeyRecorder {
         kept
     }
 
-    /// Close the capture and throw it away, keeping the previous gesture.
-    ///
-    /// What a key that is not `Esc` does when it takes the keyboard away
-    /// mid-gesture — leaving the route, moving focus to the tree, a document
-    /// switch. Abandoning a partial gesture is not the same as ending one, and
-    /// only `Esc` ends one.
+    /// Close the capture and throw it away, keeping the previous gesture. What
+    /// a key that is not `Esc` does when it takes the keyboard away mid-gesture;
+    /// abandoning a partial gesture is not the same as ending one.
     pub fn discard(&mut self) {
         self.recording = false;
         self.overflowed = false;
@@ -1262,10 +948,8 @@ impl KeyRecorder {
         self.replaying
     }
 
-    /// Take the replay flag, refusing a nested replay.
-    ///
-    /// `false` means one is already running: a replay re-entering itself would
-    /// run a second gesture over the first one's half-applied edits.
+    /// Take the replay flag, refusing a nested replay: `false` means one is
+    /// already running over half-applied edits.
     pub fn begin_replay(&mut self) -> bool {
         if self.replaying {
             return false;
@@ -1286,9 +970,7 @@ impl KeyRecorder {
         self.interrupted = true;
     }
 
-    /// Whether a replay has been asked to stop.
-    ///
-    /// Read **between** keys: a key already dispatched completes, so an
+    /// Whether a replay has been asked to stop. Read **between** keys, so an
     /// interrupt never lands in the middle of an edit.
     pub fn replay_interrupted(&self) -> bool {
         self.interrupted
@@ -1305,12 +987,9 @@ impl TuiDocumentSession {
         }
     }
 
-    /// Adopt an existing controller.
-    ///
-    /// Used to qualify this seam against a scripted transport, and by
-    /// reconnect flows that keep one controller across a transport
-    /// replacement. Ownership and semantics are unchanged: the adopted
-    /// controller is still the sole owner of the text.
+    /// Adopt an existing controller, e.g. across a transport replacement.
+    /// Ownership and semantics are unchanged: the adopted controller is still
+    /// the sole owner of the text.
     pub fn from_controller(controller: Arc<DocumentController>) -> Self {
         Self {
             controller,
@@ -1330,11 +1009,9 @@ impl TuiDocumentSession {
         &mut self.presentation
     }
 
-    /// Read the current replica for rendering, without retaining it.
-    ///
-    /// The returned snapshot is a handle to the controller's own buffer and
-    /// is dropped at the end of the caller's scope, so the TUI never holds a
-    /// second text buffer.
+    /// Read the current replica for rendering, without retaining it: the
+    /// snapshot is a handle to the controller's own buffer, so the TUI never
+    /// holds a second text buffer.
     pub fn try_snapshot(&self) -> Option<DocumentSnapshot> {
         self.controller.try_snapshot().map(|(snapshot, _)| snapshot)
     }
@@ -1345,20 +1022,15 @@ impl TuiDocumentSession {
     }
 
     /// The identity a jumplist entry records, when a document is attached.
-    ///
-    /// Read from the attachment rather than kept on the presentation: the
-    /// identity is the controller's, and a copy beside it could disagree with
-    /// the document actually on screen.
+    /// Read from the attachment so it cannot disagree with the document on
+    /// screen.
     pub fn jumplist_identity(&self) -> Option<JumplistIdentity> {
         self.attachment_info()
             .map(|info| JumplistIdentity::of(&info))
     }
 
-    /// Attach one document under `scope`.
-    ///
-    /// `scope` decides which authority root the daemon confines the document
-    /// to; the TUI forwards it rather than choosing, so the daemon remains
-    /// the only place a root is resolved.
+    /// Attach one document under `scope`. The TUI forwards the scope rather
+    /// than choosing, so the daemon remains the only place a root is resolved.
     pub async fn open(
         &self,
         project_id: String,
@@ -1386,11 +1058,12 @@ impl TuiDocumentSession {
             .await
     }
 
+    pub async fn close(&self) -> Result<(), DocumentControllerError> {
+        self.controller.close().await
+    }
+
     /// Delete one file under `scope` through a fresh controller over the same
-    /// transport.
-    ///
-    /// A delete is not an attachment operation, so it needs no replica; it
-    /// only needs the same daemon and the same containment checks.
+    /// transport. No replica is needed: only the daemon and containment checks.
     pub async fn delete_file(
         client: Arc<dyn CoreClient>,
         project_id: String,
@@ -1404,10 +1077,8 @@ impl TuiDocumentSession {
             .await
     }
 
-    /// The scope the attached document was opened under, if any.
-    ///
-    /// Drives the global/project badge in the editor chrome and decides
-    /// whether a successful save should refresh the agent registry.
+    /// The scope the attached document was opened under, if any: drives the
+    /// global/project badge and whether a save refreshes the agent registry.
     pub fn scope(&self) -> Option<DocumentScope> {
         self.controller.try_attachment_info().map(|info| info.scope)
     }
@@ -1507,11 +1178,9 @@ mod tests {
         };
         presentation.reset_for_open();
 
-        // A file opens in Normal, like every other reader surface. The
-        // danger is not the value itself but that there are two axes: the
-        // route's `input_mode` and this presentation's `mode`. A reset that
-        // sets one and not the other is exactly the drift that once let a
-        // document render with the keyboard nowhere in it.
+        // A file opens in Normal. Both axes — the route's `input_mode` and this
+        // presentation's `mode` — must be reset together, or the document renders
+        // with the keyboard nowhere in it.
         assert_eq!(presentation.mode, EditorMode::Normal);
         assert_eq!(presentation.cursor_byte, 0);
         assert_eq!(presentation.viewport_line, 0);
@@ -1542,9 +1211,8 @@ mod tests {
             ..TuiDocumentPresentation::default()
         };
         presentation.reset_for_open();
-        // Not just empty: the primary index must reset with it. A set that
-        // kept `primary_index` pointing past the end would make every
-        // primary-scoped accessor answer about a member that no longer exists.
+        // Not just empty: the primary index must reset with it, or every
+        // primary-scoped accessor answers about a missing member.
         assert!(presentation.selections.is_empty());
         assert_eq!(presentation.primary_index, 0);
     }
@@ -1737,10 +1405,9 @@ mod tests {
 
     // ── The register store ──────────────────────────────────────────────
 
-    /// The register set is closed and every member parses to its own name.
-    /// The two directions matter: a name that parses to the wrong register
-    /// would paste from the wrong slot, and a character that parses at all
-    /// but is outside the documented set would be a register the docs deny.
+    /// The register set is closed and every member parses to its own name: a
+    /// wrong parse would paste from the wrong slot, and an undocumented parse
+    /// would be a register the docs deny.
     #[test]
     fn every_valid_register_name_parses_and_the_set_is_closed() {
         for letter in 'a'..='z' {
@@ -1766,10 +1433,9 @@ mod tests {
         }
     }
 
-    /// The cap is a named bound, it is applied on every write, and reaching it
-    /// is reported rather than silent. The second half is the char-boundary
-    /// half: a cut inside a multi-byte character must store a shorter prefix
-    /// rather than panic on a `&str` slice.
+    /// The cap is a named bound applied on every write and reported rather than
+    /// silent; a cut inside a multi-byte character stores a shorter prefix
+    /// rather than panicking on a `&str` slice.
     #[test]
     fn a_register_write_is_bounded_and_the_truncation_is_reported() {
         let mut registers = Registers::default();
@@ -1814,9 +1480,8 @@ mod tests {
         assert_eq!(stored.chars().count(), MAX_REGISTER_BYTES / 2);
     }
 
-    /// The blackhole discards writes and refuses reads. It is not "an empty
-    /// register": a stored empty string would read back as merely unwritten,
-    /// and the reader would never learn that `_` is a refusal by design.
+    /// The blackhole discards writes and refuses reads: a stored empty string
+    /// would read back as merely unwritten rather than a refusal by design.
     #[test]
     fn the_blackhole_register_discards_writes_and_refuses_reads() {
         let mut presentation = TuiDocumentPresentation::default();
@@ -1840,9 +1505,8 @@ mod tests {
         assert_eq!(presentation.registers.len(), 1, "no slot was created");
     }
 
-    /// `/` projects the search line's own bytes, and refuses before a search
-    /// has been accepted. The projection half is what makes it a *read-only
-    /// view* rather than a copy that could disagree with the line.
+    /// `/` projects the search line's own bytes and refuses before a search is
+    /// accepted: a *read-only view*, not a copy that could disagree.
     #[test]
     fn the_search_register_projects_the_search_line_and_refuses_a_read_before_one() {
         let mut presentation = TuiDocumentPresentation::default();
@@ -1871,9 +1535,8 @@ mod tests {
         );
     }
 
-    /// Opening a document clears every register, named and unnamed: a
-    /// register holds bytes from a buffer that is gone, so it goes with the
-    /// history, the jumplist and the count.
+    /// Opening a document clears every register: it holds bytes from a buffer
+    /// that is gone, and goes with the history, jumplist and count.
     #[test]
     fn opening_a_document_clears_every_register() {
         let mut presentation = TuiDocumentPresentation::default();
@@ -1916,9 +1579,8 @@ mod tests {
         RecordedKey::of(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
     }
 
-    /// A gesture is visible to `.` only once it has ended, and it keeps the
-    /// order the keys arrived in — a replay that reordered them would be a
-    /// different edit.
+    /// A gesture is visible to `.` only once ended, keeping key order: a replay
+    /// that reordered them would be a different edit.
     #[test]
     fn the_recorder_keeps_a_finished_gesture_in_the_order_its_keys_arrived() {
         let mut recorder = KeyRecorder::default();
@@ -1954,8 +1616,7 @@ mod tests {
     }
 
     /// The bound **refuses** and the gesture is dropped rather than replayed
-    /// short: half an insert is a different edit. The log is observably
-    /// bounded — it holds the cap and not the key that crossed it.
+    /// short; the log holds the cap and not the key that crossed it.
     #[test]
     fn the_recorder_refuses_at_its_bound_and_discards_the_gesture() {
         let mut recorder = KeyRecorder::default();
@@ -2011,9 +1672,8 @@ mod tests {
         assert!(!recorder.is_recording(), "the abandoned capture is closed");
     }
 
-    /// Clearing is one transition, not two: the recorder and the registers
-    /// share it, so a gesture cannot outlive the text its registers were
-    /// cleared for.
+    /// Clearing is one transition for recorder and registers, so a gesture
+    /// cannot outlive the text its registers were cleared for.
     #[test]
     fn opening_a_document_clears_the_recording_with_the_registers() {
         let mut presentation = TuiDocumentPresentation::default();
@@ -2053,9 +1713,8 @@ mod tests {
         );
     }
 
-    /// The interrupt is a flag the driver sets and reads **between** keys, so
-    /// starting a replay clears a leftover interrupt rather than skipping the
-    /// whole gesture.
+    /// The interrupt is a flag read **between** keys, so starting a replay
+    /// clears a leftover interrupt rather than skipping the whole gesture.
     #[test]
     fn an_interrupt_survives_to_the_next_key_boundary_and_not_past_a_new_replay() {
         let mut recorder = KeyRecorder::default();

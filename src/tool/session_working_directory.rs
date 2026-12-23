@@ -116,7 +116,9 @@ impl SessionWorkingDirectoryTool {
         Ok(json!({
             "relative_path": state.relative_path,
             "absolute_path": canonical,
-            "revision": state.revision
+            "revision": state.revision,
+            "applies_to": "later_turns",
+            "note": "This directory applies to later turns; tools already captured in the current turn keep their previous working directory."
         })
         .to_string())
     }
@@ -124,12 +126,16 @@ impl SessionWorkingDirectoryTool {
 
 #[async_trait]
 impl Tool for SessionWorkingDirectoryTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "session_working_directory"
     }
 
     fn description(&self) -> &str {
-        "Get, set, or reset the persistent default working directory for this session. Paths must be existing directories inside the original workspace. Changes apply to later turns; in-flight tools keep their captured directory."
+        "Get, set, or reset the persistent default working directory for this session. Paths must be existing directories inside the original workspace. A set or reset applies only to later turns; it does not retarget file or bash tools already captured in the current turn."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -242,6 +248,8 @@ mod tests {
                 .unwrap();
         assert_eq!(initial["relative_path"], ".");
         assert_eq!(initial["revision"], 0);
+        assert_eq!(initial["applies_to"], "later_turns");
+        assert!(initial["note"].as_str().is_some());
         let changed: serde_json::Value = serde_json::from_str(
             &tool
                 .execute_inner(json!({"action": "set", "path": "crates", "expected_revision": 0}))
@@ -260,6 +268,10 @@ mod tests {
                 .as_ref()
         );
         assert_eq!(changed["revision"], 1);
+        assert_eq!(changed["applies_to"], "later_turns");
+        let note = changed["note"].as_str().expect("note must be present");
+        assert!(note.contains("later turns"), "{note}");
+        assert!(note.contains("current turn"), "{note}");
         assert!(tool
             .execute_inner(json!({"action": "set", "path": ".", "expected_revision": 0}))
             .await

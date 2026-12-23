@@ -1,0 +1,578 @@
+==> Quick verification
+==> guards (tier: plain, jobs: auto)
+==> guards: tier=plain plain=148 self-test=0 jobs=8
+  ok     6.00s  cargo fmt --check --all
+  ok     0.05s  scripts/generate_builtin_agents.py
+  ok     0.05s  scripts/generate_subagent_names.py
+  ok     0.03s  scripts/generate_decision_runtime_fixtures.py
+  ok     0.07s  scripts/generate_tool_advisor_corpus.py
+  ok     0.05s  scripts/generate_causal_m005_holdout.py
+  ok     0.07s  ./scripts/check-core-boundary.sh
+  ok     0.04s  scripts/check_tui_dependency_direction.py
+  ok     0.18s  ./scripts/check-client-boundary.sh
+  ok     0.59s  ./scripts/check-desktop-boundary.sh
+  ok     0.18s  scripts/check_command_catalog_ownership.py
+  ok     7.74s  scripts/check_lsp_service_identity.py
+  ok     0.06s  scripts/check_frontend_action_set.py
+  ok     1.29s  scripts/check_toast_disposition.py
+  ok     5.12s  scripts/check_no_session_named_refusals.py
+  ok     0.04s  scripts/check_desktop_gate_wiring.py
+  ok     0.07s  scripts/check_desktop_panel_authority.py
+  ok     0.07s  scripts/check_desktop_editor_authority.py
+  ok     0.04s  scripts/check_sandbox_helper_package_cut.py
+  ok     0.03s  scripts/check_sandbox_contract.py
+  ok     0.09s  scripts/check_sandbox_policy_wiring.py
+  ok     0.56s  scripts/check_adr_integrity.py
+  ok     1.93s  scripts/check_execution_ownership.py
+  ok     0.22s  scripts/check_tool_broker_boundary.py
+  ok     0.12s  scripts/check_advisor_consultation.py
+  ok     0.04s  scripts/check_agent_roster_consistency.py
+  ok    12.49s  scripts/check_agent_identity_literals.py
+  ok     2.29s  scripts/check_daemon_cwd_usage.py
+  ok     0.03s  scripts/check_progress_recovery_observation.py
+  ok     0.02s  scripts/check_headless_workspace_registry_binding.py
+  ok     0.08s  scripts/check_scratch_reclaim_invariants.py
+  ok     0.79s  scripts/check_git_forbidden_patterns.py
+  ok     0.21s  scripts/check_git_consistency_consumers.py
+  ok     0.05s  scripts/check_contained_worktree_grant.py
+  ok     1.18s  scripts/check_subagent_notification_wiring.py
+  ok     0.06s  scripts/check_delegated_transcript_store.py
+  ok     0.04s  scripts/check_delegated_continuation_authority.py
+  ok     1.27s  scripts/check_projection_disclosure.sh
+  ok     0.49s  scripts/check_projection_publication_seam.sh
+  ok     0.04s  scripts/check_websocket_bounds.py
+  ok     0.04s  scripts/check_contained_worktree_hooks_path.py
+  ok     0.05s  scripts/check_writer_fence_completeness.py
+  ok     0.04s  scripts/check_checkout_mediation_authority.py
+  ok     0.04s  scripts/check_network_intent_owner_wiring.py
+  ok     0.09s  scripts/check_tui_project_authority.py
+  ok     0.16s  scripts/check_tui_editor_text_authority.py
+  ok     0.15s  scripts/check_tui_editor_key_authority.py
+  ok     0.34s  scripts/check_tui_editor_leaf_authority.py
+  ok     0.16s  scripts/check_tui_editor_completion_authority.py
+  ok     2.88s  scripts/check_tui_editor_apply_path.py
+  ok     2.04s  scripts/check_tui_editor_prefix_state.py
+  ok     0.30s  scripts/check_tui_editor_doc_drift.py
+  ok     0.04s  scripts/check_tui_files_keymap_drift.py
+  ok     0.64s  scripts/check_dialog_frame_conformance.py
+  ok     0.47s  scripts/check_tui_dialog_input_reachability.py
+  ok     0.09s  scripts/check_tui_transcript_row_ownership.py
+  ok     0.06s  scripts/check_tui_width_and_theme_ownership.py
+  ok     1.33s  scripts/check_tui_unused_import_allowance.py
+  ok     9.74s  scripts/check_tui_effect_registration.py
+  ok    11.67s  scripts/check_comment_budget.py
+  ok     6.58s  scripts/audit_legibility.py
+  ok     0.04s  scripts/check_doc_budget.py
+  ok     0.08s  scripts/check_tui_transport_authority.py
+  ok     1.34s  scripts/check_tui_subagent_name_pool_isolation.py
+  ok     0.05s  scripts/check_tui_composer_key_authority.py
+  ok     0.05s  scripts/check_tui_composer_keymap_drift.py
+  ok     5.16s  scripts/check_no_nested_runtime_block_on.py
+  ok     3.36s  scripts/check_command_argument_contract.py
+  ok     0.17s  scripts/check_tui_render_cost.py
+  ok     0.04s  scripts/check_daemon_listing_authority.py
+  ok     0.03s  scripts/check_http_route_disposition.py
+  ok     1.61s  scripts/check_writer_disposition.py
+  ok     0.74s  scripts/check_remote_trust_policy.py
+  ok     0.05s  scripts/check_process_denial.py
+  ok     0.05s  scripts/check_shared_checkout.py
+  ok     0.08s  scripts/check_blackboard_contract_matrix.py
+  ok     0.06s  scripts/check_audit_coverage.py
+  ok     0.08s  scripts/check_queue_delivery_callsites.py
+  ok     9.36s  scripts/check_memory_test_isolation.py
+  ok     0.05s  scripts/check_queue_write_transaction_shape.py
+  ok     0.55s  scripts/check_scheduler_bypass.py
+  ok     0.02s  scripts/check_existing_worktree_read_only.py
+  ok     2.94s  scripts/check_config_merge_coverage.py
+  ok     2.16s  scripts/check_config_provenance.py
+  ok    18.79s  scripts/check_config_write_authority.py
+  ok     0.17s  scripts/check_provider_wire_boundary.py
+  ok     0.03s  scripts/check_provider_wire_cutover.py
+  ok     0.27s  scripts/check_reasoning_intent_fidelity.py
+  ok     0.06s  scripts/check_reasoning_offer_provenance.py
+  ok     0.19s  scripts/check_reasoning_vocabulary_open.py
+  ok     0.05s  scripts/check_model_profile_capability_mirror.py
+  ok     0.06s  scripts/capture_model_adapters.py
+  ok     1.74s  scripts/check_tui_reasoning_surface.py
+  ok     0.08s  scripts/check_provider_qualification.py
+  ok     0.03s  scripts/check_provider_multi_surface_dispatch.py
+  ok     0.02s  scripts/check_openai_endpoint_composition.py
+  ok     0.02s  scripts/check_provider_catalog_consistency.py
+  ok     1.57s  scripts/check_no_hardcoded_models.py
+  ok     0.25s  scripts/check_no_hardcoded_selection_colours.py
+  ok     0.37s  scripts/check_provider_resilience_ownership.py
+  ok     0.45s  scripts/check_eggwork_target_routing.py
+  ok     0.06s  scripts/check_first_party_skills.py
+  ok     0.08s  scripts/check_shell_policy_test_safety.py
+  ok     0.10s  scripts/check_destructive_risk_signal_coverage.py
+  ok     0.10s  scripts/test_shell_policy_test_safety.py
+  ok     0.03s  scripts/check_cargo_profile_alignment.py
+  ok     0.48s  scripts/check_test_ownership.py
+  ok     0.06s  scripts/check_test_target_references.py
+  ok    23.42s  scripts/check_test_assertion_quality.py
+  ok    14.90s  scripts/check_test_duplication.py
+  ok    24.50s  scripts/check_test_portfolio.py
+  ok    14.00s  scripts/check_test_consolidation.py
+  ok    63.16s  scripts/check_feature_pass_coverage.py
+  ok     0.15s  scripts/check_tool_program_parse_only.py
+  ok     6.64s  scripts/check_job_state_terminality_agreement.py
+  ok     3.39s  scripts/check_test_filter_execution.py
+  ok     2.35s  scripts/check_test_self_reexec_paths.py
+  ok     0.08s  scripts/check_test_common_binding.py
+  ok     0.04s  scripts/check_tui_render_invariant_baseline.py
+  ok     9.51s  scripts/check_session_replay_fixtures.py
+  ok     5.45s  scripts/check_request_ledger_writers.py
+  ok     0.03s  scripts/check_storage_catalog.py
+  ok     0.03s  scripts/check_tool_catalog.py
+  ok     5.48s  scripts/check_project_catalog_invariants.py
+  ok     0.51s  scripts/check_plan_corpus_read_authority.py
+  ok     0.03s  scripts/check_planning_corpus_authority.py
+  ok     0.08s  scripts/check_postmortems.py
+  ok     0.04s  scripts/check_approval_reviewer.py
+  ok     0.10s  scripts/check_approval_router.py
+  ok     0.04s  scripts/check_audit_invariants.py
+  ok     0.04s  scripts/check_authorization_matrix.py
+  ok     0.03s  scripts/check_discovery_invariants.py
+  ok     3.26s  scripts/check_execution_subject_ownership.py
+  ok     0.12s  scripts/check_identity_path_usage.py
+  ok     0.06s  scripts/check_idle_continuation_callsites.py
+  ok     0.37s  scripts/check_master_key_resolver.py
+  ok     0.06s  scripts/check_model_select_convergence.py
+  ok     0.17s  scripts/check_policy_surface.py
+  ok     0.04s  scripts/check_project_agent_pwd_inference.py
+  ok     0.04s  scripts/check_projection_transport_isolation.py
+  ok     0.07s  scripts/check_projection_transport_lifecycle.py
+  ok    16.20s  scripts/check_provider_connection_definition_authority.py
+  ok     1.90s  ./scripts/check_provider_connections_m4_coverage.sh
+  ok     0.44s  ./scripts/check_provider_connections_tombstone_compat.sh
+  ok     0.04s  scripts/check_task_trigger_boundaries.py
+  ok     0.04s  scripts/check_windows_test_support_release.py
+  ok     0.06s  scripts/check_work_order_coordinator.py
+  ok     2.17s  scripts/check_work_plan_repository_binding.py
+==> guards: 148 passed, 0 failed in 77.1s
+==> CARGO_BUILD_JOBS=2 cargo check --workspace --locked
+warning: unused workspace dependency `codegg-sdk`
+  --> Cargo.toml:34:1
+   |
+34 | codegg-sdk = { version = "=0.1.0", path = "crates/codegg-sdk" }
+   | ^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `codegg-sdk`
+warning: workspace (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sandbox/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sandbox` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+   --> Cargo.toml
+    = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+    |
+583 ~ strip = "debuginfo"
+584 + [lints]
+585 + workspace = true
+    |
+help: to clarify your intent to not inherit, add:
+    |
+583 ~ strip = "debuginfo"
+584 + [lints]
+    |
+warning: `package.homepage` is redundant with `package.repository`
+   --> Cargo.toml:104:1
+    |
+103 | repository.workspace = true
+    | ----------
+104 | homepage.workspace = true
+    | ^^^^^^^^
+    |
+    = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-document/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-document` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-core/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-core` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-client/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-client` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-host-protocol/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json.workspace = true
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json.workspace = true
+15 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-host-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-host-protocol` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-cli/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-cli` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/eggcontext/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tiktoken = "3.1"
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tiktoken = "3.1"
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/eggcontext/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `eggcontext` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-tui/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-tui` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-git/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+19 ~ serde_json.workspace = true
+20 + [lints]
+21 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+19 ~ serde_json.workspace = true
+20 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-git/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-git` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/egglsp/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+86 ~ tempfile.workspace = true
+87 + [lints]
+88 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+86 ~ tempfile.workspace = true
+87 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/egglsp/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `egglsp` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-sandbox-helper/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tempfile.workspace = true
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tempfile.workspace = true
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sandbox-helper/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sandbox-helper` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/eggsentry/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+29 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/eggsentry/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `eggsentry` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-config/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+29 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-config/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-config` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-providers/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+65 ~ capture-test-support = []
+66 + [lints]
+67 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+65 ~ capture-test-support = []
+66 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-providers/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-providers` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-node-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-node-protocol` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-protocol/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ thiserror.workspace = true
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ thiserror.workspace = true
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-protocol` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-sdk/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync", "time"] }
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync", "time"] }
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sdk/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sdk` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/egggit/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+36 ~ rustix = { version = "1.1.4", features = ["fs"] }
+37 + [lints]
+38 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+36 ~ rustix = { version = "1.1.4", features = ["fs"] }
+37 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/egggit/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `egggit` (manifest) generated 2 warnings
+warning: unused dependency `dirs`
+  --> crates/codegg-client/Cargo.toml:16:1
+   |
+16 | dirs.workspace = true
+   | ^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `dirs`
+warning: `codegg-client` (manifest) generated 1 warning
+warning: unused dependency `regex`
+  --> crates/codegg-providers/Cargo.toml:37:1
+   |
+37 | regex.workspace = true
+   | ^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `regex`
+warning: `codegg-providers` (manifest) generated 1 warning
+warning: unused dependency `tracing`
+  --> crates/codegg-sdk/Cargo.toml:17:1
+   |
+17 | tracing.workspace = true
+   | ^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `tracing`
+warning: `codegg-sdk` (manifest) generated 1 warning
+warning: unused dependency `futures-executor`
+  --> crates/egglsp/Cargo.toml:81:1
+   |
+81 | futures-executor.workspace = true
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `futures-executor`
+warning: `egglsp` (manifest) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.47s
+==> Quick verification passed.
+EXIT=0

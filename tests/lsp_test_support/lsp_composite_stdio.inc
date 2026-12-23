@@ -321,8 +321,6 @@ edition = "2021"
     }
 }
 
-// ── Config helpers ───────────────────────────────────────────────────
-
 fn make_service_config(scenario_path: &Path, transcript_path: &Path) -> LspConfig {
     let mut env = HashMap::new();
     env.insert(
@@ -339,7 +337,6 @@ fn make_service_config(scenario_path: &Path, transcript_path: &Path) -> LspConfi
         "rust-analyzer".to_string(),
         LspRule::Active {
             command: vec![fake_server_binary_path().to_str().unwrap().to_string()],
-            extensions: Some(vec!["rs".to_string()]),
             disabled: None,
             env: Some(env),
             initialization: None,
@@ -681,7 +678,7 @@ async fn composite_semantic_context_collector_construction() {
     harness.shutdown().await.expect("shutdown should succeed");
 }
 
-// ── Phase 5: Production workspace edit preview conversion tests ───────
+// ── Workspace edit preview tests ─────────────────────────────────────
 
 fn file_uri(path: &Path) -> String {
     Url::from_file_path(path)
@@ -1425,7 +1422,7 @@ async fn preview_safety_resource_operation_rejected() {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// Phase 2: Semantic Context Collector integration tests
+// Semantic context collector integration tests
 // ══════════════════════════════════════════════════════════════════════
 
 /// Source file used by the semantic context collector tests.
@@ -2081,17 +2078,8 @@ async fn semantic_context_minimal_service_client() {
     service.shutdown_all().await;
 }
 
-/// Phase 2: exercise the real `SemanticContextCollector` against the fake
-/// server with all capabilities enabled.
-///
-/// Validates:
-/// - Source excerpt from the actual file
-/// - Document symbols for `entry` and `helper`
-/// - Definition locations
-/// - References
-/// - Call hierarchy summary (outgoing call to `helper`)
-/// - Type hierarchy summary
-/// - Truncation/budget metadata
+/// Full collector workflow against the fake server.
+/// Covers source, symbols, definitions, references, hierarchies, and budget metadata.
 #[tokio::test]
 async fn semantic_context_collector_exercises_real_workflow() {
     let (collector, service, source_path, _root, _tempdir) =
@@ -2206,11 +2194,7 @@ async fn semantic_context_collector_exercises_real_workflow() {
     service.shutdown_all().await;
 }
 
-/// Phase 2: verify capability gating when a capability is NOT advertised.
-///
-/// When `definitionProvider` is `false` in the server capabilities, the
-/// collector should skip the definition request and record an
-/// `LspUnavailable` entry instead.
+/// A missing definition capability records `LspUnavailable` without sending the request.
 #[tokio::test]
 async fn semantic_context_collector_capability_gating() {
     let (collector, _service, source_path, _root, _tempdir) =
@@ -2403,15 +2387,8 @@ async fn security_context_tool_enforces_call_node_limit_and_truncation() {
     service.shutdown_all().await;
 }
 
-/// Phase 4: independent call-depth enforcement test.
-///
-/// Uses a linear chain entry→level1→level2→level3 with call_depth=2
-/// and a generous max_call_nodes=16, so only depth can stop traversal.
-/// The BFS should:
-/// - Collect entry (depth 0) as root
-/// - Expand entry → level1 (depth 0→1)
-/// - Expand level1 → level2 (depth 1→2)
-/// - Stop before expanding level2 → level3 (depth 2→3)
+/// A call-depth limit stops traversal independently of the node-count limit.
+/// The fixture's depth-2 chain must not expand the depth-2 node.
 #[tokio::test]
 async fn security_context_tool_enforces_call_depth_limit() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -2759,11 +2736,7 @@ async fn security_context_tool_filters_and_preserves_diagnostic_evidence() {
     service.shutdown_all().await;
 }
 
-/// Phase 2: verify failure degradation when an optional operation errors.
-///
-/// When `textDocument/definition` returns an LSP error, the collector
-/// should catch it, record a note, and still succeed with the remaining
-/// evidence (symbols, references, hierarchies).
+/// A definition error is recorded while the collector returns remaining evidence.
 #[tokio::test]
 async fn semantic_context_collector_failure_degradation() {
     let (collector, service, source_path, _root, _tempdir) =
@@ -2835,9 +2808,7 @@ async fn semantic_context_collector_failure_degradation() {
     service.shutdown_all().await;
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Phase 4: Hunk Source Context integration test
-// ══════════════════════════════════════════════════════════════════════
+// Hunk source context integration tests.
 
 /// Source file containing a function with a call to exercise hunk context.
 const HUNK_SOURCE: &str = "pub fn entry() {\n    helper();\n}\n\nfn helper() {}\n";
@@ -3066,9 +3037,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     service.shutdown_all().await;
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Phase 3: Security Context workflow integration test
-// ══════════════════════════════════════════════════════════════════════
+// Security context workflow integration tests.
 
 /// Source file with security-sensitive patterns for security context testing.
 const SECURITY_SOURCE: &str = r#"use std::process::Command;
@@ -3367,9 +3336,7 @@ async fn semantic_context_security_review_intent_collects_security_source() {
     service.shutdown_all().await;
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Phase 4: Security context call graph + risk filtering integration test
-// ══════════════════════════════════════════════════════════════════════
+// Security call-graph and risk-filtering integration tests.
 
 /// Scenario for call graph / call hierarchy security context testing.
 fn scenario_security_call_graph() -> serde_json::Value {
@@ -4653,25 +4620,7 @@ async fn semantic_context_returns_err_when_state_is_failed() {
     service.shutdown_all().await;
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Phase 5 Pass 6: Hunk + Security bridge production-seam tests
-//
-// The hunk and security bridges in `egglsp::hunk_context` and
-// `egglsp::security_context` are exercised end-to-end through the
-// production `ServiceLspEvidenceProvider` adapter (the same path
-// `LspTool::lsp_context_for_agent_with_input` uses at runtime),
-// backed by the fake LSP server via `LspService::new_arc`. This
-// locks down:
-//   - hunk bridge item provenance carries `AgentContextSource::Hunk`
-//   - hunk bridge records truncation as `PossiblyStale` freshness
-//   - hunk bridge degrades without an LSP server
-//   - security bridge counts distinct reference files for
-//     `public_api_fanout`
-//   - security bridge omits preview-only mutations from item
-//     provenance
-//   - security bridge records `PossiblyStale` freshness when the
-//     server is degraded
-// ══════════════════════════════════════════════════════════════════════
+// Production-adapter hunk and security bridge tests.
 
 /// Fake-server scenario: multi-file references for security review fanout.
 /// Returns 3 references across 3 distinct files so the production adapter's
@@ -5472,16 +5421,7 @@ async fn security_bridge_with_service_adapter_marks_stale_evidence() {
     service.shutdown_all().await;
 }
 
-// Phase 5 Pass 2: preview_id + preview_metadata propagation through LspTool::execute
-//
-// These tests verify that the four preview-only operations
-// (renamePreview, formatPreview, sourceActionPreview,
-// codeActionPreview) surface a `preview_id` and a structured
-// `preview_metadata` block on the JSON returned to the caller. The
-// metadata carries `not_applied`, `edit_count`, `affected_files`,
-// and `stale_base` so downstream consumers (TUI panel, security
-// review) can reason about a preview artifact without re-reading
-// the operation-specific `results` payload.
+// LSP preview operations must return a stable ID and structured metadata.
 
 fn assert_preview_metadata_shape(
     parsed: &serde_json::Value,

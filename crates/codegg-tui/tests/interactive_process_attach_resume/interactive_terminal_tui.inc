@@ -1,5 +1,5 @@
-//! M003 end-to-end fixture: the TUI interactive-terminal controller as a
-//! projection of the M002 attach/resume protocol over the real PTY engine,
+//! End-to-end fixture: the TUI interactive-terminal controller as a
+//! projection of the attach/resume protocol over the real PTY engine,
 //! plus the legacy `terminal` tool-surface disposition evidence.
 //!
 //! The controller under test owns no PTY/process state: every state change
@@ -79,7 +79,7 @@ fn chunk_text(chunk: &InteractiveOutputChunk) -> String {
 }
 
 /// Poll resume until `predicate` holds over the accumulated text,
-/// returning the final chunk. Mirrors the M002 polling-loop convention.
+/// returning the final chunk. Mirrors the polling-loop convention.
 async fn poll_resume_text(
     protocol: &InteractiveProcessProtocol,
     client: &str,
@@ -473,7 +473,7 @@ async fn tui_terminal_disconnect_then_restart() {
     let (handle, _attachment) =
         create_and_attach(&protocol, &ctx, &workspace_id, "client-a", &mut controller).await;
 
-    // Connection close drops attachments only (M002 handle_disconnect):
+    // Connection close drops attachments only:
     // the TUI keeps scrollback and marks the view reconnecting.
     protocol.attachments().handle_disconnect("client-a");
     controller.note_transport_disconnect();
@@ -588,7 +588,7 @@ async fn tui_terminal_workspace_routing() {
 fn terminal_tool_surface_is_truthful_after_disposition() {
     // The historic name stays registered so stored runs, permission
     // modes, and agent deny-lists keep resolving; the description must
-    // be truthful one-shot disclosure (M003 work package D).
+    // be truthful one-shot disclosure.
     let registry = codegg::tool::ToolRegistry::with_defaults();
     let tool = registry.get("terminal").expect("terminal stays registered");
     assert_eq!(tool.name(), "terminal");
@@ -631,8 +631,7 @@ fn terminal_tool_surface_is_truthful_after_disposition() {
 
 #[test]
 fn terminal_focus_gate_leaves_on_esc_and_forwards_a_literal_escape() {
-    // One key per meaning. The gate used to need a hidden latch to tell "the
-    // user wants out" from "the program wants an escape" apart.
+    // Esc leaves terminal focus, while a forwarded escape remains a program key.
     assert_eq!(
         classify_key(true, TerminalKey::Esc),
         TerminalKeyAction::EscapeFocus

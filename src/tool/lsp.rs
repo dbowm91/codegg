@@ -43,8 +43,7 @@ const DEFAULT_MAX_CALL_NODES: usize = 32;
 const MAX_CALL_NODES: usize = 64;
 const MAX_CALL_EDGES: usize = 128;
 
-/// Compute effective per-hunk navigation limits from a request, clamping to
-/// safe upper bounds and coercing zero values to 1.
+/// Clamp per-hunk navigation limits from a request, coercing zero to 1.
 pub(crate) fn effective_hunk_navigation_limits(
     request: &egglsp::hunk_context::HunkSourceNavigationRequest,
 ) -> (usize, usize, usize) {
@@ -65,34 +64,17 @@ struct LspToolOutput<T> {
     result_count: usize,
     truncated: bool,
     results: T,
-    /// Identifier of the registered preview artifact, when this
-    /// operation produced a preview-only mutation. `None` for
-    /// read-only operations.
+    /// Registered preview artifact id when this operation produced a preview-only mutation.
     #[serde(skip_serializing_if = "Option::is_none")]
     preview_id: Option<String>,
-    /// Structured preview metadata attached to preview-producing
-    /// operations (renamePreview, formatPreview,
-    /// sourceActionPreview, codeActionPreview). `None` for
-    /// read-only operations so existing consumers see no schema
-    /// change.
+    /// Structured preview metadata for preview-producing operations; `None` for read-only.
     #[serde(skip_serializing_if = "Option::is_none")]
     preview_metadata: Option<PreviewMetadata>,
 }
 
-/// Tool-facing preview metadata surfaced by preview-only LSP
-/// operations. Wraps the rich operation-specific DTO inside
-/// `LspToolOutput.results` with the cross-cutting fields callers
-/// need to reason about a preview artifact without re-reading
-/// `results`.
-///
-/// Phase 5 invariants:
-/// - `not_applied` is always `true` for preview-only ops.
-/// - `affected_files` lists the absolute paths the preview would
-///   touch when applied.
-/// - `edit_count` is the total number of text edits the server
-///   returned across all files.
-/// - `stale_base` is `true` when the on-disk content has changed
-///   since the preview was computed.
+/// Tool-facing preview metadata wrapping the operation-specific DTO with cross-cutting
+/// fields: `not_applied` always true, `affected_files` absolute paths, `edit_count` total
+/// edits, and `stale_base` when on-disk content changed since computation.
 #[derive(Serialize)]
 struct PreviewMetadata {
     not_applied: bool,
@@ -160,27 +142,10 @@ struct WorkspaceSymbolSummary {
     container_name: Option<String>,
 }
 
-/// Tool-facing context packet returned by the `semanticContext`
-/// tool operation.
-///
-/// # Boundary vs. `egglsp::LspContextPacket`
-///
-/// `SemanticContextPacket` is the **legacy/tool-specific** response
-/// shape for the `semanticContext` tool operation. It is intentionally
-/// a richer, per-target DTO (with source excerpt, call/type hierarchy,
-/// overlay summary, and source-action hints) than the canonical
-/// [`egglsp::LspContextPacket`].
-///
-/// The **canonical Phase 5 agent/review context packet** is
-/// [`egglsp::LspContextPacket`] (see `crates/egglsp/src/context.rs`).
-/// It is what `render_lsp_context_for_agent`, the
-/// `PreviewArtifactRegistry`, `SecurityEvidenceSummary`, and
-/// `LspTuiSummary` consume. The two are not equivalent: callers that
-/// want to fold a `SemanticContextPacket` into the canonical model
-/// should use `SemanticContextPacket::into_lsp_context_packet` (in
-/// `src/lsp/semantic_context.rs`).
-///
-/// # Coordinate convention
+/// Tool-facing context packet returned by `semanticContext`: a richer per-target DTO than
+/// canonical [`egglsp::LspContextPacket`], which agent/review consumers use. Callers that want
+/// the canonical model fold this through `SemanticContextPacket::into_lsp_context_packet`
+/// (`src/lsp/semantic_context.rs`).
 #[derive(Serialize)]
 struct SemanticContextPacket {
     file: String,
@@ -328,7 +293,6 @@ struct TypeHierarchySummary {
     truncated: bool,
 }
 
-/// Diagnostic freshness metadata for semantic/security context packets.
 #[derive(Debug, Clone, Serialize)]
 struct DiagnosticEvidenceMeta {
     freshness: crate::lsp::diagnostics::LspDiagnosticFreshness,
@@ -595,13 +559,8 @@ fn suggest_next_workflow_action(outcome: &egglsp::RecipeOutcome) -> Option<Strin
 pub struct LspTool {
     service: Arc<crate::lsp::service::LspService>,
     allowed_root: PathBuf,
-    /// Shared registry of preview-only mutation artifacts. Populated
-    /// by `renamePreview`, `formatPreview`, `sourceActionPreview`,
-    /// and `codeActionPreview` so downstream consumers
-    /// (security review, hunk navigation, TUI panel) can resolve
-    /// a preview by ID and detect staleness. Behind a `Mutex` so
-    /// the async tool path can register without `await` holding
-    /// the lock.
+    /// Shared registry of preview-only mutation artifacts, resolved by id by security review,
+    /// hunk navigation, and the TUI; behind a `Mutex`.
     preview_registry: crate::tool::LspPreviewRegistryHandle,
     semantic_cache: Arc<std::sync::Mutex<egglsp::cache::LspSemanticCache>>,
 }
@@ -626,15 +585,9 @@ impl PartialEq for LspTool {
     }
 }
 
-/// M003 operation-scoped read request: the six program-readable LSP
-/// operations with only their read fields.
-///
-/// This is the single typed entry point behind both the model-facing
-/// `execute()` arms below and the hidden `lsp_read` program adapter
-/// (`src/tool/lsp_read.rs`), so programs observe the exact canonical
-/// path validation, server dispatch, bounds, display shaping, and
-/// error taxonomy — the adapter implements no LSP logic of its own.
-/// Preview/mutation-adjacent operations cannot be expressed here.
+/// Operation-scoped read request for the six program-readable LSP operations. Single typed
+/// entry behind `execute()` and hidden `lsp_read`; preview/mutation-adjacent operations
+/// cannot be expressed here.
 #[derive(Debug, Clone)]
 pub(crate) struct ScopedLspRead {
     pub(crate) operation: String,
@@ -665,9 +618,7 @@ impl LspTool {
         }
     }
 
-    /// Construct the tool over an explicit turn-local preview registry.
-    /// Production factories use this to let a future sibling apply adapter
-    /// consume exactly the candidate produced by this instance.
+    /// Construct over an explicit turn-local preview registry so a sibling adapter sees the same candidates.
     pub fn with_preview_registry(
         mut self,
         registry: crate::tool::LspPreviewRegistryHandle,
@@ -681,22 +632,19 @@ impl LspTool {
         self
     }
 
-    /// Borrow the shared preview artifact registry for read-only
-    /// inspection (TUI panels, security review, etc.).
+    /// Borrow the shared preview artifact registry for read-only inspection.
     pub fn preview_registry(
         &self,
     ) -> parking_lot::MutexGuard<'_, egglsp::preview_registry::PreviewArtifactRegistry> {
         self.preview_registry.lock()
     }
 
-    /// Borrow the shared semantic cache for inspection.
     pub fn semantic_cache(&self) -> std::sync::MutexGuard<'_, egglsp::cache::LspSemanticCache> {
         self.semantic_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Render cache status as human-readable text.
     pub fn lsp_cache_status(&self) -> String {
         let cache = self.semantic_cache();
         let stats = cache.stats_for_root(&self.allowed_root);
@@ -711,20 +659,16 @@ impl LspTool {
         )
     }
 
-    /// Clear the entire semantic cache. Returns number of entries cleared.
     pub fn clear_semantic_cache(&self) -> usize {
         self.clear_semantic_cache_for_root(&self.allowed_root)
     }
 
-    /// Clear semantic cache entries for a specific workspace root.
     pub fn clear_semantic_cache_for_root(&self, root: &Path) -> usize {
         let mut cache = self.semantic_cache();
         cache.clear_for_root(root)
     }
 
-    /// Register a preview artifact with the shared registry. Called
-    /// from each preview-producing operation after the LSP response
-    /// is verified.
+    /// Register a verified preview artifact with the shared registry.
     fn register_preview_artifact(
         &self,
         artifact: egglsp::context::LspPreviewArtifact,
@@ -737,11 +681,8 @@ impl LspTool {
             .register(artifact, file_edits, original_hashes, provenance)
     }
 
-    /// Test-only: stage a pending candidate so a TUI test can exercise the
-    /// real `preview_apply_request` export instead of a hand-built DTO.
-    ///
-    /// Available only in unit tests or the extracted TUI's opt-in test-support
-    /// build; it is not a production route for populating the registry.
+    /// Test-only: stage a pending candidate so a TUI test exercises the real export path.
+    /// Available only in unit tests or the extracted TUI's test-support build.
     #[cfg(any(test, feature = "tui-test-support"))]
     #[doc(hidden)]
     pub fn register_preview_artifact_for_test(
@@ -754,12 +695,10 @@ impl LspTool {
         self.register_preview_artifact(artifact, file_edits, original_hashes, provenance)
     }
 
-    /// Render the full preview list for TUI display.
     pub fn preview_list_text(&self) -> String {
         egglsp::tui_summary::render_preview_list(&self.preview_registry())
     }
 
-    /// Render preview detail by ID. Returns `None` if not found.
     pub fn preview_detail_text(&self, id: &str) -> Option<String> {
         let registry = self.preview_registry();
         registry
@@ -767,8 +706,7 @@ impl LspTool {
             .map(egglsp::tui_summary::render_preview_detail)
     }
 
-    /// Clear a preview by ID, or all previews if `id` is `None`.
-    /// Returns the number of previews cleared.
+    /// Clear a preview by ID, or all previews when `id` is `None`; returns the count cleared.
     pub fn clear_preview(&self, id: Option<&str>) -> usize {
         let mut registry = self.preview_registry();
         match id {
@@ -787,13 +725,11 @@ impl LspTool {
         }
     }
 
-    /// Mark a preview as applied in the registry.
     pub fn mark_preview_applied(&self, id: &str) {
         self.preview_registry().mark_applied(id);
     }
 
-    /// Refresh staleness for a preview by re-hashing affected files.
-    /// Returns `(is_stale, detail_text)` or `None` if not found.
+    /// Refresh staleness by re-hashing affected files; returns `(is_stale, detail)` or `None` if missing.
     pub fn refresh_preview_staleness(&self, id: &str) -> Option<(bool, String)> {
         let mut registry = self.preview_registry();
         let stale = registry.refresh_staleness(id)?;
@@ -801,9 +737,8 @@ impl LspTool {
         Some((stale, egglsp::tui_summary::render_preview_detail(entry)))
     }
 
-    /// Export a bounded, digest-bound candidate for the daemon-owned apply
-    /// path.  The LSP tool itself remains read-only; this method only copies
-    /// the reviewed preview into a transport DTO.
+    /// Export a bounded, digest-bound candidate for the daemon-owned apply path; the LSP tool
+    /// itself remains read-only.
     pub fn preview_apply_request(
         &self,
         id: &str,
@@ -838,74 +773,38 @@ impl LspTool {
         })
     }
 
-    /// Access the underlying LSP service for context assembly and status queries.
     pub fn service(&self) -> &Arc<crate::lsp::service::LspService> {
         &self.service
     }
 
-    /// Render a compact LSP status section for injection into the agent
-    /// system prompt.  Returns `None` when the LSP server is not
-    /// available or has no active clients.
+    /// Render a compact LSP status section for the agent prompt, or `None` when unavailable.
     pub async fn lsp_context_for_agent(&self) -> Option<String> {
         let status_line = self.lsp_status_line().await?;
         Some(format!("\n\n## LSP Context\n{status_line}\n"))
     }
 
-    /// Render a task-aware LSP context section. When `input` has
-    /// workflow metadata (changed files, hunks, active file,
-    /// review mode), this collects a real
-    /// [`egglsp::LspContextPacket`] through the production evidence
-    /// adapter and renders it through
-    /// [`egglsp::render_lsp_context_for_agent`]. When `input` is
-    /// empty or `None`, falls back to the generic status-only
-    /// section.
-    ///
-    /// Behavior matrix (matches `LspAgentContextInput`):
-    ///
-    /// - `None` or empty → status-only section.
-    /// - `changed_files` or `hunks` set → `LspContextRequest::Review`
-    ///   (collects diagnostics + references + definitions for the
-    ///   changed set, with hunk-local items boosted).
-    /// - `active_file` set (no diff) → `LspContextRequest::File`
-    ///   around the active file's diagnostics + symbols.
-    /// - `review_mode` or `security_review_mode` → adds risk-tagging
-    ///   notes via [`egglsp::security_context::tag_security_risks`]
-    ///   and uses the Security context preset.
-    ///
-    /// Always returns `None` when the LSP service has no clients
-    /// (status line is empty), preserving the existing contract.
+    /// Render a task-aware LSP context section through the canonical evidence adapter and
+    /// renderer: changed files/hunks select Review, active_file selects File, review modes add
+    /// risk tagging; empty input or no clients falls back to status-only.
     pub async fn lsp_context_for_agent_with_input(
         &self,
         input: Option<&crate::agent::turn_runtime::LspAgentContextInput>,
     ) -> Option<String> {
-        // No metadata → fall back to status-only.
         let input = match input {
             Some(i) if i.has_workflow_metadata() => i,
             _ => return self.lsp_context_for_agent().await,
         };
 
-        // Build the canonical Phase 5 request from the input.
         let request = build_lsp_context_request(input);
 
-        // Construct the production adapter.
         use egglsp::evidence_adapter::ServiceLspEvidenceProvider;
         use egglsp::LspEvidenceProvider;
         let adapter =
             ServiceLspEvidenceProvider::new(Arc::clone(&self.service), self.allowed_root.clone());
 
-        // Collect the packet using the canonical collector path,
-        // optionally routed through the Phase 12 semantic cache. When
-        // the cache is disabled (default), we call `collect_context`
-        // directly. When it is enabled (memory mode), we perform a
-        // synchronous cache lookup first; on hit, return the cached
-        // packet with a `[cache-hit]` note; on miss, call
-        // `collect_context` and then synchronously insert the result.
-        //
-        // The cache is held in a `parking_lot::Mutex`, whose guard is
-        // not `Send`, so the lock is dropped before any `.await`
-        // point. File hashes are collected from the on-disk files
-        // referenced by the request and included in the cache key so
-        // that content changes invalidate stale entries.
+        // Collect through the canonical collector, optionally via the semantic cache. The
+        // cache lock is dropped before any `.await`; file hashes are part of the key so content
+        // changes invalidate entries.
         let budget = egglsp::default_budget();
         let mode = egglsp::LspContextMode::Opportunistic;
         let file_hashes = collect_cache_file_hashes_for_request(&request, &self.allowed_root);
@@ -922,9 +821,7 @@ impl LspTool {
         }
 
         let packet = if cache_eligible {
-            // Cache enabled: sync lookup, then conditional collect +
-            // sync insert. The two `.await` points each release the
-            // parking_lot lock.
+            // Cache enabled: sync lookup, then conditional collect and sync insert.
             let (server_id, server_generation) = adapter.server_info().await;
             let server_id_str = server_id.unwrap_or_else(|| "unknown".to_string());
             let operation = lsp_cache_operation_name(&request).to_string();
@@ -985,11 +882,9 @@ impl LspTool {
             }
         };
 
-        // If the packet produced no items and the server status is
-        // unavailable, fall back to the status-only section.
+        // If the packet has no items and the server status is unavailable, fall back to status-only.
         if packet.items.is_empty() && packet.previews.is_empty() {
-            // Only fall back when there is genuinely nothing to report.
-            // A degraded packet (with notes) is still useful.
+            // Only fall back when there is genuinely nothing to report; a degraded packet with notes is useful.
             let no_notes = packet.notes.is_empty()
                 && packet.truncation.notes.is_empty()
                 && packet.server_id.is_none();
@@ -998,10 +893,8 @@ impl LspTool {
             }
         }
 
-        // Determine the renderer tier.
         let tier = input.model_tier.unwrap_or(egglsp::ModelTier::Workhorse);
 
-        // Build a context policy from the inferred workflow and tier.
         let workflow = infer_workflow_from_input(input);
         let task_risk = if input.security_review_mode {
             egglsp::context_policy::LspTaskRisk::SecuritySensitive
@@ -1012,7 +905,6 @@ impl LspTool {
             tier, workflow, task_risk, None, None, None, None, None,
         );
 
-        // Render through the canonical renderer using the policy-derived config.
         let config = policy.to_render_config();
         let mut rendered = egglsp::render_lsp_context_for_agent(&packet, &config);
         if rendered.trim().is_empty() {
@@ -1022,8 +914,7 @@ impl LspTool {
         Some(format!("\n\n## LSP Context\n{rendered}\n"))
     }
 
-    /// Return a compact one-line LSP status string for the TUI status bar.
-    /// Returns `None` when the LSP server is not available.
+    /// Return a compact one-line LSP status string for the TUI, or `None` when unavailable.
     pub async fn lsp_status_line(&self) -> Option<String> {
         self.build_lsp_summary().await.map(|s| {
             use egglsp::tui_summary::render_tui_status_line;
@@ -1031,8 +922,7 @@ impl LspTool {
         })
     }
 
-    /// Return a multi-line LSP detail summary for the TUI detail panel.
-    /// Returns `None` when the LSP server is not available.
+    /// Return a multi-line LSP detail summary for the TUI, or `None` when unavailable.
     pub async fn lsp_summary_detail(&self) -> Option<String> {
         self.build_lsp_summary().await.map(|s| {
             use egglsp::tui_summary::render_tui_summary_detail;
@@ -1068,7 +958,6 @@ impl LspTool {
             }
         }
 
-        // Snapshot the preview registry for summary.
         let preview_count = self.preview_registry().len();
         let preview_stale = self
             .preview_registry()
@@ -1149,10 +1038,7 @@ impl LspTool {
         &self,
         file: &std::path::Path,
     ) -> Option<egglsp::LspCapabilitySnapshot> {
-        // Fast path: consult the operational state without
-        // launching a client. If no client has been published
-        // yet, callers will treat capabilities as unknown and
-        // can short-circuit before issuing any LSP requests.
+        // Fast path: consult operational state without launching a client.
         if self
             .service
             .operational_state_for_file(file)
@@ -1173,8 +1059,7 @@ impl LspTool {
         if let Some(snap) = self.service.normalized_capabilities_for_key(&key).await {
             return Some(snap);
         }
-        // Fallback: rebuild from raw capabilities (should not happen in
-        // normal operation after initialization completes).
+        // Fallback: rebuild from raw capabilities.
         let caps = self.service.get_capabilities_for_key(&key).await?;
         let lang = crate::lsp::language::detect_language(file.to_str().unwrap_or(""));
         let server_name = key.split(':').next_back().map(String::from);
@@ -1185,13 +1070,8 @@ impl LspTool {
         ))
     }
 
-    /// Look up the operational state note (if any) for the
-    /// server that would service `file_path_str`. Returns
-    /// `Some(note)` for notable states (`Indexing`,
-    /// `Restarting`, `Degraded`, etc.) and `None` for `Ready`
-    /// or when the key is unknown. The note is suitable for
-    /// appending to a hunk-source-context response's `notes`
-    /// field.
+    /// Operational state note for the server that would service `file_path_str`, or `None`
+    /// for Ready/unknown; suitable for appending to hunk-source-context notes.
     async fn operational_state_note_for_file(&self, file_path_str: &str) -> Option<String> {
         let p = std::path::Path::new(file_path_str);
         let key_result = match self.service.get_or_create_client(p).await {
@@ -1206,11 +1086,8 @@ impl LspTool {
         state.context_note()
     }
 
-    /// Fast readiness probe for `file` that does NOT launch an
-    /// LSP client. Returns `Some(reason)` when the server is
-    /// absent, failed, or otherwise not safe to issue a
-    /// hierarchy/security-context request against, or `None`
-    /// when a client has been published and is usable.
+    /// Fast readiness probe for `file` that never launches a client: `Some(reason)` when
+    /// absent/failed/unsafe, `None` when a client is published and usable.
     async fn lsp_readiness_reason_for_file(&self, file: &std::path::Path) -> Option<&'static str> {
         let state = self.service.operational_state_for_file(file).await?;
         if state.is_usable() {
@@ -1222,8 +1099,7 @@ impl LspTool {
         }
     }
 
-    /// Construct a [`HunkSourceNavigationCollector`] with explicit per-hunk
-    /// limits instead of the global constants.
+    /// Construct a collector with explicit per-hunk limits instead of global constants.
     fn build_hunk_source_navigation_collector(
         &self,
         radius: u32,
@@ -1253,9 +1129,7 @@ impl LspTool {
         crate::lsp::hunk_nav_collector::HunkSourceNavigationCollector::new(sem_collector, nav)
     }
 
-    /// Execute a typed `hunkSourceContext` request directly, bypassing the
-    /// JSON-in/JSON-out model-facing path. This is used by the security
-    /// review executor to avoid unnecessary serialization round-trips.
+    /// Execute a typed `hunkSourceContext` request directly, bypassing JSON serialization.
     pub async fn execute_hunk_source_context_typed(
         &self,
         request: egglsp::hunk_context::HunkSourceNavigationRequest,
@@ -1322,8 +1196,7 @@ impl LspTool {
         let mut max_call_nodes = DEFAULT_MAX_CALL_NODES;
         let mut call_direction = crate::lsp::operations::HierarchyDirection::Both;
 
-        // Presets do not enable call expansion (all keep call_depth = 0)
-        // Explicit fields override
+        // Presets keep call_depth = 0; explicit fields override.
         if let Some(d) = parsed.call_depth {
             if d > MAX_CALL_EXPANSION_DEPTH {
                 return Err(ToolError::Execution(format!(
@@ -1384,10 +1257,8 @@ impl LspTool {
         }
     }
 
-    /// Execute one of the six program-readable operations
-    /// (`diagnostics`, `documentSymbol`, `workspaceSymbol`, `hover`,
-    /// `goToDefinition`, `findReferences`). Any other operation name
-    /// fails closed without touching a language server.
+    /// Execute one of the six program-readable operations; any other name fails closed
+    /// without touching a language server.
     pub(crate) async fn execute_scoped_read(
         &self,
         req: &ScopedLspRead,
@@ -1605,9 +1476,7 @@ impl LspTool {
                     .await
                     .map_err(|e| ToolError::Execution(format!("workspaceSymbol: {e}")))?;
 
-                // Try to parse as Vec<WorkspaceSymbol> first, then Vec<SymbolInformation>.
                 let summaries: Vec<WorkspaceSymbolSummary> = if resp.as_array().is_some() {
-                    // Try WorkspaceSymbol form
                     if let Ok(syms) = serde_json::from_value::<
                         Vec<crate::lsp::lsp_types::WorkspaceSymbol>,
                     >(resp.clone())
@@ -1639,7 +1508,6 @@ impl LspTool {
                         Vec<crate::lsp::lsp_types::SymbolInformation>,
                     >(resp.clone())
                     {
-                        // SymbolInformation form
                         syms.into_iter()
                             .take(MAX_WORKSPACE_SYMBOLS)
                             .map(|s| WorkspaceSymbolSummary {
@@ -1652,7 +1520,6 @@ impl LspTool {
                             })
                             .collect()
                     } else {
-                        // Cannot parse - return empty
                         Vec::new()
                     }
                 } else {
@@ -1700,8 +1567,7 @@ impl LspTool {
         target_line: Option<u32>,
         radius: u32,
     ) -> Result<(SourceExcerpt, bool), ToolError> {
-        // Sync read is intentional: callers invoke this from spawn_blocking
-        // or on small bounded excerpts; keep off the async executor.
+        // Sync read is intentional: callers run this on bounded excerpts inside spawn_blocking.
         let content = std::fs::read_to_string(file).map_err(|e| {
             ToolError::Execution(format!(
                 "semanticContext: failed to read {}: {}",
@@ -2099,11 +1965,7 @@ impl LspTool {
     ) -> CallExpansionSummary {
         use std::collections::{HashSet, VecDeque};
 
-        // Fast readiness gate: do not launch the LSP server
-        // here. When no client is initialized we return a
-        // structured partial summary immediately so callers
-        // observe the same shape they would when the server is
-        // simply slow.
+        // Fast readiness gate: do not launch the server; return a structured partial summary.
         if let Some(reason) = self.lsp_readiness_reason_for_file(file).await {
             return CallExpansionSummary {
                 root: None,
@@ -2336,7 +2198,6 @@ impl LspTool {
         false
     }
 
-    /// Render detailed status for all active LSP servers.
     pub async fn lsp_servers_detail(&self) -> Option<String> {
         use egglsp::tui_summary::{build_server_status_detail, render_servers_list};
 
@@ -2356,7 +2217,6 @@ impl LspTool {
         Some(render_servers_list(&details))
     }
 
-    /// Render detailed status for a specific server key.
     pub async fn lsp_server_detail_for_key(&self, key: &str) -> Option<String> {
         use egglsp::tui_summary::{build_server_status_detail, render_server_detail};
 
@@ -2366,7 +2226,6 @@ impl LspTool {
         Some(render_server_detail(&detail))
     }
 
-    /// Render effective capabilities for a specific server key.
     pub async fn lsp_capabilities_for_key(&self, key: &str) -> Option<String> {
         use egglsp::tui_summary::{build_server_status_detail, render_capabilities};
 
@@ -2376,7 +2235,6 @@ impl LspTool {
         Some(render_capabilities(&detail))
     }
 
-    /// Render error and health info for a specific server key.
     pub async fn lsp_errors_for_key(&self, key: &str) -> Option<String> {
         use egglsp::tui_summary::{build_server_status_detail, render_server_errors};
 
@@ -2386,7 +2244,6 @@ impl LspTool {
         Some(render_server_errors(&detail))
     }
 
-    /// Execute a user-facing workflow invocation and return display-ready output.
     pub async fn run_lsp_workflow(
         &self,
         invocation: &egglsp::LspWorkflowInvocation,
@@ -2436,7 +2293,6 @@ impl LspTool {
         })
     }
 
-    /// Diagnose the LSP root for a file path without starting a server.
     pub fn lsp_root_diagnose(&self, path: &str) -> String {
         use egglsp::tui_summary::{render_root_diagnosis, RootDiagnosis};
 
@@ -2456,9 +2312,7 @@ impl LspTool {
         render_root_diagnosis(&diag)
     }
 
-    /// Build a comprehensive diagnostic report for a file path.
-    /// Composes root diagnosis, server status, capabilities, cache,
-    /// and preview status into a single read-only surface.
+    /// Build a read-only diagnostic report for a file path.
     pub async fn lsp_doctor(&self, path: &str) -> String {
         let input = std::path::Path::new(path);
         let (cache_mode, cache_stats, preview_total, preview_stale, preview_applied) = {
@@ -2482,7 +2336,6 @@ impl LspTool {
             )
         };
 
-        // Build observability snapshot from live service.
         let keys = self.service.client_keys().await;
         let mut clients = Vec::new();
         for key in &keys {
@@ -2520,9 +2373,7 @@ impl LspTool {
         egglsp::doctor::render_doctor_report(&report)
     }
 
-    /// Build and render context diagnostics for the last context packet.
-    ///
-    /// Requires a file path to determine which LSP server to query.
+    /// Build context diagnostics for the last packet; requires a file path.
     pub async fn lsp_context_diagnostics(&self, path: &str) -> String {
         use std::path::PathBuf;
 
@@ -2592,7 +2443,6 @@ impl LspTool {
     }
 
     /// Manually restart a specific LSP server by key.
-    /// Returns a status message about the restart outcome.
     pub async fn lsp_restart_server(&self, key: &str) -> String {
         match self.service.manual_restart_client(key).await {
             Ok(()) => {
@@ -2603,8 +2453,7 @@ impl LspTool {
         }
     }
 
-    /// Stop all LSP servers. The service does not yet have a generation-safe
-    /// per-key stop operation, so a keyed request must not widen to shutdown.
+    /// Stop all LSP servers; there is no generation-safe per-key stop.
     pub async fn lsp_stop_server(&self, key: Option<&str>) -> String {
         if let Some(key) = key {
             return format!("Could not stop {key}: per-server stop is not supported yet");
@@ -2616,6 +2465,10 @@ impl LspTool {
 
 #[async_trait]
 impl Tool for LspTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "lsp"
     }
@@ -2795,9 +2648,7 @@ impl Tool for LspTool {
         let file_path_str = parsed.file_path.clone();
 
         let result = match parsed.operation.as_str() {
-            // M003 operation-scoped reads share one typed implementation
-            // (`execute_scoped_read`) with the hidden `lsp_read` program
-            // adapter, so programs observe the exact canonical behavior.
+            // Operation-scoped reads share one typed implementation with the hidden `lsp_read` adapter.
             "goToDefinition" | "findReferences" | "hover" | "documentSymbol"
             | "workspaceSymbol" | "diagnostics" => {
                 self.execute_scoped_read(&ScopedLspRead {
@@ -2828,9 +2679,7 @@ impl Tool for LspTool {
                     .await
                     .map_err(|e| ToolError::Execution(format!("renamePreview: {e}")))?;
 
-                // Register with the shared preview registry so
-                // downstream consumers (security review, hunk
-                // navigation, TUI panel) can resolve by ID.
+                // Register with the shared preview registry so downstream consumers resolve by ID.
                 let mut hashes = std::collections::HashMap::new();
                 let mut files = Vec::new();
                 for v in &preview.affected_file_versions {
@@ -3105,7 +2954,6 @@ impl Tool for LspTool {
             "semanticContext" => {
                 let file = self.resolve_file(&parsed.file_path)?;
 
-                // Reject both content and patch upfront (same as semanticCheckPreview)
                 if parsed.content.is_some() && parsed.patch.is_some() {
                     return Err(ToolError::Execution(
                         "semanticCheckPreview accepts either content or patch, not both"
@@ -3122,7 +2970,6 @@ impl Tool for LspTool {
                 let has_proposed = parsed.content.is_some() || parsed.patch.is_some();
                 let want_overlay = parsed.include_overlay.unwrap_or(has_proposed);
 
-                // Hierarchy flags require a full position
                 let include_call_hierarchy = parsed.include_call_hierarchy.unwrap_or(false);
                 let include_type_hierarchy = parsed.include_type_hierarchy.unwrap_or(false);
 
@@ -3133,7 +2980,6 @@ impl Tool for LspTool {
                     ));
                 }
 
-                // Build the shared request for the collector
                 let file_str = file.to_string_lossy().to_string();
                 let mut request = egglsp::semantic_context::SemanticContextRequest::new(
                     &file_str,
@@ -3251,7 +3097,6 @@ impl Tool for LspTool {
                     (None, false)
                 };
 
-                // Source-action hints (opt-in)
                 let include_source_actions = parsed.include_source_actions.unwrap_or(false);
                 let source_actions = if include_source_actions {
                     self.collect_source_action_hints(&ops, &file).await
@@ -3259,7 +3104,6 @@ impl Tool for LspTool {
                     Vec::new()
                 };
 
-                // Adapt the shared response into the tool-local packet
                 let mut packet = SemanticContextPacket::from_semantic_response(
                     response,
                     target,
@@ -3274,7 +3118,6 @@ impl Tool for LspTool {
                     packet.type_hierarchy = None;
                 }
 
-                // Compute result_count from packet fields
                 let overlay_diag_count = packet
                     .overlay
                     .as_ref()
@@ -3392,15 +3235,8 @@ impl Tool for LspTool {
                     .await
                     .map_err(|e| ToolError::Execution(format!("securityContext: {e}")))?;
 
-                // Capture operational/state notes from the
-                // semantic response so they propagate to the
-                // security packet. The semantic adapter only
-                // consumes `response.notes` to extract per-section
-                // errors; everything else (e.g. operational state
-                // notes) would otherwise be lost. We restore them
-                // here as a separate slot so the security packet
-                // shows both the original context and any
-                // new state observations.
+                // Restore operational/state notes from the semantic response so the security packet
+                // shows both the original context and any new state observations.
                 let semantic_state_notes: Vec<String> = response.notes.clone();
 
                 let (overlay, overlay_diagnostics_truncated) = if has_proposed {
@@ -3608,11 +3444,7 @@ impl Tool for LspTool {
                 if let Some(note) = settings.preset_note {
                     notes.push(note);
                 }
-                // Propagate operational/state notes from the
-                // semantic response (e.g. "LSP server indexing").
-                // These were added by `SemanticContextCollector`
-                // after consulting the operational state map and
-                // would otherwise be lost in the security packet.
+                // Propagate operational/state notes (e.g. "LSP server indexing") into the security packet.
                 for note in &semantic_state_notes {
                     if !notes.iter().any(|existing| existing == note) {
                         notes.push(note.clone());
@@ -3749,12 +3581,7 @@ impl Tool for LspTool {
                     .await
                     .map_err(ToolError::Execution)?;
 
-                // Inject operational state notes so the hunk
-                // summary reflects the LSP server's current health
-                // (indexing, restarting, degraded, etc.). The note
-                // is idempotent — re-runs with the same state
-                // produce the same note and dedupe naturally in
-                // `format_hunk_source_context_summary`.
+                // Inject operational state notes so the hunk summary reflects server health.
                 if let Some(state_note) = self.operational_state_note_for_file(&file_path_str).await
                 {
                     if !response.notes.iter().any(|n| n == &state_note) {
@@ -4213,8 +4040,7 @@ impl Tool for LspTool {
 }
 
 impl SemanticContextPacket {
-    /// Adapt a shared [`egglsp::semantic_context::SemanticContextResponse`]
-    /// into the tool-local presentation packet.
+    /// Adapt a shared `SemanticContextResponse` into the tool-local packet.
     fn from_semantic_response(
         response: egglsp::semantic_context::SemanticContextResponse,
         target: Option<SemanticContextTarget>,
@@ -4505,21 +4331,10 @@ impl SemanticContextPacket {
         }
     }
 
-    /// Bridge this tool-local packet into the canonical Phase 5
-    /// [`egglsp::LspContextPacket`].
-    ///
-    /// Use this when an agent prompt or review workflow wants to
-    /// fold a `semanticContext` tool response into the canonical
-    /// context model. Provenance (server_id, generation, freshness,
-    /// post_restart) is propagated from `diagnostic_evidence` when
-    /// present; otherwise unknown defaults are used. Line/column
-    /// values are converted from the 1-indexed tool convention to
-    /// the 0-indexed canonical convention. Source excerpt, call/type
-    /// hierarchy, overlay, and source-action hints are **not**
-    /// carried into the canonical packet — those are tool-specific
-    /// and stay on `SemanticContextPacket`. Truncation flags are
-    /// mapped; per-section truncation notes are appended to
-    /// `packet.truncation.notes`.
+    /// Bridge this tool-local packet into the canonical [`egglsp::LspContextPacket`].
+    /// Provenance is propagated from `diagnostic_evidence` when present; line/column values
+    /// convert from 1-indexed tool convention to 0-indexed canonical. Tool-specific excerpt,
+    /// hierarchy, and hints are not carried.
     #[cfg(test)]
     fn into_lsp_context_packet(self, mode: egglsp::LspContextMode) -> egglsp::LspContextPacket {
         use egglsp::context::{
@@ -4551,7 +4366,6 @@ impl SemanticContextPacket {
 
         let mut items = Vec::new();
 
-        // Diagnostics → Diagnostic items (0-indexed).
         for d in &self.diagnostics {
             items.push(LspContextItem {
                 kind: LspContextItemKind::Diagnostic,
@@ -4585,7 +4399,6 @@ impl SemanticContextPacket {
             });
         }
 
-        // Symbols → WorkspaceSymbol items.
         for s in &self.symbols {
             items.push(LspContextItem {
                 kind: LspContextItemKind::WorkspaceSymbol,
@@ -4617,7 +4430,6 @@ impl SemanticContextPacket {
             });
         }
 
-        // Definitions → Definition items.
         for l in &self.definitions {
             items.push(LspContextItem {
                 kind: LspContextItemKind::Definition,
@@ -4649,7 +4461,6 @@ impl SemanticContextPacket {
             });
         }
 
-        // References → Reference items.
         for l in &self.references {
             items.push(LspContextItem {
                 kind: LspContextItemKind::Reference,
@@ -4713,8 +4524,7 @@ impl SemanticContextPacket {
             ));
         }
 
-        // Source-action hints that produced a preview become
-        // preview artifacts on the canonical packet.
+        // Source-action hints that produced a preview become preview artifacts.
         let mut previews = Vec::new();
         for hint in &self.source_actions {
             if let Some(p) = &hint.preview {
@@ -4805,9 +4615,7 @@ fn map_tool_freshness(
     }
 }
 
-/// Map an [`egglsp::LspContextRequest`] to a stable string label used
-/// in the Phase 12 semantic cache key. Mirrors the dispatch table in
-/// `egglsp::evidence_collector::collect_context_cached`.
+/// Stable string label for an [`egglsp::LspContextRequest`], used in the semantic cache key.
 fn lsp_cache_operation_name(request: &egglsp::LspContextRequest) -> &'static str {
     use egglsp::LspContextRequest;
     match request {
@@ -4823,9 +4631,7 @@ fn lsp_cache_operation_name(request: &egglsp::LspContextRequest) -> &'static str
     }
 }
 
-/// Pick a single freshness label for a freshly-collected packet so the
-/// cache entry records the strongest freshness available. Mirrors the
-/// heuristic in `egglsp::evidence_collector::collect_context_cached`.
+/// Pick the strongest freshness label for a freshly-collected packet.
 fn derive_cache_freshness(
     packet: &egglsp::context::LspContextPacket,
 ) -> egglsp::LspEvidenceFreshness {
@@ -4851,20 +4657,11 @@ fn derive_cache_freshness(
     }
 }
 
-/// Maximum number of files to hash for cache key construction.
 const MAX_CACHE_FILE_HASHES: usize = 16;
 
-/// Collect SHA-256 file content hashes for all files referenced by the
-/// given [`egglsp::LspContextRequest`]. The hashes are used as the
-/// file-hash dimension of the semantic cache key so that on-disk file
-/// changes invalidate stale cache entries.
-///
-/// Rules:
-/// - Normalize paths against `allowed_root`; skip files outside root.
-/// - Cap at [`MAX_CACHE_FILE_HASHES`] files (deterministic via BTreeMap).
-/// - Skip missing/unreadable files with a debug log.
-/// - If the PRIMARY file for the request cannot be read, return an empty
-///   map to signal a cache bypass.
+/// Collect SHA-256 file hashes for files referenced by the request, used in the semantic
+/// cache key so disk changes invalidate entries. Paths normalize against `allowed_root`, cap
+/// at `MAX_CACHE_FILE_HASHES`; unreadable primary returns an empty map (cache bypass).
 fn collect_cache_file_hashes_for_request(
     request: &egglsp::LspContextRequest,
     allowed_root: &std::path::Path,
@@ -4876,8 +4673,7 @@ fn collect_cache_file_hashes_for_request(
         path: &std::path::Path,
         allowed_root: &std::path::Path,
     ) -> Option<(std::path::PathBuf, String)> {
-        // Sync hash is intentional: preview-apply validation runs on small
-        // bounded files inside spawn_blocking; do not move onto the executor.
+        // Sync hashing is intentional: runs on small bounded files inside spawn_blocking.
         let canonical = path.canonicalize().ok()?;
         let root_canonical = allowed_root
             .canonicalize()
@@ -4890,7 +4686,6 @@ fn collect_cache_file_hashes_for_request(
         Some((canonical, hash))
     }
 
-    /// Attempt to hash the primary file; return None if unreadable.
     fn hash_primary(
         path: &std::path::Path,
         allowed_root: &std::path::Path,
@@ -4898,7 +4693,6 @@ fn collect_cache_file_hashes_for_request(
         hash_file(path, allowed_root)
     }
 
-    /// Hash a secondary file; skip silently on error.
     fn hash_secondary(
         path: &std::path::Path,
         allowed_root: &std::path::Path,
@@ -4917,7 +4711,6 @@ fn collect_cache_file_hashes_for_request(
         }
     }
 
-    // Extract primary + secondary file paths per request variant.
     let (primary, secondaries): (Option<&std::path::Path>, Vec<&std::path::Path>) = match request {
         LspContextRequest::File { file, .. } => (Some(file.as_path()), vec![]),
         LspContextRequest::Hunk { file, .. } => (Some(file.as_path()), vec![]),
@@ -4955,8 +4748,7 @@ fn collect_cache_file_hashes_for_request(
 
     let mut hashes = std::collections::BTreeMap::new();
 
-    // Hash the primary file first. If it can't be read, return empty
-    // to signal a cache bypass.
+    // Hash primary first; if unreadable return empty to signal cache bypass.
     if let Some(p) = primary {
         match hash_primary(p, allowed_root) {
             Some((canonical, hash)) => {
@@ -4972,7 +4764,6 @@ fn collect_cache_file_hashes_for_request(
         }
     }
 
-    // Hash secondary files.
     for path in secondaries {
         hash_secondary(path, allowed_root, &mut hashes);
         if hashes.len() >= MAX_CACHE_FILE_HASHES {
@@ -4987,17 +4778,13 @@ fn collect_cache_file_hashes_for_request(
     hashes
 }
 
-/// [`crate::agent::turn_runtime::LspAgentContextInput`].
 fn build_lsp_context_request(
     input: &crate::agent::turn_runtime::LspAgentContextInput,
 ) -> egglsp::LspContextRequest {
     use egglsp::LspContextRequest;
     use egglsp::LspRiskMode;
 
-    // Review path: when changed files or hunks are supplied,
-    // collect evidence across the changed set. This is the
-    // hunk-aware path; reviewers and security review both flow
-    // through this branch.
+    // Review path: changed files or hunks collect across the changed set.
     if !input.changed_files.is_empty() || !input.hunks.is_empty() {
         let risk_mode = if input.security_review_mode {
             LspRiskMode::Aggressive
@@ -5013,8 +4800,7 @@ fn build_lsp_context_request(
         };
     }
 
-    // Active file path: when a single file is the focus, scope the
-    // request to that file's diagnostics + symbols.
+    // Active file path: scope the request to that file's diagnostics + symbols.
     if let Some(file) = input.active_file.clone() {
         let cursor = input
             .cursor_position
@@ -5034,11 +4820,7 @@ fn build_lsp_context_request(
         };
     }
 
-    // Review / security mode without changed files: emit a
-    // degenerate file request against the allowed root so the
-    // adapter still records provenance + status. This branch is
-    // exercised by `LspAgentContextInput::has_workflow_metadata()`
-    // returning true only because of the mode flag.
+    // Review/security mode without changed files: emit a degenerate file request against the allowed root.
     LspContextRequest::File {
         file: std::path::PathBuf::from("."),
         line_ranges: Vec::new(),
@@ -5064,9 +4846,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         assert_eq!(tool.name(), "lsp");
         assert!(!tool.description().is_empty());
@@ -5077,9 +4857,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let params = tool.parameters();
         let expected = json!({
@@ -5243,9 +5021,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let content = "fn main() { println!(\"hi\"); }".to_string();
         let resolved = tool
@@ -5261,9 +5037,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let err = tool
             .resolve_semantic_check_content(
@@ -5284,9 +5058,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let err = tool
             .resolve_semantic_check_content(&path, None, None)
@@ -5304,9 +5076,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let patch = "\
 --- a/src/main.rs
@@ -5333,9 +5103,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let err = tool
             .resolve_semantic_check_content(&path, None, Some(&"@@ -1,1 +1,1 @@\n x\n".to_string()))
@@ -5352,9 +5120,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let patch = "\
 diff --git a/src/main.rs b/src/main.rs
@@ -5400,9 +5166,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let res = tool
             .execute_structured(json!({"operation": "no_such_op"}), None)
@@ -5410,16 +5174,12 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert!(res.is_err());
     }
 
-    // ── semanticContext tests ──────────────────────────────────────────
-
     #[tokio::test]
     async fn semantic_context_schema_includes_operation() {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let params = tool.parameters();
         let ops = params["properties"]["operation"]["enum"]
@@ -5433,9 +5193,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let err = tool
             .execute(json!({
@@ -5454,9 +5212,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let err = tool
             .execute(json!({
@@ -5477,9 +5233,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let err = tool
             .execute(json!({
@@ -5611,8 +5365,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert!(!truncated);
     }
 
-    // ── securityContext tests ──────────────────────────────────────────
-
     #[test]
     fn security_risk_scanner_detects_process_execution() {
         let excerpt = SourceExcerpt {
@@ -5730,8 +5482,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert!(result.markers.is_empty());
     }
 
-    // ── Phase 7: truncation + schema tests ───────────────────────────
-
     #[test]
     fn security_context_top_level_truncated_false_when_limits_clear() {
         let limits = SecurityContextLimits {
@@ -5834,9 +5584,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let params = tool.parameters();
         let content_desc = params["properties"]["content"]["description"]
@@ -5869,11 +5617,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         );
     }
 
-    // ── securityContext preset tests ─────────────────────────────────────
-
-    /// W001: these tests pass repo-relative `file_path`s, so the allowed root
-    /// must be the repo rather than the process cwd they used to inherit
-    /// implicitly through `LspTool::default()`.
+    /// Tests pass repo-relative paths; root the tool at the repo, not cwd.
     fn live_security_tool() -> LspTool {
         live_security_tool_at(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")))
     }
@@ -5886,19 +5630,9 @@ diff --git a/src/lib.rs b/src/lib.rs
         .with_allowed_root(root)
     }
 
-    /// A temporary Rust project owned by exactly one test.
-    ///
-    /// The language server's project root is found by walking up from the
-    /// requested file to the nearest `Cargo.toml`. A fixture with no manifest
-    /// of its own therefore resolves to the repository root, and rust-analyzer
-    /// is asked to index the whole checkout — including `target/` — once per
-    /// test. Three servers indexing the same tree at the same time is the
-    /// contention the characterization measures, and it is also what puts the
-    /// tests near the harness's kill threshold.
-    ///
-    /// A per-test project gives each server a small tree of its own. The
-    /// `TempDir` is returned alongside the path so it stays alive for the
-    /// whole test and is removed afterwards.
+    /// A temporary Rust project owned by one test: a per-test root gives each server a
+    /// small tree instead of walking up to the repo root and indexing the whole checkout.
+    /// The `TempDir` is returned so it stays alive for the test.
     #[cfg(feature = "lsp-real-server-tests")]
     fn live_security_workspace() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().expect("create temp workspace");
@@ -5938,11 +5672,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         (dir, root)
     }
 
-    /// The elapsed time of one `execute` call.
-    ///
-    /// Printed rather than asserted, so the characterization can see the cold
-    /// call — which pays the server start — apart from the warm calls that
-    /// reuse it. The assertion set of the test is unchanged.
+    /// The elapsed time of one `execute` call, printed for characterization.
     #[cfg(feature = "lsp-real-server-tests")]
     fn lsp_phase(label: &str, started: std::time::Instant) {
         eprintln!(
@@ -5951,12 +5681,8 @@ diff --git a/src/lib.rs b/src/lib.rs
         );
     }
 
-    // Resource class: real-lsp. This test queries a live language server,
-    // so its runtime is the server's workspace-indexing time — minutes on a
-    // large tree, and past the nextest kill threshold under load. The
-    // repository's policy is that a test needing an installed server is
-    // opt-in (`lsp-real-server-tests`) and is not part of the default
-    // sweep; the default sweep must be host-independent.
+    // Resource class: real-lsp. Queries a live server, so it is opt-in under
+    // `lsp-real-server-tests` and excluded from the default host-independent sweep.
     #[cfg(feature = "lsp-real-server-tests")]
     #[tokio::test(flavor = "current_thread")]
     async fn security_context_preset_scenarios_share_one_service() {
@@ -6059,9 +5785,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let params = tool.parameters();
         let prop = params["properties"]["security_preset"]
@@ -6081,8 +5805,6 @@ diff --git a/src/lib.rs b/src/lib.rs
             .iter()
             .any(|v| v.as_str() == Some("unsafe_review")));
     }
-
-    // ── Phase 3: direct effective settings tests ───────────────────────
 
     fn security_context_input() -> LspInput {
         LspInput {
@@ -6250,16 +5972,12 @@ diff --git a/src/lib.rs b/src/lib.rs
         );
     }
 
-    // ── Phase 4: operation-level preset tests ──────────────────────────
-
     #[tokio::test(flavor = "current_thread")]
     async fn security_context_dependency_review_omits_call_hierarchy_by_default() {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let result = tool
             .execute(json!({
@@ -6278,8 +5996,6 @@ diff --git a/src/lib.rs b/src/lib.rs
             "dependency_review should omit call_hierarchy by default"
         );
     }
-
-    // ── Call expansion settings tests ──────────────────────────────────
 
     #[test]
     fn security_context_settings_default_call_depth_zero() {
@@ -6379,8 +6095,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert_eq!(s.call_depth, 0, "presets should not enable call expansion");
     }
 
-    // ── Call expansion DTO tests ──────────────────────────────────────
-
     #[test]
     fn call_expansion_node_id_is_deterministic() {
         use crate::lsp::lsp_types::{CallHierarchyItem, Range, SymbolKind, Uri};
@@ -6421,14 +6135,8 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert!(id1.contains("10:4")); // 1-indexed line:col
     }
 
-    // ── Call expansion operation-level tests ──────────────────────────
-
-    // Resource class: real-lsp. This test queries a live language server,
-    // so its runtime is the server's workspace-indexing time — minutes on a
-    // large tree, and past the nextest kill threshold under load. The
-    // repository's policy is that a test needing an installed server is
-    // opt-in (`lsp-real-server-tests`) and is not part of the default
-    // sweep; the default sweep must be host-independent.
+    // Resource class: real-lsp. Queries a live server, so it is opt-in under
+    // `lsp-real-server-tests` and excluded from the default host-independent sweep.
     #[cfg(feature = "lsp-real-server-tests")]
     #[tokio::test(flavor = "current_thread")]
     async fn security_context_call_expansion_scenarios_share_one_service() {
@@ -6553,9 +6261,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let params = tool.parameters();
         assert!(
@@ -6571,8 +6277,6 @@ diff --git a/src/lib.rs b/src/lib.rs
             "schema should include call_direction"
         );
     }
-
-    // ── Cap helper tests (Phase 4) ──────────────────────────────────
 
     #[test]
     fn call_expansion_capped_ranges_exact_cap_not_truncated() {
@@ -6732,8 +6436,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert_eq!(nodes.len(), max);
     }
 
-    // ── Expansion semantics tests (Phase 5) ─────────────────────────
-
     #[test]
     fn call_expansion_node_id_differs_by_selection_position() {
         use crate::lsp::lsp_types::{CallHierarchyItem, Range, SymbolKind, Uri};
@@ -6775,8 +6477,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         );
     }
 
-    // ── Operation-level tests (Phase 6) ─────────────────────────────
-
     #[test]
     fn security_context_max_call_nodes_clamps_in_settings() {
         let mut input = security_context_input();
@@ -6788,12 +6488,8 @@ diff --git a/src/lib.rs b/src/lib.rs
         );
     }
 
-    // Resource class: real-lsp. This test queries a live language server,
-    // so its runtime is the server's workspace-indexing time — minutes on a
-    // large tree, and past the nextest kill threshold under load. The
-    // repository's policy is that a test needing an installed server is
-    // opt-in (`lsp-real-server-tests`) and is not part of the default
-    // sweep; the default sweep must be host-independent.
+    // Resource class: real-lsp. Queries a live server, so it is opt-in under
+    // `lsp-real-server-tests` and excluded from the default host-independent sweep.
     #[cfg(feature = "lsp-real-server-tests")]
     #[tokio::test]
     async fn security_context_call_expansion_truncated_limit_field_present() {
@@ -6820,8 +6516,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         );
         assert_eq!(v["results"]["limits"]["call_expansion_truncated"], false);
     }
-
-    // ── from_semantic_response adapter tests ─────────────────────────
 
     #[test]
     fn semantic_context_packet_from_response_preserves_shape_and_limits() {
@@ -7477,7 +7171,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         );
     }
 
-    // --- Regression tests for hierarchy flag wiring (lsp_semantic_context_hierarchy_wiring_patch) ---
+    // Call-hierarchy flag wiring.
 
     #[test]
     fn semantic_context_request_sets_call_hierarchy_flag() {
@@ -7708,8 +7402,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let packet =
             SemanticContextPacket::from_semantic_response(response, None, None, vec![], false);
 
-        // from_semantic_response preserves hierarchy; the handler nulls it out
-        // when flags are false. Verify the adapter preserves it (handler does the nulling).
+        // from_semantic_response preserves hierarchy; the handler nulls it when flags are false.
         assert!(packet.call_hierarchy.is_some());
         assert!(packet.type_hierarchy.is_some());
     }
@@ -7731,8 +7424,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     fn security_context_request_does_not_set_call_hierarchy_without_position() {
         use egglsp::semantic_context::SemanticContextRequest;
 
-        // Simulates the securityContext path: when has_position is false,
-        // include_call_hierarchy should not be set on the request.
+        // When has_position is false, include_call_hierarchy is not set on the request.
         let req = SemanticContextRequest::new(
             "test.rs",
             egglsp::semantic_context::SemanticContextIntent::SecurityReview,
@@ -7761,8 +7453,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert!(req.include_call_hierarchy);
         assert!(req.include_type_hierarchy);
     }
-
-    // ── Phase 7: effective_hunk_navigation_limits tests ───────────────
 
     mod hunk_limits_tests {
         use super::*;
@@ -7843,10 +7533,6 @@ diff --git a/src/lib.rs b/src/lib.rs
             assert_eq!(refs, MAX_CONTEXT_REFERENCES);
         }
     }
-
-    // -----------------------------------------------------------------------
-    // Pass 1: SemanticContextPacket ↔ LspContextPacket bridge tests
-    // -----------------------------------------------------------------------
 
     fn make_bridge_packet() -> SemanticContextPacket {
         use egglsp::semantic_context::SemanticSectionTruncation;
@@ -8016,7 +7702,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         let packet = make_bridge_packet().into_lsp_context_packet(LspContextMode::Opportunistic);
         match &packet.request {
             LspContextRequest::File { line_ranges, .. } => {
-                // 1-indexed input 10 → 0-indexed range [9, 10).
                 assert_eq!(line_ranges.len(), 1);
                 assert_eq!(line_ranges[0].start, 9);
                 assert_eq!(line_ranges[0].end, 10);
@@ -8052,10 +7737,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert!(lsp_packet.notes.iter().any(|n| n.contains("definitions")));
         assert!(lsp_packet.notes.iter().any(|n| n.contains("references")));
     }
-
-    // -----------------------------------------------------------------------
-    // Pass 3: LspAgentContextInput → LspContextRequest mapping tests
-    // -----------------------------------------------------------------------
 
     #[test]
     fn build_request_changed_files_emits_review_request() {
@@ -8238,15 +7919,9 @@ diff --git a/src/lib.rs b/src/lib.rs
             changed_files: vec![PathBuf::from("src/lib.rs")],
             ..Default::default()
         };
-        // With metadata, the function takes the task-aware path and
-        // returns whatever the empty packet renders to (likely a
-        // "LSP unavailable" or "no items" section). The function is
-        // not expected to return `None` here — that's the contract
-        // difference from the status-only path.
+        // With metadata and no clients, the task-aware path returns a rendered section, not `None`.
         let result = tool.lsp_context_for_agent_with_input(Some(&input)).await;
-        // We only verify that calling the function did not panic.
-        // With no clients, the renderer may produce a short section
-        // or an empty string; both are acceptable.
+        // Only assert no panic; with no clients a short section or empty string is acceptable.
         if let Some(ref s) = result {
             assert!(!s.is_empty(), "renderer produced an empty string");
         }
@@ -8263,17 +7938,12 @@ diff --git a/src/lib.rs b/src/lib.rs
         ));
         let tool = LspTool::new(service).with_allowed_root(PathBuf::from("/tmp"));
         let empty = LspAgentContextInput::default();
-        // Empty input is treated as "no metadata" → status-only path.
-        // With no clients, that path returns None.
+        // Empty input takes the status-only path, which returns `None` with no clients.
         assert!(tool
             .lsp_context_for_agent_with_input(Some(&empty))
             .await
             .is_none());
     }
-
-    // -----------------------------------------------------------------------
-    // Pass 4: PreviewArtifactRegistry wiring tests
-    // -----------------------------------------------------------------------
 
     #[test]
     fn new_tool_has_empty_preview_registry() {
@@ -8433,13 +8103,8 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert!(!packet.preview_ids[0].is_empty());
     }
 
-    // -----------------------------------------------------------------------
-    // Pass 7: Model-tier rendering tests
-    // -----------------------------------------------------------------------
-
     #[test]
     fn model_tier_for_profile_maps_families() {
-        // Frontier families
         assert_eq!(
             egglsp::model_tier_for_profile("frontierreasoning"),
             egglsp::ModelTier::Frontier
@@ -8452,12 +8117,10 @@ diff --git a/src/lib.rs b/src/lib.rs
             egglsp::model_tier_for_profile("frontier_executor"),
             egglsp::ModelTier::Frontier
         );
-        // Small tier
         assert_eq!(
             egglsp::model_tier_for_profile("tool_fragile"),
             egglsp::ModelTier::Small
         );
-        // Workhorse default for unknown families
         assert_eq!(
             egglsp::model_tier_for_profile("unknown"),
             egglsp::ModelTier::Workhorse
@@ -8485,7 +8148,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         };
         use std::path::PathBuf;
         let file = PathBuf::from("src/lib.rs");
-        // 1) cross-file definition, 2) hunk-local definition, 3) diagnostic, 4) reference
         let items = vec![
             LspContextItem {
                 kind: LspContextItemKind::Definition,
@@ -8592,7 +8254,6 @@ diff --git a/src/lib.rs b/src/lib.rs
             truncation: egglsp::context::LspContextTruncation::default(),
         };
 
-        // Small tier: only hunk-local definitions are rendered.
         let small_config = egglsp::LspContextRenderConfig {
             model_tier: egglsp::ModelTier::Small,
             ..Default::default()
@@ -8607,7 +8268,6 @@ diff --git a/src/lib.rs b/src/lib.rs
             "small tier should not include cross-file def"
         );
 
-        // Frontier tier: includes both definitions.
         let frontier_config = egglsp::LspContextRenderConfig {
             model_tier: egglsp::ModelTier::Frontier,
             ..Default::default()
@@ -8695,10 +8355,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Pass 8: TUI summary detail tests
-    // -----------------------------------------------------------------------
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lsp_summary_detail_returns_none_without_clients() {
         use std::path::PathBuf;
@@ -8717,7 +8373,6 @@ diff --git a/src/lib.rs b/src/lib.rs
             crate::config::schema::LspConfig::default(),
         ));
         let tool = LspTool::new(service).with_allowed_root(PathBuf::from("/tmp"));
-        // Register a preview.
         let _id = tool.register_preview_artifact(
             egglsp::context::LspPreviewArtifact::Formatting {
                 description: "test".to_string(),
@@ -8729,23 +8384,13 @@ diff --git a/src/lib.rs b/src/lib.rs
             std::collections::HashMap::new(),
             "test".to_string(),
         );
-        // No clients → still None (consistent with status line).
         assert!(tool.lsp_summary_detail().await.is_none());
         assert!(tool.lsp_status_line().await.is_none());
-        // But the registry has the entry.
         assert_eq!(tool.preview_registry().len(), 1);
     }
 
-    // -----------------------------------------------------------------------
-    // Pass 2: Preview metadata propagation tests
-    //
-    // Verify the typed `PreviewMetadata` schema attached to preview-only
-    // operation outputs (renamePreview, formatPreview,
-    // sourceActionPreview, codeActionPreview). The schema surfaces the
-    // preview registry invariants on the model-facing tool output so
-    // callers can reason about a preview artifact without re-reading
-    // `results` or `preview_id`.
-    // -----------------------------------------------------------------------
+    // Pass 2: preview metadata propagation tests covering `PreviewMetadata` invariants on
+    // preview-only operation outputs.
 
     fn sample_tool_with_preview(
         artifact: egglsp::context::LspPreviewArtifact,
@@ -8845,13 +8490,11 @@ diff --git a/src/lib.rs b/src/lib.rs
             std::collections::HashMap::new(),
             "format:src/lib.rs",
         );
-        // Initially not stale.
         {
             let guard = tool.preview_registry();
             let entry = guard.get(&id).unwrap();
             assert!(!entry.stale_base);
         }
-        // Marking stale is observable.
         tool.preview_registry().mark_stale(&id);
         {
             let guard = tool.preview_registry();
@@ -8981,9 +8624,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         ))
         .with_allowed_root(dir.path().to_path_buf());
 
-        // Register a preview artifact for this file (mimics what the
-        // preview ops do). The registration path must never touch
-        // disk.
+        // Register a preview artifact for this file; registration never touches disk.
         let _id = tool.register_preview_artifact(
             egglsp::context::LspPreviewArtifact::Formatting {
                 description: "format src/lib.rs".to_string(),
@@ -9006,9 +8647,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
-        // `src/tool/mod.rs`), so the allowed root must be the repo, not
-        // the process cwd they used to inherit implicitly.
+        // Tests resolve repo-relative paths; root the tool at the repo, not cwd.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         let result = tool.lsp_restart_server("nonexistent_key").await;
         assert!(
@@ -9036,13 +8675,8 @@ diff --git a/src/lib.rs b/src/lib.rs
         service.shutdown_all().await;
     }
 
-    // -----------------------------------------------------------------------
-    // Pass N: Phase 12 semantic cache wiring
-    //
-    // Verify that `LspTool::with_cache_config` correctly propagates the
-    // cache configuration into the underlying `LspSemanticCache` and
-    // that `lsp_cache_status` reflects the configured mode.
-    // -----------------------------------------------------------------------
+    // Semantic cache wiring: `with_cache_config` propagates into the cache and
+    // `lsp_cache_status` reflects the configured mode.
 
     fn sample_service() -> Arc<crate::lsp::service::LspService> {
         crate::lsp::service::LspService::new_arc(crate::lsp::config_lsp_to_egglsp(
@@ -9116,16 +8750,11 @@ diff --git a/src/lib.rs b/src/lib.rs
     #[test]
     fn lsp_tool_clear_semantic_cache_zero_when_disabled() {
         let tool = LspTool::with_cache_config(sample_service(), None);
-        // Clearing a disabled cache must report zero entries cleared
-        // and must never panic.
+        // Clearing a disabled cache reports zero and must not panic.
         assert_eq!(tool.clear_semantic_cache(), 0);
         let root = std::path::Path::new("/tmp");
         assert_eq!(tool.clear_semantic_cache_for_root(root), 0);
     }
-
-    // -----------------------------------------------------------------------
-    // collect_cache_file_hashes_for_request tests
-    // -----------------------------------------------------------------------
 
     #[test]
     fn collect_cache_file_hashes_file_request_hashes_exactly_the_file() {
@@ -9143,7 +8772,6 @@ diff --git a/src/lib.rs b/src/lib.rs
             hashes.contains_key(&canonical),
             "Hash map should contain the canonical path"
         );
-        // Verify it's a valid hex SHA-256 (64 chars).
         let hash = hashes.get(&canonical).unwrap();
         assert_eq!(hash.len(), 64, "SHA-256 hex should be 64 chars");
     }
@@ -9164,13 +8792,11 @@ diff --git a/src/lib.rs b/src/lib.rs
         let hashes = collect_cache_file_hashes_for_request(&request, dir.path());
         assert_eq!(hashes.len(), 2, "Review request should hash both files");
 
-        // BTreeMap gives deterministic order; verify both files present.
         let canonical_a = file_a.canonicalize().unwrap();
         let canonical_b = file_b.canonicalize().unwrap();
         assert!(hashes.contains_key(&canonical_a));
         assert!(hashes.contains_key(&canonical_b));
 
-        // Call again and verify same hashes (deterministic).
         let hashes2 = collect_cache_file_hashes_for_request(&request, dir.path());
         assert_eq!(
             hashes, hashes2,
@@ -9197,7 +8823,6 @@ diff --git a/src/lib.rs b/src/lib.rs
             ranges: vec![],
         };
         let hashes = collect_cache_file_hashes_for_request(&request, dir.path());
-        // 1 primary + 15 related (cap at 16).
         assert!(
             hashes.len() <= MAX_CACHE_FILE_HASHES,
             "Should not exceed cap of {MAX_CACHE_FILE_HASHES}, got {}",
@@ -9207,7 +8832,6 @@ diff --git a/src/lib.rs b/src/lib.rs
             hashes.len() > 1,
             "Should have hashed at least primary + some related files"
         );
-        // Primary must always be present.
         assert!(
             hashes.contains_key(&primary.canonicalize().unwrap()),
             "Primary file must be in the hash map"
@@ -9257,17 +8881,13 @@ diff --git a/src/lib.rs b/src/lib.rs
 
     #[test]
     fn collect_cache_file_hashes_disabled_cache_bypasses_hash_behavior() {
-        // When the cache is disabled, file hashes are collected but never used.
-        // This test verifies that the LspTool with a disabled cache still
-        // produces a valid result (the hashes are computed but the cache
-        // path is skipped).
+        // Disabled cache still computes hashes but never uses them.
         let tool = LspTool::new(sample_service());
         assert!(
             !tool.semantic_cache().is_enabled(),
             "Default cache should be disabled"
         );
-        // The helper itself is independent of cache state; just verify
-        // it works regardless of cache config.
+        // Helper is independent of cache state.
         let (dir, path) = temp_rs_file("fn main() {}");
         let request = egglsp::LspContextRequest::File {
             file: path,
@@ -9287,7 +8907,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         let inside = allowed.join("inside.rs");
         std::fs::write(&inside, "fn inside() {}").unwrap();
 
-        // File outside the allowed root.
         let outside = dir.path().join("outside.rs");
         std::fs::write(&outside, "fn outside() {}").unwrap();
 

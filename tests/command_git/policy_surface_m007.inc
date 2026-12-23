@@ -1,4 +1,4 @@
-//! M007 integration: Yolo/Automatic/FullHost user surfaces.
+//! Integration: Yolo/Automatic/FullHost user surfaces.
 //!
 //! Covers the frontend-neutral contract across crates without standing up
 //! a daemon: protocol DTO evolution, capability-scoped remembered
@@ -22,7 +22,7 @@ use codegg::policy_surface::{
 
 #[test]
 fn legacy_policy_snapshot_json_decodes_with_m007_defaults() {
-    // Pre-M007 payload: no reviewer or enforcement fields.
+    // Payload before enforcement: no reviewer or enforcement fields.
     let legacy = serde_json::json!({
         "approval_mode": "automatic",
         "sandbox_profile": "workspace_write",
@@ -45,7 +45,7 @@ fn legacy_policy_snapshot_json_decodes_with_m007_defaults() {
 
 #[test]
 fn legacy_preference_json_decodes_without_model_identity() {
-    // Pre-M007 payload: no last-model fields.
+    // Payload before the last-model field: no last-model fields.
     let legacy = serde_json::json!({
         "principal_id": "local-owner",
         "approval_mode": "yolo",

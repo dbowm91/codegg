@@ -1,5 +1,5 @@
-//! Eggplan M003 qualification: repository Plan binding, cross-store
-//! reconciliation, terminal evidence writeback, and guarded closure.
+//! Eggplan qualification: repository Plan binding, cross-store
+//! reconciliation, terminal evidence writeback, and guarded completion.
 //!
 //! The tests here own the *repository* side (they initialize `.eggplan` the
 //! way a real Eggplan user would) and then drive CodeGG through the single
@@ -142,7 +142,7 @@ fn create_active_repository_plan(store: &RepositoryStore, plan: &mut Plan) {
 fn one_item_plan(objective: &str) -> Plan {
     Plan {
         // Schema v2 is required for a requirement to carry an authoritative
-        // verification binding, which the M003 evidence path requires.
+        // verification binding, which the evidence path requires.
         schema_version: 2,
         id: PlanId::generate(),
         revision: 0,
@@ -211,6 +211,7 @@ async fn fixture() -> Fixture {
         .reconcile_workspace(
             &WorkspaceRecord {
                 id: record.id.clone(),
+                target: codegg_core::workspace::WorkspaceTarget::Local,
                 canonical_root: record.canonical_root.clone(),
                 display_name: record.display_name.clone(),
                 created_at: now,
@@ -895,7 +896,7 @@ async fn closed_plan_without_valid_closure_is_never_complete() {
         .await
         .expect("bind");
 
-    // Force the plan file to Closed with no closure record. Loading a Closed
+    // Force the plan file to Closed with no `ClosureRecord`. Loading a Closed
     // plan without a valid record is corruption, so the error surfaces as a
     // repository-state failure and the mirror never becomes Completed.
     let path = f
@@ -931,7 +932,7 @@ async fn closed_plan_without_valid_closure_is_never_complete() {
     assert_ne!(mirror.status, WorkPlanStatus::Completed);
 }
 
-// ── Evidence and closure ────────────────────────────────────────────────
+// ── Evidence and finalization ───────────────────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn terminal_evidence_writeback_is_idempotent_and_authoritative() {
@@ -1015,12 +1016,12 @@ async fn drifted_or_unstable_evidence_is_never_written_back_as_pass() {
     assert!(f.store.list_observations(&plan.id).expect("obs").is_empty());
 }
 
-// ── C001 dirty-subject provenance and bound evidence ─────────────────────
+// ── Dirty-subject provenance and bound evidence ──────────────────────────
 
 use codegg::execution_subject_capture::capture_attempt_revision;
 
 /// Capture start/seal revisions through the production v2 helper at the
-/// current dirty worktree state, asserting the C001 shape: native digest
+/// current dirty worktree state, asserting the shape: native digest
 /// plus the exact Eggplan-compatible digest.
 async fn capture_stable_dirty_pair(
     f: &Fixture,
@@ -1170,7 +1171,7 @@ async fn dirty_stable_execution_binds_evidence_and_guarded_closes() {
         binding.eggplan_repository_id
     );
 
-    // Dirty item completion and guarded closure succeed while the same dirty
+    // Dirty item completion and guarded finalization succeed while the same
     // state stays stable.
     service
         .update_bound_item(
@@ -1379,7 +1380,7 @@ async fn guarded_closure_precedes_mirror_completion() {
         .await
         .expect("guarded closure");
 
-    // Eggplan closure happened first and produced a valid record.
+    // Eggplan finalization runs first and produces a valid record.
     let closed = f.store.get(&plan.id).expect("get");
     assert_eq!(closed.status, PlanStatus::Closed);
     assert!(f
@@ -1633,7 +1634,7 @@ async fn work_order_intent_change_before_occurrence_blocks_materialization() {
     );
 }
 
-// ── Engine selection regression ─────────────────────────────────────────
+// ── Engine selection contract ───────────────────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn unbound_plans_keep_the_m002_git_engine() {
@@ -1940,8 +1941,8 @@ async fn insert_test_job_with_disposition(
     (job.job_id.to_string(), digest)
 }
 
-/// A distinct but well-formed object id, used to represent a subject that
-/// moved between capture and seal.
+/// A distinct, well-formed object id representing a subject that moved
+/// between capture and seal.
 fn alternate_oid(oid: &str) -> String {
     let flipped = if oid.ends_with('0') { '1' } else { '0' };
     format!("{}{flipped}", &oid[..oid.len() - 1])

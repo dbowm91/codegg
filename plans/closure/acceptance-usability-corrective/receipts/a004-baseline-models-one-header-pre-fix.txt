@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ SUCCESS ─────────────────────────────────────────────────┐
+│                                                        codegg                           │OpenAI connected on http://127.0.0.1:59974/v1 — catalog   │
+│                                                                                         │loaded (1 model); credential not yet verified, the first  │
+│                                                Type a prompt to begin                   │request will confirm it                                   │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Models ────────────────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │[ Select Model ]|  Configure                                                            ││                            │
+│                             │                                                                                        ││ Skills                     │
+│                             │filter: (press i to filter)                                                         NOR ││  Skills unavailable        │
+│                             │                                                                                        ││                            │
+│                             │openai                                                                                  ││ Snippets                   │
+│                             │✓ gpt-4o-mini  reasoning capabilities unavailable: no active session                    ││  No snippets               │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc close · i filter · ↑/↓ navigate · Ctrl+↑/↓ page · Enter select · Tab configure ────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

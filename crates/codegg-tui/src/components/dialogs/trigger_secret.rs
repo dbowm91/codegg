@@ -1,6 +1,6 @@
-//! C001: one-time external-trigger bearer display.
+//! One-time external-trigger bearer display.
 //!
-//! Transient secret-safe surface for the M005 `WorkOrderTriggerCreate`
+//! Transient secret-safe surface for the `WorkOrderTriggerCreate`
 //! response. The bearer exists only in [`OneTimeTriggerSecret`] (TUI-local
 //! opaque wrapper with redacted `Debug`) and is rendered here exactly
 //! once. Closing the dialog drops the secret; metadata remains listable
@@ -82,6 +82,9 @@ impl std::fmt::Debug for TriggerSecretDialog {
 }
 
 impl Component for TriggerSecretDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         match key.code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => Some(TuiMsg::TriggerSecretClose),

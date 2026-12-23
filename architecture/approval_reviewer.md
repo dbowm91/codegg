@@ -120,9 +120,11 @@ recurse into the router or spawn subagents (guard-enforced).
 5. **An advisory never creates an escalation on its own.** The reviewer
    consumes escalations deterministic policy already raised; it never
    raises one. Upstream, `preflight_requires_escalation`
-   (`src/agent/tool_batch.rs`) gates the command preflight on a
-   **finding** (`result.summary.is_some()`), never on having run — the
-   preflight service is wired by default, so "it ran" is always true and
+   (`src/agent/tool_batch.rs`) gates the command preflight on a **typed
+   escalation finding** (`result.escalation.is_some()`, set from
+   `PreflightDecision::escalation_finding()` for the first `Warn` or
+   `Block` finding), never on having run or on an `Annotate`-only summary —
+   the preflight service is wired by default, so "it ran" is always true and
    testing that instead of "it found something" escalated every `bash`
    call and discarded stored `AlwaysAllow` grants. A reviewer verdict
    inherits that discipline: it decides the escalated request, it does
@@ -130,6 +132,17 @@ recurse into the router or spawn subagents (guard-enforced).
 6. The reviewer never re-decides a deterministic `Allow` or `Deny`; only
    the non-deterministically-resolved requests reach it. `Deny` is
    terminal under every mode, Yolo included.
+7. **Live policy changes re-evaluate the wait, not the verdict.** While an
+   approval is pending under `Interactive`, a live switch to `Yolo`
+   resolves the eligible escalation and a switch to `Automatic` re-routes
+   once to the Automatic path (reviewer, or its human fallback when no
+   reviewer is available); a wait that already began in `Automatic` (a
+   reviewer fallback dialog) stays with the human rather than bouncing back.
+   A switch to `Interactive` keeps the human wait. A reviewer `Allow`
+   against an older policy revision or sandbox profile is stale and
+   discarded, and turn cancellation returns `turn_cancelled_deny`.
+   See `architecture/permission.md` "Live policy changes and pending
+   approvals".
 
 ## Testing
 
@@ -232,3 +245,11 @@ the `ReviewerConfig` field span `schema.rs:1255`-`:1277`->`1290`-`:1312` and
 `ToolRegistry::execute_capture` `src/tool/mod.rs:1249`->`1317`, each re-checked
 to land on the same construct. The reviewer router, mode/profile rules, and
 forbidden-pattern guard are unchanged by that commit.
+
+Re-verified 2026-12-16 for the M007 interaction: invariant 5 names
+`PreflightDecision::escalation_finding`, `CommandPreflightResult.escalation`
+and `preflight_requires_escalation`, and invariant 7 records the live-policy
+reroute semantics checked against `src/permission/approval.rs`
+(`request_human_approval`, `LiveWaitResolution`), `src/agent/tool_batch.rs`
+(`reroute_after_live_policy_change`, `resolve_automatic_escalation`), and
+`crates/codegg-core/src/approval.rs` (`LivePolicyRegistry`).

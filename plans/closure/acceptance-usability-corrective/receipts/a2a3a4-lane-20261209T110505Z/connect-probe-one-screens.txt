@@ -1,0 +1,285 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ WARNING ─────────────────────────────────────────────────┐
+│                                                        codegg                           │Core client or command channel not available for refresh  │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                Type a prompt to begin                                                 │[-]  Subagents (0)          │
+│                                                                                         ┌ INFO ────────────────────────────────────────────────────┐
+│                                  /new new session · Ctrl+L change model · /help help    │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                                                         │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.                                        │
+│                             ┌ Connect to Anthropic ──────────────────────────────────────────────────────────────────┐─────────────────────────────┘
+│                             │                                                                                        ││                            │
+│                             │Endpoint override (optional, blank for default):                                        ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │Or set ANTHROPIC_API_KEY environment variable                                           ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │Default: https://api.anthropic.com                                                      ││  No snippets               │
+│                             │                                                                                        ││                            │
+│                             │>                                                             _                         ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ WARNING ─────────────────────────────────────────────────┐
+│                                                        codegg                           │Core client or command channel not available for refresh  │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                Type a prompt to begin                                                 │[-]  Subagents (0)          │
+│                                                                                         ┌ INFO ────────────────────────────────────────────────────┐
+│                                  /new new session · Ctrl+L change model · /help help    │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                                                         │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.                                        │
+│                             ┌ Connect to Anthropic ──────────────────────────────────────────────────────────────────┐─────────────────────────────┘
+│                             │                                                                                        ││                            │
+│                             │API key (masked):                                                                       ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │Or set ANTHROPIC_API_KEY environment variable                                           ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │>                                                             _                         ││  No snippets               │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ WARNING ─────────────────────────────────────────────────┐
+│                                                        codegg                           │Core client or command channel not available for refresh  │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                Type a prompt to begin                                                 │[-]  Subagents (0)          │
+│                                                                                         ┌ INFO ────────────────────────────────────────────────────┐
+│                                  /new new session · Ctrl+L change model · /help help    │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                                                         │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.                                        │
+│                             ┌ Connect to Anthropic ──────────────────────────────────────────────────────────────────┐─────────────────────────────┘
+│                             │                                                                                        ││                            │
+│                             │Display name (optional):                                                                ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │Or set ANTHROPIC_API_KEY environment variable                                           ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │>                                                             _                         ││  No snippets               │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ WARNING ─────────────────────────────────────────────────┐
+│                                                        codegg                           │Core client or command channel not available for refresh  │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                Type a prompt to begin                                                 │[-]  Subagents (0)          │
+│                                                                                         ┌ INFO ────────────────────────────────────────────────────┐
+│                                  /new new session · Ctrl+L change model · /help help    │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                                                         │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.                                        │
+│                             ┌ Connect to Anthropic ──────────────────────────────────────────────────────────────────┐─────────────────────────────┘
+│                             │                                                                                        ││                            │
+│                             │Scope: Personal (project scope requires explicit context)                               ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │Or set ANTHROPIC_API_KEY environment variable                                           ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │> Personal; press Enter                                                                 ││  No snippets               │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ WARNING ─────────────────────────────────────────────────┐
+│                                                        codegg                           │Core client or command channel not available for refresh  │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                Type a prompt to begin                                                 │[-]  Subagents (0)          │
+│                                                                                         ┌ INFO ────────────────────────────────────────────────────┐
+│                                  /new new session · Ctrl+L change model · /help help    │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                                                         │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.                                        │
+│                             ┌ Connect to Anthropic ──────────────────────────────────────────────────────────────────┐─────────────────────────────┘
+│                             │                                                                                        ││                            │
+│                             │Review and press Enter to connect:                                                      ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │Or set ANTHROPIC_API_KEY environment variable                                           ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │Provider: Anthropic                                                                     ││  No snippets               │
+│                             │Endpoint: http://127.0.0.1:53942/v1                                                     ││                            │
+│                             │Credential: API key                                                                     ││                            │
+│                             │Display name: probe-one                                                                 ││                            │
+│                             │                                                                                        ││                            │
+│                             │> submit                                                                                ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ INFO ────────────────────────────────────────────────────┐
+│                                                        codegg                           │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                Type a prompt to begin                   │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                  /new new session · Ctrl+L change model · /help help    │preference stored.                                        │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │  No jobs                   │
+│                                                                                         ┌ SUCCESS ─────────────────────────────────────────────────┐
+│                                                                                         │probe-one connected on http://127.0.0.1:53942/v1 — catalog│
+│                                                                                         │loaded (1 model); credential not yet verified, the first  │
+│                                                                                         │request will confirm it                                   │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │  Skills unavailable        │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Snippets                   │
+│                                                                                                                       │  No snippets               │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│ ▌ Esc normal · type                                                                                                   │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

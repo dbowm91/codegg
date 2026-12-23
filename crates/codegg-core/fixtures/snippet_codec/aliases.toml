@@ -1,0 +1,28 @@
+# One record per field alias the shared record type accepts, all under the
+# lowercase container: a file that also used [[Snippets]] would be the mixed
+# container this reader refuses.
+[[snippets]]
+Id = "alias-capitalised"
+Description = "capitalised description"
+Command = "echo capitalised"
+Tag = ["capitalised-tag"]
+Output = "capitalised output"
+
+[[snippets]]
+ID = "alias-upper-id"
+name = "name alias"
+cmd = "echo name"
+tags = ["one", "two"]
+output = "lowercase output"
+
+[[snippets]]
+id = "alias-singular-id"
+description = "singular tag alias"
+command = "echo singular"
+Tag = ["singular"]
+
+[[snippets]]
+ID = "alias-upper-only"
+description = "upper id only"
+cmd = "echo upper"
+Tags = ["upper"]

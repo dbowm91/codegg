@@ -1,4 +1,4 @@
-//! M002: `jobs` request family for `CoreDaemon`.
+//! `Jobs` request family for `CoreDaemon`.
 
 use crate::error::AppError;
 use crate::protocol::core::{CoreRequest, CoreResponse};
@@ -88,7 +88,7 @@ impl CoreDaemon {
                         });
                     }
                 };
-                // M005: apply the principal's authenticated execution policy to
+                // Apply the principal's authenticated execution policy to
                 // a payload that was submitted without one. The daemon owns the
                 // persisted per-principal preference, so it is the only place
                 // that can apply it to a client that has no authenticated
@@ -108,7 +108,7 @@ impl CoreDaemon {
                         message: "tool_program jobs must be submitted through the authorized tool_program invocation boundary".to_string(),
                     });
                 }
-                // M001: remote targets cross a trust boundary, so the
+                // Remote targets cross a trust boundary, so the
                 // host boundary admits them before anything is enqueued.
                 // A refusal here creates no job at all — not even a
                 // local one.
@@ -149,7 +149,7 @@ impl CoreDaemon {
                         // JobCreated event after durable admission. Keeping a
                         // second publication here duplicated rows and missed
                         // direct JobSubmissionService callers.
-                        // M003: capture originating-principal attribution.
+                        // Capture originating-principal attribution.
                         self.record_origin_with_decision(
                             &authority,
                             &authz_decision,
@@ -157,7 +157,7 @@ impl CoreDaemon {
                             job_id.as_str(),
                         )
                         .await;
-                        // M005: structural job-submit event with
+                        // Structural job-submit event with
                         // causation back to the submitting session/turn.
                         {
                             let provenance =
@@ -394,7 +394,7 @@ impl CoreDaemon {
                         });
                     }
                 };
-                // M001: a schedule that targets a remote node admits the
+                // A schedule that targets a remote node admits the
                 // same jobs its occurrences would produce. The check runs
                 // before the schedule becomes durable, so a refused
                 // schedule never fires a local job later.
@@ -418,7 +418,7 @@ impl CoreDaemon {
                 match self.deps.schedule_store.create(template).await {
                     Ok(record) => {
                         let schedule_id = record.schedule_id.as_str().to_string();
-                        // M004: wake the materialization driver so a
+                        // Wake the materialization driver so a
                         // schedule that is already due fires now instead of
                         // waiting for the driver's next sleep.
                         if let Some(driver) = self.schedule_driver.as_ref() {
@@ -518,7 +518,7 @@ impl CoreDaemon {
                     .await
                 {
                     Ok(_record) => {
-                        // M004: a resumed schedule may already be due, so
+                        // A resumed schedule may already be due, so
                         // the driver wakes rather than waiting out its
                         // sleep.
                         if let Some(driver) = self.schedule_driver.as_ref() {
@@ -585,7 +585,7 @@ impl CoreDaemon {
                     }),
                 }
             }
-            // ── C005 (ADR-0031): authenticated idle-continuation grants ──
+            // ── Authenticated idle-continuation grants ──
             // Grant management is ordinary principal-authorized project
             // mutation on the daemon-owned continuation store. The gate
             // already resolved principal/project/capability; the handlers
@@ -785,23 +785,38 @@ impl CoreDaemon {
                 session_id,
             } => {
                 let workspace = codegg_core::workspace::WorkspaceId::new_unchecked(workspace_id);
-                let Some(current_session_id) = session_id.as_deref() else {
-                    return Ok(CoreResponse::Error {
-                        code: "ineligible_authority_changed".to_string(),
-                        message: "rerun requires a current bound session".to_string(),
-                    });
+                let authority_refusal = || CoreResponse::Error {
+                    code: "ineligible_authority_changed".to_string(),
+                    message:
+                        "rerun session is unavailable or does not match the selected workspace"
+                            .to_string(),
                 };
-                let Some(runtime) = self.sessions.get(current_session_id) else {
-                    return Ok(CoreResponse::Error {
-                        code: "ineligible_authority_changed".to_string(),
-                        message: format!("current session is not bound: {current_session_id}"),
-                    });
+                let Some(locator_session_id) = session_id.as_deref().filter(|id| !id.is_empty())
+                else {
+                    return Ok(authority_refusal());
                 };
-                if runtime.workspace_id != workspace {
-                    return Ok(CoreResponse::Error {
-                        code: "ineligible_authority_changed".to_string(),
-                        message: "current session is bound to a different workspace".to_string(),
-                    });
+                let Some(pool) = self.pool.clone() else {
+                    return Ok(authority_refusal());
+                };
+                let storage = codegg_core::project_storage::ProjectStorage::new(pool);
+                let selected_project_id = match storage.workspace_binding(&workspace).await {
+                    Ok(Some(binding))
+                        if binding.status
+                            == codegg_core::project_storage::BindingStatus::Resolved =>
+                    {
+                        binding.project_id
+                    }
+                    _ => return Ok(authority_refusal()),
+                };
+                if !self
+                    .rerun_session_matches_workspace(
+                        locator_session_id,
+                        &workspace,
+                        &selected_project_id,
+                    )
+                    .await
+                {
+                    return Ok(authority_refusal());
                 }
                 let lease = match self.workspace_services.acquire(&workspace).await {
                     Ok(lease) => lease,
@@ -828,10 +843,27 @@ impl CoreDaemon {
                         });
                     }
                 };
+                let effective_session_id = match parent.session_id.as_deref() {
+                    Some("") => return Ok(authority_refusal()),
+                    Some(source_session_id) => {
+                        if !self
+                            .rerun_session_matches_workspace(
+                                source_session_id,
+                                &workspace,
+                                &selected_project_id,
+                            )
+                            .await
+                        {
+                            return Ok(authority_refusal());
+                        }
+                        source_session_id.to_owned()
+                    }
+                    None => locator_session_id.to_owned(),
+                };
                 let validated = match crate::run_rerun::validate(
                     &parent,
                     &lease.path_policy().canonical_root,
-                    Some(current_session_id),
+                    Some(effective_session_id.as_str()),
                 ) {
                     Ok(validated) => validated,
                     Err(error) => {
@@ -848,14 +880,25 @@ impl CoreDaemon {
                     });
                 };
                 let mut child_job = crate::run_rerun::to_job(validated, workspace.clone());
-                // M005: the rerun child is submitted straight to the scheduler
+                child_job.session_id = Some(effective_session_id.clone());
+                // The rerun child is submitted straight to the scheduler
                 // rather than through `CoreRequest::JobSubmit`, so the
                 // principal's policy has to be stamped here as well.
                 self.stamp_principal_execution_policy(&authority, &mut child_job)
                     .await;
+                if !self
+                    .rerun_session_matches_workspace(
+                        &effective_session_id,
+                        &workspace,
+                        &selected_project_id,
+                    )
+                    .await
+                {
+                    return Ok(authority_refusal());
+                }
                 match submission.submit(None, child_job).await {
                     Ok(submitted) => {
-                        // M003: the rerun child job carries the requesting
+                        // The rerun child job carries the requesting
                         // principal's origin, not the parent run's.
                         self.record_origin_with_decision(
                             &authority,
@@ -1095,7 +1138,7 @@ impl CoreDaemon {
         }
     }
 
-    /// M001: host-boundary admission for an explicit remote target.
+    /// Host-boundary admission for an explicit remote target.
     ///
     /// A remote target moves work off the local machine, so it passes
     /// three independent gates before anything is enqueued:
@@ -1204,7 +1247,7 @@ impl CoreDaemon {
 }
 
 impl CoreDaemon {
-    /// M005: apply the principal's persisted execution policy to a job
+    /// Apply the principal's persisted execution policy to a job
     /// payload that was submitted without one.
     ///
     /// A payload produced by a client that has no authenticated snapshot of
@@ -1279,5 +1322,49 @@ impl CoreDaemon {
             Some(carried) => carried.narrow(principal_profile),
             None => principal_profile,
         });
+    }
+
+    async fn rerun_session_matches_workspace(
+        &self,
+        session_id: &str,
+        workspace_id: &codegg_core::workspace::WorkspaceId,
+        selected_project_id: &codegg_core::identity::ProjectId,
+    ) -> bool {
+        if session_id.is_empty() {
+            return false;
+        }
+        let Some(pool) = self.pool.clone() else {
+            return false;
+        };
+        let store = crate::session::SessionStore::new(pool.clone());
+        match store.get(session_id).await {
+            Ok(Some(_)) => {}
+            _ => return false,
+        }
+        let storage = codegg_core::project_storage::ProjectStorage::new(pool);
+        let workspace_binding = match storage.workspace_binding(workspace_id).await {
+            Ok(Some(binding)) => binding,
+            _ => return false,
+        };
+        if workspace_binding.status != codegg_core::project_storage::BindingStatus::Resolved
+            || &workspace_binding.project_id != selected_project_id
+        {
+            return false;
+        }
+        let session_binding = match storage.session_binding(session_id).await {
+            Ok(Some(binding)) => binding,
+            _ => return false,
+        };
+        if session_binding.status != codegg_core::project_storage::BindingStatus::Resolved
+            || session_binding.workspace_id.as_ref() != Some(workspace_id)
+            || session_binding.project_id.as_ref() != Some(selected_project_id)
+        {
+            return false;
+        }
+        let runtime = match self.bind_runtime_for_session(session_id).await {
+            Ok(runtime) => runtime,
+            Err(_) => return false,
+        };
+        &runtime.workspace_id == workspace_id && runtime.project_id == selected_project_id.as_str()
     }
 }

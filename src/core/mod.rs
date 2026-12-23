@@ -4,9 +4,12 @@ use tokio::sync::mpsc;
 
 use crate::error::AppError;
 use crate::protocol::core::{
-    CoreEvent, CoreRequest, CoreResponse, EventEnvelope, RequestEnvelope, PROTOCOL_VERSION,
+    CoreEvent, CoreRequest, CoreResponse, EventEnvelope, RequestEnvelope, SnippetDeleteDto,
+    SnippetDto, SnippetErrorDto, SnippetExportDto, SnippetExportReportDto, SnippetImportDto,
+    SnippetImportReportDto, SnippetUpsertDto, PROTOCOL_VERSION,
 };
 
+pub mod attention;
 pub mod checkout_mediation;
 pub mod client_registry;
 pub mod daemon;
@@ -16,10 +19,12 @@ pub mod daemon_commands;
 pub mod daemon_construct;
 pub mod daemon_continuation;
 pub mod daemon_control;
+pub mod daemon_debug;
 pub mod daemon_documents;
 pub mod daemon_editor_inline;
 pub mod daemon_family;
 pub mod daemon_git;
+pub mod daemon_git_commit_message;
 pub mod daemon_goals;
 pub mod daemon_human_shell;
 pub mod daemon_jobs;
@@ -34,6 +39,7 @@ pub mod daemon_providers;
 pub mod daemon_queue_delivery;
 pub mod daemon_reads;
 pub mod daemon_refresh;
+pub mod daemon_repos;
 pub mod daemon_scratch;
 pub mod daemon_sessions;
 pub mod daemon_shutdown;
@@ -42,6 +48,8 @@ pub mod daemon_team;
 pub mod daemon_turns;
 pub mod daemon_work_orders;
 pub mod daemon_workspace_dashboard;
+pub mod daemon_workspace_files;
+pub mod daemon_workspace_trash;
 pub mod eggpool;
 pub mod event_log;
 pub mod global_agent_authority;
@@ -55,7 +63,10 @@ pub mod project_activation;
 pub mod project_init;
 pub mod provider_connections;
 pub mod provider_qualification;
+pub mod remote_execution;
+pub mod remote_hosts;
 pub mod remote_targets;
+pub mod repos_activity;
 pub mod runtime_deps;
 pub mod scratch_sweep;
 pub mod security_review_store;
@@ -66,11 +77,77 @@ pub mod session_summary;
 pub mod session_tool_contracts;
 pub mod transport;
 pub mod work_order_coordinator;
+pub mod worktree_session_bindings;
 pub mod writer_fence;
 pub mod writer_permit;
 
 const CORE_EVENT_CHANNEL_CAPACITY: usize = 256;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnippetClientResult<T> {
+    Success(T),
+    Refused(SnippetErrorDto),
+    Unavailable { code: String, message: String },
+}
+
+fn snippet_failure_result<T>(error: SnippetErrorDto) -> SnippetClientResult<T> {
+    if let SnippetErrorDto::Unavailable { message } = &error {
+        return SnippetClientResult::Unavailable {
+            code: "snippet_unavailable".to_string(),
+            message: message.clone(),
+        };
+    }
+    SnippetClientResult::Refused(error)
+}
+
+fn unexpected_snippet_response<T>(
+    response: &CoreResponse,
+    message: &str,
+) -> SnippetClientResult<T> {
+    if let CoreResponse::SnippetFailure { error } = response {
+        return snippet_failure_result(error.clone());
+    }
+    if let CoreResponse::Error { code, message } = response {
+        return SnippetClientResult::Unavailable {
+            code: code.clone(),
+            message: message.clone(),
+        };
+    }
+    SnippetClientResult::Unavailable {
+        code: "unexpected_response".to_string(),
+        message: message.to_string(),
+    }
+}
+
+/// The answer to a library import or export. A refused file is a failure,
+/// never an empty report, so a frontend cannot paint it as an empty corpus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnippetLibraryClientResult<T> {
+    Success(T),
+    Failed { code: String, message: String },
+}
+
+fn unexpected_snippet_library_response<T>(
+    response: &CoreResponse,
+    message: &str,
+) -> SnippetLibraryClientResult<T> {
+    if let CoreResponse::SnippetLibraryFailure { code, message } = response {
+        return SnippetLibraryClientResult::Failed {
+            code: code.clone(),
+            message: message.clone(),
+        };
+    }
+    if let CoreResponse::Error { code, message } = response {
+        return SnippetLibraryClientResult::Failed {
+            code: code.clone(),
+            message: message.clone(),
+        };
+    }
+    SnippetLibraryClientResult::Failed {
+        code: "unexpected_response".to_string(),
+        message: message.to_string(),
+    }
+}
 pub(crate) fn load_config_or_default() -> crate::config::schema::Config {
     crate::config::schema::Config::load().unwrap_or_else(|error| {
         tracing::warn!(error = %error, "failed to load config; using defaults");
@@ -88,6 +165,100 @@ pub trait CoreClient: Send + Sync {
         &self,
         request: RequestEnvelope<CoreRequest>,
     ) -> Result<CoreResponse, AppError>;
+    async fn list_snippets(
+        &self,
+        request_id: String,
+    ) -> Result<SnippetClientResult<Vec<SnippetDto>>, AppError> {
+        let response = self
+            .request(crate::core::new_request(
+                request_id,
+                CoreRequest::SnippetList,
+            ))
+            .await?;
+        if let CoreResponse::SnippetList { snippets } = &response {
+            return Ok(SnippetClientResult::Success(snippets.clone()));
+        }
+        Ok(unexpected_snippet_response(
+            &response,
+            "daemon did not return a snippet list",
+        ))
+    }
+    async fn upsert_snippet(
+        &self,
+        request_id: String,
+        request: SnippetUpsertDto,
+    ) -> Result<SnippetClientResult<SnippetDto>, AppError> {
+        let response = self
+            .request(crate::core::new_request(
+                request_id,
+                CoreRequest::SnippetUpsert { request },
+            ))
+            .await?;
+        if let CoreResponse::SnippetUpsert { snippet } = &response {
+            return Ok(SnippetClientResult::Success(snippet.clone()));
+        }
+        Ok(unexpected_snippet_response(
+            &response,
+            "daemon did not return a snippet write result",
+        ))
+    }
+    async fn delete_snippet(
+        &self,
+        request_id: String,
+        request: SnippetDeleteDto,
+    ) -> Result<SnippetClientResult<SnippetDto>, AppError> {
+        let response = self
+            .request(crate::core::new_request(
+                request_id,
+                CoreRequest::SnippetDelete { request },
+            ))
+            .await?;
+        if let CoreResponse::SnippetDelete { snippet } = &response {
+            return Ok(SnippetClientResult::Success(snippet.clone()));
+        }
+        Ok(unexpected_snippet_response(
+            &response,
+            "daemon did not return a snippet delete result",
+        ))
+    }
+    async fn import_snippet_library(
+        &self,
+        request_id: String,
+        request: SnippetImportDto,
+    ) -> Result<SnippetLibraryClientResult<SnippetImportReportDto>, AppError> {
+        let response = self
+            .request(crate::core::new_request(
+                request_id,
+                CoreRequest::SnippetImport { request },
+            ))
+            .await?;
+        if let CoreResponse::SnippetImport { report } = &response {
+            return Ok(SnippetLibraryClientResult::Success(report.clone()));
+        }
+        Ok(unexpected_snippet_library_response(
+            &response,
+            "daemon did not return a snippet import report",
+        ))
+    }
+    async fn export_snippet_library(
+        &self,
+        request_id: String,
+        request: SnippetExportDto,
+    ) -> Result<SnippetLibraryClientResult<SnippetExportReportDto>, AppError> {
+        let response = self
+            .request(crate::core::new_request(
+                request_id,
+                CoreRequest::SnippetExport { request },
+            ))
+            .await?;
+        if let CoreResponse::SnippetExport { report } = &response {
+            return Ok(SnippetLibraryClientResult::Success(report.clone()));
+        }
+        Ok(unexpected_snippet_library_response(
+            &response,
+            "daemon did not return a snippet export report",
+        ))
+    }
     fn subscribe(&self) -> mpsc::Receiver<EventEnvelope<CoreEvent>>;
     /// Loss-aware event stream for clients that can surface transport gaps.
     /// Adapters without transport gap reporting inherit the ordinary stream.
@@ -108,7 +279,7 @@ pub trait CoreClient: Send + Sync {
         });
         rx
     }
-    /// Connection identity used to fence asynchronous request results.
+    /// Connection identity that fences asynchronous request results.
     /// In-process clients have one stable connection for their lifetime.
     fn connection_generation(&self) -> u64 {
         0
@@ -158,7 +329,7 @@ impl InprocCoreClient {
         let deps = deps.with_memory_auto_consolidate(memory_auto_consolidate);
         let pool = deps.pool.clone();
         let daemon = Arc::new(daemon::CoreDaemon::with_deps(deps));
-        // C005 (ADR-0031): the in-process daemon owns its fanout wake.
+        // The in-process daemon owns its fanout wake.
         daemon.attach_idle_wake();
         Self {
             daemon: Some(daemon),
@@ -401,9 +572,10 @@ pub(crate) fn core_event_metadata(
         | CoreEvent::WorktreeUpserted { session_id, .. }
         | CoreEvent::AgentRunGroupUpserted { session_id, .. }
         | CoreEvent::ConvergenceUpserted { session_id, .. } => (Some(session_id.clone()), None),
-        // M007-H (D3): the published plan is session-scoped, so the event
+        // The published plan is session-scoped, so the event
         // log attributes it to the session that owns it.
         CoreEvent::WorkPlanUpdated { session_id, .. } => (Some(session_id.clone()), None),
+        CoreEvent::AttentionNotification { session_id, .. } => (Some(session_id.clone()), None),
         CoreEvent::PluginUiEffect { envelope } => (envelope.session_id.clone(), None),
         CoreEvent::ToolProgramCompleted { session_id, .. }
         | CoreEvent::ToolProgramFailed { session_id, .. }
@@ -537,6 +709,7 @@ pub fn core_event_type(event: &crate::protocol::core::CoreEvent) -> &'static str
         CoreEvent::ToolProgramFailed { .. } => "tool_program_failed",
         CoreEvent::ToolProgramUpdated { .. } => "tool_program_updated",
         CoreEvent::BackgroundJobCompleted { .. } => "background_job_completed",
+        CoreEvent::AttentionNotification { .. } => "attention_notification",
         CoreEvent::Error { .. } => "error",
         _ => "other",
     }
@@ -769,10 +942,8 @@ pub(crate) fn map_app_event_to_core_event(
             Some(CoreEvent::AgentRunGroupUpserted { session_id, group })
         }
         crate::bus::events::AppEvent::WorkstreamClaimUpdated { .. } => None,
-        // M007: the coarse job status is an in-process, same-group
-        // subscription. It is not a client protocol event: the group
-        // projection learns the job's authoritative kind and terminal
-        // state from the durable job record, not from this hint.
+        // In-process, same-group only: the group projection learns the
+        // job's authoritative state from the durable record, not a hint.
         crate::bus::events::AppEvent::JobStatusObserved { .. } => None,
         crate::bus::events::AppEvent::AgentRunEvidenceObserved { .. } => None,
         crate::bus::events::AppEvent::ConvergenceUpdated {
@@ -782,7 +953,7 @@ pub(crate) fn map_app_event_to_core_event(
             session_id,
             convergence,
         }),
-        // M007-H (D3): the daemon owns the plan, so it publishes the plan on
+        // The daemon owns the plan, so it publishes the plan on
         // the session projection and every frontend reads that answer.
         crate::bus::events::AppEvent::WorkPlanUpdated { session_id, plan } => {
             Some(CoreEvent::WorkPlanUpdated {
@@ -842,7 +1013,11 @@ pub(crate) fn map_app_event_to_core_event(
             summary: None,
         }),
         crate::bus::events::AppEvent::FileChanged { path, action, .. } => {
-            Some(CoreEvent::FileChanged { path, action })
+            Some(CoreEvent::FileChanged {
+                path,
+                action,
+                workspace_id: None,
+            })
         }
         crate::bus::events::AppEvent::TestRunStarted {
             session_id,
@@ -929,6 +1104,7 @@ mod tests {
         let now = chrono::Utc::now();
         let workspace = codegg_core::workspace::WorkspaceRecord {
             id: codegg_core::workspace::WorkspaceId::new(),
+            target: codegg_core::workspace::WorkspaceTarget::Local,
             canonical_root: tokio::fs::canonicalize("/tmp").await.unwrap(),
             display_name: "Core test workspace".to_string(),
             created_at: now,
@@ -966,6 +1142,7 @@ mod tests {
                 title: Some("Test Session".into()),
                 project_id: None,
                 workspace_id: None,
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let resp = client.request(req).await.unwrap();
@@ -989,6 +1166,7 @@ mod tests {
                 title: Some("Load Me".into()),
                 project_id: None,
                 workspace_id: None,
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match client.request(create_req).await.unwrap() {
@@ -1040,6 +1218,7 @@ mod tests {
                 title: Some("Msg Test".into()),
                 project_id: None,
                 workspace_id: None,
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match client.request(create_req).await.unwrap() {
@@ -1128,6 +1307,7 @@ mod tests {
                 title: None,
                 project_id: None,
                 workspace_id: None,
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let resp = client.request(req).await.unwrap();
@@ -1263,7 +1443,7 @@ mod tests {
         }
     }
 
-    /// M007-H (D3): the daemon owns the plan, so its own work-plan snapshot
+    /// The daemon owns the plan, so its own work-plan snapshot
     /// is published as a core event and reaches the session projection.
     #[test]
     fn the_work_plan_update_maps_to_a_core_event() {
@@ -1425,7 +1605,7 @@ mod tests {
         }
     }
 
-    /// C004: the identity fields cross the daemon boundary on this mapping.
+    /// The identity fields cross the daemon boundary on this mapping.
     ///
     /// This is the hop a **daemon-mode** TUI depends on, and it is the default
     /// configuration: the sole publisher writes an `AppEvent`, and this is what

@@ -1,11 +1,11 @@
-//! C007: hand the composer an addressed reply to the turn that owns a subagent.
+//! Hand the composer an addressed reply to the turn that owns a subagent.
 //!
 //! # What this sends, and to whom
 //!
 //! One request: the daemon's `subagent_send` command, which builds the
 //! [`codegg::protocol::core::CoreRequest::TurnSteer`] carrying the **parent
 //! session's** `turn_id` — never a subagent's `task_id` and never its
-//! `run_id`. M007-H moved the
+//! `run_id`. The request lives
 //! request behind the daemon's command executor, so the frontend names the
 //! command and the text and the daemon resolves the turn.
 //! `TurnSteer` is keyed on a *session turn* (`daemon_turns.rs`: the runtime is
@@ -42,7 +42,7 @@ use codegg::protocol::core::CoreResponse;
 ///
 /// Returns `false` when nothing could be armed, having already said why in the
 /// composer badge terms the user can act on. This is the arming half of the
-/// `/subagent-send` command; binding no new key is deliberate (C007 §5), so the
+/// `/subagent-send` command; binding no new key is deliberate, so the
 /// gesture is a command the user is already typing rather than a chord they have
 /// to learn.
 pub fn arm_addressee(app: &mut App, task_id: &str) -> bool {
@@ -78,7 +78,7 @@ pub fn arm_addressee_from_focused_tab(app: &mut App) -> bool {
     let Some(tab) = app.ui_state.subagents.active_tab().cloned() else {
         app.messages_state
             .toasts
-            .warning("Open a subagent tab first — there is no focused run.");
+            .warning("There is no focused run.");
         return false;
     };
     let Some(addressee) = SubagentAddressee::from_tab(&tab) else {
@@ -92,17 +92,13 @@ pub fn arm_addressee_from_focused_tab(app: &mut App) -> bool {
     true
 }
 
-/// Arm the composer and say so.
+/// Arm the composer for its next prompt.
 ///
 /// One place, because the sentence is the contract: it names the **parent** as
 /// the recipient, and a second copy would be a second thing to keep honest when
 /// ADR-0041's failure modes are exactly the ones this wording exists to avoid.
 fn adopt(app: &mut App, addressee: SubagentAddressee) {
-    let name = addressee.label().to_string();
     app.prompt_state.subagent_addressee = Some(addressee);
-    app.messages_state.toasts.info(&format!(
-        "Your next prompt goes to the agent running this turn, addressed to {name}."
-    ));
 }
 
 /// `/subagent-send [off | <name or task id>]`.
@@ -117,9 +113,8 @@ fn adopt(app: &mut App, addressee: SubagentAddressee) {
 ///
 /// Matching by name is a convenience, not an addressing mechanism: the matched
 /// row's `task_id` is what gets captured, so a name collision cannot make one
-/// run's composer claim to address another. An ambiguous name refuses rather
-/// than picking, because silently choosing one of two runs the user cannot tell
-/// apart is the failure this whole milestone exists to avoid.
+/// run's composer claim to address another. Ambiguous names refuse rather
+/// than choosing a run the user cannot distinguish.
 pub fn dispatch_addressee_command(app: &mut App, argument: &str) {
     // `argument` is what the user typed after the command spelling — the
     // dispatcher already removed `/subagent-send`.
@@ -187,11 +182,7 @@ fn find_row(app: &App, value: &str) -> AddresseeMatch {
 /// badge is visible, but "undo it" must not require knowing which chord clears
 /// it.
 pub fn disarm_addressee(app: &mut App) {
-    if app.prompt_state.subagent_addressee.take().is_some() {
-        app.messages_state
-            .toasts
-            .info("Subagent addressee cleared — your next prompt starts a normal turn.");
-    }
+    app.prompt_state.subagent_addressee = None;
 }
 
 /// Hand one addressed reply to the controlling parent turn.
@@ -199,11 +190,8 @@ pub fn disarm_addressee(app: &mut App) {
 /// `body` is the text the user typed, unmodified. This prepends the addressee
 /// header; it never edits, trims into, or reinterprets the words.
 ///
-/// Refuses **without** falling back to `TurnSubmit`. That is the whole safety
-/// property of the milestone: an armed composer whose steer is refused must not
-/// silently start a *new* turn with a reply written for a subagent, because the
-/// user would see a normal-looking submitted prompt and have no way to tell that
-/// their address went nowhere.
+/// A refused steer never falls back to `TurnSubmit`; otherwise a reply for a
+/// subagent could silently start a new turn.
 pub fn start_subagent_reply(app: &mut App, body: String) {
     let Some(addressee) = app.prompt_state.subagent_addressee.clone() else {
         // Unreachable through `send_prompt`, which only calls this while armed.
@@ -231,7 +219,7 @@ pub fn start_subagent_reply(app: &mut App, body: String) {
 
     let request_id = app.prompt_state.subagent_steer_request.begin();
     let text = addressee.addressed_text(&body);
-    // M007-H: the daemon owns the steer. The scope names the attached
+    // The daemon owns the steer. The scope names the attached
     // session, and the daemon resolves the turn it steers — the frontend
     // reads no turn id of its own, so a turn that ended between the arm and
     // the Enter is the daemon's answer to give, not the TUI's guess.
@@ -309,12 +297,8 @@ pub fn apply_subagent_steer_finished(
 
 /// The sentence for what the daemon did with an addressed reply.
 ///
-/// Deliberately routed through the queue's own `send_now_outcome_message` with
-/// [`SteerConsequence::ComposerOnly`] rather than given a second table. The two
-/// paths push into the same channel on the same turn and are refused with the
-/// same codes, so a private mapping here would be a second place to keep in
-/// step — and the plan for this milestone treats a second, thinner vocabulary as
-/// the likely defect rather than the fix.
+/// Reuses the queue's outcome mapping because both operations target the same
+/// turn and use the same refusal codes.
 fn steer_outcome_message(addressee: &str, code: Option<&str>, error: Option<&str>) -> String {
     if let Some(code) = code {
         let outcome = codegg::protocol::core::UserPromptQueueSendNowResult::Refused {
@@ -412,10 +396,8 @@ mod tests {
         }
     }
 
-    /// Every refusal the daemon can return gets a sentence that is distinct
-    /// from every other's. Two codes sharing a sentence is the defect this
-    /// milestone's reporting rule exists to prevent: a user told "sent" for a
-    /// channel that was full has been lied to.
+    /// Codes with different remedies get distinct sentences, so a refusal
+    /// cannot be mistaken for successful delivery.
     #[test]
     fn subagent_steer_every_refusal_code_has_a_distinct_sentence() {
         // Grouped by **remedy**, not by code. Distinctness is the property
@@ -488,8 +470,7 @@ mod tests {
         }
     }
 
-    /// The exact regression: a stale-turn conflict must not be dressed up as a
-    /// foreign frontend. Only `not_controller` earns that sentence.
+    /// A stale-turn conflict differs from a foreign frontend; only `not_controller` uses that message.
     #[test]
     fn subagent_steer_a_stale_turn_conflict_is_not_reported_as_a_foreign_frontend() {
         let sentence = steer_outcome_message("Sally", Some(CONTROL_CONFLICT_CODE), None);

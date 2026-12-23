@@ -1,0 +1,32 @@
+{
+  "captured_at": "2026-12-04T10:52:41.248677+00:00",
+  "detach_path": "crates/codegg-tui/src/runtime/event_loop.rs::run_event_loop -> crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown -> src/core/transport/daemon_socket.rs::handle_client -> src/core/daemon.rs::CoreDaemon::note_client_disconnected",
+  "failures": [
+    "no durable transcript progress captured while the TUI was closed",
+    "second TUI did not reach its composer after reopen",
+    "after-reopen-before-next-chunk: screenshot capture failed",
+    "after-reopen-before-next-chunk: text frame capture failed"
+  ],
+  "follow_up": null,
+  "isolation": {
+    "daemon_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T105143Z-34027/daemon",
+    "data_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T105143Z-34027/data",
+    "provider": "loopback-only OpenAI-compatible deterministic stream",
+    "workspace": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T105143Z-34027/workspace"
+  },
+  "milestone": "C006",
+  "result": {
+    "after_reopen_visible": false,
+    "before_visible": true,
+    "closed_progress_durable_while_closed": false,
+    "closed_progress_visible_on_reattach": false,
+    "complete_visible": false,
+    "during_chunk": true,
+    "final_status": "completed",
+    "graceful_close": true,
+    "reattach_frame_captured": false,
+    "reattached": false,
+    "same_turn_id": true
+  },
+  "verdict": "proof inconclusive"
+}

@@ -14,6 +14,13 @@ use crate::route::RouteManager;
 use crate::theme::Theme;
 use codegg::tts::Tts;
 
+/// The footer's cached element selection.
+///
+/// The type is declared beside the segment table it refers to; it is re-exported
+/// here because the cached selection is UI state, and this module is where the
+/// rest of that state is declared.
+pub use crate::components::status_segments::StatusLineSelection;
+
 /// Determines how the TUI operates with respect to resource ownership.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppMode {
@@ -53,7 +60,7 @@ pub struct UiState {
     /// Do not branch behavior on this: it looks like the answer and silently
     /// answers a coarser question than the one being asked.
     pub sidebar_visible: bool,
-    /// M006-D: whether the file-tree pane holds keyboard focus.
+    /// Whether the file-tree pane holds keyboard focus.
     ///
     /// Separate from the editor's own buffer/composer focus so the
     /// non-modal contract stays explicit: when the tree is focused its keys
@@ -74,16 +81,23 @@ pub struct UiState {
     /// model-profile default.
     pub reasoning_mode: codegg::protocol::core::ReasoningMode,
     /// The reasoning capability the daemon published for each model it has
-    /// resolved, keyed by model id.
-    ///
-    /// The daemon's model-resolution response is the only source. A model
-    /// with no entry here has **no published capability**, which reads as
-    /// "not established" — never as "this model accepts nothing". The
-    /// frontend then falls back to the known-label ladder and says so.
+    /// resolved, keyed by model id. No entry means "not established", never
+    /// "accepts nothing": the frontend falls back to the known-label ladder
+    /// and says so.
     pub reasoning_capabilities: HashMap<String, codegg::protocol::provider::ReasoningCapabilityDto>,
+    /// The model whose capability is already requested. A model that
+    /// publishes none would otherwise be asked about on every response.
+    pub capability_requested_for: Option<String>,
     /// The daemon's preference revision, used as the compare-and-set
     /// revision for a reasoning write.
     pub reasoning_preference_revision: Option<u64>,
+    /// Daemon-confirmed global `/models` favorites. The dialog mirrors this;
+    /// it never edits a local guess.
+    pub model_favorites: Vec<codegg::protocol::core::ModelFavoriteDto>,
+    /// Whether the favorites list has been read from the daemon.
+    pub model_favorites_loaded: bool,
+    /// The daemon's favorites revision for compare-and-set writes.
+    pub model_favorites_revision: Option<u64>,
     /// Request generation for the reasoning read/write path. A stale
     /// completion is dropped rather than applied.
     pub reasoning_request: crate::app::state::AsyncUiRequestState,
@@ -103,6 +117,9 @@ pub struct UiState {
     pub help_lines: Vec<String>,
     /// Key bindings map
     pub bindings: HashMap<(crossterm::event::KeyModifiers, crossterm::event::KeyCode), InputAction>,
+    /// Key bindings map for a focused side panel (global + panel scope).
+    pub panel_bindings:
+        HashMap<(crossterm::event::KeyModifiers, crossterm::event::KeyCode), InputAction>,
     /// Raw keybind config (for editing)
     pub keybinds: Option<KeybindConfig>,
     /// Whether vim mode is enabled (affects help text and normal mode bindings)
@@ -141,6 +158,8 @@ pub struct UiState {
     pub subagents: SubagentState,
     /// The open documents, and which one the center is showing.
     pub files: crate::app::state::center_tabs::FileTabs,
+    /// The contextual space menu's visibility authority.
+    pub space_menu: crate::app::state::space_menu::SpaceMenuState,
 }
 
 impl UiState {

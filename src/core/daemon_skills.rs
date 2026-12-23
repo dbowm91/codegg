@@ -1,12 +1,10 @@
-//! M007-I (work packages B and C): the daemon's skill-promotion workflow.
+//! The daemon's skill-promotion workflow.
 //!
-//! The workflow used to be **two writers**: the TUI staged a request in one
-//! JSON file and the daemon-side tool wrote a proposal into the same file,
-//! with an `flock` sidecar holding the two together. This module is the
-//! **one** writer. The durable record lives in the daemon's session
-//! storage, keyed on the canonical `WorkspaceId`, and every step of the
-//! workflow — staging, listing, previewing, rejecting and publishing — is a
-//! request against it.
+//! This module is the **one** writer of the durable record. The TUI submits
+//! requests against it; the record lives in the daemon's session storage,
+//! keyed on the canonical `WorkspaceId`, and every step of the workflow —
+//! staging, listing, previewing, rejecting and publishing — is a request
+//! against it.
 //!
 //! Two properties are load-bearing:
 //!
@@ -20,7 +18,7 @@
 //!   derived differently on each side, and the disagreement surfaced as
 //!   "promotion request not found".
 //!
-//! The publication is a **non-broker writer**, so it is mediated by the C004
+//! The publication is a **non-broker writer**, so it is mediated by the
 //! checkout reservation gate: a reserved checkout refuses the publication
 //! before its first effect, and the refusal is recorded durably. The gate
 //! runs in the daemon's own dispatch path, before this handler is reached.
@@ -388,7 +386,7 @@ async fn begin_request(
             "the habit candidate is not ready for promotion",
         ));
     }
-    // M007-I (work package B): a legacy record cannot be mapped onto the
+    // A legacy record cannot be mapped onto the
     // canonical workspace, so it **fails loudly** rather than vanishing.
     if let Some(probe) = legacy_probe(daemon, &workspace_root) {
         if probe.has_in_flight_records() {
@@ -726,7 +724,7 @@ async fn reject_proposal(
 
 /// Publish a proposal to one scope.
 ///
-/// The publication is a **non-broker writer**, so it is mediated by the C004
+/// The publication is a **non-broker writer**, so it is mediated by the
 /// checkout reservation gate: a reserved checkout refuses the publication
 /// **before** its first effect, and the refusal is recorded durably. The
 /// promotion record is **not** marked published when the gate refuses, so

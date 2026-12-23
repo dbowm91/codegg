@@ -46,6 +46,8 @@ pub(crate) fn refresh_lsp_status(app: &mut App) {
                     uuid::Uuid::new_v4().to_string(),
                     codegg::protocol::core::CoreRequest::LspServerStatusGet {
                         request: codegg::protocol::lsp::LspServerStatusGetRequestDto {
+                            project_id: None,
+                            workspace_id: None,
                             session_id: scope.session_id.unwrap_or_default(),
                             server_id: None,
                         },
@@ -141,7 +143,7 @@ pub(crate) fn request_lsp_server_status(
         return;
     }
     let Some(lsp_tool) = app.lsp_tool.clone() else {
-        app.messages_state.toasts.info("LSP not available");
+        crate::commands::lsp::show_lsp_unavailable(app);
         return;
     };
     let tx = app.tui_cmd_tx.clone();
@@ -254,7 +256,7 @@ pub(crate) fn request_lsp_restart(app: &mut App, server_id: String) {
         return;
     }
     let Some(lsp_tool) = app.lsp_tool.clone() else {
-        app.messages_state.toasts.info("LSP not available");
+        crate::commands::lsp::show_lsp_unavailable(app);
         return;
     };
     let tx = app.tui_cmd_tx.clone();
@@ -365,7 +367,7 @@ pub(crate) fn request_lsp_workflow(app: &mut App, form: &'static str, argument: 
     );
 }
 
-/// Eggwork M002: ask the daemon for the configured nodes' host telemetry.
+/// Ask the daemon for the configured nodes' host telemetry.
 ///
 /// The read is off the render path and goes through the shared guarded task
 /// registry, so a late completion is droppable rather than stale.
@@ -376,7 +378,7 @@ pub(crate) fn request_node_telemetry(app: &mut App) {
             .warning("Not connected to a daemon; node telemetry is unavailable");
         return;
     };
-    // M007-D: the scope names the project, workspace and session.
+    // The scope names the project, workspace and session.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
     spawn_registered_tui_task(
@@ -385,7 +387,7 @@ pub(crate) fn request_node_telemetry(app: &mut App) {
         TuiTaskKind::Command,
         "node_telemetry",
         async move {
-            // M007-D: the daemon owns the effect. The telemetry read runs as the
+            // The daemon owns the effect. The telemetry read runs as the
             // catalog's `nodes` command; the presented response is the daemon's.
             let request = codegg::core::new_request(
                 uuid::Uuid::new_v4().to_string(),
@@ -399,8 +401,7 @@ pub(crate) fn request_node_telemetry(app: &mut App) {
                     Ok(codegg::protocol::core::CoreResponse::Error { code, message }) => {
                         (Vec::new(), Some(format!("{code}: {message}")))
                     }
-                    // An older daemon answers with some other shape. Treat that as an
-                    // absent surface, not a failure the user must act on.
+                    // Older daemons may return another shape; show absence, not a user-facing failure.
                     Ok(_) => (Vec::new(), None),
                     Err(error) => (Vec::new(), Some(error.to_string())),
                 };
@@ -493,50 +494,6 @@ fn metric_bytes(
     }
 }
 
-#[allow(dead_code)]
-#[cfg(test)]
-pub(crate) async fn handle_run_doctor(app: &mut App) {
-    let config = match codegg::config::schema::Config::load() {
-        Ok(c) => c,
-        Err(e) => {
-            app.messages_state
-                .toasts
-                .error(&format!("doctor: failed to load config: {e}"));
-            return;
-        }
-    };
-    let mut lines: Vec<String> = Vec::new();
-    let search_backend = config
-        .search
-        .as_ref()
-        .and_then(|search| search.backend.as_ref())
-        .map(|backend| format!("{backend:?}"))
-        .unwrap_or_else(|| "not configured".to_string());
-    lines.push(format!(
-        "search: configured backend {search_backend}; no backend was started"
-    ));
-
-    // Deterministic tools status
-    let integrated = codegg::tool::integrated_config::resolve_integrated_config(&config);
-    if let Some(det) = &integrated.deterministic {
-        if det.enabled {
-            lines.push(format!(
-                "deterministic: {} profile={}",
-                det.backend, det.profile
-            ));
-        } else {
-            lines.push("deterministic: disabled".to_string());
-        }
-    }
-
-    if let Some(pf) = &integrated.preflight {
-        lines.push(format!("preflight: mode={}", pf.mode));
-    }
-
-    let summary = lines.join("\n");
-    app.messages_state.toasts.info(&summary);
-}
-
 pub(crate) fn start_run_doctor(app: &mut App) {
     let tx = app.tui_cmd_tx.clone();
 
@@ -569,7 +526,6 @@ pub(crate) fn start_run_doctor(app: &mut App) {
                 tracing::info!(target: "codegg::doctor", "MCP servers: {}", mcp.len());
             }
 
-            // Deterministic tools status
             let integrated = codegg::tool::integrated_config::resolve_integrated_config(&config);
             if let Some(det) = &integrated.deterministic {
                 if det.enabled {
@@ -584,7 +540,6 @@ pub(crate) fn start_run_doctor(app: &mut App) {
                 lines.push("deterministic: not configured".to_string());
             }
 
-            // Preflight status
             if let Some(pf) = &integrated.preflight {
                 lines.push(format!("preflight: mode={}", pf.mode));
             }
@@ -599,21 +554,19 @@ pub(crate) fn start_run_doctor(app: &mut App) {
 }
 
 pub(crate) fn apply_doctor_result(app: &mut App, summary: String, is_error: bool) {
+    let lines: Vec<String> = summary.split('\n').map(str::to_string).collect();
     if is_error {
-        app.messages_state.toasts.error(&summary);
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::DoctorReport,
+            lines,
+        );
     } else {
-        let lines: Vec<String> = summary.lines().map(|s| s.to_string()).collect();
-        if lines.len() > 2 {
-            app.open_info_dialog(
-                crate::components::dialogs::info::InfoType::DoctorReport,
-                lines,
-            );
-        } else {
-            app.messages_state.toasts.info(&summary);
-        }
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::DoctorReport,
+            lines,
+        );
     }
 }
-
 /// Render the tool contracts the daemon publishes for this session.
 ///
 /// The published caller policy is the string this list has always shown
@@ -653,12 +606,12 @@ pub(crate) fn handle_tool_contracts(app: &mut App) {
 }
 
 pub(crate) fn dispatch_doctor(app: &mut App) {
-    // The doctor routine is async (it has to await the
-    // eggsearch MCP spawn), so fire it in a background task
-    // and let the agent loop pick up the result via a
-    // TuiCommand::SendNotification on the way back.
     if let Some(ref tx) = app.tui_cmd_tx {
-        let _ = send_tui(tx, TuiCommand::RunDoctor);
+        if !send_tui(tx, TuiCommand::RunDoctor) {
+            app.messages_state
+                .toasts
+                .warning("doctor: command channel unavailable; request not sent");
+        }
     } else {
         app.messages_state
             .toasts
@@ -668,7 +621,7 @@ pub(crate) fn dispatch_doctor(app: &mut App) {
 
 pub(crate) fn dispatch_logs(app: &mut App) {
     app.ui_state.command_mode = false;
-    app.open_logs_window();
+    app.open_logs_window(crate::app::LogsView::All);
 }
 
 pub(crate) fn dispatch_tool_contracts(app: &mut App) {
@@ -686,17 +639,100 @@ pub(crate) fn dispatch_lsp_status(app: &mut App) {
     app.enqueue_tui_command(TuiCommand::LspStatusDetailRequested);
 }
 
+pub(crate) fn dispatch_advisor_status(app: &mut App, argument: &str) {
+    app.ui_state.command_mode = false;
+    // Bare opens the frontend picker; each other form names its daemon effect.
+    let (form, rest) = crate::command_route::split_form("advisor", argument);
+    match form {
+        "" => {
+            app.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::OpenAdvisorPicker,
+                "",
+            );
+        }
+        "on" | "off" | "status" => dispatch_advisor_effect(app, form, ""),
+        "model" => dispatch_advisor_effect(app, form, rest),
+        _ => {
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /advisor [on|off|model <provider/model>|status]".to_string()],
+            );
+        }
+    }
+}
+
+/// Write the advisor's model for this checkout, along the same path the
+/// typed `/advisor model` form takes, so the daemon sees one shape.
+pub(crate) fn dispatch_advisor_model(app: &mut App, model: &str) {
+    app.ui_state.command_mode = false;
+    dispatch_advisor_effect(app, "model", model);
+}
+
+/// Send one advisor form to the daemon and render the answer; the scope is
+/// the session's own binding, so the daemon resolves the checkout.
+fn dispatch_advisor_effect(app: &mut App, form: &str, argument: &str) {
+    let Some(client) = app.core_client.clone() else {
+        app.messages_state
+            .toasts
+            .error("advisor: not connected to a core client");
+        return;
+    };
+    let scope = crate::command_route::scope_for(app);
+    let tx = app.tui_cmd_tx.clone();
+    let form = form.to_string();
+    let argument = argument.to_owned();
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Command,
+        "advisor_status",
+        async move {
+            let (message, is_error) = match crate::command_route::send_command(
+                &client, scope, "advisor", &form, &argument,
+            )
+            .await
+            {
+                Ok(codegg::protocol::core::CoreResponse::CommandExecute { result }) => {
+                    let is_error = !matches!(
+                        result.status,
+                        codegg::protocol::core::CommandOutcomeStatusDto::Completed
+                    );
+                    let message = if result.lines.is_empty() {
+                        result.summary
+                    } else {
+                        result.lines.join(" · ")
+                    };
+                    (message, is_error)
+                }
+                Ok(codegg::protocol::core::CoreResponse::Error { code, message }) => {
+                    (format!("{code}: {message}"), true)
+                }
+                Ok(response) => (format!("advisor: unexpected response: {response:?}"), true),
+                Err(error) => (format!("advisor: {error}"), true),
+            };
+            Some(TuiCommand::AdvisorStatusLoaded { message, is_error })
+        },
+    );
+}
+
+pub(crate) fn apply_advisor_status(app: &mut App, message: String, is_error: bool) {
+    if is_error {
+        app.messages_state.toasts.error(&message);
+    } else {
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Context,
+            message.split('\n').map(str::to_string).collect(),
+        );
+    }
+}
 pub(crate) fn dispatch_nodes(app: &mut App) {
-    // Eggwork M002: a read-only operator read of the remote
-    // nodes' host telemetry. It never touches the queue and
-    // never creates a job.
+    // Read-only remote host telemetry; it never touches the queue or creates a job.
     app.ui_state.command_mode = false;
     app.enqueue_tui_command(TuiCommand::NodeTelemetryRequested);
 }
 
 pub(crate) fn dispatch_tool_backends(app: &mut App) {
-    // Built synchronously from resolved config: the App holds no live
-    // `ToolRegistry`, so connectivity is unavailable here (`/mcps`). M005:
+    // Resolved config builds this report; no live `ToolRegistry` means no `/mcps` connectivity.
     // never consult the deprecated search-backend process-global slots.
     let config = codegg::config::schema::Config::load_or_default();
     let search_cfg = config.search.clone().unwrap_or_default();
@@ -710,12 +746,15 @@ pub(crate) fn dispatch_tool_backends(app: &mut App) {
         )),
     );
     let rendered = report.render();
-    app.messages_state.toasts.info(&rendered);
+    app.show_short_or_info(
+        crate::components::dialogs::info::InfoType::DoctorReport,
+        rendered.split('\n').map(str::to_string).collect(),
+    );
 }
 
 #[cfg(test)]
 mod tool_contract_projection_tests {
-    use super::handle_tool_contracts;
+    use super::{dispatch_doctor, handle_tool_contracts};
     use crate::app::App;
     use crate::components::dialogs::info::InfoDialog;
     use codegg::protocol::projection::dto::ToolContractProjection;
@@ -818,6 +857,23 @@ mod tool_contract_projection_tests {
         assert!(
             text.contains("daemon's tool contracts are unavailable"),
             "an unattached projection is named, not faked: {text}"
+        );
+    }
+
+    #[test]
+    fn doctor_dispatch_reports_a_failed_command_send() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        drop(rx);
+        app.tui_cmd_tx = Some(tx);
+
+        dispatch_doctor(&mut app);
+
+        assert!(
+            app.messages_state.toasts.iter().any(
+                |toast| toast.message.contains("doctor:") && toast.message.contains("not sent")
+            ),
+            "a failed command-channel send must be visible to the user"
         );
     }
 

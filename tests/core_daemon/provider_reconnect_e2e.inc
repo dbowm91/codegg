@@ -45,7 +45,7 @@ fn create_request(base_url: &str, operation_id: &str) -> CreateProviderConnectio
         endpoint: Some(base_url.to_string()),
         port: None,
         tls_policy: Some(ProviderTlsPolicy::Disabled),
-        credential: SecretInput::new("sk-e2e-readd-secret").expect("secret"),
+        credential: Some(SecretInput::new("sk-e2e-readd-secret").expect("secret")),
         credential_kind: ProviderCredentialKind::ApiKey,
         display_name: None,
         scope: ProviderConnectionScope::Personal {
@@ -126,7 +126,14 @@ fn provisioner(pool: SqlitePool, dir: &std::path::Path) -> ProviderConnectionPro
         codegg_providers::CredentialStore::at_path(dir.join("credentials.json"))
             .expect("credential store"),
     );
-    ProviderConnectionProvisioner::with_credential_store(pool, Some(store))
+    // The connect path writes the declaration to a real configuration file.
+    // It names this test's own file, because the user's global file is the
+    // daemon's to write and a test that shares it races every other writer.
+    ProviderConnectionProvisioner::with_credential_store_and_config_path(
+        pool,
+        Some(store),
+        dir.join("codegg.yaml"),
+    )
 }
 
 async fn count(pool: &SqlitePool, state: &str) -> i64 {

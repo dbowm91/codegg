@@ -44,12 +44,6 @@
         "type": "finish",
         "stop_reason": "stop"
       }
-    ],
-    [
-      {
-        "type": "finish",
-        "stop_reason": "stop"
-      }
     ]
   ],
   "expect": {
@@ -79,7 +73,7 @@
       }
     ],
     "terminal": "completed",
-    "request_count": 4,
+    "request_count": 3,
     "request_roles": [
       [
         "user"
@@ -95,14 +89,6 @@
         "tool",
         "assistant",
         "tool"
-      ],
-      [
-        "user",
-        "assistant",
-        "tool",
-        "assistant",
-        "tool",
-        "assistant"
       ]
     ],
     "tools_declared": [

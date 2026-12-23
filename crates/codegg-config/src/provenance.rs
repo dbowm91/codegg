@@ -15,7 +15,7 @@
 //!
 //! * `combine_depth == 0` — the whole section is replaced by the last layer
 //!   that mentions it, so every leaf under it belongs to that layer
-//!   (`provider_connections`, `theme`, the `merge_option!` sections).
+//!   (`provider_refresh` (alias `provider_connections`), `theme`, `merge_option!`).
 //! * `combine_depth == 1` — the section's own fields combine individually
 //!   (`server`, `scheduler`); a *nested block* still replaces wholesale, so a
 //!   layer that names the enclosing block is a candidate too.
@@ -47,7 +47,7 @@
 //! `scripts/check_config_provenance.py` fails when a credential-shaped schema
 //! field has no declared owner — a guard failure, not a disclosure.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -129,7 +129,7 @@ impl AttributionRule {
 /// declaration cannot describe a merge that does not exist.
 #[derive(Debug, Clone, Copy)]
 pub struct StrategyEntry {
-    /// The top-level `Config` field name, i.e. the serialized key.
+    /// The top-level `Config` field name, i.e. the canonical serialized key.
     pub section: &'static str,
     /// What the merge does, for documentation.
     pub shape: MergeShape,
@@ -170,6 +170,7 @@ pub const STRATEGY_TABLE: &[StrategyEntry] = &[
     scalar("enabled_providers"),
     scalar("permission"),
     scalar("compaction"),
+    scalar("execution"),
     scalar("subagent"),
     scalar("skills"),
     scalar("templates"),
@@ -189,6 +190,9 @@ pub const STRATEGY_TABLE: &[StrategyEntry] = &[
     scalar("panel_hotkeys"),
     scalar("panel_placement"),
     scalar("panel_layout"),
+    scalar("session_panel"),
+    scalar("repos"),
+    scalar("browser"),
     scalar("hooks"),
     scalar("notifications"),
     scalar("catalog"),
@@ -226,6 +230,14 @@ pub const STRATEGY_TABLE: &[StrategyEntry] = &[
     },
     // A map whose entries own a `merge` method: entries combine and each
     // entry's fields combine, so the combine depth is one level deeper.
+    StrategyEntry {
+        section: "connections",
+        shape: MergeShape::UnionOfKeys,
+        rule: AttributionRule::LastContaining,
+        combine_depth: 2,
+        inherited_paths: &[],
+        note: "",
+    },
     StrategyEntry {
         section: "provider",
         shape: MergeShape::UnionOfKeys,
@@ -301,6 +313,14 @@ pub const STRATEGY_TABLE: &[StrategyEntry] = &[
         inherited_paths: &[],
         note: "",
     },
+    StrategyEntry {
+        section: "statusline",
+        shape: MergeShape::WholeValue,
+        rule: AttributionRule::LastContaining,
+        combine_depth: 0,
+        inherited_paths: &[],
+        note: "",
+    },
     // Field-by-field sections added with the merge arms that made them live.
     StrategyEntry {
         section: "search",
@@ -320,6 +340,14 @@ pub const STRATEGY_TABLE: &[StrategyEntry] = &[
     },
     StrategyEntry {
         section: "approval_reviewer",
+        shape: MergeShape::FieldByField,
+        rule: AttributionRule::LastContaining,
+        combine_depth: 1,
+        inherited_paths: &[],
+        note: "",
+    },
+    StrategyEntry {
+        section: "advisor",
         shape: MergeShape::FieldByField,
         rule: AttributionRule::LastContaining,
         combine_depth: 1,
@@ -409,7 +437,7 @@ pub const STRATEGY_TABLE: &[StrategyEntry] = &[
     // Whole-value replace over a struct whose every field is non-`Option`, so
     // serde has already baked the default into the parsed value.
     StrategyEntry {
-        section: "provider_connections",
+        section: "provider_refresh",
         shape: MergeShape::WholeValue,
         rule: AttributionRule::LastContaining,
         combine_depth: 0,
@@ -532,6 +560,46 @@ pub fn load_layers() -> Vec<Layer> {
             }
         })
         .collect()
+}
+
+pub fn plaintext_connection_warnings(
+    kind: ConfigLayerKind,
+    path: &Path,
+    document: &Value,
+) -> Vec<String> {
+    if kind != ConfigLayerKind::Project {
+        return Vec::new();
+    }
+    let Some(connections) = document.get("connections").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    for (id, declaration) in connections {
+        let Some(value) = declaration
+            .get("auth")
+            .and_then(|auth| auth.get("value"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let value = value.trim();
+        if value.is_empty() || is_environment_reference(value) {
+            continue;
+        }
+        warnings.push(format!(
+            "connections.{id}.auth.value is a plaintext credential in project layer {}; use auth.env or the credential store to keep keys out of the checkout",
+            path.display()
+        ));
+    }
+    warnings.sort();
+    warnings
+}
+
+fn is_environment_reference(value: &str) -> bool {
+    value
+        .strip_prefix("${")
+        .and_then(|value| value.strip_suffix('}'))
+        .is_some_and(|name| !name.is_empty() && !name.contains('{') && !name.contains('}'))
 }
 
 /// Parse in-memory layer sources, in the order given.
@@ -976,8 +1044,13 @@ fn flatten(prefix: &[String], value: &Value, out: &mut Vec<(Vec<String>, String,
 /// Walk a document by path. A missing object ends the walk.
 fn lookup<'a>(document: &'a Value, segments: &[String]) -> Option<&'a Value> {
     let mut current = document;
-    for segment in segments {
-        current = current.as_object()?.get(segment)?;
+    for (index, segment) in segments.iter().enumerate() {
+        let object = current.as_object()?;
+        current = object.get(segment).or_else(|| {
+            (index == 0 && segment == "provider_refresh")
+                .then(|| object.get("provider_connections"))
+                .flatten()
+        })?;
     }
     Some(current)
 }
@@ -1058,6 +1131,7 @@ pub const CREDENTIAL_CONTAINERS: &[&str] = &["auth", "env", "environment", "head
 pub const CREDENTIAL_FIELDS: &[(&str, &str, &str)] = &[
     ("AgentConfig", "options", "open-map"),
     ("CommandConfig", "env", "container:env"),
+    ("ConnectionDeclaration", "auth", "container:auth"),
     ("DecisionEngineConfig", "auth", "container:auth"),
     ("EggsearchConfig", "env", "container:env"),
     ("ExternalToolBackendConfigSchema", "env", "container:env"),
@@ -1300,14 +1374,14 @@ mod tests {
             ),
             (
                 ConfigLayerKind::Project,
-                r#"{"provider_connections": {"max_concurrent_refreshes": 4}}"#,
+                r#"{"provider_refresh": {"max_concurrent_refreshes": 4}}"#,
             ),
         ]))
         .expect("a whole-value section is attributable");
         let under: Vec<&Entry> = report
             .entries
             .iter()
-            .filter(|entry| entry.path.starts_with("provider_connections."))
+            .filter(|entry| entry.path.starts_with("provider_refresh."))
             .collect();
         assert!(
             under.len() >= 3,
@@ -1475,7 +1549,7 @@ mod tests {
     }
 
     #[test]
-    fn credential_classification_redacts_containers_not_names() {
+    fn credential_classification_and_plaintext_warnings_keep_secrets_safe() {
         let path = |text: &str| -> Vec<String> {
             text.split('.')
                 .map(std::string::ToString::to_string)
@@ -1496,6 +1570,47 @@ mod tests {
         assert!(!is_credential_path(&path(
             "scheduler.quota.max_concurrent_builds"
         )));
+        {
+            assert!(is_credential_path(&path("connections.work-id.auth.value")));
+            let path = Path::new("/repo/.codegg/codegg.yaml");
+            let document = crate::paths::parse_config_document_value(
+                r#"connections:
+  literal:
+    auth:
+      type: api_key
+      value: literal-secret-value
+  environment:
+    auth:
+      type: api_key
+      value: "${LOCAL_PROVIDER_KEY}"
+"#,
+                path,
+            )
+            .expect("raw YAML connection document parses");
+            let warnings = plaintext_connection_warnings(ConfigLayerKind::Project, path, &document);
+            assert_eq!(
+                warnings.len(),
+                1,
+                "one literal connection produces one warning"
+            );
+            let warning = warnings.first().expect("one warning exists");
+            assert!(
+                warning.contains("connections.literal"),
+                "warning names the id: {warning}"
+            );
+            assert!(
+                warning.contains(path.to_str().unwrap()),
+                "warning names its project path: {warning}"
+            );
+            assert!(
+                !warning.contains("literal-secret-value"),
+                "warning redacts the credential"
+            );
+            assert!(
+                plaintext_connection_warnings(ConfigLayerKind::Global, path, &document).is_empty(),
+                "the same literal in a global layer is not warned"
+            );
+        }
     }
 
     #[test]
@@ -1571,6 +1686,7 @@ mod tests {
 
     #[test]
     fn layer_paths_and_layer_kinds_share_one_discovery_order() {
+        let _lock = crate::ENV_LOCK.lock().unwrap();
         let discovered = crate::paths::resolve_config_layer_paths();
         let paths: Vec<PathBuf> = discovered
             .iter()

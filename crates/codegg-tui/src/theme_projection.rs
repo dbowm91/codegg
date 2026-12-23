@@ -92,6 +92,7 @@ impl From<&SemanticTheme> for Theme {
             secondary: rgb(s.ui.accent_secondary),
             success: rgb(s.status.success),
             warning: rgb(s.status.warning),
+            changed: rgb(s.diff.modified),
             error: rgb(s.status.error),
             muted: rgb(s.text.muted),
             border: rgb(s.ui.border),

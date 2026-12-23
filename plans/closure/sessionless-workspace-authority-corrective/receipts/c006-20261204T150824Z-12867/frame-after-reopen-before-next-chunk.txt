@@ -1,0 +1,40 @@
+┌─────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                        No messages yet. Type a prompt to begin.                         │VITALS                      │
+│                                                                                         │STATUS        background (6)│
+│                                                                                         │SESSION             6dbb3294│
+│                                                                                         │────────────────────────────│
+│                                                                                         │MODEL                       │
+│                                                                                         │MODEL            gpt-4o-mini│
+│                                                                                         │PROVIDER              openai│
+│                                                                                         │THINKING             default│
+│                                                                                         │────────────────────────────│
+│                                                                                         │                            │
+│                                                                                         │Untitled                    │
+│                                                                                         │id: 6dbb3294                │
+│                                                                                         │                            │
+│                                                                                         │ Git                        │
+│                                                                                         │checking git…               │
+│                                                                                         │                            │
+│                                                                                         │ Config                     │
+│                                                                                         │agent: build                │
+│                                                                                         │provider: openai            │
+│                                                                                         │model: gpt-4o-mini          │
+│                                                                                         │                            │
+│                                                                                         │[-]  Todos (0)              │
+│                                                                                         │  No todos                  │
+│                                                                                         │                            │
+│                                                                                         │[-]  Subagents (0)          │
+│                                                                                         │  No subagents              │
+│ ▌ Esc normal · type                                                                     │                            │
+│                             ┌ WARNING ─────────────────────────────────────────────────┐│[-]  Jobs (0)               │
+│                             │restored tabs did not include the directory you launched  ││  No jobs                   │
+│                             │in                                                        ││                            │
+│                             │(/Users/davidbowman/projects/codegg/.worktrees/feat-auto-2││ MCP Servers                │
+│                             │0261128-eff72923/plans/closure/sessionless-workspace-autho││  MCP servers unavailable   │
+│                             │rity-corrective/receipts/c006-20261204T150824Z-12867/works││                            │
+│                             └──────────────────────────────────────────────────────────┘│                            │
+│[INS] [build][LLM]  ❯                                                                    │                            │
+│Ask anything…                                                                            │                            │
+│                                                                                         │                            │
+│ bg 7   workspace  build  default  tasks 7  messages                               ↓0 ↑0 │                            │
+└─────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

@@ -714,7 +714,7 @@ pub fn can_transition_item(from: WorkItemStatus, to: WorkItemStatus) -> bool {
 }
 
 /// Allowed explicit plan transitions. Completion/cancellation are guarded
-/// explicit decisions in M002; completion arbitration belongs to M003.
+/// explicit decisions; completion arbitration belongs to the evaluator.
 pub fn can_transition_plan(from: WorkPlanStatus, to: WorkPlanStatus) -> bool {
     if from == to {
         return true;
@@ -734,7 +734,7 @@ pub fn can_transition_plan(from: WorkPlanStatus, to: WorkPlanStatus) -> bool {
 
 /// Dependency-graph validation for one item against the plan's item set:
 /// deps/parent must exist in the same plan, must not be self, and must not
-/// introduce a cycle (parent chain or dependency closure).
+/// introduce a cycle (parent chain or dependency graph).
 pub fn validate_item_graph(
     item_id: &WorkItemId,
     parent: Option<&WorkItemId>,

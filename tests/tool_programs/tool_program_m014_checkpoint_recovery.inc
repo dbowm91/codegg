@@ -1,4 +1,4 @@
-//! M014 checkpoint recovery tests.
+//! Checkpoint recovery tests.
 //!
 //! Covers C-11 through C-20: the executor loads and restores the latest
 //! valid checkpoint before resumed execution, with bounded locals, budgets,

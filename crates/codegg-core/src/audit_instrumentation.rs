@@ -1,42 +1,8 @@
-//! Audit instrumentation and attribution closure (M005).
+//! Canonical audit builders and operation coverage.
 //!
-//! M004 owns the append-only structural store ([`crate::audit`]). This
-//! module owns the M005 executable coverage contract: which Phase-11
-//! actions must emit events, which canonical owner emits each action,
-//! which trusted actor/scope/decision supplies attribution, which
-//! structural metadata keys are allowed, and how correlation and
-//! causation link request -> session/turn -> run/task -> job/tool/Git
-//! chains.
-//!
-//! ## Design notes
-//!
-//! - Instrumentation is emitted by canonical owners, not duplicate
-//!   wrappers. The daemon dispatch arms are the canonical control-plane
-//!   owners; the daemon maps one operation name through
-//!   [`operation_to_audit_action`] to its structural
-//!   [`AuditAction`](crate::audit::AuditAction) at the single
-//!   post-authorization seam. Execution owners (agent/tool/process/file/
-//!   Git/worktree/job) use the typed builders below with stored
-//!   attribution; they never invent principals.
-//! - Actor/correlation derives from trusted context. Every builder takes
-//!   the transport-bound [`AuthenticatedPrincipal`] plus the gate-copied
-//!   [`AuditDecisionProvenance`](crate::audit::AuditDecisionProvenance)
-//!   from the M003 decision bridge. There are no setters for actor,
-//!   decision, policy, or sequence.
-//! - Secrets/body retention rules apply uniformly. Builders accept only
-//!   structural locators, digests, bounded labels, and outcome enums.
-//!   Prompt/file/tool output bodies are never accepted; digests are
-//!   SHA-256 hex. The underlying [`AuditEventBuilder`](crate::audit::AuditEventBuilder)
-//!   still rejects secret-bearing keys/values before any write.
-//! - High-volume paths remain bounded. Daemon emits are best-effort with
-//!   a per-write timeout and no unbounded queue; saturation surfaces
-//!   typed backpressure through [`crate::audit::AuditWriter`] metrics
-//!   plus the process-wide [`emit_counters_snapshot`]. Reads stay
-//!   authorized (`audit.read`) at the M003 gate.
-//! - Chat remains separate. [`AuditAction::ChatTriggeredAction`](crate::audit::AuditAction)
-//!   has a landed builder but no live daemon mapping; collaboration M003
-//!   owns structured chat actions. Remote/node sequencing is likewise
-//!   out of scope (single-host coordinator sequence).
+//! Canonical owners emit events with transport-bound attribution and structural
+//! metadata only. Bodies and secrets are never accepted. Emission is bounded
+//! and best-effort; audit reads remain authorized at the daemon gate.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -47,16 +13,7 @@ use crate::audit::{
 use crate::identity::{AuditEventId, ProjectId};
 use crate::transport_auth::AuthenticatedPrincipal;
 
-/// One row of the required Phase-11 event-coverage matrix.
-///
-/// `owner` names the canonical code owner that must emit the action
-/// (never a duplicate wrapper). `actor` names the trusted attribution
-/// source. `scope` names the authorization scope kind. `decision`
-/// names the representative daemon operation whose M003 decision
-/// supplies provenance. `metadata` lists the only structural keys the
-/// typed builder for this action may set. `causation` describes how the
-/// event links into the request -> session/turn -> run/task ->
-/// job/tool/process/Git/worktree chain.
+/// Coverage contract for one audit action and its canonical owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditCoverageEntry {
     /// Canonical [`AuditAction`](crate::audit::AuditAction) wire name.
@@ -67,7 +24,7 @@ pub struct AuditCoverageEntry {
     pub actor: &'static str,
     /// Authorization scope kind (`global`, `direct_project`, ...).
     pub scope: &'static str,
-    /// Representative daemon operation supplying M003 provenance.
+    /// Representative daemon operation supplying provenance.
     pub decision: &'static str,
     /// Allowed structural metadata keys for this action.
     pub metadata: &'static [&'static str],
@@ -75,19 +32,11 @@ pub struct AuditCoverageEntry {
     pub causation: &'static str,
     /// Default visibility for this action.
     pub visibility: AuditVisibility,
-    /// `true` when the daemon live-maps this action in this milestone.
-    /// Builders still land for unmapped actions so fixtures prove the
-    /// chain shape; unmapped rows are explicit gaps, not defects.
+    /// Whether the daemon currently emits this action.
     pub live_mapped: bool,
 }
 
-/// Required Phase-11 event-coverage matrix (work package A).
-///
-/// One row per [`AuditAction::ALL`](crate::audit::AuditAction). The daemon
-/// operation mapping ([`operation_to_audit_action`]) emits exactly the
-/// `live_mapped` rows; the remaining rows (remote/node/chat plus deferred
-/// execution hooks) have landed builders and store-level fixtures but no
-/// live single-host emission by design (see plan scope).
+/// Coverage rows for all audit actions; `live_mapped` marks daemon emissions.
 pub const REQUIRED_AUDIT_COVERAGE: &[AuditCoverageEntry] = &[
     AuditCoverageEntry {
         action: "authentication",
@@ -525,13 +474,13 @@ pub const REQUIRED_AUDIT_COVERAGE: &[AuditCoverageEntry] = &[
     },
 ];
 
-/// One executor-owned live audit hook (identity/audit M004).
+/// One executor-owned live audit hook.
 ///
 /// `action` is the [`AuditAction`](crate::audit::AuditAction) wire name.
 /// `owner` names the canonical executor that must emit it (never a daemon
 /// operation mapping or a duplicate wrapper). `emit` names the canonical
 /// emit symbol that owns the single live event. The coverage guard and the
-/// M004 qualification matrix consume this table: removing a hook must fail
+/// Qualification matrix consume this table: removing a hook must fail
 /// the guard, and merely listing the action in
 /// [`UNINSTRUMENTED_OPERATIONS`] never satisfies it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -544,7 +493,7 @@ pub struct ExecutorAuditHook {
     pub emit: &'static str,
 }
 
-/// Executor-owned live hooks with executable evidence (M004).
+/// Executor-owned live hooks with executable evidence.
 ///
 /// The three corrected single-host actions must each have a live owner:
 /// `command_execute` at the canonical tool dispatch, `git_operation` at
@@ -571,7 +520,7 @@ pub const EXECUTOR_LIVE_AUDIT_HOOKS: &[ExecutorAuditHook] = &[
     },
 ];
 
-/// Intentionally future/distributed audit actions (M004).
+/// Intentionally future/distributed audit actions.
 ///
 /// `node_enrollment` and `remote_execute` have landed builders but no live
 /// single-host emission by design. They remain `live_mapped: false`,
@@ -579,7 +528,7 @@ pub const EXECUTOR_LIVE_AUDIT_HOOKS: &[ExecutorAuditHook] = &[
 /// [`INSTRUMENTED_OPERATIONS`].
 pub const FUTURE_DISTRIBUTED_AUDIT_ACTIONS: &[&str] = &["node_enrollment", "remote_execute"];
 
-/// One daemon-gate-owned live audit hook (M005 C004).
+/// One daemon-gate-owned live audit hook.
 ///
 /// A daemon gate is a pre-effect check inside the daemon that refuses an
 /// operation before it can change anything. Its refusal event is not the
@@ -595,7 +544,7 @@ pub struct DaemonAuditHook {
     pub emit: &'static str,
 }
 
-/// Daemon-gate-owned live hooks with executable evidence (M005 C004).
+/// Daemon-gate-owned live hooks with executable evidence.
 ///
 /// `checkout_writer_refusal` is emitted by the checkout mediation gate when
 /// a non-broker writer is refused because the checkout is reserved by a live
@@ -641,11 +590,7 @@ pub fn coverage_for_action(action: &AuditAction) -> Option<&'static AuditCoverag
         .find(|entry| entry.action == name)
 }
 
-/// Daemon operations with a live structural mapping in this milestone.
-///
-/// Each tuple is `(operation, audit_action)`. Operations absent from
-/// both this list and [`UNINSTRUMENTED_OPERATIONS`] fail the coverage
-/// guard when they carry a mutating capability.
+/// Daemon operations with live audit mappings; each tuple is `(operation, audit_action)`.
 pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("initialize", "authentication"),
     ("session_create", "session_create"),
@@ -657,39 +602,37 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("session_rename", "session_attach"),
     ("session_import_data", "session_create"),
     ("session_fork", "session_create"),
-    // M006: a session launch creates a session and places it in an
+    // A session launch creates a session and places it in an
     // isolated checkout. It is a shared-state mutation, so it is
     // instrumented rather than hidden in the uninstrumented list.
     ("session_launch", "session_create"),
     ("turn_submit", "prompt_submit"),
+    ("session_retry", "prompt_submit"),
     ("session_prompt_submit", "prompt_submit"),
-    // M007-I (work packages D and E): the ask is one request. It stages the
+    // The ask is one request. It stages the
     // evidence and admits the turn together, so it is the same
     // `prompt_submit` effect the stage-and-submit pair was.
     ("shell_ask_submit", "prompt_submit"),
     ("human_shell_promotion_stage", "prompt_submit"),
     ("human_shell_run_create", "human_shell_run"),
     ("human_shell_run_cancel", "human_shell_run"),
-    // M007-H: the review's start may apply a checked change.
+    // The review's start may apply a checked change.
     ("security_review_start", "file_mutate"),
-    // M007-H (work package C): the daemon's own `/revert` restores paths in
+    // The daemon's own `/revert` restores paths in
     // a checkout, so it is a shared-state mutation and is recorded.
     ("git_revert", "file_mutate"),
-    // M007: the operator disposition of one of the daemon's own disposable
+    // The human Git panel mutations write the checkout's index or history.
+    ("git_stage", "file_mutate"),
+    ("git_commit", "file_mutate"),
+    ("git_push", "file_mutate"),
+    // The operator disposition of one of the daemon's own disposable
     // scratch trees.
     ("scratch_reclaim", "scratch_reclaim"),
-    // C002 (ADR-0060): a compaction request is its own action: no prompt
+    // A compaction request is its own action: no prompt
     // was submitted.
     ("session_compact", "session_compact"),
     ("turn_steer", "prompt_submit"),
-    // M002b (ADR-0037): every queue mutation, INCLUDING adoption and transfer,
-    // reuses the `prompt_submit` action ADR-0035 selected.
-    //
-    // This deliberately diverges from `session_control_transfer`, which maps to
-    // `membership_change` below. The divergence is directed by ADR-0037 — queue
-    // authority is queue authority — and is recorded rather than "corrected",
-    // because matching the transfer precedent here would put queue mutations in
-    // the wrong bucket.
+    // Queue operations share PromptSubmit but carry queue metadata, not turn fields (ADR-0037).
     ("user_prompt_queue_add", "prompt_submit"),
     ("user_prompt_queue_deliver", "prompt_submit"),
     ("user_prompt_queue_edit", "prompt_submit"),
@@ -697,12 +640,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("user_prompt_queue_reorder", "prompt_submit"),
     ("user_prompt_queue_adopt", "prompt_submit"),
     ("user_prompt_queue_transfer", "prompt_submit"),
-    // M006 (ADR-0036): reaches the running turn, so it is instrumented as a
-    // submission rather than left in the `prompt_edit` bucket with the rest of
-    // the queue-mutation shape. Instrumenting it is what makes a send-now
-    // attributable after the fact, and what records the `accepted_unsettled`
-    // case — the one where the turn holds the prompt but the queue row did not
-    // move.
+    // Send-now submits the queued prompt into a turn and uses prompt-submit attribution.
     ("user_prompt_queue_send_now", "prompt_submit"),
     ("turn_cancel", "job_cancel"),
     ("agent_select", "agent_delegate"),
@@ -720,7 +658,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("goal_done", "agent_delegate"),
     ("goal_checkpoint", "agent_delegate"),
     ("goal_set_budget", "agent_delegate"),
-    // Eggplan M003: binding a repository Plan takes over plan authority for a
+    // Binding a repository Plan takes over plan authority for a
     // session, which is the same durable plan/goal authority surface as
     // `goal_set`; the binding request for a work order is work-order
     // lifecycle. The bounded status read is a project-keyed read like
@@ -735,17 +673,25 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     // Editor document changes/save/reload share the existing file-mutation
     // structural action; document bodies and text edits are never metadata.
     ("document_modify", "file_mutate"),
-    // M006-F: creating and deleting a workspace file are file mutations for
+    // Creating and deleting a workspace file are file mutations for
     // the same reason save is one. Create never overwrites and delete never
     // removes a live attachment, but both materialize or remove bytes inside
     // the workspace, so both carry the same structural action.
     ("document_create", "file_mutate"),
     ("document_delete", "file_mutate"),
+    // File-panel mutation, undo and redo are workspace file mutations for
+    // the same reason document create/delete are: they add, rename or
+    // restore paths inside the workspace. The daemon emits the structural
+    // `file_mutate` action through the generic pre-side-effect seam with a
+    // path digest only, never a body or absolute path.
+    ("workspace_file_mutation", "file_mutate"),
+    ("workspace_file_undo", "file_mutate"),
+    ("workspace_file_redo", "file_mutate"),
     ("project_init_publish", "file_mutate"),
-    // M007-G (ADR-0057): the mutating plugin forms are file mutations.
+    // The mutating plugin forms are file mutations.
     ("plugin_manage", "file_mutate"),
     ("habit_candidate_dismiss", "agent_delegate"),
-    // M007-I (work package B): the promotion workflow. The daemon owns the
+    // The promotion workflow. The daemon owns the
     // durable record, so staging, rejecting and publishing are the daemon's
     // effects. The publication writes a skill file, so the operation is
     // recorded as a file mutation — the same shape `plugin_manage` has.
@@ -755,7 +701,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("job_submit", "job_submit"),
     ("job_cancel", "job_cancel"),
     ("job_retry", "job_complete"),
-    // C005 (ADR-0031): idle-continuation grant management mutates
+    // Idle-continuation grant management mutates
     // durable delegation authority (a future owner turn), so create and
     // revoke carry the same structural delegation action as `goal_set`.
     // The status read is a project-keyed read and stays uninstrumented.
@@ -773,10 +719,28 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("audit_query", "audit_query"),
     ("session_share", "membership_change"),
     ("session_unshare", "membership_change"),
+    ("project_agent_trust_record", "config_change"),
     ("project_archive", "config_change"),
     ("project_restore", "config_change"),
     ("project_delete", "config_change"),
     ("project_update", "config_change"),
+    // Repositories panel: pin, removal and directory creation emit their
+    // detailed post-event in the handler; new-session start records a
+    // session-create event after the launch.
+    ("repos_pin_toggle", "config_change"),
+    ("repos_project_remove", "config_change"),
+    ("repos_directory_create", "config_change"),
+    ("repos_new_session_start", "session_create"),
+    // Remote host lifecycle emits its own post-effect rows from the host
+    // handler so rejected and failed operations carry the typed outcome
+    // without ever recording credentials.
+    ("remote_host_add", "config_change"),
+    ("remote_host_delete", "config_change"),
+    ("remote_host_connect", "config_change"),
+    ("workspace_register_remote", "config_change"),
+    // The import rewrites the owner's global configuration file, so it is a
+    // configuration change, not a provider selection.
+    ("provider_connection_import", "config_change"),
     ("eggpool_connection_create", "provider_select"),
     ("provider_connection_create", "provider_select"),
     ("connection_rotate_begin", "provider_select"),
@@ -790,14 +754,14 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("connection_purge", "provider_select"),
     ("provider_connection_use", "provider_select"),
     ("chat_action_submit", "chat_triggered_action"),
-    // Team collaboration post-closure M003: chat policy administration
-    // is membership/collaboration administration (`member.manage`), not
-    // ordinary message content. Reads stay uninstrumented below; the two
+    // Chat policy administration is membership/collaboration
+    // administration (`member.manage`), not ordinary message content.
+    // Reads stay uninstrumented below; the two
     // policy-set mutations emit `membership_change` through the generic
     // pre-side-effect seam with structural locators only.
     ("chat_project_policy_set", "membership_change"),
     ("chat_channel_policy_set", "membership_change"),
-    // Team collaboration corrective M003: membership/principal lifecycle
+    // Membership/principal lifecycle
     // emits `membership_change` with member ids/roles/revisions only;
     // device-token mint/revoke emits `authentication` with method/
     // transport/kind only. Token digests and plaintext never enter
@@ -809,7 +773,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("team_principal_status_set", "membership_change"),
     ("team_token_create", "authentication"),
     ("team_token_revoke", "authentication"),
-    // Team collaboration corrective M004: control transitions emit
+    // Control transitions emit
     // `membership_change` with session/turn/controller ids and revision
     // only (post-mutation in the handler, like team mutations). The
     // inert request path audits the same way; the get path is a
@@ -827,7 +791,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("work_order_lane_create", "work_order_lifecycle"),
     ("work_order_lane_reorder", "work_order_lifecycle"),
     ("work_order_lane_attach", "work_order_lifecycle"),
-    // Work Orders M005: trigger mint/revoke are already audited
+    // Trigger mint/revoke are already audited
     // post-mutation via `after_trigger_mutation` as `work_order_lifecycle`
     // with trigger/work-order ids and state only (secret never enters
     // audit). The table entry makes the guard truthful; the generic
@@ -846,7 +810,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
 ///   project-keyed data (analogous to `memory_*`);
 /// - chat-domain message/channel/composing/read/sync content: only
 ///   structured chat actions emit `chat_triggered_action` (see
-///   `architecture/audit.md` "Live in M003"); ordinary chat content
+///   `architecture/audit.md` "Live" section); ordinary chat content
 ///   carries no audit action by design, like `memory_*`;
 /// - presence heartbeat/snapshot: high-volume own-contribution plus
 ///   bounded `project.observe` reads;
@@ -860,7 +824,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
 /// credential, bearer-mint, config) to this list merely to pass the
 /// guard; instrument it instead.
 pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
-    // M002: a session-scoped read of a delegated run's **recorded
+    // A session-scoped read of a delegated run's **recorded
     // transcript**. It is the same shape as `session_messages_load` — a
     // read of content the caller is authorized to see — and it mutates
     // nothing, so it does not earn a dedicated audit action.
@@ -873,48 +837,44 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "agent_run_transcript_read",
     "human_shell_run_capabilities",
     "human_shell_run_read",
-    // M007-H: three reads that mutate nothing. Denial *is* audited upstream
+    // Three reads that mutate nothing. Denial *is* audited upstream
     // by `authorize_request`.
     "human_shell_run_list",
     "lsp_preview_read",
     "security_review_read",
     "human_shell_promotions_get",
-    // M002a (ADR-0035): a session-scoped read of inert queued-prompt
-    // metadata, in the same class as the promotion read above. It carries
-    // no shared-state mutation, so it does not earn a dedicated audit
-    // action. Denial *is* audited upstream by `authorize_request`.
+    // Metadata-only queue reads share the uninstrumented read class; denials are audited upstream.
     "user_prompt_queue_list",
     "asset_refresh_capabilities",
     "asset_refresh_status",
     "audit_capabilities",
     "document_capabilities",
     "document_read",
-    // C005 (ADR-0022): the directory listing is the same shape —
+    // The directory listing is the same shape —
     // `direct_project` + `file.read`, inert metadata, no mutation — so it
     // shares the reads' classification rather than emitting per-refresh
     // audit events. Denial *is* audited upstream by `authorize_request`.
     "workspace_directory_list",
     "editor_inline_generate",
-    // Phase 3: a read-only git read. It discloses the repository's own
-    // state — branch, dirtiness, changed file names — through the read-only
-    // git fact layer, and mutates nothing: there is no write path behind it
-    // to audit. Denial *is* audited upstream by `authorize_request`.
+    // Commit-message generation reads the staged diff and calls a model; it
+    // mutates nothing, so like inline generation it has no shared-state audit
+    // action. Denial is audited upstream by `authorize_request`.
+    "git_commit_message_generate",
+    // Read-only Git facts have no event; denials are audited upstream.
     "git_read",
-    // M007-I (work package A): the daemon's own diff read. It discloses the
+    // The daemon's own diff read. It discloses the
     // working tree's bytes against `HEAD` through the read-only git fact
     // layer and mutates nothing: there is no write path behind it to audit.
     // Denial *is* audited upstream by `authorize_request`.
     "git_diff",
-    // Phase 3: the skill catalogue. It discloses a project's discoverable
-    // skill metadata — names and descriptions, never bodies, never paths —
-    // and mutates nothing. Denial *is* audited upstream by
-    // `authorize_request`.
+    // Skill catalog reads expose metadata only; denials are audited upstream.
     "skill_catalogue_list",
-    // M007-D (ADR-0052): the command catalog read discloses which commands
+    "mcp_servers_get",
+    // The command catalog read discloses which commands
     // exist and how each is classified. It is inert metadata and mutates
     // nothing, so it carries no audit action.
     "command_catalog",
-    // M007-D (ADR-0052): the daemon-effect command *dispatch*. This is the
+    // The daemon-effect command *dispatch*. This is the
     // envelope, not the effect: the command's own operation (an asset
     // refresh, a session create, a memory write) is authorized and audited
     // on its own terms, and the dispatch itself is audited as the
@@ -932,12 +892,12 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "job_get",
     "job_list",
     "job_wait",
-    // C005 (ADR-0031): the grant status read is the same shape —
+    // The grant status read is the same shape —
     // `via_session` + `session.read`, inert metadata, no mutation — so
     // it shares the reads' classification. Denial *is* audited upstream
     // by `authorize_request`.
     "continuation_grant_status",
-    // M006-B/M003/M004: capability-gated session LSP reads disclose authorized
+    // Capability-gated session LSP reads disclose authorized
     // content or inert summaries and mutate nothing, so per-call audit is noise.
     // Denials are audited upstream by `authorize_request`.
     "lsp_read_get",
@@ -946,14 +906,16 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "lsp_server_status_get",
     "lsp_cache_status_get",
     "lsp_workflow_execute",
-    // M003 (ADR-0021): the completion read is the same shape — `via_session`
-    // + `file.read`, inert candidates, no mutation — so it shares the reads'
-    // classification rather than inventing per-keystroke audit events.
+    // Completion is the same read shape — `via_session` + `file.read`, inert
+    // candidates, no mutation — so it shares the reads' classification.
     "lsp_completion_get",
     "lsp_control",
+    // Session-scoped debug read/control; denial audited by `authorize_request`.
+    "debug_read",
+    "debug_control",
     "managed_worktree_get",
     "managed_worktree_list",
-    // Eggwork M002: a read-only operator view of a remote node's host. It
+    // A read-only operator view of a remote node's host. It
     // is capability-gated, discloses inert host metadata, and mutates
     // nothing — no job, no queue, no node state — so it shares the reads'
     // classification rather than emitting per-poll audit events. Denial
@@ -965,14 +927,26 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "memory_list",
     "memory_remember",
     "memory_search",
+    "snippet_delete",
+    "snippet_export",
+    "snippet_import",
+    "snippet_list",
+    "snippet_upsert",
     "models_refresh",
     "notification_speak",
     "notification_stop",
     "project_catalog_capabilities",
+    "project_agent_trust_read",
     "project_get",
     "project_health",
     "project_list",
     "project_register",
+    // Repositories-panel reads: bounded projections of authorized project,
+    // session and local directory state; denial is audited upstream.
+    "repos_panel_query",
+    "repos_directory_list",
+    "repos_new_session_options",
+    "remote_host_list",
     "projection_ack",
     "projection_artifact_list",
     "projection_artifact_read",
@@ -1028,7 +1002,7 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "worktree_list",
     "chat_action_get",
     "chat_action_list",
-    // Team collaboration corrective M003: read-only team listings are
+    // Read-only team listings are
     // explicitly uninstrumented (bounded, privacy-filtered reads; the
     // mutations above carry the audit trail). `team_capabilities` is a
     // global version probe.
@@ -1036,7 +1010,7 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "team_membership_list",
     "team_principal_list",
     "team_token_list",
-    // Team collaboration corrective M004: the control get path is a
+    // The control get path is a
     // bounded session-scoped read (lease plus inert requests); the
     // mutations above carry the audit trail.
     "session_control_get",
@@ -1048,11 +1022,11 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "work_order_occurrence_get",
     "work_order_occurrence_list",
     "work_order_summary",
-    // Work Orders M005: trigger metadata reads are bounded listings
+    // Trigger metadata reads are bounded listings
     // like `work_order_list`; mint/revoke above carry the audit trail.
     "work_order_trigger_list",
     "work_order_trigger_get",
-    // Execution Reliability M003: principal-scoped daemon-owned
+    // Principal-scoped daemon-owned
     // preferences. Transport scope is `Global` with no semantic
     // capability; the daemon binds the principal server-side and the
     // payload carries no project-keyed data. Reads and own-preference
@@ -1065,7 +1039,7 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "runtime_policy_set",
     "task_model_preference_set",
     "execution_policy_get",
-    // Provider reasoning control M002: the reasoning selection is a
+    // The reasoning selection is a
     // principal-scoped daemon-owned preference in the same class as the
     // approval preferences above — the daemon binds the principal
     // server-side, the payload carries no project-keyed data, and the
@@ -1074,11 +1048,15 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "reasoning_preference_get",
     "reasoning_preference_set",
     "reasoning_capabilities",
+    // Global model favorites are caller-scoped principal preferences with
+    // the same class: own-row read and write, no project-keyed data.
+    "model_favorites_get",
+    "model_favorites_set",
     // Provider setup catalog: secret-free daemon-owned projection for
     // selection surfaces (no secrets, no authorization grant), like
     // `provider_connection_list`.
     "provider_setup_list",
-    // Project Work Orders M004: enumeration-style dashboard listing;
+    // Enumeration-style dashboard listing;
     // the daemon returns only `project.read` rows, like `project_list`.
     "workspace_dashboard",
     // Presence: `presence_capabilities` is a global version probe;
@@ -1090,7 +1068,7 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     // Project Collaboration chat domain: ordinary message/channel/
     // composing/read/sync content plus policy reads. Only structured
     // chat actions emit `chat_triggered_action` (see
-    // `architecture/audit.md` "Live in M003"); ordinary content has no
+    // `architecture/audit.md` "Live" section); ordinary content has no
     // audit action by design. Policy-set mutations above carry the
     // administration trail as `membership_change`.
     "chat_capabilities",
@@ -1123,10 +1101,13 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "interactive_process_resume",
     "interactive_process_terminate",
     "interactive_process_remove",
-    // M006: the scratch census is a bounded read of the daemon's own
+    // The scratch census is a bounded read of the daemon's own
     // disposable cache. It mutates nothing, so it does not earn a dedicated
     // audit action; denial *is* audited upstream by `authorize_request`.
     "scratch_usage",
+    "provider_oauth_begin",
+    "provider_oauth_status",
+    "provider_oauth_cancel",
 ];
 
 /// Map one daemon operation name to its structural audit action.
@@ -1376,7 +1357,7 @@ pub fn session_attach_event(
     apply_chain(builder, chain, provenance.project())
 }
 
-/// C002 (ADR-0060): one compaction request.
+/// One compaction request.
 ///
 /// The audited event is the **request**: a caller asked the daemon to
 /// compact a session's context. The compaction it causes is reported by
@@ -1418,11 +1399,7 @@ pub fn prompt_submit_event(
     apply_chain(builder, chain, provenance.project())
 }
 
-/// M002b (ADR-0037): the queue-specific fields of one mutation record.
-///
-/// Grouped rather than passed as six trailing parameters: the shape is a
-/// metadata bundle, and a struct keeps the call site readable and the arity
-/// under the lint.
+/// Structural metadata for one queue mutation event.
 #[derive(Debug, Clone, Copy)]
 pub struct UserPromptQueueAudit<'a> {
     /// Which protocol operation ran (`add`, `edit`, …). Not the descriptor name.
@@ -1437,19 +1414,8 @@ pub struct UserPromptQueueAudit<'a> {
     pub outcome: &'a str,
 }
 
-/// M002b (ADR-0037): one queue mutation.
-///
-/// Emits the [`AuditAction::PromptSubmit`] action ADR-0037 selected, but with
-/// queue-shaped metadata. It is deliberately **not** the `prompt_submit_event`
-/// builder above: that one requires a `turn_id` and a prompt digest, and a
-/// queue mutation has neither. Forcing it would have meant inventing a turn id
-/// or a digest for an entry that is not yet a turn.
-///
-/// **No prompt text, and no digest of it.** Metadata carries entry *identity*,
-/// owner identity, and the byte count — a length is not a content oracle the way
-/// a digest would be. Owner identity is recorded here even though a *refused*
-/// caller must never learn it: this event is emitted on the actor's own
-/// successful action, and refusals are audited upstream by `authorize_request`.
+/// Queue mutations use the prompt-submit action with queue metadata only; prompt text and digests are excluded.
+/// Refusals are audited upstream and never reveal the owner's identity.
 pub fn user_prompt_queue_mutation_event(
     principal: &AuthenticatedPrincipal,
     provenance: &AuditDecisionProvenance,
@@ -1477,21 +1443,8 @@ pub fn user_prompt_queue_mutation_event(
     apply_chain(builder, chain, provenance.project())
 }
 
-/// M003 (ADR-0038): one queue delivery into an ordinary turn admission.
-///
-/// Emits the same [`AuditAction::PromptSubmit`] action ADR-0037 selected, with
-/// the delivering principal as the actor — which is the point of the record: the
-/// turn ran as the **queue owner**, so `actor_principal` is the owner's id and a
-/// later mid-turn mutation by that owner succeeds against the same lease.
-///
-/// Separate from [`user_prompt_queue_mutation_event`] because a delivery is not
-/// a mutation: there is no queue revision to fence and no client request to
-/// record, and the durable fact worth keeping is which turn an entry became.
-///
-/// `entry_bytes` is a byte count, never text and never a digest of text — the
-/// settled M002b rule, extended here. The prompt itself is already in the turn's
-/// own transcript under its own visibility, so duplicating it into an audit row
-/// would widen nothing and leak into every audit reader.
+/// Queue delivery uses the prompt-submit action and records structural identity and byte count only.
+/// The queue owner is the actor; prompt text and digests are excluded.
 pub fn user_prompt_queue_delivery_event(
     principal: &AuthenticatedPrincipal,
     provenance: &AuditDecisionProvenance,
@@ -1656,7 +1609,7 @@ pub fn file_mutate_event(
     apply_chain(builder, chain, provenance.project())
 }
 
-/// Checkout writer refusal structural event (M005 C004).
+/// Checkout writer refusal structural event.
 ///
 /// The refusal names the sink that was refused and the group that holds the
 /// checkout. The checkout itself is a structural locator — the worktree id
@@ -1680,7 +1633,7 @@ pub fn checkout_writer_refusal_event(
     apply_chain(builder, chain, provenance.project())
 }
 
-/// Process denial structural event (M005 C005).
+/// Process denial structural event.
 ///
 /// The refusal names the **capability** that was refused, the reason, and
 /// the group that holds the checkout. It never names a path, a command
@@ -1786,7 +1739,7 @@ pub fn job_complete_event(
     apply_chain(builder, chain, provenance.project())
 }
 
-/// Structured chat-action structural event (M003).
+/// Structured chat-action structural event.
 ///
 /// Links message -> auth decision -> action -> job with structural
 /// locators only. Titles/prompts never enter metadata; job payloads
@@ -1963,7 +1916,7 @@ pub fn emit_counters_snapshot() -> AuditEmitCounters {
     }
 }
 
-// --- Trusted execution audit seam (M001) ---------------------------------
+// --- Trusted execution audit seam ----------------------------------------
 
 /// Bounded per-write timeout shared by the daemon seam and every injected
 /// execution owner. One policy, no separate queue/store/schema.
@@ -2124,7 +2077,7 @@ impl ExecutionAuditEmitter {
 
     /// Clone the durable pool backing this emitter, if any.
     ///
-    /// Identity / audit M003: the scheduler terminal hook uses this to
+    /// The scheduler terminal hook uses this to
     /// resolve the durable `OriginAttribution` row for the terminal job
     /// from the same database that backs audit appends. Returns `None`
     /// for pool-less emitters, in which case the caller falls back to
@@ -2206,7 +2159,7 @@ mod tests {
 
     #[test]
     fn executor_hook_table_distinguishes_live_future_and_daemon_categories() {
-        // M004: exactly the three corrected single-host actions carry
+        // Exactly the three corrected single-host actions carry
         // executable executor-hook evidence. Adding their names to
         // UNINSTRUMENTED_OPERATIONS never satisfies the guard.
         assert_eq!(EXECUTOR_LIVE_AUDIT_HOOKS.len(), 3);
@@ -2320,13 +2273,14 @@ mod tests {
             "asset_refresh",
             "audit_export",
             "audit_query",
-            // Team-collaboration post-closure M003: canonical
-            // descriptor drift must not silently drop audit mappings.
+            // Canonical descriptor drift must not silently drop audit
+            // mappings.
             "provider_connection_create",
             "work_order_trigger_create",
             "work_order_trigger_revoke",
             "chat_project_policy_set",
             "chat_channel_policy_set",
+            "project_agent_trust_record",
         ] {
             assert!(
                 operation_to_audit_action(operation).is_some(),
@@ -2339,11 +2293,7 @@ mod tests {
 
     #[test]
     fn operation_matrix_covers_canonical_policy_descriptor_set() {
-        // Regression for the M003 stale-guard failure: the descriptor
-        // table lives in `authorization/policy.rs`, and the audit tables
-        // must classify every canonical operation. The Python guard pins
-        // the same invariant statically; this test pins it at the type
-        // level so a future move fails here instead of silently passing.
+        // Audit coverage must classify every canonical policy operation.
         let matrix = crate::authorization::operation_capability_matrix();
         assert!(
             matrix.len() >= 130,
@@ -2377,16 +2327,25 @@ mod tests {
                 "unclassified canonical operation: {op}"
             );
         }
+        for operation in [
+            "snippet_list",
+            "snippet_upsert",
+            "snippet_delete",
+            "snippet_import",
+            "snippet_export",
+        ] {
+            assert!(
+                uninstrumented.contains(operation),
+                "{operation} is user content"
+            );
+            assert!(
+                !instrumented.contains(operation),
+                "{operation} has no audit action"
+            );
+        }
     }
 
-    /// The Phase 3 reads are classified, and classified as *uninstrumented*
-    /// reads.
-    ///
-    /// They disclose inert metadata (git state, skill names) and mutate
-    /// nothing, so there is no action to instrument: the audit that matters
-    /// is the denial, and `authorize_request` records that upstream. They
-    /// must not claim an instrumented action either — an instrumented entry
-    /// would claim the operation emits an audit event, which it does not.
+    /// Inert reads remain uninstrumented; authorization denials are audited at the gate.
     #[test]
     fn phase_three_reads_are_classified_as_uninstrumented_reads() {
         let instrumented: std::collections::HashSet<&str> =
@@ -2396,8 +2355,10 @@ mod tests {
         for operation in [
             "git_read",
             "skill_catalogue_list",
+            "mcp_servers_get",
             "lsp_cache_status_get",
             "lsp_workflow_execute",
+            "project_agent_trust_read",
         ] {
             assert!(
                 uninstrumented.contains(operation),
@@ -2520,7 +2481,7 @@ mod tests {
         assert!(stored.project_id.is_some());
     }
 
-    // --- M001 trusted execution audit seam ---------------------------
+    // --- Trusted execution audit seam --------------------------------
 
     #[test]
     fn trusted_context_preserves_principal_provenance_chain() {

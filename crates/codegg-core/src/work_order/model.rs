@@ -110,10 +110,10 @@ pub const fn can_transition_work_order(from: WorkOrderState, to: WorkOrderState)
 
 /// One execution instance lifecycle.
 ///
-/// M001 persists and validates this matrix so M002 can claim
-/// occurrences against it, but M001 leaves the runtime-only states
-/// (`Ready`, `Claiming`, `Running`, ...) unused: every M001-created
-/// occurrence starts `Waiting`. `NeedsAttention` resumes explicitly to
+/// The matrix is persisted and validated so a claim path can act on it
+/// later, but the runtime-only states (`Ready`, `Claiming`, `Running`, ...)
+/// are unused: every created occurrence starts `Waiting`. `NeedsAttention`
+/// resumes explicitly to
 /// `Waiting`; terminal states never transition out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -198,8 +198,8 @@ pub const fn can_transition_occurrence(from: OccurrenceState, to: OccurrenceStat
 
 // ── Release gates ──────────────────────────────────────────────────────
 
-/// One closed release-gate kind. M001 persists and validates the closed
-/// set; evaluation arrives in M002. There is no expression language.
+/// One closed release-gate kind. The closed set is persisted and validated;
+/// evaluation comes later. There is no expression language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GateKind {
@@ -283,7 +283,7 @@ pub struct ReleaseGateSet {
 
 impl ReleaseGateSet {
     /// The default gate set: immediate/zero-delay eligibility, which
-    /// behaves like a normal newly started session once M002 exists.
+    /// behaves like a normal newly started session once exists.
     pub fn immediate() -> Self {
         Self {
             join: GateJoin::All,
@@ -375,7 +375,7 @@ impl SandboxRequest {
 /// Requested workspace isolation policy. `AutoIsolated` (the default)
 /// means managed-worktree isolation for mutation-capable Git work at
 /// materialization time; non-Git mutation serializes unless an explicit
-/// unsafe option exists (M002 enforcement).
+/// unsafe option exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspacePolicy {
@@ -551,8 +551,8 @@ impl WorkOrder {
     }
 }
 
-/// One execution instance of a work order. M001 creates `Waiting`
-/// records on explicit request; the M002 coordinator will own claim
+/// One execution instance of a work order. creates `Waiting`
+/// records on explicit request; the coordinator will own claim
 /// transitions. Materialization references stay absent until claimed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkOrderOccurrence {
@@ -582,8 +582,8 @@ pub struct WorkOrderOccurrence {
     pub diagnostic: Option<String>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    /// Claim/materialization timestamps, set by the M002 coordinator.
-    /// Absent on M001-created waiting records.
+    /// Claim/materialization timestamps, set by the coordinator.
+    /// Absent on waiting records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1036,8 +1036,8 @@ pub fn validate_gate_set(
                 }
                 // The reference is an opaque same-project locator: it must
                 // satisfy the shared identity lexical contract so it can
-                // never name another project (no path separators). M005
-                // binds it to a stored trigger verifier.
+                // never name another project (no path separators). It is bound
+                // to a stored trigger verifier.
                 if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\0') {
                     return Err(WorkOrderError::invalid(
                         "gates",

@@ -1,4 +1,4 @@
-//! Durable, generation-fenced checkout writer permits (M005 corrective C002).
+//! Durable, generation-fenced checkout writer permits.
 //!
 //! # What a permit is
 //!
@@ -8,8 +8,8 @@
 //! - a model-visible tool, and not a tool-adjacent capability at all;
 //! - an admission scheduler, or a job-queue slot;
 //! - a project-level global mutex — two different checkouts write in parallel;
-//! - a claim that any particular writer has been mediated. C002 builds the
-//!   *authority*; C003 and C004 are what route writers through it.
+//! - a claim that any particular writer has been mediated. This is the
+//!   *authority*; routing writers through it is a separate step.
 //!
 //! # The state machine
 //!
@@ -118,8 +118,8 @@ pub struct WriterPermitScope {
 }
 
 impl WriterPermitScope {
-    /// A stable fingerprint of the scope, used to detect an idempotency key
-    /// being reused with an altered payload.
+    /// A stable scope fingerprint that detects an idempotency key being reused
+    /// with an altered payload.
     ///
     /// The fingerprint is over *identity*, not over the operation: a retry that
     /// changes the operation is a different request, while a retry that merely
@@ -155,10 +155,8 @@ impl WriterPermitScope {
 
 /// The class of effect a permit is being held for.
 ///
-/// This is a closed enum on purpose: the permit must not become a channel for
-/// free text, and the operation label is what later milestones route on. It is
-/// the *class* of effect, not the identity of the writer — the writer's
-/// identity is the owner tuple.
+/// This closed enum prevents free-text operation labels. It names the effect
+/// class, not the writer; writer identity is carried by the owner tuple.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WriterPermitOperation {
@@ -218,7 +216,7 @@ pub struct WriterPermitOwner {
 
 impl WriterPermitOwner {
     /// Whether the presented owner is the same identity as `other`, ignoring the
-    /// token. Used to distinguish "the wrong actor" from "a stale copy of the
+    /// token. Distinguishes "the wrong actor" from "a stale copy of the
     /// right actor".
     pub fn same_identity(&self, other: &WriterPermitOwner) -> bool {
         self.principal_id == other.principal_id
@@ -285,7 +283,7 @@ pub enum WriterPermitQuarantineReason {
     /// The holder was a process-backed caller and its process tree could not be
     /// proven quiet.
     ProcessTreeUncertain,
-    /// The worktree lease the permit was granted under is no longer current.
+    /// The worktree lease that granted the permit is stale.
     LeaseExpired,
     /// The checkout was re-leased to a different owner.
     OwnershipChanged,
@@ -1138,8 +1136,8 @@ impl WriterPermitStore {
 
     /// Reconcile permits after a daemon restart.
     ///
-    /// A daemon restart means every previously-held permit is orphaned: the
-    /// process that held it is gone. Every `held` or `releasing` permit is
+    /// Every `held` or `releasing` permit is orphaned after daemon restart
+    /// because its holding process is gone. Each permit is
     /// therefore quarantined.
     ///
     /// This **never** replays the holder's operation. Repairing metadata by

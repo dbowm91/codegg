@@ -38,6 +38,12 @@ from internal/diagnostic surfaces only.
   receives its own project even when another project shares that lineage.
   Existing multi-workspace projects remain readable until a rebind selects
   one root.
+- `register_remote_project(input, workspace_id, host, root, source)` —
+  register or look up the logical project bound to one host-canonicalized
+  remote workspace (R003). The workspace row must already exist with a
+  matching SSH target (same host id and root) and the host must be active.
+  It binds or reuses the project and records an `Ssh` locator in one
+  immediate transaction, with no local Git lineage probe.
 - `archive_project(project_id, source)` — logical archive (sets
   `lifecycle = 'archived'`, writes `archived_at`). Retries up to 3
   times on SQLite `database is locked`.
@@ -49,6 +55,15 @@ from internal/diagnostic surfaces only.
   fail without mutation. Workspace registrations remain available for a
   later project registration. The result returns deleted session ids so the
   daemon cancels live runtimes only after commit.
+- `remove_project_for_panel(project_id, source)` — repos-panel repository
+  removal (ADR-0103 D3). In one transaction it archives the project and every
+  active session bound to it with `archive_cause = project_removal`; no
+  session row, workspace, worktree or file is deleted. Idempotent, returning
+  the archived session ids.
+- `restore_project_for_panel(project_id, source)` — re-registration restore:
+  reactivates the project and unarchives only sessions whose archive cause is
+  `project_removal`. User-archived sessions remain archived and pins are
+  untouched. Idempotent.
 - `update_project(project_id, display_name, workspace_id, expected_updated_at, source)` —
   transactionally renames and consolidates the project's workspace and
   session bindings onto one previously registered workspace. It refuses
@@ -77,15 +92,24 @@ remote execution.
 | `LinkedNode` | `node_id`, `alias`, `path_hint` | `node:id (alias) [hint]` |
 
 `attach_locator` validates workspace binding only for `Local`
-variants. `Ssh` and `LinkedNode` arms extract `None` for all local
-path fields — no code path calls `.canonical_root` or `.as_path()`
-on remote locators.
+variants. `Ssh` and `LinkedNode` locators remain inert catalog metadata;
+they are separate from the execution target on `WorkspaceRecord`.
+
+A remote root is never exposed as a local path: `TargetRoot` is bounded,
+validated text, and remote locator/target types provide no `Path` or
+`PathBuf` accessor or conversion. The successor checks in
+`scripts/check_project_catalog_invariants.py` cover both `Locator` and
+`TargetRoot`, including a self-test that injects path accessors and
+conversions. R003's `register_remote_project` creates `Ssh` locators for
+target-qualified remote workspaces; the locator itself stays inert.
 
 `Locator::validate()` enforces:
 - Non-empty, bounded fields (max `MAX_LOCATOR_FIELD_LENGTH = 512`).
 - No control characters.
 - SSH port must be non-zero.
-- SSH path must not contain a URL with embedded credentials.
+- SSH path must be absolute and at most `MAX_LOCATOR_PATH_LENGTH`
+  (`crate::workspace::MAX_TARGET_ROOT_LENGTH`).
+- An embedded-credential URL is refused before path validation.
 
 ### Health Placeholder Model
 
@@ -102,6 +126,14 @@ Archive is logical and non-destructive. `archive_project` sets
 `lifecycle` to `Archived` and writes `archived_at`. `restore_project`
 clears those fields. The catalog never deletes workspaces,
 repositories, sessions, locators, health rows, or files on disk.
+
+Panel removal and restore are the cause-aware path. A session archived by
+`remove_project_for_panel` carries `archive_cause = project_removal`
+(`crates/codegg-core/src/session/store.rs::ARCHIVE_CAUSE_PROJECT_REMOVAL`);
+sessions archived individually keep `user`. Only `project_removal` sessions
+are unarchived by `restore_project_for_panel` — re-adding a repository restores
+exactly what its removal hid, not sessions the user archived. Legacy rows
+default to `user` and are never treated as project-removal.
 
 Archive retries up to 3 times on `database is locked` errors
 (retrying after 10 ms). The project may already be archived on
@@ -374,3 +406,18 @@ candidates/elapsed/stat-concurrency/git-probe-concurrency values, the
 `max_elapsed_ms`, `stat_concurrency`, `git_probe_concurrency`,
 `include_hidden`, `directory_markers`, `direct_child_only`), and the
 `register_local_project` / `delete_project` / `update_project` signatures.
+
+Checked 2026-12-19 remote registration against
+`ProjectCatalog::register_remote_project`, `Locator::Ssh`,
+`MAX_LOCATOR_PATH_LENGTH` and `validate_locator_path` in
+`crates/codegg-core/src/project_catalog.rs`, plus
+`WorkspaceRegistry::get_or_register_remote` in
+`crates/codegg-core/src/workspace.rs`.
+
+Checked 2026-12-19 the repositories-panel semantics against
+`ProjectCatalog::{remove_project_for_panel,restore_project_for_panel}` in
+`crates/codegg-core/src/project_catalog.rs`,
+`ARCHIVE_CAUSE_PROJECT_REMOVAL` and `normalize_archive_cause` in
+`crates/codegg-core/src/session/store.rs`, and the v106 `session`
+`archive_cause` column and `session_pin` table in
+`architecture/storage-catalog.md`.

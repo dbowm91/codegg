@@ -77,7 +77,6 @@ edition = "2021"
     }
 
     /// How many `textDocument/codeAction` requests the server actually saw.
-    ///
     /// Read out of the transcript rather than counted in the client, so the
     /// number is the server's observation and not the client's intention.
     async fn code_action_request_count(&self) -> usize {
@@ -119,7 +118,6 @@ fn make_service_config(scenario_path: &Path, transcript_path: &Path) -> LspConfi
         "rust-analyzer".to_string(),
         LspRule::Active {
             command: vec![FakeLspHarness::fake_server_path()],
-            extensions: Some(vec!["rs".to_string()]),
             disabled: None,
             env: Some(env),
             initialization: None,

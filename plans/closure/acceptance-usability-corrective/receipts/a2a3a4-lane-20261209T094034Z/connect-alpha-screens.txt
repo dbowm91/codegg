@@ -1,0 +1,285 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                   ┌ WARNING ─────────────────────────────────────────────────┐
+│LANE_OK_warm                                                                             │Core client or command channel not available for refresh  │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │CONTEXT            0% 5/128k█
+│                                                                                         ┌ INFO ────────────────────────────────────────────────────┐
+│                                                                                         │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                                                         │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.                                        │
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐─────────────────────────────┘
+│                             │                                                                                        ││read – · write – · new –    █
+│                             │Endpoint override (optional, blank for default):                                        ││                            █
+│                             │                                                                                        ││[-]  Todos (0)              █
+│                             │Or set OPENAI_API_KEY environment variable                                              ││  No todos                  █
+│                             │                                                                                        ││                            █
+│                             │Default: https://api.openai.com/v1                                                      ││[-]  Subagents (0)          █
+│                             │                                                                                        ││  No subagents              █
+│                             │>                                                             _                         ││                            █
+│                             │                                                                                        ││[-]  Jobs (0)               █
+│                             │                                                                                        ││  No jobs                   ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │                                                                                        ││* eggsearch · connected ·…  ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │                                                                                        ││    Agent loop orchestratio…║
+│                             │                                                                                        ││[project] architecture-re…  ║
+│                             │                                                                                        ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             │                                                                                        ││    Per-operation authority…║
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│[INS] [build][LLM]  ❯                                                                                                  │    Core facade and transpo…║
+│Ask anything…                                                                                                          │[project] documentation     ║
+│                                                                                                                       │    Keeping AGENTS.md, READ…║
+│ idle   workspace  build  default  interactive · workspace-write                                              ↓5 ↑2 0% │[project] git               ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                   ┌ INFO ────────────────────────────────────────────────────┐
+│LANE_OK_warm                                                                             │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                                                         │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.                                        │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │avg 3 · peak 3 · out 2      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE       –% hit · idle 1s█
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│────────────────────────────█
+│                             │                                                                                        ││read – · write – · new –    █
+│                             │API key (masked):                                                                       ││                            █
+│                             │                                                                                        ││[-]  Todos (0)              █
+│                             │Or set OPENAI_API_KEY environment variable                                              ││  No todos                  █
+│                             │                                                                                        ││                            █
+│                             │>                                                             _                         ││[-]  Subagents (0)          █
+│                             │                                                                                        ││  No subagents              █
+│                             │                                                                                        ││                            █
+│                             │                                                                                        ││[-]  Jobs (0)               █
+│                             │                                                                                        ││  No jobs                   ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │                                                                                        ││* eggsearch · connected ·…  ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │                                                                                        ││    Agent loop orchestratio…║
+│                             │                                                                                        ││[project] architecture-re…  ║
+│                             │                                                                                        ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             │                                                                                        ││    Per-operation authority…║
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│[INS] [build][LLM]  ❯                                                                                                  │    Core facade and transpo…║
+│Ask anything…                                                                                                          │[project] documentation     ║
+│                                                                                                                       │    Keeping AGENTS.md, READ…║
+│ idle   workspace  build  default  interactive · workspace-write                                              ↓5 ↑2 0% │[project] git               ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                   ┌ INFO ────────────────────────────────────────────────────┐
+│LANE_OK_warm                                                                             │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                                                         │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.                                        │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │avg 3 · peak 3 · out 2      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE       –% hit · idle 1s█
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│────────────────────────────█
+│                             │                                                                                        ││read – · write – · new –    █
+│                             │Display name (optional):                                                                ││                            █
+│                             │                                                                                        ││[-]  Todos (0)              █
+│                             │Or set OPENAI_API_KEY environment variable                                              ││  No todos                  █
+│                             │                                                                                        ││                            █
+│                             │>                                                             _                         ││[-]  Subagents (0)          █
+│                             │                                                                                        ││  No subagents              █
+│                             │                                                                                        ││                            █
+│                             │                                                                                        ││[-]  Jobs (0)               █
+│                             │                                                                                        ││  No jobs                   ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │                                                                                        ││* eggsearch · connected ·…  ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │                                                                                        ││    Agent loop orchestratio…║
+│                             │                                                                                        ││[project] architecture-re…  ║
+│                             │                                                                                        ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             │                                                                                        ││    Per-operation authority…║
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│[INS] [build][LLM]  ❯                                                                                                  │    Core facade and transpo…║
+│Ask anything…                                                                                                          │[project] documentation     ║
+│                                                                                                                       │    Keeping AGENTS.md, READ…║
+│ idle   workspace  build  default  interactive · workspace-write                                              ↓5 ↑2 0% │[project] git               ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                   ┌ INFO ────────────────────────────────────────────────────┐
+│LANE_OK_warm                                                                             │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                                                         │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.                                        │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │avg 3 · peak 3 · out 2      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE       –% hit · idle 1s█
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│────────────────────────────█
+│                             │                                                                                        ││read – · write – · new –    █
+│                             │Scope: Personal (project scope requires explicit context)                               ││                            █
+│                             │                                                                                        ││[-]  Todos (0)              █
+│                             │Or set OPENAI_API_KEY environment variable                                              ││  No todos                  █
+│                             │                                                                                        ││                            █
+│                             │> Personal; press Enter                                                                 ││[-]  Subagents (0)          █
+│                             │                                                                                        ││  No subagents              █
+│                             │                                                                                        ││                            █
+│                             │                                                                                        ││[-]  Jobs (0)               █
+│                             │                                                                                        ││  No jobs                   ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │                                                                                        ││* eggsearch · connected ·…  ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │                                                                                        ││    Agent loop orchestratio…║
+│                             │                                                                                        ││[project] architecture-re…  ║
+│                             │                                                                                        ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             │                                                                                        ││    Per-operation authority…║
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│[INS] [build][LLM]  ❯                                                                                                  │    Core facade and transpo…║
+│Ask anything…                                                                                                          │[project] documentation     ║
+│                                                                                                                       │    Keeping AGENTS.md, READ…║
+│ idle   workspace  build  default  interactive · workspace-write                                              ↓5 ↑2 0% │[project] git               ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                   ┌ INFO ────────────────────────────────────────────────────┐
+│LANE_OK_warm                                                                             │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                                                         │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.                                        │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │avg 3 · peak 3 · out 2      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE       –% hit · idle 1s█
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│────────────────────────────█
+│                             │                                                                                        ││read – · write – · new –    █
+│                             │Review and press Enter to connect:                                                      ││                            █
+│                             │                                                                                        ││[-]  Todos (0)              █
+│                             │Or set OPENAI_API_KEY environment variable                                              ││  No todos                  █
+│                             │                                                                                        ││                            █
+│                             │Provider: OpenAI                                                                        ││[-]  Subagents (0)          █
+│                             │Endpoint: http://127.0.0.1:61724/v1                                                     ││  No subagents              █
+│                             │Credential: API key                                                                     ││                            █
+│                             │Display name: alpha                                                                     ││[-]  Jobs (0)               █
+│                             │                                                                                        ││  No jobs                   ║
+│                             │> submit                                                                                ││                            ║
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │                                                                                        ││* eggsearch · connected ·…  ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │                                                                                        ││    Agent loop orchestratio…║
+│                             │                                                                                        ││[project] architecture-re…  ║
+│                             │                                                                                        ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             │                                                                                        ││    Per-operation authority…║
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│[INS] [build][LLM]  ❯                                                                                                  │    Core facade and transpo…║
+│Ask anything…                                                                                                          │[project] documentation     ║
+│                                                                                                                       │    Keeping AGENTS.md, READ…║
+│ idle   workspace  build  default  interactive · workspace-write                                              ↓5 ↑2 0% │[project] git               ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                   ┌ INFO ────────────────────────────────────────────────────┐
+│LANE_OK_warm                                                                             │Restored runtime policy: approval=interactive             │
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not y│sandbox=workspace_write (revision 0). workspace_write     │
+│request will confirm it                                                                  │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.                                        │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │avg 3 · peak 3 · out 2      █
+│                                                                                         ┌ SUCCESS ─────────────────────────────────────────────────┐
+│                                                                                         │alpha connected on http://127.0.0.1:61724/v1 — catalog    │
+│                                                                                         │loaded (1 model); credential not yet verified, the first  │
+│                                                                                         │request will confirm it                                   │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│ ▌ Esc normal · type                                                                                                   │[project] core              ║
+│[INS] [build][LLM]  ❯                                                                                                  │    Core facade and transpo…║
+│Ask anything…                                                                                                          │[project] documentation     ║
+│                                                                                                                       │    Keeping AGENTS.md, READ…║
+│ idle   workspace  build  default  interactive · workspace-write                                              ↓5 ↑2 0% │[project] git               ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║

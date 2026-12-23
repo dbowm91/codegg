@@ -45,6 +45,10 @@ impl DisabledTool {
 
 #[async_trait]
 impl Tool for DisabledTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         self.name
     }
@@ -91,7 +95,7 @@ impl Tool for DisabledTool {
 /// conservative default contract made every workspace tool look
 /// non-program-callable, which would have rejected legitimate Tool Programs.
 ///
-/// Constructing the wrapped tool is free of process state: since W001 its
+/// Constructing the wrapped tool is free of process state: its
 /// `allowed_root` seeds [`crate::tool::util::unresolved_workspace_root`]
 /// rather than `std::env::current_dir()`, so the inner tool can never observe
 /// the daemon's launch directory — and even if it somehow executed, the shared
@@ -109,6 +113,10 @@ impl UnrootedTool {
 
 #[async_trait]
 impl Tool for UnrootedTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        self.inner.remote_class()
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -207,6 +215,9 @@ mod tests {
 
     #[async_trait]
     impl Tool for Probe {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             "read"
         }

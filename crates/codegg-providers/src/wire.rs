@@ -228,13 +228,163 @@ pub fn encode(
     Ok(value)
 }
 
+#[derive(Debug)]
+struct AudioInputMarker {
+    marker: String,
+    data: String,
+    media_type: String,
+}
+
+fn prepare_audio_request(
+    request: &ChatRequest,
+    family: crate::media_bounds::ProviderMediaFamily,
+) -> Result<(ChatRequest, Vec<AudioInputMarker>), ProviderError> {
+    let mut kernel_request = request.clone();
+    let mut audio_inputs = Vec::new();
+    for (message_index, message) in kernel_request.messages.iter_mut().enumerate() {
+        let content = match message {
+            Message::User { content } => content,
+            Message::Assistant { content, .. } => {
+                if content
+                    .iter()
+                    .any(|part| matches!(part, ContentPart::Audio { .. }))
+                {
+                    return Err(ProviderError::api(
+                        "media_capability_mismatch",
+                        format!(
+                            "media_capability_mismatch kind=audio model={} family={} role=assistant",
+                            request.model,
+                            family.as_str()
+                        ),
+                    ));
+                }
+                continue;
+            }
+            Message::System { .. } | Message::Tool { .. } => continue,
+        };
+        for (part_index, part) in content.iter_mut().enumerate() {
+            let ContentPart::Audio { data, media_type } = part else {
+                continue;
+            };
+            let mut marker = format!("__codegg_audio_{message_index}_{part_index}__");
+            while request.messages.iter().any(|message| match message {
+                Message::User { content } | Message::Assistant { content, .. } => content
+                    .iter()
+                    .any(|part| matches!(part, ContentPart::Text { text } if text.as_str() == marker)),
+                Message::System { content } => content.as_str() == marker,
+                Message::Tool { content, .. } => content.as_str() == marker,
+            }) {
+                marker.push('_');
+            }
+            audio_inputs.push(AudioInputMarker {
+                marker: marker.clone(),
+                data: data.to_string(),
+                media_type: media_type.to_string(),
+            });
+            *part = ContentPart::Text {
+                text: marker.into(),
+            };
+        }
+    }
+    Ok((kernel_request, audio_inputs))
+}
+
+fn inject_audio_inputs<F>(
+    body: &mut Value,
+    audio_inputs: Vec<AudioInputMarker>,
+    messages_key: &str,
+    parts_key: &str,
+    surface: &str,
+    encode_part: F,
+) -> Result<(), ProviderError>
+where
+    F: Fn(&AudioInputMarker) -> Result<Value, ProviderError>,
+{
+    for audio in audio_inputs {
+        let audio_part = encode_part(&audio)?;
+        let mut matches = 0;
+        if let Some(messages) = body.get_mut(messages_key).and_then(Value::as_array_mut) {
+            for message in messages
+                .iter_mut()
+                .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+            {
+                if let Some(content) = message.get_mut(parts_key) {
+                    match content {
+                        Value::String(text) if text == &audio.marker => {
+                            *content = Value::Array(vec![audio_part.clone()]);
+                            matches += 1;
+                        }
+                        Value::Array(parts) => {
+                            for part in parts {
+                                if part.as_str() == Some(audio.marker.as_str())
+                                    || part.get("text").and_then(Value::as_str)
+                                        == Some(audio.marker.as_str())
+                                {
+                                    *part = audio_part.clone();
+                                    matches += 1;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if matches != 1 {
+            return Err(ProviderError::api(
+                "wire_encode",
+                format!("shared {surface} encoding did not preserve one audio input marker"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn openai_audio_format(media_type: &str) -> Option<&'static str> {
+    match media_type.to_ascii_lowercase().as_str() {
+        "audio/wav" | "audio/x-wav" => Some("wav"),
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        _ => None,
+    }
+}
+
+fn openai_audio_part(
+    audio: &AudioInputMarker,
+    request: &ChatRequest,
+    family: crate::media_bounds::ProviderMediaFamily,
+) -> Result<Value, ProviderError> {
+    let format = openai_audio_format(&audio.media_type).ok_or_else(|| {
+        ProviderError::api(
+            "media_capability_mismatch",
+            format!(
+                "media_capability_mismatch kind=audio model={} family={} media_type={}",
+                request.model,
+                family.as_str(),
+                audio.media_type
+            ),
+        )
+    })?;
+    Ok(serde_json::json!({
+        "type": "input_audio",
+        "input_audio": {"data": audio.data, "format": format}
+    }))
+}
+
 /// Encode the common OpenAI Chat request grammar through the shared kernel.
 pub fn encode_openai_chat(
     request: &ChatRequest,
     tool_choice: Option<&ToolChoice>,
     include_stream_usage: bool,
 ) -> Result<Value, ProviderError> {
-    let mut canonical = canonical_request(request, tool_choice);
+    crate::media_bounds::validate_request_media(
+        request,
+        crate::media_bounds::ProviderMediaFamily::OpenAiChatCompletions,
+    )?;
+    let (kernel_request, audio_inputs) = prepare_audio_request(
+        request,
+        crate::media_bounds::ProviderMediaFamily::OpenAiChatCompletions,
+    )?;
+    let mut canonical = canonical_request(&kernel_request, tool_choice);
     if request.tools.is_none() {
         // The shared codec validates that a selected tool choice has a tool
         // collection. Existing CodeGG providers omitted tool choice entirely
@@ -283,6 +433,20 @@ pub fn encode_openai_chat(
             message["content"] = Value::String(text);
         }
     }
+    inject_audio_inputs(
+        &mut body,
+        audio_inputs,
+        "messages",
+        "content",
+        "OpenAI Chat",
+        |audio| {
+            openai_audio_part(
+                audio,
+                request,
+                crate::media_bounds::ProviderMediaFamily::OpenAiChatCompletions,
+            )
+        },
+    )?;
     Ok(body)
 }
 
@@ -313,7 +477,15 @@ pub fn encode_openai_responses(
     request: &ChatRequest,
     include_stream_usage: bool,
 ) -> Result<Value, ProviderError> {
-    let mut canonical = canonical_request(request, None);
+    crate::media_bounds::validate_request_media(
+        request,
+        crate::media_bounds::ProviderMediaFamily::ResponsesApi,
+    )?;
+    let (kernel_request, audio_inputs) = prepare_audio_request(
+        request,
+        crate::media_bounds::ProviderMediaFamily::ResponsesApi,
+    )?;
+    let mut canonical = canonical_request(&kernel_request, None);
     if request.tools.is_none() {
         // The shared codec validates that a selected tool choice has a tool
         // collection; without a tools field there is nothing to select from.
@@ -329,11 +501,26 @@ pub fn encode_openai_responses(
     {
         canonical.tool_choice = None;
     }
-    encode(
+    let mut body = encode(
         &canonical,
         WireSurface::OpenaiResponses,
         include_stream_usage,
-    )
+    )?;
+    inject_audio_inputs(
+        &mut body,
+        audio_inputs,
+        "input",
+        "content",
+        "OpenAI Responses",
+        |audio| {
+            openai_audio_part(
+                audio,
+                request,
+                crate::media_bounds::ProviderMediaFamily::ResponsesApi,
+            )
+        },
+    )?;
+    Ok(body)
 }
 
 /// Adapt a direct stateless Responses SSE byte stream through the shared
@@ -358,6 +545,38 @@ where
     )
 }
 
+pub(crate) fn encode_gemini(request: &ChatRequest) -> Result<Value, ProviderError> {
+    crate::media_bounds::validate_request_media(
+        request,
+        crate::media_bounds::ProviderMediaFamily::Gemini,
+    )?;
+    let (kernel_request, audio_inputs) =
+        prepare_audio_request(request, crate::media_bounds::ProviderMediaFamily::Gemini)?;
+    let mut canonical = canonical_request(&kernel_request, None);
+    if let Some(system) = request.system.as_deref().filter(|_| {
+        !canonical
+            .messages
+            .iter()
+            .any(|message| message.role == CanonicalRole::System)
+    }) {
+        canonical.messages.insert(0, system_message(system));
+    }
+    let mut body = encode(&canonical, WireSurface::GeminiGenerateContent, false)?;
+    inject_audio_inputs(
+        &mut body,
+        audio_inputs,
+        "contents",
+        "parts",
+        "Gemini",
+        |audio| {
+            Ok(serde_json::json!({
+                "inline_data": {"mime_type": audio.media_type, "data": audio.data}
+            }))
+        },
+    )?;
+    Ok(body)
+}
+
 /// Encode the Anthropic Messages request grammar for a **direct** provider.
 ///
 /// This is a shared codec helper, deliberately not a provider identity. A
@@ -366,6 +585,10 @@ where
 /// provider's base-URL or `anthropic-version` assumptions; those are transport
 /// concerns the caller owns.
 pub fn encode_anthropic_messages(request: &ChatRequest) -> Result<Value, ProviderError> {
+    crate::media_bounds::validate_request_media(
+        request,
+        crate::media_bounds::ProviderMediaFamily::Anthropic,
+    )?;
     let mut canonical = canonical_request(request, None);
     if let Some(system) = request.system.as_deref().filter(|_| {
         !canonical
@@ -388,8 +611,7 @@ pub fn encode_anthropic_messages(request: &ChatRequest) -> Result<Value, Provide
     Ok(body)
 }
 
-/// Preserve a provider's previously qualified OpenAI-compatible omission
-/// contract for optional fields it does not accept.
+/// Preserve each provider's qualified OpenAI-compatible omission contract.
 pub fn omit_openai_fields(body: &mut Value, fields: &[&str]) {
     if let Some(object) = body.as_object_mut() {
         for field in fields {
@@ -446,7 +668,10 @@ where
                         if let Some(event) = event {
                             return Some((event, (stream, decoder, pending, finished)));
                         }
-                        continue;
+                        return Some((
+                            Ok(ChatEvent::StreamActivity),
+                            (stream, decoder, pending, finished),
+                        ));
                     }
                     if finished {
                         return None;
@@ -454,7 +679,13 @@ where
                     let next = stream.next().await;
                     match next {
                         Some(Ok(bytes)) => match decoder.push(bytes.as_ref()) {
-                            Ok(events) => pending.extend(events.into_iter().map(Ok)),
+                            Ok(events) => {
+                                if events.is_empty() && !bytes.as_ref().is_empty() {
+                                    pending.push_back(Ok(ChatEvent::StreamActivity));
+                                } else {
+                                    pending.extend(events.into_iter().map(Ok));
+                                }
+                            }
                             Err(error) => {
                                 pending.push_back(Err(error));
                                 finished = true;
@@ -547,9 +778,8 @@ pub fn push_event(
             }
         }
         CanonicalEventType::Error => {
-            return Err(ProviderError::api(
-                "provider_stream",
-                "provider stream reported an error",
+            return Err(ProviderError::Stream(
+                "provider stream reported an error".to_string(),
             ));
         }
         _ => {}
@@ -590,11 +820,9 @@ pub fn push_event(
             ) =>
             {
                 let _ = err;
-                // The shared accumulator latches `terminal` on *any* push error and
-                // drops its in-flight calls, including the benign dialects tolerated
-                // above. Swallowing the error while leaving that state behind would let
-                // one tolerated event reject every genuine tool call still to come, so
-                // rebuild the accumulator and let the rest of the stream decode.
+                // The accumulator latches `terminal` on any push error and drops its
+                // in-flight calls, so rebuild it rather than reject every tool call
+                // still to come in this stream.
                 *accumulator = CanonicalToolCallAccumulator::new();
                 Vec::new()
             }
@@ -646,6 +874,8 @@ pub struct SharedStreamDecoder {
     terminal: bool,
     finish_reason: Option<String>,
     usage: Option<eggpool_wire::ir::CanonicalUsage>,
+    /// Counts read off a frame the shared decoder does not treat as usage.
+    observed_tokens: Option<TokenUsage>,
     raw_sse_frame: Vec<u8>,
     reported_allowance_micros: Option<u64>,
     /// Content-block indices that opened a tool call in this stream.
@@ -684,6 +914,7 @@ impl SharedStreamDecoder {
             terminal: false,
             finish_reason: None,
             usage: None,
+            observed_tokens: None,
             raw_sse_frame: Vec::new(),
             reported_allowance_micros: None,
             tool_call_indices: BTreeSet::new(),
@@ -741,11 +972,10 @@ impl SharedStreamDecoder {
             )
         })?;
         if self.terminal {
-            let mut reported_usage = self
-                .usage
-                .as_ref()
-                .map(|usage| token_usage(usage, self.reported_allowance_micros))
-                .unwrap_or_default();
+            let mut reported_usage = match self.usage.as_ref() {
+                Some(usage) => token_usage(usage, self.reported_allowance_micros),
+                None => self.observed_tokens.clone().unwrap_or_default(),
+            };
             reported_usage.provider_allowance_micros = self.reported_allowance_micros;
             output.push(ChatEvent::Finish {
                 stop_reason: self
@@ -789,14 +1019,21 @@ impl SharedStreamDecoder {
         let Ok(frame) = serde_json::from_slice::<serde_json::Value>(&data) else {
             return;
         };
-        let Some(allowance) = frame
-            .get("usage")
-            .or_else(|| {
-                frame
-                    .get("response")
-                    .and_then(|response| response.get("usage"))
-            })
-            .and_then(|usage| usage.get("opencode"))
+        let Some(usage) = frame.get("usage").or_else(|| {
+            frame
+                .get("response")
+                .and_then(|response| response.get("usage"))
+        }) else {
+            return;
+        };
+        // The counts ride on whichever frame carried them. The shared decoder
+        // surfaces usage only from a usage-only frame, so a gateway that
+        // attaches usage to the finish frame is read here instead.
+        if let Some(tokens) = observed_token_usage(usage) {
+            self.observed_tokens = Some(tokens);
+        }
+        let Some(allowance) = usage
+            .get("opencode")
             .and_then(|opencode| opencode.get("allowance"))
             .and_then(serde_json::Value::as_f64)
             .filter(|allowance| allowance.is_finite() && *allowance >= 0.0)
@@ -830,20 +1067,14 @@ impl SharedStreamDecoder {
                 }
                 continue;
             }
-            // An Anthropic upstream closes with `message_delta` and then `message_stop`,
-            // and the shared decoder decodes BOTH to a single canonical `ResponseComplete`.
-            // The tool-call accumulator treats a second terminal event as post-terminal
-            // corruption ("canonical events arrived after terminal completion"), so a
-            // perfectly normal Anthropic turn failed at the very end of every stream.
-            // Fold the duplicate terminator here; the accumulator still sees the first
-            // one, which is what flushes completed tool calls.
+            // An Anthropic upstream closes with `message_delta` then `message_stop`,
+            // and the decoder maps both to one `ResponseComplete`. A second terminal
+            // event reads as post-terminal corruption, so fold it here.
             let duplicate_terminator =
                 event.event_type == CanonicalEventType::ResponseComplete && self.terminal;
-            // Chat upstreams repeat `"id": ""` / `"name": ""` on every
-            // continuation fragment instead of omitting the keys. The shared
-            // decoder reads presence, so each continuation looks like a fresh
-            // tool-call start with no usable identity and the turn is rejected
-            // as corrupt. Repair before the accumulator sees any of it.
+            // Chat upstreams repeat `"id": ""` / `"name": ""` on every continuation
+            // fragment, which the shared decoder reads as a fresh tool call with no
+            // identity. Repair it before the accumulator sees any of it.
             let mut owned = event.clone();
             let forwards = self.repair_chat_identity(&mut owned);
             let event = &owned;
@@ -852,15 +1083,10 @@ impl SharedStreamDecoder {
                     self.tool_call_indices.insert(index);
                 }
             }
-            // An Anthropic stream closes every content block with `ContentStop`, text
-            // and reasoning blocks included, but only a boundary for a block that opened
-            // a tool call describes one. A text block's index has no tool-call identity,
-            // so handing it to the accumulator answers `MissingIdentity` — and the shared
-            // accumulator latches `terminal` on *any* push error, which poisons every
-            // later tool call in the same turn with "canonical events arrived after
-            // terminal completion". In practice that failed every OpenCode Go turn whose
-            // model narrates before it calls a tool, because the narration block closed
-            // first. Route only genuine tool-call boundaries into the accumulator.
+            // `ContentStop` closes text and reasoning blocks too, but only a block
+            // that opened a tool call is a boundary. A text block's index has no
+            // tool-call identity, and the accumulator latches `terminal` on any push
+            // error, poisoning every later call in the turn.
             let closes_a_tool_call = match event.event_type {
                 CanonicalEventType::ContentStop => {
                     event.call_id.is_some()
@@ -919,8 +1145,7 @@ impl SharedStreamDecoder {
     /// for a call that already exists. The accumulator then rejects the turn
     /// — `tool call identity conflicts with an active call`, or
     /// `tool call has no stable identity` once the empty id is filtered out —
-    /// which is a regression against the pre-shared-wire parser that keyed
-    /// fragments by array position.
+    /// so identity-free fragments need normalization before accumulation.
     ///
     /// The repair is deliberately narrow and Chat-only:
     /// - An empty or whitespace-only `call_id`/`name` is treated as absent,
@@ -1122,6 +1347,50 @@ fn content_block(part: &ContentPart) -> CanonicalContentBlock {
                 prompt_cache_breakpoint: None,
             }
         }
+        ContentPart::Audio { data, media_type } => CanonicalContentBlock {
+            kind: CanonicalBlockKind::Audio,
+            text: None,
+            media: Some(MediaSource {
+                media_type: Some(media_type.to_string()),
+                data: Some(data.to_string()),
+                uri: None,
+                detail: None,
+                file_id: None,
+            }),
+            call_id: None,
+            name: None,
+            arguments: None,
+            tool_input: None,
+            tool_kind: eggpool_wire::ir::CanonicalToolKind::Function,
+            is_error: false,
+            signature: None,
+            cache_control: None,
+            prompt_cache_breakpoint: None,
+        },
+        ContentPart::Document {
+            data,
+            media_type,
+            name,
+        } => CanonicalContentBlock {
+            kind: CanonicalBlockKind::Document,
+            text: None,
+            media: Some(MediaSource {
+                media_type: Some(media_type.to_string()),
+                data: Some(data.to_string()),
+                uri: None,
+                detail: None,
+                file_id: None,
+            }),
+            call_id: None,
+            name: name.as_deref().map(ToString::to_string),
+            arguments: None,
+            tool_input: None,
+            tool_kind: eggpool_wire::ir::CanonicalToolKind::Function,
+            is_error: false,
+            signature: None,
+            cache_control: None,
+            prompt_cache_breakpoint: None,
+        },
         ContentPart::Reasoning { .. } => CanonicalContentBlock::text(""),
     }
 }
@@ -1165,6 +1434,39 @@ fn presence<T>(value: Option<T>) -> eggpool_wire::ir::Presence<T> {
     )
 }
 
+/// Token counts carried by a wire `usage` object, when it reports any.
+/// Absent counts stay absent rather than becoming a turn that spent nothing.
+fn observed_token_usage(usage: &serde_json::Value) -> Option<TokenUsage> {
+    let count = |value: Option<&serde_json::Value>| {
+        value
+            .and_then(serde_json::Value::as_u64)
+            .map(|value| value.min(usize::MAX as u64) as usize)
+    };
+    let input = count(usage.get("prompt_tokens"));
+    let output = count(usage.get("completion_tokens"));
+    let total = count(usage.get("total_tokens"));
+    if input.is_none() && output.is_none() && total.is_none() {
+        return None;
+    }
+    Some(TokenUsage {
+        input_tokens: input.unwrap_or_default(),
+        output_tokens: output.unwrap_or_default(),
+        total_tokens: total.unwrap_or_default(),
+        reasoning_tokens: count(
+            usage
+                .get("completion_tokens_details")
+                .and_then(|details| details.get("reasoning_tokens")),
+        )
+        .unwrap_or_default(),
+        cached_tokens: count(
+            usage
+                .get("prompt_tokens_details")
+                .and_then(|details| details.get("cached_tokens")),
+        ),
+        provider_allowance_micros: None,
+    })
+}
+
 fn token_usage(
     usage: &eggpool_wire::ir::CanonicalUsage,
     provider_allowance_micros: Option<u64>,
@@ -1201,6 +1503,39 @@ mod tests {
             .extend_from_slice(b"data: {\"usage\":{\"opencode\":{\"allowance\":-1}}}\n\n");
         decoder.observe_billing_frame();
         assert_eq!(decoder.reported_allowance_micros, Some(1_234_567));
+    }
+
+    /// The OpenCode Go gateway reports usage on the frame that carries the
+    /// finish reason, not a separate usage-only frame. Losing it there makes
+    /// every usage consumer report zeros for a turn that really spent tokens.
+    #[test]
+    fn finish_frame_usage_reaches_the_finish_event() {
+        let mut decoder =
+            SharedStreamDecoder::new(eggpool_wire::codec::StreamAdapterKind::OpenaiChatSse);
+        decoder
+            .push(b"data: {\"id\":\"gw-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"content\":\"hi\"}}]}\n\n")
+            .expect("content frame decodes");
+        decoder
+            .push(b"data: {\"id\":\"gw-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"delta\":{}}],\"usage\":{\"prompt_tokens\":32,\"completion_tokens\":15,\"total_tokens\":47,\"prompt_tokens_details\":{\"cached_tokens\":4},\"cost\":0,\"opencode\":{\"allowance\":0.00000828}}}\n\n")
+            .expect("finish frame decodes");
+        decoder
+            .push(b"data: [DONE]\n\n")
+            .expect("terminal frame decodes");
+        let events = decoder.finish().expect("stream finalizes");
+        let usage = events
+            .iter()
+            .find_map(|event| match event {
+                ChatEvent::Finish { usage, .. } => Some(usage.clone()),
+                _ => None,
+            })
+            .expect("the stream ends with a finish event");
+        assert_eq!(
+            usage.input_tokens, 32,
+            "prompt tokens are carried, not zero"
+        );
+        assert_eq!(usage.output_tokens, 15, "completion tokens are carried");
+        assert_eq!(usage.total_tokens, 47, "the reported total is carried");
+        assert_eq!(usage.cached_tokens, Some(4), "the cache split is carried");
     }
     use std::sync::Arc;
 
@@ -1332,6 +1667,19 @@ mod tests {
         assert!(generic.get("max_tokens").is_none());
         assert!(generic.get("response_format").is_none());
         assert!(generic.get("reasoning_effort").is_none());
+
+        let openscale = crate::openai_compatible::OpenAiCompatibleProvider::simple(
+            "openscale",
+            "OpenScale",
+            "key",
+            "https://example.test/v1",
+        )
+        .build_body(&request);
+        assert!(openscale.get("temperature").is_none());
+        assert!(openscale.get("top_p").is_none());
+        assert!(openscale.get("max_tokens").is_none());
+        assert!(openscale.get("response_format").is_none());
+        assert_eq!(openscale["reasoning_effort"], "high");
 
         let mut empty_tools = request.clone();
         empty_tools.tools = Some(Vec::new());
@@ -1788,12 +2136,9 @@ mod tests {
     /// `/messages` surface when a model narrates and then calls a tool:
     /// a text block closes before the tool block opens.
     ///
-    /// The text block's `content_block_stop` describes no tool call, so it must
-    /// not reach the shared tool-call accumulator. It used to: the accumulator
-    /// answered `MissingIdentity` for the text block's index and latched
-    /// `terminal` on that push error, which turned every later tool call in the
-    /// same turn into "canonical events arrived after terminal completion" and
-    /// failed every OpenCode Go turn that narrates before acting.
+    /// A text block's `content_block_stop` carries no tool identity and must
+    /// not reach the shared accumulator; doing so would latch `terminal` before
+    /// a later tool call in the same turn.
     const OPENCODE_GO_ANTHROPIC_NARRATE_THEN_ACT: &str = concat!(
         "event: message_start\n",
         "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\",",
@@ -1911,6 +2256,80 @@ mod tests {
         assert!(matches!(output.last(), Some(Ok(ChatEvent::Finish { .. }))));
     }
 
+    #[tokio::test]
+    async fn buffered_tool_call_argument_deltas_emit_stream_activity_before_the_tool_call() {
+        let text = OPENCODE_GO_CHAT_NARRATE_THEN_ACT;
+        let tool_call_at = text
+            .find("\"tool_calls\"")
+            .expect("the captured stream carries a tool call");
+        let line_start = text[..tool_call_at]
+            .rfind("\ndata: ")
+            .map(|index| index + 1)
+            .expect("the tool-call frame starts with an SSE data prefix");
+        let suffix = &text.as_bytes()[line_start..];
+        let split = suffix.len() / 2;
+        let stream = futures_util::stream::iter([
+            Ok::<_, std::io::Error>(suffix[..split].to_vec()),
+            Ok(suffix[split..].to_vec()),
+        ]);
+        let output: Vec<_> = openai_chat_stream(stream, None).collect().await;
+        let events: Vec<_> = output
+            .into_iter()
+            .map(|event| event.expect("buffered fragments must not surface an error"))
+            .collect();
+        let activity = events
+            .iter()
+            .position(|event| matches!(event, ChatEvent::StreamActivity))
+            .expect("buffered tool-call fragments must emit stream activity");
+        let completed = events
+            .iter()
+            .position(|event| matches!(event, ChatEvent::ToolCall(_)))
+            .expect("the tool call must complete once its stop arrives");
+        assert!(
+            activity < completed,
+            "activity must precede the completed tool call: {events:?}"
+        );
+        let call = events
+            .iter()
+            .find_map(|event| match event {
+                ChatEvent::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .expect("one completed tool call");
+        assert_eq!(call.name.as_str(), "get_weather");
+        assert_eq!(call.arguments["city"], "Paris");
+    }
+
+    #[tokio::test]
+    async fn filtered_private_reasoning_emits_stream_activity_without_reasoning_delta() {
+        let bytes = concat!(
+            "data: {\"id\":\"r1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\"private thought\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let policy = std::sync::Arc::new(crate::ProviderWirePolicy {
+            include_reasoning_content: false,
+            ..Default::default()
+        });
+        let stream = futures_util::stream::iter([Ok::<_, std::io::Error>(bytes)]);
+        let output: Vec<_> = openai_chat_stream(stream, Some(policy)).collect().await;
+        let events: Vec<_> = output
+            .into_iter()
+            .map(|event| event.expect("a filtered delta is not an error"))
+            .collect();
+        assert!(
+            events
+                .iter()
+                .all(|event| !matches!(event, ChatEvent::ReasoningDelta(_))),
+            "private reasoning must not reach the turn: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ChatEvent::StreamActivity)),
+            "a filtered chunk is still a liveness signal: {events:?}"
+        );
+    }
+
     #[test]
     fn successful_upstream_family_vectors_decode_through_codegg_bridge() {
         for vector in eggpool_wire::stream_conformance_vectors()
@@ -1943,6 +2362,27 @@ mod tests {
                 assert_eq!(usage.total_tokens, 5);
             }
         }
+    }
+
+    #[test]
+    fn canonical_provider_error_event_is_a_retryable_stream_failure() {
+        let vector = eggpool_wire::stream_conformance_vectors()
+            .into_iter()
+            .find(|vector| vector.name == "chat_provider_error")
+            .expect("upstream provider error conformance vector");
+        let mut decoder = SharedStreamDecoder::new(vector.adapter);
+        let error = decoder
+            .push(vector.bytes)
+            .expect_err("provider error event fails the stream");
+        assert!(
+            matches!(&error, ProviderError::Stream(message) if message == "provider stream reported an error"),
+            "unexpected error variant: {error:?}"
+        );
+        assert!(
+            error.is_retryable(),
+            "stream interruption must be transient"
+        );
+        assert_eq!(error.error_class(), "stream_interrupted");
     }
 
     #[test]
@@ -2250,7 +2690,7 @@ mod tests {
     }
 }
 
-/// Direct stateless OpenAI Responses surface (M011 WP-B).
+/// Direct stateless OpenAI Responses surface.
 ///
 /// These tests pin the *shared-kernel* grammar and stream projection for a
 /// direct provider request. They deliberately exercise `encode_openai_responses`

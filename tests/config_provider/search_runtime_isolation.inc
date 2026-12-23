@@ -1,4 +1,4 @@
-//! M005 cross-context isolation tests.
+//! Cross-context isolation tests.
 //!
 //! Proves that independently constructed `SearchRuntimeContext` values
 //! coexist in one process without overwriting one another:

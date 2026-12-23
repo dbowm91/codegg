@@ -1,4 +1,4 @@
-//! M011 production-correctness contract tests.
+//! Production-correctness contract tests.
 
 use codegg::context::{ArtifactKind, ContextArtifact, ContextArtifactStore, FileArtifactStore};
 use codegg::scheduler::tool_program_notifications::ToolProgramNotificationService;

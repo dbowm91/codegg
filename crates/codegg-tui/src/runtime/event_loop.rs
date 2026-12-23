@@ -37,14 +37,8 @@ const CORE_EVENT_DRAIN_LIMIT: usize = 64;
 /// It fired on the first message of a new session. `elapsed` is read twice per
 /// iteration: once for `should_render`, once here. Between those reads the loop
 /// can start a turn or dispatch a submit, so the second read is routinely the
-/// larger one. Streaming moved `render_interval` from zero to 16ms, the two
-/// reads diverged past it, and the eager `16ms - elapsed` panicked with
-/// `overflow when subtracting durations` — outside the render's `catch_unwind`,
-/// so it killed the TUI outright instead of degrading.
-///
-/// `saturating_sub` is kept alongside the lazy closure: laziness fixes the
-/// underflow, and saturation means a future refactor that reorders these two
-/// lines cannot reintroduce a crash.
+/// larger one. Lazy evaluation avoids subtracting a longer elapsed duration
+/// from the render interval; saturating subtraction keeps the result bounded.
 fn render_delay_after(last_render: Option<Instant>, render_interval: Duration) -> Option<Duration> {
     last_render.and_then(|last| {
         let elapsed = last.elapsed();
@@ -67,7 +61,9 @@ fn render_delay_after(last_render: Option<Instant>, render_interval: Duration) -
 /// terminal — which is why a surface whose liveness depended on it could be
 /// declared working while the arm carrying it was dark.
 pub(crate) fn animation_interval(app: &app::App) -> Option<Duration> {
-    if app.streaming_active || matches!(app.session_state.session_status, SessionStatus::Working) {
+    let interval = if app.streaming_active
+        || matches!(app.session_state.session_status, SessionStatus::Working)
+    {
         Some(if app.streaming_active {
             STREAM_RENDER_INTERVAL
         } else {
@@ -80,15 +76,28 @@ pub(crate) fn animation_interval(app: &app::App) -> Option<Duration> {
     } else if !app.messages_state.toasts.is_empty() {
         Some(TOAST_RENDER_INTERVAL)
     } else if crate::commands::interactive_terminal::terminal_pull_armed(app) {
-        // A mounted terminal is the fourth contributor, and it is the one that
-        // decides the case a user actually notices: everything above is
-        // transient. A turn finishes, its toast expires, and the frame goes
-        // completely idle — at which point this used to return `None`, the
-        // timed arm parked on `pending()`, and the terminal stopped being read
-        // even though it was on screen and attached. The bytes were already in
-        // the daemon's ring; the panel just showed them when the user next
-        // pressed something. Same tick, no timer of its own (I4).
+        // Keep polling a mounted terminal even when other UI work is idle.
         Some(crate::commands::interactive_terminal::TERMINAL_PULL_RENDER_INTERVAL)
+    } else if let Some(interval) = crate::commands::workspace_changes::tick_interval(app) {
+        // The change projection refreshes on the existing tick while a
+        // workspace and a surface that paints it are open; no second timer is
+        // created for it.
+        Some(interval)
+    } else if let Some(interval) = crate::commands::repos::tick_interval(app) {
+        // The repos panel refreshes its snapshot on the existing tick while a
+        // surface that paints it is open (100 ms while a row spins, otherwise
+        // once a second). No second timer is created for it.
+        Some(interval)
+    } else if let Some(interval) = crate::commands::git_panel::tick_interval(app) {
+        // The Git panel refreshes its snapshot and fires the debounced
+        // commit-message generation on the existing tick while a surface that
+        // paints it is open (debounce remaining, otherwise once a second). No
+        // second timer is created for it.
+        Some(interval)
+    } else if let Some(interval) = crate::commands::debug_panel::tick_interval(app) {
+        // The Debug panel refreshes its bounded snapshot on the existing tick
+        // while a surface that paints it is open. No second timer is created.
+        Some(interval)
     } else if crate::commands::exit_control::exit_armed(app).is_some() {
         // An armed exit confirmation is a **promise about time**: the row
         // above the input says "press ctrl+c again to exit", and it has to
@@ -100,6 +109,16 @@ pub(crate) fn animation_interval(app: &app::App) -> Option<Duration> {
         Some(EXIT_ARM_RENDER_INTERVAL)
     } else {
         None
+    };
+    match (
+        interval,
+        app.file_tree_coordinator
+            .file_change_refresh_delay(Instant::now()),
+    ) {
+        (Some(current), Some(refresh)) => Some(current.min(refresh)),
+        (Some(current), None) => Some(current),
+        (None, Some(refresh)) => Some(refresh),
+        (None, None) => None,
     }
 }
 
@@ -134,14 +153,17 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
             tracing::warn!("No TUI command channel prepared in app, creating one now");
             let (tx, rx) = mpsc::channel(app::TUI_CMD_CHANNEL_CAPACITY);
             app.tui_cmd_tx = Some(tx);
+            app.mark_tui_cmd_channel_ready();
             rx
         }
     };
 
+    app.reissue_pending_startup_work();
+
     let mut last_render: Option<Instant> = None;
     let mut needs_render = true;
 
-    // Provider reasoning control M004: the selection is daemon state, so a
+    // The selection is daemon state, so a
     // frontend that starts — or reconnects — reads it from the daemon
     // rather than from local state. The working strip's reserved row shows
     // it, so the user does not have to run `/reasoning` to find out what
@@ -451,6 +473,7 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                             .as_ref()
                             .and_then(|s| s.output.clone())
                             .unwrap_or_default();
+                        app.apply_config_notifications(&config);
                         tracing::info!("Configuration changed, reloading...");
                         GlobalEventBus::publish(AppEvent::ConfigChanged);
                         app.messages_state.toasts.add(crate::components::toast::Toast::info("Configuration reloaded"));
@@ -482,9 +505,16 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                         needs_render = true;
                     }
                 }
+                if app_events::service_debounced_file_tree_refresh(
+                    app,
+                    std::time::Instant::now(),
+                ) {
+                    needs_render = true;
+                }
                 if app.check_turn_stall() {
                     needs_render = true;
                 }
+                app.messages_state.messages.refresh_running_tool_elapsed();
                 if app.service_editor_completion_debounce(std::time::Instant::now()) {
                     needs_render = true;
                 }
@@ -504,6 +534,21 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                 // be a second cadence for one subsystem.
                 if crate::commands::interactive_terminal::service_terminal_output_pull(app)
                 {
+                    needs_render = true;
+                }
+                if crate::commands::workspace_changes::service_refresh(
+                    app,
+                    std::time::Instant::now(),
+                ) {
+                    needs_render = true;
+                }
+                if crate::commands::repos::service_refresh(app, std::time::Instant::now()) {
+                    needs_render = true;
+                }
+                if crate::commands::git_panel::service_refresh(app, std::time::Instant::now()) {
+                    needs_render = true;
+                }
+                if crate::commands::debug_panel::service_refresh(app, std::time::Instant::now()) {
                     needs_render = true;
                 }
                 if app.streaming_active
@@ -545,7 +590,7 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                             event_seq = envelope.event_seq,
                             "processing core event"
                         );
-                        let mut changed = app.apply_core_event(envelope.payload);
+                        let mut changed = app.apply_core_event_envelope(envelope);
                         // Drain the already-queued envelopes before going
                         // back to `select!`. This branch is last under
                         // `biased`, so applying one envelope per iteration let
@@ -560,7 +605,7 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                         while let Some(rx) = app.core_event_rx.as_mut() {
                             match rx.try_recv() {
                                 Ok(envelope) => {
-                                    changed |= app.apply_core_event(envelope.payload);
+                                    changed |= app.apply_core_event_envelope(envelope);
                                     drained += 1;
                                     if drained >= CORE_EVENT_DRAIN_LIMIT {
                                         break;
@@ -598,13 +643,7 @@ mod render_delay_tests {
 
     #[test]
     fn a_stale_last_render_reports_no_delay_instead_of_underflowing() {
-        // Regression: this used to be written as
-        // `(elapsed < render_interval).then_some(render_interval - elapsed)`.
-        // `then_some` is eager, so the subtraction ran on this stale `elapsed`
-        // regardless of the guard and panicked with "overflow when subtracting
-        // durations", taking the TUI down on the first message of a new
-        // session. `elapsed` is read twice per loop iteration and the work
-        // between the two reads is what makes them diverge.
+        // Subtract only when the elapsed duration is below the render interval.
         let long_gone = Instant::now() - Duration::from_millis(500);
         assert_eq!(
             render_delay_after(Some(long_gone), STREAM_RENDER_INTERVAL),

@@ -386,6 +386,16 @@ impl ToolCatalog {
         }
     }
 
+    /// Remove a tool's catalog entry and deferred marker.
+    pub fn remove(&mut self, name: &str) {
+        let mut state = self.write();
+        state.tools.remove(name);
+        state.deferred_load.retain(|deferred| deferred != name);
+        if state.search_mode == SearchMode::BM25 {
+            Self::recompute_bm25_caches(&mut state);
+        }
+    }
+
     /// Search tools by name or description.
     ///
     /// Uses the configured search mode (keyword or BM25).
@@ -545,6 +555,9 @@ mod tests {
 
     #[async_trait]
     impl Tool for MockTool {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             &self.name
         }

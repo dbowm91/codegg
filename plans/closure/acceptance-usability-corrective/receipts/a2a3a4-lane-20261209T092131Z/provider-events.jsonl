@@ -1,0 +1,2 @@
+{"at": "2026-12-09T09:21:45.227342+00:00", "authorization": "Bearer alpha-lane-key", "event": "completion", "index": 1, "marker": "LANE_OK_t1", "model": "gpt-4o-mini"}
+{"at": "2026-12-09T09:21:45.456022+00:00", "authorization": "Bearer alpha-lane-key", "event": "completion", "index": 2, "marker": "LANE_OK_t1", "model": "gpt-4o-mini"}

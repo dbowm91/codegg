@@ -1,16 +1,16 @@
-//! M006-E: agent change-review state.
+//! Agent change-review state.
 //!
 //! One review is open at a time. The state records *what the user is being
 //! asked to approve* and *what the daemon said*, and nothing else: it never
 //! decides whether an apply is legal. That decision belongs to the daemon,
 //! and this module's job is to make the daemon's answer legible.
 //!
-//! The dirty-buffer half of M006-E is deliberately absent. A change to a
+//! The dirty-buffer half is deliberately absent. A change to a
 //! saved document is reviewed here; whether an apply may merge into a *dirty*
 //! buffer is a deferred ADR, and the rejection in `src/lsp/mutation.rs` is
 //! correct as written and untouched.
 //!
-//! Since M016 the review can also be opened on a candidate the *editor*
+//! Since the review can also be opened on a candidate the *editor*
 //! carried — the material a preview read returned. That candidate travels
 //! with the review, because the registry the other path resolves ids in does
 //! not exist in socket mode. The request is still built in one place.

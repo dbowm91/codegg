@@ -1,0 +1,503 @@
+{
+  "schema": "e004-live-receipt-v1",
+  "status": "blocked",
+  "started_at": "2026-12-05",
+  "finished_at": "2026-12-05",
+  "session": "p004-live-retry-20261205-03",
+  "binary": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg",
+  "isolation": {
+    "home": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/home",
+    "config": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/home/config",
+    "data": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/home/data",
+    "cache": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/home/cache",
+    "daemon_home": "/tmp/e004-live-retry-20261205-03",
+    "daemon_endpoint": "/tmp/e004-live-retry-20261205-03/core.sock"
+  },
+  "widths": [
+    "150x45",
+    "240x45"
+  ],
+  "live_lane_status": "blocked_by_pointer_activation_and_incomplete_gates",
+  "runner": {
+    "version": "tui-test 0.1.1",
+    "app_launch_exit_code": 0,
+    "session_close_exit_code": 0,
+    "active_sessions_after_close": "none",
+    "runner_daemon_status_exit_code": 3,
+    "runner_daemon_stop_exit_code": 3,
+    "codegg_daemon_stop_exit_code": 0,
+    "codegg_daemon_status_after_stop": "not running or unreachable; socket absent",
+    "codegg_daemon_pid": 64923,
+    "codegg_daemon_pid_check_exit_code": 1
+  },
+  "width_results": {
+    "150x45": {
+      "observed_text": [
+        "Loading frame: reading snippets… / Loading snippets…",
+        "Verified empty frame: No snippets (settled list).",
+        "Box insertion composer: deploy <name=prod>; app idle.",
+        "Keyboard panel insertion composer: deploy <name=prod> EDITED; app idle.",
+        "Pointer click at cell 130,29 left the composer blank.",
+        "Delete confirmation: delete E004-live-primary? y confirms · esc cancels; Esc left the record listed.",
+        "Ambiguity notice: 2 snippets are titled E004-live-primary; only the first UUID was visibly rendered; composer remained blank.",
+        "Unavailable: snippets unavailable; general error: daemon peer closed the connection."
+      ],
+      "frame_paths": [
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-initial-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-loading-add-form-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-add-form-settled-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-added-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-edited-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-insert-from-box-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-panel-keyboard-insert-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-panel-mouse-coordinate-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-delete-armed-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-delete-cancelled-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-ambiguous-title-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-unavailable-probe-150x45.png"
+      ],
+      "unobserved": [
+        "Unknown state",
+        "older-daemon unknown-tag refusal",
+        "CAS conflict/re-list",
+        "completion rows",
+        "Tab return/BackTab and empty/over-bound bodies"
+      ]
+    },
+    "240x45": {
+      "observed_text": [
+        "Pointer click at cell 221,29 left the composer blank.",
+        "Keyboard panel insertion composer: SECOND duplicate body; app idle.",
+        "Ambiguity notice: 2 snippets are titled E004-live-primary; only the first UUID was visibly rendered; composer remained blank.",
+        "Delete confirmation painted; y deleted E004-live-primary and the panel showed Snippets (1).",
+        "Unavailable: snippets unavailable; general error: daemon peer closed the connection."
+      ],
+      "frame_paths": [
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-panel-pointer-240x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-panel-keyboard-240x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-ambiguous-title-240x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-delete-armed-240x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-delete-confirmed-240x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-unavailable-probe-240x45.png"
+      ],
+      "unobserved": [
+        "Unknown state",
+        "Loading state",
+        "verified empty state",
+        "older-daemon unknown-tag refusal",
+        "CAS conflict/re-list",
+        "completion rows",
+        "Tab return/BackTab and empty/over-bound bodies"
+      ]
+    }
+  },
+  "gates": [
+    {
+      "criterion": 1,
+      "name": "Keyboard and pointer panel-row activation",
+      "observed": true,
+      "passed": false,
+      "status": "keyboard_pass_pointer_failed_at_both_widths",
+      "by_width": {
+        "150x45": {
+          "observed": true,
+          "passed": false,
+          "observed_text": "Keyboard insertion showed deploy <name=prod> EDITED with app idle; coordinate mouse click left composer blank.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-panel-keyboard-insert-150x45.png",
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-panel-mouse-coordinate-150x45.png"
+          ]
+        },
+        "240x45": {
+          "observed": true,
+          "passed": false,
+          "observed_text": "Keyboard insertion showed SECOND duplicate body with app idle; coordinate mouse click left composer blank.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-panel-keyboard-240x45.png",
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-panel-pointer-240x45.png"
+          ]
+        }
+      }
+    },
+    {
+      "criterion": 2,
+      "name": "Delete confirmation, y confirmation, and Esc cancellation",
+      "observed": true,
+      "passed": true,
+      "status": "confirmed_and_cancelled",
+      "by_width": {
+        "150x45": {
+          "observed": true,
+          "passed": true,
+          "observed_text": "Confirmation painted; Esc cleared it and E004-live-primary remained listed.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-delete-armed-150x45.png",
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-delete-cancelled-150x45.png"
+          ]
+        },
+        "240x45": {
+          "observed": true,
+          "passed": true,
+          "observed_text": "Confirmation painted; y deleted one duplicate and Snippets (1) remained.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-delete-armed-240x45.png",
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-delete-confirmed-240x45.png"
+          ]
+        }
+      }
+    },
+    {
+      "criterion": 3,
+      "name": "Ambiguous title reports count and ids without insertion",
+      "observed": true,
+      "passed": false,
+      "status": "partial_second_id_not_visibly_rendered",
+      "observed_text": "The composer showed '2 snippets are titled E004-live-primary:' followed by only the first visible UUID 9d2555b2-34c0-4c66-ba93-9fafcd3e89b5; no body was inserted. The second id was not legible in the rendered notice at either width.",
+      "by_width": {
+        "150x45": {
+          "observed": true,
+          "passed": false,
+          "observed_text": "Count and first UUID visible; second UUID not shown; composer blank.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-ambiguous-title-150x45.png"
+          ]
+        },
+        "240x45": {
+          "observed": true,
+          "passed": false,
+          "observed_text": "Count and first UUID visible; second UUID not shown; composer blank.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-ambiguous-title-240x45.png"
+          ]
+        }
+      }
+    },
+    {
+      "criterion": 4,
+      "name": "Unknown, Loading, verified empty, and Unavailable are distinct",
+      "observed": true,
+      "passed": false,
+      "status": "partial_unknown_not_observed",
+      "by_width": {
+        "150x45": {
+          "observed": true,
+          "passed": false,
+          "observed_text": "Loading, verified empty, and Unavailable observed; Unknown not observed.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-loading-add-form-150x45.png",
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-add-form-settled-150x45.png",
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-unavailable-probe-150x45.png"
+          ]
+        },
+        "240x45": {
+          "observed": true,
+          "passed": false,
+          "observed_text": "Unavailable observed; Unknown, Loading, and verified empty not observed at this width.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-unavailable-probe-240x45.png"
+          ]
+        }
+      }
+    },
+    {
+      "criterion": 5,
+      "name": "Failed list and older-daemon unknown-tag refusal render Unavailable",
+      "observed": true,
+      "passed": false,
+      "status": "failed_list_observed_older_daemon_not_observed",
+      "observed_text": "Stopping the isolated daemon produced snippets unavailable: general error: daemon peer closed the connection. No older-daemon unknown-tag response was exercised.",
+      "by_width": {
+        "150x45": {
+          "observed": true,
+          "passed": false,
+          "observed_text": "Daemon peer-closed failure rendered Unavailable; unknown-tag path unobserved.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-unavailable-probe-150x45.png"
+          ]
+        },
+        "240x45": {
+          "observed": true,
+          "passed": false,
+          "observed_text": "Daemon peer-closed failure rendered Unavailable; unknown-tag path unobserved.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-unavailable-probe-240x45.png"
+          ]
+        }
+      }
+    },
+    {
+      "criterion": 6,
+      "name": "Compare-and-set conflict reports, re-lists, and preserves record",
+      "observed": false,
+      "passed": false,
+      "status": "not_observed",
+      "observed_text": null,
+      "by_width": {
+        "150x45": {
+          "observed": false,
+          "passed": false,
+          "observed_text": null,
+          "frame_paths": []
+        },
+        "240x45": {
+          "observed": false,
+          "passed": false,
+          "observed_text": null,
+          "frame_paths": []
+        }
+      }
+    },
+    {
+      "criterion": 7,
+      "name": "Completion rows and exact typed-title fallback",
+      "observed": true,
+      "passed": false,
+      "status": "partial_typed_lookup_ambiguous_completion_rows_not_observed",
+      "observed_text": "The typed /snippet E004-live-primary lookup reached title resolution but was ambiguous; completion rows and a unique exact-title fallback were not observed.",
+      "by_width": {
+        "150x45": {
+          "observed": true,
+          "passed": false,
+          "observed_text": "Ambiguous typed lookup observed; completion rows and unique fallback not observed.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-ambiguous-title-150x45.png"
+          ]
+        },
+        "240x45": {
+          "observed": true,
+          "passed": false,
+          "observed_text": "Ambiguous typed lookup observed; completion rows and unique fallback not observed.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-ambiguous-title-240x45.png"
+          ]
+        }
+      }
+    },
+    {
+      "criterion": 8,
+      "name": "Tab focus round trip and body bounds/literal placeholder",
+      "observed": true,
+      "passed": false,
+      "status": "partial_forward_tab_and_literal_placeholder_observed",
+      "observed_text": "Tab was used to move title to body; placeholder syntax deploy <name=prod> was stored and inserted literally. Second Tab/BackTab, empty-body refusal, and over-bound refusal were not observed in this live run.",
+      "by_width": {
+        "150x45": {
+          "observed": true,
+          "passed": false,
+          "observed_text": "Forward Tab and literal placeholder insert observed; remaining focus/bounds cases unobserved.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-added-150x45.png",
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/p004-insert-from-box-150x45.png"
+          ]
+        },
+        "240x45": {
+          "observed": false,
+          "passed": false,
+          "observed_text": null,
+          "frame_paths": []
+        }
+      }
+    },
+    {
+      "criterion": 9,
+      "name": "Receipt records each gate at both widths and names unobserved gates",
+      "observed": true,
+      "passed": true,
+      "status": "recorded_with_explicit_unobserved_entries",
+      "by_width": {
+        "150x45": {
+          "observed": true,
+          "passed": true,
+          "observed_text": "All ten criteria include width-specific observed status and frame paths or explicit unobserved markers.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/receipt.json"
+          ]
+        },
+        "240x45": {
+          "observed": true,
+          "passed": true,
+          "observed_text": "All ten criteria include width-specific observed status and frame paths or explicit unobserved markers.",
+          "frame_paths": [
+            "plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/receipt.json"
+          ]
+        }
+      }
+    },
+    {
+      "criterion": 10,
+      "name": "P004 remains blocked/conditional unless all gates are evidenced",
+      "observed": true,
+      "passed": true,
+      "status": "blocked_no_closure_claimed",
+      "observed_text": "This receipt is blocked; this session did not edit any plan/status or registry file, and no P004 closure is claimed. The worktree reports plans/registry.md as modified; this session left it untouched.",
+      "frame_paths": [],
+      "by_width": {
+        "150x45": { "observed": true, "passed": true, "observed_text": "Blocked disposition recorded; no P004 closure claimed.", "frame_paths": [] },
+        "240x45": { "observed": true, "passed": true, "observed_text": "Blocked disposition recorded; no P004 closure claimed.", "frame_paths": [] }
+      }
+    }
+  ],
+  "unobserved_live_gates": [
+    "Criterion 4: Unknown state.",
+    "Criterion 5: Older-daemon unknown-tag refusal.",
+    "Criterion 6: CAS conflict, re-list, and surviving record.",
+    "Criterion 7: Completion rows and unique exact-title fallback.",
+    "Criterion 8: Second Tab/BackTab, empty body, and over-bound body."
+  ],
+  "failures_and_limits": [
+    "Pointer panel-row activation did not insert at either width despite successful tui-test mouse command exit codes; failure frames are retained.",
+    "Ambiguity notice showed count and one UUID, not both ids, at either width; do not mark the ids portion passed.",
+    "The initial screenshot immediately after restart was a blank PTY before first paint and is excluded as state evidence.",
+    "The older-daemon unknown-tag refusal and CAS conflict paths were not induced."
+  ],
+  "commands": [
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo build --locked -p codegg-cli --bin codegg",
+      "exit_code": 0,
+      "result": "Production binary built."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 run --backend xtermjs --cols 150 --rows 45 --cwd '/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923' --env HOME='/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/home' --env XDG_CONFIG_HOME='/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/home/config' --env XDG_DATA_HOME='/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/home/data' --env XDG_CACHE_HOME='/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/home/cache' --env CODEGG_DAEMON_HOME='/tmp/e004-live-retry-20261205-03' '/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg'",
+      "exit_code": 0,
+      "result": "Fresh 150x45 TUI session launched with isolated HOME/XDG and short daemon home."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 mouse click 130 29",
+      "exit_code": 0,
+      "result": "Pointer event delivered; composer remained blank."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 submit '/snippet delete E004-live-primary'",
+      "exit_code": 0,
+      "result": "Delete confirmation painted."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 key press Escape",
+      "exit_code": 0,
+      "result": "Confirmation cancelled; record remained."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 submit '/snippet add'",
+      "exit_code": 0,
+      "result": "Second record with duplicate title saved."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 submit '/snippet E004-live-primary'",
+      "exit_code": 0,
+      "result": "Ambiguous title notice; no insertion."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 resize 240 45",
+      "exit_code": 0,
+      "result": "Same terminal session resized."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 mouse click 221 29",
+      "exit_code": 0,
+      "result": "Pointer event delivered; composer remained blank."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 key press Shift+L",
+      "exit_code": 0,
+      "result": "Session panel focused."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 key press j",
+      "exit_code": 0,
+      "result": "Panel focus navigation; repeated three times to reach snippet row."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 key press Enter",
+      "exit_code": 0,
+      "result": "Selected snippet body inserted; app remained idle."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 key press y",
+      "exit_code": 0,
+      "result": "Delete confirmed; one duplicate remained."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 restart --graceful-timeout 1000",
+      "exit_code": 0,
+      "result": "Same TUI session restarted; first immediate capture was blank and excluded."
+    },
+    {
+      "command": "CODEGG_DAEMON_HOME='/tmp/e004-live-retry-20261205-03' '/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg' daemon stop --endpoint '/tmp/e004-live-retry-20261205-03/core.sock'",
+      "exit_code": 0,
+      "result": "Isolated CodeGG daemon received SIGTERM."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 submit '/snippet'",
+      "exit_code": 0,
+      "result": "Failed list rendered Unavailable with daemon peer closed reason."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 close",
+      "exit_code": 0,
+      "result": "TUI session closed."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 daemon status",
+      "exit_code": 3,
+      "result": "No runner daemon for session."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 daemon stop",
+      "exit_code": 3,
+      "result": "No runner daemon for session."
+    },
+    {
+      "command": "tui-test --session p004-live-retry-20261205-03 sessions",
+      "exit_code": 0,
+      "result": "No active sessions."
+    },
+    {
+      "command": "ps -p 64923 -o pid=,command=",
+      "exit_code": 1,
+      "result": "No isolated CodeGG daemon process remained."
+    },
+    {
+      "command": "tui-test --version",
+      "exit_code": 0,
+      "result": "tui-test 0.1.1"
+    }
+  ],
+  "previous_focused_validation_not_rerun": [
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --lib snippet",
+      "exit_code": 0,
+      "result": "30 passed; reported before this retry."
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --lib sidebar",
+      "exit_code": 0,
+      "result": "48 passed; reported before this retry."
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --test tui_render -- session_panel",
+      "exit_code": 0,
+      "result": "22 passed; reported before this retry."
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo test -p codegg-core --lib snippets",
+      "exit_code": 0,
+      "result": "31 passed; reported before this retry."
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo test -p codegg --test core_daemon -- snippet_import_export",
+      "exit_code": 0,
+      "result": "1 passed; reported before this retry."
+    },
+    {
+      "command": "python3 scripts/check_test_assertion_quality.py",
+      "exit_code": 0,
+      "result": "Reported before this retry."
+    },
+    {
+      "command": "python3 scripts/check_test_duplication.py",
+      "exit_code": 0,
+      "result": "Reported before this retry."
+    }
+  ],
+  "disposition": "Keep P004 blocked/conditional. The pointer activation failed and criteria 3-8 remain partially evidenced or unobserved; do not close or infer from tests or other receipts."
+}

@@ -1,0 +1,14 @@
+{
+  "model": "openai/s006-synthetic",
+  "provider": {
+    "openai": {
+      "base_url": "http://127.0.0.1:55690/v1",
+      "api_key": "s006-local-dummy-token",
+      "models": {
+        "s006-synthetic": {
+          "name": "S006 synthetic loopback"
+        }
+      }
+    }
+  }
+}

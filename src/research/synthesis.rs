@@ -381,21 +381,42 @@ pub fn render_agent_answer(
     writeln!(out).unwrap();
 
     // Direct answer from recommendation
-    if let Some(rec) = claims
+    let answer = claims
         .iter()
         .find(|c| c.claim_type == ClaimType::Recommendation)
-    {
-        writeln!(out, "## Answer").unwrap();
-        writeln!(out).unwrap();
-        writeln!(out, "{}", rec.text).unwrap();
-        writeln!(out, "\n**Confidence:** {:?}", rec.confidence).unwrap();
-    } else if let Some(fact) = claims.iter().find(|c| c.claim_type == ClaimType::Fact) {
-        writeln!(out, "## Answer").unwrap();
-        writeln!(out).unwrap();
-        writeln!(out, "{}", fact.text).unwrap();
-        writeln!(out, "\n**Confidence:** {:?}", fact.confidence).unwrap();
+        .or_else(|| claims.iter().find(|c| c.claim_type == ClaimType::Fact));
+    writeln!(out, "## Answer").unwrap();
+    writeln!(out).unwrap();
+    match answer {
+        Some(claim) => {
+            writeln!(out, "{}", claim.text).unwrap();
+            writeln!(out, "\n**Confidence:** {:?}", claim.confidence).unwrap();
+        }
+        None => {
+            writeln!(
+                out,
+                "No verified answer was produced from the collected evidence."
+            )
+            .unwrap();
+        }
     }
     writeln!(out).unwrap();
+
+    if sources.is_empty() || (request.budget.allow_network && web == 0) {
+        writeln!(out, "## Limitations").unwrap();
+        writeln!(out).unwrap();
+        if sources.is_empty() {
+            writeln!(out, "- No sources were collected.").unwrap();
+        }
+        if request.budget.allow_network && web == 0 {
+            writeln!(
+                out,
+                "- Network was enabled but no web sources were retrieved; the answer is limited to local evidence."
+            )
+            .unwrap();
+        }
+        writeln!(out).unwrap();
+    }
 
     // Rationale with claim IDs
     let rationale: Vec<&ClaimRecord> = claims
@@ -776,5 +797,26 @@ mod agent_answer_header_tests {
         let out = render_agent_answer(&request, &[], &[], &sources, &[]);
         assert!(out.contains("**Network:** enabled"));
         assert!(out.contains("local: 1, web: 0"));
+    }
+
+    #[test]
+    fn answer_states_when_no_verified_claim_exists() {
+        let request = test_request(false);
+        let out = render_agent_answer(&request, &[], &[], &[], &[]);
+        assert!(out.contains("## Answer"));
+        assert!(out.contains("No verified answer was produced"));
+        assert!(out.contains("## Limitations"));
+        assert!(out.contains("No sources were collected"));
+    }
+
+    #[test]
+    fn answer_notes_zero_web_sources_when_network_enabled() {
+        let request = test_request(true);
+        let sources = vec![test_source("l1", SourceType::LocalFile)];
+        let out = render_agent_answer(&request, &[], &[], &sources, &[]);
+        assert!(
+            out.contains("Network was enabled but no web sources were retrieved"),
+            "got: {out}"
+        );
     }
 }

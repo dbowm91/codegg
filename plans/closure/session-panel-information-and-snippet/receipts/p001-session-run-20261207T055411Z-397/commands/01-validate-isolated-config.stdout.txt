@@ -1,0 +1,1 @@
+Configuration is valid: /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261207T055411Z-397/workspace/.codegg/codegg.jsonc

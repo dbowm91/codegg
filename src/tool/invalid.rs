@@ -13,6 +13,10 @@ pub struct InvalidTool;
 
 #[async_trait]
 impl Tool for InvalidTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "invalid"
     }
@@ -42,7 +46,7 @@ impl Tool for InvalidTool {
         ToolCategory::SafeMutating
     }
 
-    /// M002: malformed-call handler is internal diagnostics, never
+    /// Malformed-call handler is internal diagnostics, never
     /// model-advertised. It remains registered and callable by name.
     fn expose_in_definitions(&self) -> bool {
         false

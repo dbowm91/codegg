@@ -1,4 +1,4 @@
-//! Integration tests for tool program artifact isolation (M006).
+//! Integration tests for tool program artifact isolation.
 //!
 //! Validates that intermediate tool call outputs stay in the program's
 //! artifact ledger and do NOT enter the parent model transcript. Only
@@ -94,6 +94,9 @@ struct MockReadTool;
 
 #[async_trait]
 impl Tool for MockReadTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "read"
     }
@@ -134,6 +137,9 @@ struct MockGrepTool;
 
 #[async_trait]
 impl Tool for MockGrepTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "grep"
     }

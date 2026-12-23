@@ -1,4 +1,4 @@
-//! M014 recursive descendant tests.
+//! Recursive descendant tests.
 //!
 //! Covers C-26 through C-30: the scheduler can enumerate recursive active
 //! descendants, parent cancellation reconciles recursive descendants, restart

@@ -409,7 +409,7 @@ async fn test_session_fork() {
 
     assert_eq!(fork.project_id, parent.project_id);
     assert_eq!(fork.directory, parent.directory);
-    assert_eq!(fork.title, "Parent (fork)");
+    assert_eq!(fork.title, "Parent 1");
     assert_eq!(fork.parent_id, Some(parent.id.clone()));
     assert_eq!(fork.workspace_id, parent.workspace_id);
 }
@@ -809,14 +809,22 @@ async fn test_todo_set_and_list() {
 
     let items = vec![
         TodoItemInput {
+            id: None,
             content: "Task 1".to_string(),
             status: "pending".to_string(),
             priority: "high".to_string(),
+            blocker: None,
+            plan_ref_json: None,
+            plan_digest: None,
         },
         TodoItemInput {
+            id: None,
             content: "Task 2".to_string(),
             status: "completed".to_string(),
             priority: "low".to_string(),
+            blocker: None,
+            plan_ref_json: None,
+            plan_digest: None,
         },
     ];
 
@@ -851,9 +859,13 @@ async fn test_todo_add() {
         .unwrap();
 
     let item = TodoItemInput {
+        id: None,
         content: "New task".to_string(),
         status: "pending".to_string(),
         priority: "medium".to_string(),
+        blocker: None,
+        plan_ref_json: None,
+        plan_digest: None,
     };
 
     let todo = todo_store.add(&session.id, item).await.unwrap();
@@ -885,9 +897,13 @@ async fn test_todo_clear() {
         .unwrap();
 
     let items = vec![TodoItemInput {
+        id: None,
         content: "Task".to_string(),
         status: "pending".to_string(),
         priority: "medium".to_string(),
+        blocker: None,
+        plan_ref_json: None,
+        plan_digest: None,
     }];
 
     todo_store.set(&session.id, items).await.unwrap();
@@ -1072,13 +1088,8 @@ async fn test_import_session_invalid_data() {
     assert!(result.is_err());
 }
 
-/// Regression coverage for session transcript persistence.
-///
-/// A completed agent run used to write nothing, so reloading a session
-/// replaced the transcript with whatever imports had left behind — usually
-/// nothing. These tests pin the properties that write depends on: write order
-/// survives the read order, an assistant reply stays an assistant reply, and a
-/// session that does not exist is never invented.
+/// Completed agent runs persist transcripts so reload preserves write order
+/// and assistant roles without inventing missing sessions.
 mod transcript_persistence {
     use super::*;
     use codegg::session::message::{MessageData, MessageRole, PartData, PartInfo};

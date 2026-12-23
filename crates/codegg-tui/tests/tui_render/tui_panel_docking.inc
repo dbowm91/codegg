@@ -11,8 +11,10 @@
 //! path no user can reach.
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use codegg::util::clipboard::take_written;
 use codegg_tui::app::{App, TuiMsg};
 use codegg_tui::components::component::DialogType;
+use codegg_tui::components::toast::{Toast, ToastLevel};
 use codegg_tui::input::InputMode;
 use codegg_tui::panels::{direction_of, PanelDirection, SidePanelId};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
@@ -500,9 +502,7 @@ fn attach_terminal(app: &mut App, handle: &str, rows: &[&str]) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn d_deletes_the_selection_and_c_is_what_clears() {
-    // `d` is `OpenDiff` globally and a focused panel is consulted before
-    // Normal-mode actions, so the panel must claim `d` explicitly. It claims
-    // it as the *delete operator*; `C` took over the clear it used to do.
+    // The panel claims `d` for deletion; `C` clears the terminal.
     let mut app = test_app();
     app.ui_state.sidebar_visible = true;
     attach_terminal(&mut app, "t-nav", &["alpha", "bravo", "charlie", "delta"]);
@@ -880,13 +880,38 @@ async fn v_selects_characters_and_space_y_arms_only_a_prefix() {
         "character selection stays inside the cursor's row"
     );
 
-    // `space` alone arms nothing visible; the following `y` consumes the prefix.
+    // Space opens the terminal's contextual menu with its copy verb. The old
+    // `space` prefix is gone; `y` is the menu entry, not a second keystroke of
+    // a chord.
+    let _ = take_written();
     app.on_key(plain(' '));
-    assert!(app.interactive_terminals.prefix_pending("t-char"));
-    app.on_key(plain('y'));
+    let view = app
+        .space_menu_view()
+        .expect("space opens the terminal panel's contextual menu");
+    assert!(
+        view.entries
+            .iter()
+            .any(|entry| entry.key == "y" && entry.label == "copy selection" && entry.available),
+        "the terminal menu must offer y copy selection: {view:?}"
+    );
     assert!(
         !app.interactive_terminals.prefix_pending("t-char"),
-        "the yank must disarm the prefix"
+        "space must open the menu, not arm the retired two-key prefix"
+    );
+
+    app.on_key(plain('y'));
+    assert!(
+        app.space_menu_view().is_none(),
+        "choosing an entry closes the menu"
+    );
+    assert_eq!(
+        take_written(),
+        vec!["ghi".to_string()],
+        "the menu's y must copy the selection"
+    );
+    assert!(
+        !app.interactive_terminals.prefix_pending("t-char"),
+        "the yank must leave no prefix pending"
     );
 }
 
@@ -1020,19 +1045,7 @@ fn ctrl_digit_shaped_keys_are_recognised_and_other_keys_are_not() {
 
 // ── Focus/mode coherence ────────────────────────────────────────────
 
-/// Open a dockable box the way a user does, with the *composer* left in
-/// Insert — the state the regression below needs.
-///
-/// The box's own `Esc` is sent first because `/help` opens in its Insert
-/// mode, where the directional gesture is deliberately inert so `Shift+H`
-/// stays a typeable letter. That `Esc` is consumed by the box, which is
-/// exactly why the app-level mode is still Insert afterwards: the composer
-/// never saw it. This is the precise state that used to strand the user.
-///
-/// The dock gesture that follows is `Shift+L` throughout: a box dock names
-/// the side it should land on, and the panel is on the right by default. It
-/// used to be `Shift+H` because *any* directional docked, which is exactly
-/// what made "open a panel on the left" impossible to ask for.
+/// Open `/help` while the composer remains in Insert; its `Esc` is consumed before `Shift+L` docks it right.
 fn open_help_box_while_composing(app: &mut App) {
     app.ui_state.input_mode = InputMode::Insert;
     for ch in "/help".chars() {
@@ -1053,15 +1066,7 @@ fn open_help_box_while_composing(app: &mut App) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn docking_a_box_leaves_a_panel_the_keyboard_can_actually_reach() {
-    // Regression, and the reason the directional gesture has to work from
-    // inside a panel at all.
-    //
-    // Docking ran `close_dialog()` — which parks the composer in Insert —
-    // and then focused the panel. `App::on_key` consults a focused panel
-    // *only* in Normal mode, so the app sat in a state where the badge and
-    // the hint line both said the panel had the keyboard while every key,
-    // including `Shift+H`, the only way out, went to the composer and was
-    // typed as text. Focus and mode now agree by construction.
+    // Docking from Insert must leave focus and mode aligned so panel keys reach the panel.
     let mut app = test_app();
     open_help_box_while_composing(&mut app);
 
@@ -1203,6 +1208,9 @@ async fn every_viewer_box_docks_from_the_one_shared_gesture() {
         // `docks_as_viewer`, so `Shift+L` must move it into the column rather
         // than reaching the widget as a stray `L`.
         (codegg_tui::Dialog::Files, SidePanelId::Files),
+        // The Repos view reports docks_as_viewer too, so the shared gesture
+        // must dock it into its own panel like Files.
+        (codegg_tui::Dialog::Repos, SidePanelId::Repos),
     ];
 
     for (dialog, expected) in cases {
@@ -1642,11 +1650,7 @@ async fn a_docked_terminal_panel_accepts_typing_as_soon_as_it_loads() {
     );
 }
 
-/// One `Esc` leaves insert on any keyboard.
-///
-/// The exit used to require two of them because a single `Esc` was forwarded
-/// to the child. That made "where do my keys go" depend on a hidden latch,
-/// and it is the specific reason the docked panel read as unusable.
+/// One `Esc` leaves insert mode without forwarding it to the PTY.
 #[tokio::test(flavor = "current_thread")]
 async fn a_single_esc_leaves_the_docked_terminal_panel() {
     let mut app = test_app();
@@ -1664,10 +1668,7 @@ async fn a_single_esc_leaves_the_docked_terminal_panel() {
     );
 }
 
-/// `q` is a character, not an exit.
-///
-/// The panel used to claim `q` alongside `Esc` while the PTY was focused, so
-/// a shell could never receive the most common letter in most commands.
+/// `q` is forwarded to the PTY rather than treated as a panel exit.
 #[tokio::test(flavor = "current_thread")]
 async fn q_is_typed_into_the_shell_rather_than_leaving_the_panel() {
     let mut app = test_app();
@@ -1714,41 +1715,33 @@ async fn insert_mode_typing_reaches_the_docked_shell() {
 
 // ── The hint row follows the keyboard ───────────────────────────────
 
-/// The whole frame as text, one string per row.
-///
-/// Sized wide enough for the composer row to be drawn uncut: the hint line is
-/// truncated to the pane width, and a narrow frame would drop `TERM ·` mid
-/// word and make every assertion below pass or fail on wrapping instead of on
-/// the contract.
-fn frame_rows(app: &mut App) -> Vec<String> {
+/// The whole frame as text, one row per line: wide enough that the composer
+/// row is drawn uncut.
+fn render_buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    let backend = TestBackend::new(120, 40);
+    let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|frame| {
-            app.render(frame);
-        })
-        .unwrap();
-    terminal
-        .backend()
-        .buffer()
+    terminal.draw(|frame| app.render(frame)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn frame_rows(app: &mut App) -> Vec<String> {
+    let buffer = render_buffer(app, 120, 40);
+    buffer
         .content
         .chunks(120)
         .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
         .collect()
 }
 
-/// The reported defect: `TERM · focus to scroll, select and type` stayed on
-/// screen above the composer after `Shift+←` handed the keyboard back, so the
-/// row described the terminal's verbs at a user who was typing into the LLM
-/// buffer. The row names whoever holds the keyboard, so the terminal's verbs
-/// must leave with it — and come back when the panel takes it again. The row
-/// itself stays: the composer takes it over, because the composer's own verbs
-/// are what the row is for.
+/// The contextual space menu follows the keyboard instead of a permanent hint
+/// row: the terminal's verbs are on the menu only while the terminal holds the
+/// keyboard, and the composer's menu takes over when `Shift+←` hands it back.
+/// The composer's own row never moves however the menu opens or closes.
 #[tokio::test(flavor = "current_thread")]
-async fn the_terminal_hint_row_only_exists_while_the_panel_holds_the_keyboard() {
+async fn the_terminal_space_menu_only_offers_its_verbs_while_the_panel_holds_the_keyboard() {
     let mut app = test_app();
     app.ui_state.sidebar_visible = true;
     attach_terminal(&mut app, "t-hint", &["$ ", "bravo"]);
@@ -1756,13 +1749,45 @@ async fn the_terminal_hint_row_only_exists_while_the_panel_holds_the_keyboard() 
 
     let focused = frame_rows(&mut app);
     assert!(
-        focused.iter().any(|row| row.contains("TERM ·")),
-        "a focused panel must still advertise its verbs, got {focused:?}"
+        focused.iter().any(|row| row.contains("❯")),
+        "the composer is always drawn, got {focused:?}"
     );
     let focused_prompt = composer_row(&focused);
 
-    // The helper already handed the keyboard back with `Esc`; `Shift+←` is
-    // the way out of a right-hand column from there.
+    app.on_key(plain(' '));
+    let focused_view = app
+        .space_menu_view()
+        .expect("space opens a menu on the focused terminal");
+    assert!(
+        focused_view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "y" && entry.label == "copy selection" && entry.available),
+        "the terminal menu names the terminal's own copy verb: {focused_view:?}"
+    );
+    assert!(
+        !focused_view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "?" && entry.label == "help"),
+        "composer verbs must not leak into the terminal's menu: {focused_view:?}"
+    );
+    let framed = frame_rows(&mut app);
+    assert!(
+        framed.iter().any(|row| row.contains("copy selection")),
+        "the menu is painted in the frame: {framed:?}"
+    );
+    app.on_key(plain(' '));
+    assert!(
+        app.space_menu_view().is_none(),
+        "a second space toggles the menu closed"
+    );
+    assert!(
+        app.panel_host.is_focused(),
+        "closing the menu leaves the panel with the keyboard"
+    );
+
+    // `Shift+←` is the way out of a right-hand column.
     app.on_key(key(KeyCode::Char('H'), KeyModifiers::SHIFT));
     assert!(
         !app.panel_host.is_focused(),
@@ -1771,63 +1796,306 @@ async fn the_terminal_hint_row_only_exists_while_the_panel_holds_the_keyboard() 
     let unfocused = frame_rows(&mut app);
     assert!(
         !unfocused.iter().any(|row| row.contains("TERM ·")),
-        "the terminal's verbs must not survive losing the keyboard, got {unfocused:?}"
+        "there is no permanent hint row to keep advertising the terminal: {unfocused:?}"
     );
-
-    // The row the hint occupied is not the input box's. `session_layout` gives
-    // the prompt chunk a fixed, bottom-anchored height and the working strip,
-    // hint line and todo strip are carved off its **top** in that order, so
-    // the composer below it stays on its row whatever the carved region does.
-    //
-    // That is the property worth pinning, and it is not the one that is easy to
-    // assume: a hint row that appeared or vanished and dragged the composer with
-    // it would reflow the frame under the user's hands every time a panel took
-    // or lost focus. Asserted here rather than assumed, because the layout code
-    // reads as though the opposite should happen.
-    assert_eq!(
-        composer_row(&unfocused),
-        focused_prompt,
-        "the input box must not move when the hint row is added or removed"
-    );
-    // The row is not *vacated* when the panel lets go — the composer takes it,
-    // because the composer's own verbs are what the row is for. The carved
-    // region therefore keeps its height, and the working strip above it stays
-    // exactly where it was. Before the composer's verbs were named here, the
-    // row was absent in this state and the working strip moved up into it.
-    assert_eq!(
-        unfocused[focused_prompt - 2],
-        focused[focused_prompt - 2],
-        "the working strip is carved off the prompt chunk's top edge and the hint row \
-         is never vacated, so the strip does not move when the panel lets go"
+    app.on_key(plain(' '));
+    let composer_view = app
+        .space_menu_view()
+        .expect("space opens the composer's menu once the panel lets go");
+    assert!(
+        composer_view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "?" && entry.label == "help"),
+        "the composer menu names the composer's own verbs: {composer_view:?}"
     );
     assert!(
-        unfocused[focused_prompt - 1].contains("space help"),
-        "the row the panel vacated now names the composer's own verbs, got {}",
-        unfocused[focused_prompt - 1]
+        !composer_view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "y" && entry.available),
+        "the composer has no selection, so copy is not offered as available: {composer_view:?}"
+    );
+    app.on_key(plain(' '));
+    assert_eq!(
+        composer_row(&frame_rows(&mut app)),
+        focused_prompt,
+        "opening and closing the overlay must never move the composer"
     );
 
     app.ui_state.input_mode = InputMode::Normal;
     app.on_key(key(KeyCode::Char('L'), KeyModifiers::SHIFT));
     assert!(app.panel_host.is_focused(), "the panel is back");
-    let refocused = frame_rows(&mut app);
+    app.on_key(plain(' '));
+    let refocused_view = app
+        .space_menu_view()
+        .expect("space opens the terminal menu after refocus");
     assert!(
-        refocused.iter().any(|row| row.contains("TERM ·")),
-        "re-focusing must bring the row back"
+        refocused_view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "y" && entry.label == "copy selection" && entry.available),
+        "re-focusing brings the terminal verbs back: {refocused_view:?}"
     );
     assert_eq!(
-        composer_row(&refocused),
+        composer_row(&frame_rows(&mut app)),
         focused_prompt,
-        "and the reflow must be symmetric — a hint row that only ever shrinks is its own bug"
+        "the composer does not move when the panel reclaims the keyboard"
     );
 }
 
-/// Row the composer box is drawn on.
-///
-/// Found from the prompt's own `❯` marker rather than from the hint line: the
-/// hint row is the thing under test, so locating the reflow by it would let the
-/// same change move both ends of the comparison.
+/// Row the composer box is drawn on, found from the prompt's own `❯` marker:
+/// locating it by the hint row under test would move both ends of the comparison.
 fn composer_row(rows: &[String]) -> usize {
     rows.iter()
         .position(|row| row.contains('❯'))
         .expect("the composer is always drawn")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn toast_notifications_box_can_be_placed_without_changing_its_view() {
+    let mut app = test_app();
+    let mut toast = Toast::info("toast-box sentinel");
+    toast.created_at = std::time::Instant::now() - std::time::Duration::from_secs(60);
+    app.messages_state.toasts.add(toast);
+    assert!(
+        app.messages_state.toasts.tick(),
+        "the expired banner leaves retained history"
+    );
+    app.ui_state.input_mode = InputMode::Insert;
+    for ch in "/toast".chars() {
+        app.on_key(plain(ch));
+    }
+    app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
+
+    assert_eq!(
+        app.dock_target(),
+        Some(SidePanelId::Logs),
+        "/toast opens a dockable Logs viewer"
+    );
+    let before = frame_rows(&mut app);
+    assert!(
+        before.iter().any(|line| line.contains("== Notifications")),
+        "the box shows Notifications before placement: {before:?}"
+    );
+    assert!(
+        before
+            .iter()
+            .any(|line| line.contains("toast-box sentinel")),
+        "the box contains the retained toast: {before:?}"
+    );
+    assert!(
+        !before.iter().any(|line| line.contains("== Daemon log:")),
+        "the Notifications view does not include the daemon log: {before:?}"
+    );
+
+    app.on_key(key(KeyCode::Char('L'), KeyModifiers::SHIFT));
+
+    assert_eq!(app.panel_host.active(), SidePanelId::Logs);
+    assert!(app.panel_host.is_focused());
+    assert!(app.dock_target().is_none(), "the box was unmounted");
+    assert_eq!(
+        app.panel_host.hosted_panel_has_content(SidePanelId::Logs),
+        Some(true),
+        "the Logs panel adopts the opened viewer"
+    );
+    let after = frame_rows(&mut app);
+    assert!(
+        after.iter().any(|line| line.contains("== Notifications")),
+        "the placed panel keeps the Notifications view: {after:?}"
+    );
+    let panel_text = after
+        .iter()
+        .filter_map(|line| {
+            let (before_right_border, _) = line.rsplit_once('│')?;
+            let (_, content) = before_right_border.rsplit_once('│')?;
+            Some(content)
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let panel_text = panel_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        panel_text.contains("toast-box sentinel"),
+        "the placed panel keeps the same ordered toast content: {after:?}"
+    );
+    assert!(
+        !after.iter().any(|line| line.contains("== Daemon log:")),
+        "placement must not replace Notifications with the default Logs view: {after:?}"
+    );
+}
+
+/// A filtered `/toast` view survives placement: the panel host adopts the same
+/// `InfoDialog`, so the query, the rows it kept and the line at the head of the
+/// body all move with it.
+#[tokio::test(flavor = "current_thread")]
+async fn toast_filter_and_selected_line_survive_box_placement() {
+    let mut app = test_app();
+    let record = |message: &str| Toast {
+        message: message.to_string(),
+        level: ToastLevel::Info,
+        created_at: std::time::Instant::now(),
+        duration: std::time::Duration::ZERO,
+    };
+    for index in 0..44 {
+        app.messages_state
+            .toasts
+            .add(record(&format!("b003 receipt line {index:02}")));
+    }
+    app.messages_state.toasts.add(record("zulu not a match"));
+    // Every record is history at once: a live popup would paint over the body.
+    app.messages_state.toasts.tick();
+    app.ui_state.input_mode = InputMode::Insert;
+    for ch in "/toast".chars() {
+        app.on_key(plain(ch));
+    }
+    app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(
+        app.dock_target(),
+        Some(SidePanelId::Logs),
+        "/toast opens a dockable Logs viewer"
+    );
+
+    app.on_key(plain('i'));
+    for ch in "b003".chars() {
+        app.on_key(plain(ch));
+    }
+    app.on_key(key(KeyCode::Esc, KeyModifiers::NONE));
+    app.on_key(plain('j'));
+    app.on_key(plain('j'));
+
+    /// The query, the reader's row, a kept row and the dropped row, read back
+    /// from one painted frame. Row text and the offset instead of a line match:
+    /// a column wraps each record, and a toast popup is not the body.
+    fn filtered_view(app: &mut App, width: u16, label: &str) -> String {
+        let joined = buffer_rows(&render_buffer(app, width, 45)).concat();
+        assert!(
+            joined.contains("search b003_"),
+            "{label}: the filter row lost the query: {joined:?}"
+        );
+        assert!(
+            joined.contains("Showing 3-"),
+            "{label}: the reader's row is not the third one: {joined:?}"
+        );
+        assert!(
+            joined.contains("b003 receipt"),
+            "{label}: the body painted none of the matches: {joined:?}"
+        );
+        assert!(
+            !joined.contains("zulu not a match"),
+            "{label}: the body painted a row the query dropped: {joined:?}"
+        );
+        joined
+    }
+
+    let boxed_150 = filtered_view(&mut app, 150, "box at 150x45");
+    assert!(
+        boxed_150.contains("filtered: 44 of 46 lines"),
+        "the box must say how much of its body the query kept: {boxed_150:?}"
+    );
+    let boxed_240 = filtered_view(&mut app, 240, "box at 240x45");
+    assert!(
+        boxed_240.contains("filtered: 44 of 46 lines"),
+        "the box must say how much of its body the query kept: {boxed_240:?}"
+    );
+
+    app.on_key(key(KeyCode::Char('L'), KeyModifiers::SHIFT));
+
+    assert_eq!(app.panel_host.active(), SidePanelId::Logs);
+    assert!(app.panel_host.is_focused());
+    assert!(app.dock_target().is_none(), "the box was unmounted");
+    assert_eq!(
+        app.panel_host.hosted_panel_has_content(SidePanelId::Logs),
+        Some(true),
+        "the Logs panel adopts the opened viewer"
+    );
+
+    filtered_view(&mut app, 150, "panel at 150x45");
+    filtered_view(&mut app, 240, "panel at 240x45");
+}
+
+fn buffer_rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+    buffer
+        .content
+        .chunks(usize::from(buffer.area.width))
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+        .collect()
+}
+
+fn buffer_has_selected_label(
+    buffer: &ratatui::buffer::Buffer,
+    label: &str,
+    background: ratatui::style::Color,
+) -> bool {
+    let width = usize::from(buffer.area.width);
+    buffer.content.chunks(width).any(|cells| {
+        cells.windows(label.len()).any(|matched| {
+            matched.iter().map(|cell| cell.symbol()).collect::<String>() == label
+                && matched.iter().all(|cell| cell.bg == background)
+        })
+    })
+}
+
+fn assert_model_filter_and_selection(
+    buffer: &ratatui::buffer::Buffer,
+    background: ratatui::style::Color,
+) {
+    let rows = buffer_rows(buffer);
+    assert!(
+        rows.iter().any(|row| row.contains("filter: b003")),
+        "the filter is visible: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("model-b")),
+        "the selected model is visible: {rows:?}"
+    );
+    assert!(
+        buffer_has_selected_label(buffer, "model-b", background),
+        "the selected model row keeps its selection background: {rows:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn model_filter_and_selection_survive_box_placement() {
+    let mut app = test_app();
+    app.set_models(vec!["b003/model-a".to_string(), "b003/model-b".to_string()]);
+    app.process_msg(TuiMsg::OpenModelDialog);
+    app.on_key(plain('i'));
+    for ch in "b003".chars() {
+        app.on_key(plain(ch));
+    }
+    app.on_key(key(KeyCode::Down, KeyModifiers::NONE));
+    app.on_key(key(KeyCode::Esc, KeyModifiers::NONE));
+
+    let state = app
+        .focus_manager
+        .with_component::<codegg_tui::components::dialogs::model::ModelDialog, _>(|dialog| {
+            (dialog.filter.clone(), dialog.selected())
+        })
+        .expect("the model picker is mounted");
+    assert_eq!(state.0, "b003");
+    assert_eq!(state.1.as_deref(), Some("b003/model-b"));
+
+    let selection = app.ui_state.theme.selection;
+    let before_150 = render_buffer(&mut app, 150, 45);
+    assert_model_filter_and_selection(&before_150, selection);
+    let before_240 = render_buffer(&mut app, 240, 45);
+    assert_model_filter_and_selection(&before_240, selection);
+
+    app.on_key(key(KeyCode::Char('L'), KeyModifiers::SHIFT));
+    assert_eq!(app.panel_host.active(), SidePanelId::Models);
+    assert!(app.panel_host.is_focused());
+    assert!(
+        app.dock_target().is_none(),
+        "the box was moved into the panel"
+    );
+    assert_eq!(
+        app.panel_host.hosted_panel_has_content(SidePanelId::Models),
+        Some(true),
+        "the Models panel holds the opened picker"
+    );
+
+    let after_150 = render_buffer(&mut app, 150, 45);
+    assert_model_filter_and_selection(&after_150, selection);
+    let after_240 = render_buffer(&mut app, 240, 45);
+    assert_model_filter_and_selection(&after_240, selection);
 }

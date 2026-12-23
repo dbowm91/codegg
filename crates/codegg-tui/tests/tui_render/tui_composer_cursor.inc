@@ -153,9 +153,8 @@ impl Frame {
     /// The cell carries the Normal-mode block: the theme's primary as the
     /// background and the theme's background as the foreground.
     ///
-    /// The block is recognised by its **colours** and not by a modifier: the
-    /// `REVERSED` modifier that used to paint it is SGR 7, which swaps the
-    /// cell's two colours and cancelled the block.
+    /// The block is identified by its colours, not by `REVERSED`: SGR 7 swaps
+    /// the cell colours and does not match these Normal-mode roles.
     fn is_block(&self, x: u16, y: u16, theme: &Theme) -> bool {
         let cell = &self.buffer[(x, y)];
         cell.bg == theme.primary && cell.fg == theme.background

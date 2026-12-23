@@ -1,0 +1,8 @@
+AGENTS.md budget
+  bytes            25186
+  budget           32768
+  headroom         7582
+  index offset     2847
+  skills indexed   28/28
+
+OK: the file fits and every skill has a row inside it

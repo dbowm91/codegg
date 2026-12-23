@@ -8,8 +8,8 @@ The `lsp` module provides Language Server Protocol support for IDE-like features
 
 - LSP server lifecycle management (download, launch, initialize)
 - Diagnostics collection via publishDiagnostics notifications
-- Code operations (goto definition, find references, hover, document symbols, workspace symbols, diagnostics)
-- Read-only navigation operations (declaration, implementation, document highlights) — capability-gated, execute directly, return normalized `Vec<LocationLink>` / `Vec<DocumentHighlight>`
+- Code operations (goto definition and type definition, find references, hover, document symbols, workspace symbols, diagnostics)
+- Read-only navigation operations (type definition, declaration, implementation, document highlights) — capability-gated, execute directly, return normalized `Vec<LocationLink>` / `Vec<DocumentHighlight>`
 - Read-only typing help (signature help) — bounded via `SignatureHelpSummary` with parameter offsets resolved against signature labels and per-item documentation truncated to 2000 chars
 - Bounded completion (`completion`) — capability-gated, returns `CompletionCandidate` DTOs with raw edit payloads stripped, capped via `max_candidates` (default 200)
 - Bounded semantic tokens (`semanticTokens`) — capability-gated, decodes the delta-encoded stream against the server's legend and returns `DecodedSemanticToken` DTOs (capped via `max_tokens`, default 1000)
@@ -62,7 +62,7 @@ merged across service instances.
 
 A service identity is shared within a turn, not process-global across unrelated
 runtimes or execution scopes. The daemon creates the configured FullHost
-service in `src/lsp/mod.rs::configured_service`; constrained Linux turns get a
+service in `src/lsp/mod.rs::configured_service_at_root`; constrained Linux turns get a
 separate M004 service whose launcher is bound to that turn's resolved profile
 and canonical workspace. If the required service is absent or its M004 scope
 does not match, both model-facing `lsp` and hidden `lsp_read` are refused.
@@ -71,7 +71,7 @@ shared with its in-process core, not substituted into a daemon turn.
 
 | Runtime / use | Service owner | Turn registry behavior |
 |---|---|---|
-| Socket, stdio, or HTTP daemon; FullHost | Daemon-configured service from `configured_service` | Both adapters receive the same `Arc<LspService>` |
+| Socket, stdio, or HTTP daemon; FullHost | Daemon-configured service from `configured_service_at_root` | Both adapters receive the same `Arc<LspService>` |
 | Linux constrained daemon turn | Daemon-owned `M004LspServiceScope`, one profile/workspace scope per turn | Both adapters receive the matching scoped service; otherwise both are refused before a target starts |
 | Other constrained platform or missing FullHost dependency | No usable attached service | Both adapters are refused; the registry does not create a fallback service |
 | Standalone TUI / in-process core | Local `Lsp::new` owner | The local service is shared with that core; this is not a registry fallback |
@@ -79,10 +79,22 @@ shared with its in-process core, not substituted into a daemon turn.
 
 The audited direct constructor calls are pinned by
 `scripts/check_lsp_service_identity.py` (including its injected-fallback
-self-test): 2 daemon-owned production sites (`configured_service` and M004),
+self-test): 2 daemon-owned production sites (`configured_service_at_root` and M004),
 2 reviewed local-by-design sites (standalone `Lsp::new` and the non-turn
-effect-catalog probe), and 140 test sites. The guard reports any additional
+effect-catalog probe), and 144 test sites. The guard reports any additional
 production call site as unapproved; test-only construction remains allowed.
+
+A **read** is not gated on a session (ADR-0088). `LspReadGet` and
+`LspCompletionGet` carry `project_id` and `workspace_id` direct locators, and
+`CoreDaemon::lsp_read_root` resolves the root in this order: the exact
+workspace through `workspace_root_for`, else the project's bound workspace
+root, else the session row for a turn-scoped caller. An empty `session_id`
+names no session and never resolves to a scope named `""`. Reads stay
+warm-only, and the warm-up is the daemon's document publication:
+`DocumentOpen` schedules `didOpen` under the interactive policy, and that
+publication starts the client for the root. Authorization resolves the direct
+project, the same `direct_project` scope `LspDiagnosticsGet` already uses. A
+constrained Linux turn is unchanged: it keeps its session and its M004 scope.
 
 `lsp_process_admission.max_live_servers` optionally sets a daemon-wide count
 budget shared by FullHost and constrained LSP service scopes. It defaults to
@@ -215,6 +227,23 @@ shared service behavior. Profile selection remains daemon-owned; it must never
 be added as a client-controlled LSP request field. The native qualification
 must exercise a completed duplex LSP exchange and host-proc denial, plus
 refusal before target execution on a host with restricted user namespaces.
+
+#### macOS parity prerequisites
+
+Constrained macOS turns currently get no LSP service. This is not a Seatbelt
+availability check: the live process owner requires Linux protected mounts and
+process isolation, and verifies a Bubblewrap setup receipt. The finite Seatbelt
+launcher is not a substitute for that live launch contract. The current
+Seatbelt profile also allows general host reads outside its sensitive-path
+deny set.
+
+Before enabling constrained macOS LSP, qualify the required read and write
+policy through the native helper. The live owner must verify the selected
+helper's setup result, preserve supervised pipes, carry the immutable workspace
+and profile into restarts, and refuse unavailable required capabilities without
+falling back to the daemon-wide service. Native macOS qualification must cover
+a duplex exchange, restart, shutdown and descendant cleanup, and setup refusal
+before any server target starts.
 
 ### Tier 1 vs Tier 2 compatibility
 
@@ -585,8 +614,9 @@ Per-client generation is tracked in `generation_map: Arc<Mutex<HashMap<String, u
 `LspClient` tracks `ProgressState` (active `$/progress` tokens + last progress timestamp) and exposes `progress_snapshot()`, `wait_for_progress_end(timeout)`, `wait_for_first_diagnostics(timeout)`, and `operational_summary()`. These back the `WaitForProgressEndOrTimeout` and `WaitForDiagnosticsOrTimeout` policies.
 
 **The interactive open path does not use the profile wait** (ADR-0065 §3).
-`LspService::set_managed_document_interactive` acquires its client through
-`get_or_create_client_with_readiness(path, Some(InitializedIsReady))`, so the
+`LspService::set_managed_document_interactive_at_root(root, path, ...)` acquires
+its client through `get_or_create_client_at_root(root, path,
+Some(InitializedIsReady))`, so the
 requested file's `didOpen` is not sequenced behind a `publishDiagnostics` that
 only that `didOpen` could cause. The override is applied to the attempt's
 `LspClientDescriptor` by `apply_readiness_override`, which replaces the
@@ -597,9 +627,35 @@ observe the profile policy calls `wait_for_readiness` after publication, the
 same post-publish gate restart uses. Every profile constant above is
 unchanged; this is a caller-side policy, not a profile edit.
 
+**A publication keys on the workspace root, and never derives a second one**
+(ADR-0088 §4.5). The client key is `{root}:{server_id}`, so the publisher must
+pass the root it already resolved instead of letting the service guess again:
+`ManagedPublisher::publish` passes `workspace.canonical_root`,
+`schedule_managed_change_publication` passes it too, and the save path resolves
+the row before publishing. A second guess can disagree with the read that
+follows the publication, and the disagreement is silent — the publication warms
+`{guess}:rust-analyzer` while the read resolves
+`{workspace root}:rust-analyzer` and finds it cold. The root-explicit entry
+points are `get_or_create_client_at_root`,
+`set_managed_document_at_root`, `set_managed_document_interactive_at_root`,
+and `schedule_managed_document_change(root, ...)`; the path-only forms remain
+for a caller that holds a file and no workspace, and each calls
+`find_project_root` once. A failed publication is logged rather than
+swallowed: `warn!` for a launch or protocol failure, and `debug!` when no
+server claims the document, because that absence is not a failed push.
+
+**A command on the LSP surface is a project fact too** (ADR-0088 §4). The status, control and
+workflow DTOs carry the same optional locators as the read, and `resolve_authorization_project`
+resolves their direct project the same way: `/lsp status` reports the servers of the project the
+caller is looking at, not of whichever session happens to be selected. The daemon resolves their
+root through `lsp_read_root` — exact workspace, then the project's bound root, then the session row
+— so the command and the read can never disagree about which clients exist. A session locator stays
+for a turn-scoped caller, and an empty one is absent rather than `Some("")`.
+
 **Managed `didChange` is debounced; `didOpen` is not** (TUI editor IDE presence
-M006). `LspService::schedule_managed_document_change` is the only debounced
-entry point, and only a document the server has already opened reaches it: an
+M006). `LspService::schedule_managed_document_change(root, path, ...)` is the
+only debounced entry point, and only a document the server has already opened
+reaches it: an
 unopened document takes the immediate `set_managed_document_for_key` path, so
 an interactive open's `didOpen` is never parked behind a timer. An opened
 document's push is coalesced for `MANAGED_DID_CHANGE_DEBOUNCE_INTERVAL`
@@ -702,11 +758,13 @@ impl LspService {
     pub async fn ensure_exit_receiver_started(self: &Arc<Self>)
     pub async fn get_or_create_client(&self, file_path: &Path) -> Result<(String, PathBuf), LspError>
     pub async fn get_or_create_client_for_file(&self, file_path: &Path) -> Result<(String, PathBuf), LspError>
+    pub async fn get_or_create_client_at_root(&self, root: &Path, file_path: &Path, readiness: Option<LspReadinessPolicy>) -> Result<(String, PathBuf), LspError>
     pub async fn ensure_file_open_from_disk(&self, file_path: &Path) -> Result<(String, PathBuf), LspError>
     pub async fn find_existing_client_for_root_hint(&self, root_hint: Option<&Path>, server_id: Option<&str>) -> Result<(String, PathBuf), LspError>
     pub async fn open_file(&self, file_path: &Path, text: &str) -> Result<(), LspError>
     pub async fn open_file_managed(&self, file_path: &Path, text: &str) -> Result<(), LspError>
-    pub async fn set_managed_document(&self, file_path: &Path, text: &str) -> Result<(), LspError>
+    pub async fn set_managed_document(&self, file_path: &Path, text: &str, dirty: bool) -> Result<(), LspError>
+    pub async fn set_managed_document_at_root(&self, root: &Path, file_path: &Path, text: &str, dirty: bool) -> Result<(), LspError>
     pub async fn is_managed_document_dirty(&self, file_path: &Path) -> bool
     pub async fn update_file(&self, file_path: &Path, text: &str) -> Result<(), LspError>
     pub async fn update_file_managed(&self, file_path: &Path, text: &str) -> Result<(), LspError>
@@ -1153,6 +1211,28 @@ builds the one request: `build_apply_request` in
 conventional: the variant may appear in one file, with one construction,
 inside that one function.
 
+**The handle the daemon mints is the project's, not the session's
+(ADR-0089).** A candidate is registered in `LspPreviewStore`
+(`src/core/lsp_preview_store.rs`) under the `PreviewScope` the minting read
+resolved — project and workspace. The session that happened to be attached is
+recorded as provenance and is **not** part of the lookup: another session of
+the same project reads the handle, and a caller authorized for neither the
+project nor the workspace reads nothing. `preview_id` is a guessable
+`editor-preview-<n>`, so the isolation is the scope authorization resolves
+**before** the store is consulted, never the difficulty of naming an id. The
+store stays a bounded linear list (`MAX_ENTRIES`, oldest evicted first), and a
+read that cannot resolve a scope mints nothing rather than a handle the caller
+cannot read back.
+
+The read-back is `CoreRequest::LspPreviewRead`, authorized `direct_project` +
+`file.read` — the **sixth** LSP descriptor at that scope, beside
+`lsp_read_get`, `lsp_completion_get`, `lsp_server_status_get`,
+`lsp_cache_status_get` and `lsp_workflow_execute`. `lsp_preview_apply` is
+unchanged: `via_session` + `file.modify`, so a request naming no session has
+no project scope to resolve and never reaches the applier. The `/review
+<preview-id>` command row builds the read-back, carrying the project and
+workspace locators and the caller's session when it has one.
+
 **The preview/apply transition landed, and it was registered before it did.**
 M015 recorded the change of meaning while the preview was still what a reader
 learned: *"When the bridge is built — when the editor's preview becomes a
@@ -1384,12 +1464,22 @@ Three decisions inside the driver are load-bearing:
   with a workspace root to start a language server. A frontend-triggered poll
   would put that decision on whichever client happened to be open, and
   `NotReady` would then be indistinguishable from “this client never asked.”
-- **It enumerates `SessionRuntimeRegistry`, not the session table.** The
-  registry holds sessions this daemon has actually resolved, so a session from
-  a previous run — with a root that may since have been deleted — is not
-  walked every 750 ms forever.
+- **It enumerates live sessions and bound local workspaces.**
+  `SessionRuntimeRegistry` holds sessions this daemon has actually resolved,
+  so a session from a previous run — with a root that may since have been
+  deleted — is not walked every 750 ms forever. `diagnostics_targets` also
+  walks bound local workspace records with a warm client
+  (`existing_client_keys_for_root`), so an editor open before the first turn
+  still receives diagnostics: `workspace_diagnostics_target` skips a root a
+  live session already covers and requires a resolved `project_id`, and the
+  resulting target carries `session_id: None`.
 - **It holds a `Weak`**, so the task ends when the daemon does instead of
   keeping it alive.
+
+A target with no session publishes envelopes whose `session` is `None` and
+whose `LspDiagnosticsUpdated.session_id` is empty; the projection routes the
+update by `project_id` onto the project stream, so a session-less editor
+receives the same file diagnostics a session-bound one does.
 
 The publisher is scoped to one workspace root. It used to walk *every* client
 in the process, so with two projects open each project's tracker recorded the
@@ -1487,7 +1577,7 @@ child handles; its bounded stderr, explicit environment, cancellation, and
 cleanup obligations are documented and guarded in
 `architecture/process-tool-execution-ownership.md`.
 
-### language.rs - Language Detection
+### language.rs - Built-in language compatibility lookup
 
 ```rust
 pub fn detect_language(path: &str) -> Option<&'static str>
@@ -1495,11 +1585,20 @@ pub fn extension_to_language_id(ext: &str) -> Option<&'static str>
 pub fn language_id_to_server_id(lang_id: &str) -> Option<&'static str>
 ```
 
-Supports ~80 extensions including Rust, Python, JavaScript/TypeScript, Go, Java, C/C++, C#, Ruby,
-Kotlin, Scala, Dart, Swift, Haskell, Lua, PHP, Perl/Raku, and more. Extension matching and the
-explicit extension-less `SPECIAL_FILENAMES` mapping for Dockerfile/Makefile are ASCII case-insensitive;
-detected language IDs still route through `egglsp::server::find_server_for_language` for server
-authority.
+These functions remain compatibility lookups over the compiled language baseline.
+Configured services use the immutable `LanguageCatalog` built by
+`configured_service_at_root` from the compiled baseline, user-level
+`<config_dir>/codegg/languages.toml`, and nearest project
+`.codegg/languages.toml`. The catalog is the runtime authority for file-type
+detection, per-language root markers, and language-to-server bindings. A layer
+that specifies `file-types` replaces the earlier list. The selected server's
+file-type/language-ID rules are copied into its owned `LspLaunchSpec` and then
+used by the client for `didOpen`, so restarts retain configured wire IDs.
+
+The compiled baseline keeps ASCII case-insensitive extension matching and
+special-filename precedence (for example, `Makefile` over a misleading
+extension). `codegg doctor lsp` reports the effective catalog, matched file
+type, provenance, and loader problems; it does not start a server.
 
 #### M005 resolution-cost measurements (local)
 
@@ -1522,6 +1621,11 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf>
 ```
 
 Detects project roots by looking for marker files like `.git`, `Cargo.toml`, `package.json`, etc.
+The walk starts at the file's **directory**, because a file is never a root: the key is
+`{root}:{server_id}`, so a file used as a root keys a client nothing can find. A marker-free tree
+falls back to that directory, and only when the path really exists — a path that does not exist has no
+directory to trust, so it returns `None` and the caller refuses with `could not determine project
+root` rather than launching a server somewhere unrelated.
 
 ### server.rs - Server Definitions
 
@@ -5111,3 +5215,33 @@ migrated in the TUI. The consequence is named rather than left implicit —
 **the daemon serves two forms the TUI does not use**, and the desktop
 palette dispatches both because they are published as served. The closure
 record is `plans/closure/desktop-frontend-ide-foundation/014-status.md` §10.2.
+
+## Source verification
+
+Verified 2026-12-21 for the language catalog against `LanguageCatalog` and
+`resolve_launch_spec` in `crates/egglsp/src/catalog.rs` and
+`crates/egglsp/src/service.rs`, `detect_language_id` in
+`crates/egglsp/src/client.rs`, `find_project_root_with_catalog` in
+`crates/egglsp/src/root.rs`, `configured_service_at_root` in
+`src/lsp/mod.rs`, and the catalog output in
+`crates/codegg-cli/src/commands/doctor.rs`. Confirmed the compiled + global +
+project layers, owned wire-ID rules, root lookup, and read-only doctor reporting.
+
+Verified 2026-12-11 against `aec9e7132` plus this change: `LspReadRequestDto`
+and `LspPreviewReadDto` in `crates/codegg-protocol/src/lsp.rs`,
+`lsp_read_root`, `lsp_preview_scope`, `lsp_preview_read` and
+`register_preview_candidate` in `src/core/daemon_lsp.rs`, `PreviewScope` with
+`LspPreviewStore::{register, get}` in `src/core/lsp_preview_store.rs`,
+`resolve_authorization_project` in `src/core/daemon.rs`, the `LspReadGet`,
+`LspCompletionGet`, `LspPreviewRead` and `LspPreviewApply` descriptors in
+`crates/codegg-core/src/authorization/policy.rs`, the `("review", "")`
+command row in `src/core/daemon_commands.rs`, and `apply_preview` with
+`validate_request_shape` in `src/lsp/mutation.rs`. The service identity table
+above was checked against `configured_service` and the `LspService` key format
+`"{project_root}:{server_id}"`.
+
+Verified 2026-12-21 for type-definition navigation and workspace diagnostics against `LspReadOperation::TypeDefinition` and `LspDiagnosticsResultDto` in `crates/codegg-protocol/src/lsp.rs`, `LspCapabilitySnapshot::supports_type_definition` and `type_definition_for_warm_client` in `crates/egglsp/src/`, `CoreDaemon::lsp_read_get` and the existing diagnostics pull/stream in `src/core/daemon_lsp.rs`, and the bounded `EditorLspState` projection in `crates/codegg-tui/src/editor_lsp.rs`.
+
+Verified 2026-12-22 for the configured daemon service constructor: `configured_service_at_root` in `src/lsp/mod.rs`, its daemon callers, and `python3 scripts/check_lsp_service_identity.py` (2 daemon, 2 frontend-local-by-design, 144 test construction sites).
+
+Verified 2026-12-22 for session-less workspace diagnostics against `DiagnosticsTarget`, `workspace_diagnostics_target`, `diagnostics_targets`, `publish_diagnostics_once` and `publish_changed_diagnostics` in `src/core/daemon_lsp.rs`, and `projection_events_from_core` in `crates/codegg-core/src/projection_replay/publication.rs`; the regression test is `a_bound_workspace_publishes_without_a_session_unless_a_session_covers_it` in the `diagnostics_readiness_tests` module.

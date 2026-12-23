@@ -1,7 +1,7 @@
-//! C003 — the delegated run's recorded transcript crosses the projection.
+//! The delegated run's recorded transcript crosses the projection.
 //!
 //! The delegated tab reads the child's conversation from the durable
-//! transcript store (C002) and the projection carries it (C003). These
+//! transcript store transcript store and the projection carries it. These
 //! tests pin the three facts the tab depends on:
 //!
 //! 1. the transcript arrives **in order**, with the run's own rows;

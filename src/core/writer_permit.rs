@@ -1,4 +1,4 @@
-//! The daemon-side adapter for the M005 checkout writer permit (corrective C002).
+//! The daemon-side adapter for the checkout writer permit.
 //!
 //! # What this layer is for
 //!
@@ -16,9 +16,9 @@
 //!
 //! # What this layer does not do
 //!
-//! It does not route any writer. C002 builds the authority; C003 (native file
-//! and Git writers) and C004 (non-broker sinks) are what make writers consult
-//! it. Nothing here enables shared mutation, and no user-visible
+//! It does not route any writer. This service builds the authority; the
+//! native file and Git writers, and the non-broker sinks, are what make
+//! writers consult it. Nothing here enables shared mutation, and no user-visible
 //! shared-mutation selector exists.
 //!
 //! # The holder contract
@@ -723,7 +723,7 @@ impl WriterPermitAuthority for WorktreePermitAuthority {
             }
         }
 
-        // A terminal group no longer reserves this checkout.
+        // A terminal group does not reserve this checkout.
         if let (Some(groups), Some(group_id)) = (self.groups.as_ref(), request.group_id.as_ref()) {
             let member_groups = groups
                 .groups_for_member(requesting_run)

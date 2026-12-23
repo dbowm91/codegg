@@ -1,44 +1,8 @@
-//! The center tab set over the main LLM buffer.
+//! Subagent tabs in the center conversation buffer.
 //!
-//! The center shows one surface at a time: the main conversation, a delegated
-//! run, or an open document. This module owns that sequence - the delegated
-//! runs and the open documents alike - so the strip, the cycle and the close
-//! key all speak about the same set. It deliberately mirrors
-//! [`crate::app::state::project_tabs::ProjectTabs`] rather than inventing a
-//! second convention. It is a **sibling** of project tabs, not a replacement:
-//! project tabs live in the header, center tabs live in the main buffer, and
-//! the two axes never consult each other.
-//!
-//! # Identity is the projection's, and it is not durable
-//!
-//! A [`SubagentTabId`] *is* the projection's canonical `task_id`. That is a
-//! conscious departure from `ProjectTabId`, which mints a fresh UUID: a
-//! subagent already carries a stable, snapshot-derived identity, and inventing
-//! a second one would mean carrying a mapping between the two for no benefit.
-//!
-//! It is also the reason this module cannot promise anything across a restart.
-//! `task_id` is a daemon-local `u64` minted per dispatched job, and the per-turn
-//! agent tree is cleared when the turn ends (roadmap defect D-b). A tab id is
-//! valid for exactly as long as this process remembers it, and nothing may
-//! persist one.
-//!
-//! # "The subject left the snapshot" is a state, not an error
-//!
-//! Because the tree is per-turn, a tab's subject can vanish while the tab is
-//! still open — the turn ended, or the 16-node per-turn cap evicted the node.
-//! [`SubagentTabLiveness::Detached`] is that state, and it is load-bearing
-//! rather than cosmetic: [`SubagentTabState::is_running`] refuses to report
-//! `true` for a detached tab, so the buffer can never keep claiming a run is
-//! live after the projection stopped vouching for it.
-//!
-//! # The main conversation is the absence of an active tab
-//!
-//! `active_tab_id == None` *is* the main conversation. That is the direct
-//! analogue of `ProjectTabs::close_fallback_tab`: projects must always have
-//! some tab to render, so removing the last one mints a fresh empty compat tab.
-//! The main buffer already has a surface, so the fallback is to stop selecting
-//! a subagent. Closing the last subagent tab therefore needs no special case and
-//! cannot leave the renderer with nothing to draw.
+//! Tab IDs reuse projection task IDs and are process-local. Detached tabs stay
+//! visible but are not running; `active_tab_id == None` selects the main
+//! conversation, including after the last subagent tab closes.
 
 use std::collections::HashMap;
 
@@ -53,11 +17,7 @@ use crate::app::state::transcript_cache::TranscriptCache;
 /// failure than declining the open.
 pub const MAX_OPEN_SUBAGENT_TABS: usize = 16;
 
-/// Label for the always-present main-conversation entry in the tab bar.
-///
-/// Named for what it *is* rather than for what it used to be called. `Chat`
-/// described a chat pane, but this entry is the main **conversation** — the
-/// root of the tab set, and the thing every other tab is a departure from.
+/// Label for the main-conversation entry in the tab bar.
 pub const MAIN_TAB_LABEL: &str = "Main";
 
 /// Glyph on the always-present main-conversation entry.
@@ -209,7 +169,7 @@ impl Clone for SubagentTabState {
     /// Copy the tab, and count the copy.
     ///
     /// `Clone` is written out rather than derived because a clone of this
-    /// struct is exactly the operation M001 removed from the frame: it can
+    /// struct is exactly the operation removed from the frame: it can
     /// copy two 512-entry transcript windows for a view that then draws
     /// forty rows. The counter lives here so the operation cannot come back
     /// without `render_cost::subagent_tab_clones` moving — a counter with
@@ -326,14 +286,8 @@ impl SubagentTabs {
     }
     /// Scroll the active tab's view by `delta` rows.
     ///
-    /// The offset never goes below zero. The **lower** end is the renderer's
-    /// to clamp: only the renderer knows how tall the content is, and a tab
-    /// that guessed would either stop short of the end or run past it.
-    ///
-    /// Scrolling **upward** releases the bottom pin: the user is reading
-    /// something other than the live edge, and newly recorded rows must not
-    /// pull the view away from them. Scrolling downward keeps the pin, so a
-    /// reader who is already at the bottom stays at the bottom.
+    /// Scrolling up releases the live-edge pin; scrolling down preserves it.
+    /// The renderer clamps the lower end against the content height.
     pub fn scroll_active(&mut self, delta: i16) {
         let Some(tab) = self.active_mut() else {
             return;
@@ -384,17 +338,8 @@ impl SubagentTabs {
         self.tabs.get_mut(tab_id)
     }
 
-    /// Drop every tab's fetched transcript rows.
-    ///
-    /// The cached rows are **bodies** the daemon authorized for one session
-    /// and one project. A session switch, a project switch, or a reconnect
-    /// changes who owns the view, so the bodies go with it: keeping them
-    /// would leave one session's conversation on screen under another
-    /// session's header.
-    ///
-    /// The tabs themselves stay open — a tab outlives its subject by design
-    /// — but they keep only the last-known metadata, which the projection
-    /// refreshes or drops on its own terms.
+    /// Drop session/project-owned transcript bodies while keeping tab metadata.
+    /// The projection refreshes or removes the surviving subjects.
     pub fn clear_transcript_caches(&mut self) {
         for tab in self.tabs.values_mut() {
             tab.transcript = None;
@@ -513,20 +458,8 @@ impl SubagentTabs {
         Some(id)
     }
 
-    /// Move `offset` places through the tab cycle and return the new active tab.
-    ///
-    /// Cycle order is stable — the display order in `order`, plus the main
-    /// conversation as position 0 — and wraps in both directions.
-    ///
-    /// Modelling the main conversation as an explicit *position* rather than as
-    /// "no active tab" is what makes the wrap correct. Treating it as position
-    /// −1 and taking a remainder would send "previous" from the main buffer to
-    /// the second tab instead of the last; position 0 with an explicit
-    /// wraparound puts it on the last tab, which is what a user stepping
-    /// backwards out of the transcript expects.
-    ///
-    /// Returns `None` when there are no subagent tabs: with nothing to cycle
-    /// to, the main conversation stays selected.
+    /// Cycle through subagent tabs and the main conversation, wrapping both ways.
+    /// Returns `None` when no subagent tabs are open.
     pub fn cycle(&mut self, offset: isize) -> Option<&SubagentTabState> {
         let len = self.order.len() as isize;
         if len == 0 {
@@ -1007,6 +940,34 @@ impl FileTabs {
         self.remove_tab(&id)
     }
 
+    /// Ensure a tab exists for `path` without changing which tab is active.
+    ///
+    /// A background document (the Git commit message) needs a home and a tab
+    /// strip entry before the user brings it on screen; taking focus here
+    /// would take the keyboard from the surface that asked for it.
+    pub fn ensure_tab(
+        &mut self,
+        path: &str,
+        scope: codegg_protocol::document::DocumentScope,
+    ) -> Option<FileTabId> {
+        let id = FileTabId::new(path, scope);
+        if self.tabs.contains_key(&id) {
+            return Some(id);
+        }
+        if self.is_at_capacity() {
+            return None;
+        }
+        let tab = FileTab {
+            id: id.clone(),
+            path: path.to_string(),
+            scope,
+            parked: None,
+        };
+        self.tabs.insert(id.clone(), tab);
+        self.order.push(id.clone());
+        Some(id)
+    }
+
     pub fn open_or_focus(
         &mut self,
         path: &str,
@@ -1071,6 +1032,39 @@ fn file_name_of(path: &str) -> &str {
 
 fn directory_of(path: &str) -> Option<&str> {
     path.rsplit_once('/').map(|(directory, _)| directory)
+}
+
+/// The subagent view's scrollbar geometry, derived from its wrapped extent.
+///
+/// The renderer owns this because only it knows how tall the wrapped content
+/// is; the tab stores the last scatter extent it was told. Hidden when the
+/// content fits the viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubagentScrollbarGeometry {
+    /// Whether the content overflows the viewport and a scrollbar is called for.
+    pub visible: bool,
+    /// The scrollable extent: content height minus viewport height.
+    pub content_length: usize,
+    /// The clamped scroll position for the thumb.
+    pub position: usize,
+    /// The painted viewport height.
+    pub viewport_length: usize,
+}
+
+/// Derive the subagent view's scrollbar geometry from its wrapped content
+/// height, viewport height and requested scroll offset.
+pub fn subagent_scrollbar_geometry(
+    content_height: usize,
+    viewport_height: usize,
+    scroll: usize,
+) -> SubagentScrollbarGeometry {
+    let max_scroll = content_height.saturating_sub(viewport_height);
+    SubagentScrollbarGeometry {
+        visible: max_scroll > 0,
+        content_length: max_scroll,
+        position: scroll.min(max_scroll),
+        viewport_length: viewport_height,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1285,9 +1279,6 @@ mod tests {
         tabs.open_or_focus(row("1", "running"));
         tabs.open_or_focus(row("2", "running"));
 
-        // Wrap forward off the end to reach the main conversation. Deliberately
-        // *not* `close_active`: that removes a tab, so it would leave a
-        // one-tab set and quietly turn this into a different test.
         assert!(
             tabs.cycle(1).is_none(),
             "off the end wraps to the transcript"
@@ -1394,6 +1385,34 @@ mod tests {
         // inheriting the previous visit's scroll.
         tabs.open_or_focus(row("1", "running"));
         assert_eq!(tabs.active().map(|tab| tab.scroll), Some(0));
+
+        // The scrollbar is geometry derived from the same clamped scroll: no
+        // bar when the content fits, a clamped thumb when it overflows.
+        let fits = subagent_scrollbar_geometry(10, 10, 0);
+        assert!(!fits.visible, "content that fits shows no scrollbar");
+        assert_eq!(fits.content_length, 0);
+        assert_eq!(fits.viewport_length, 10);
+
+        let overflow = subagent_scrollbar_geometry(100, 20, 150);
+        assert!(
+            overflow.visible,
+            "content past the view shows the scrollbar"
+        );
+        assert_eq!(
+            overflow.content_length, 80,
+            "the scrollable extent is content minus viewport"
+        );
+        assert_eq!(
+            overflow.position, 80,
+            "a position past the end clamps to the last scroll row"
+        );
+        assert_eq!(overflow.viewport_length, 20);
+
+        assert_eq!(subagent_scrollbar_geometry(100, 20, 12).position, 12);
+        assert!(
+            !subagent_scrollbar_geometry(0, 20, 5).visible,
+            "an empty view hides the scrollbar"
+        );
     }
 
     #[test]

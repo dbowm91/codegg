@@ -1,4 +1,4 @@
-//! Integration tests for Tool Program runtime execution (M005).
+//! Integration tests for Tool Program runtime execution.
 //!
 //! Tests that fixture programs execute through the production
 //! [`ToolProgramExecutor`] and return typed terminal results.
@@ -35,6 +35,9 @@ struct RuntimeFixtureTool {
 
 #[async_trait]
 impl Tool for RuntimeFixtureTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         FIXTURE_TOOL_NAME
     }

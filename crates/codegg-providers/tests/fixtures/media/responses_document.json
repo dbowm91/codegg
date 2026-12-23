@@ -1,0 +1,1 @@
+{"model":"fixture-model","input":[{"type":"message","role":"user","content":[{"type":"input_file","file":{"filename":"document.pdf","file_data":"data:application/pdf;base64,AQID"}}]}],"stream":true,"store":false}

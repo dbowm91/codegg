@@ -1,0 +1,8 @@
+{
+  "binary_mtime": "2026-12-09T05:33:27.894258+00:00",
+  "binary_size": 509782944,
+  "captured_from": "pre-fix target/debug/codegg",
+  "provider_connections_at_capture": "alpha active revision 1; beta active revision 1",
+  "source_dump": "/tmp/lane-probe-89077/models.txt",
+  "what_it_shows": "two active openai connections named alpha and beta, one bare openai header, no connection name"
+}

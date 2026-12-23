@@ -1,4 +1,4 @@
-//! Durable `WorkPlan`/`WorkItem` store (long-horizon M002).
+//! Durable `WorkPlan`/`WorkItem` store.
 //!
 //! One store/service owner with CAS semantics. Simultaneous updates return
 //! an explicit [`WorkPlanError::Conflict`] rather than last-write-wins.
@@ -16,7 +16,7 @@ use super::model::{
     WorkItemPatch, WorkItemStatus, WorkPlan, WorkPlanError, WorkPlanId, WorkPlanStatus,
 };
 
-/// Additive M002 schema. Safe on existing databases via `IF NOT EXISTS`.
+/// Additive schema. Safe on existing databases via `IF NOT EXISTS`.
 /// No unbounded plan blob: per-item dependency/acceptance/evidence JSON is
 /// length-checked both in SQL and in domain validation.
 pub const WORK_PLAN_SCHEMA_STATEMENTS: &[&str] = &[
@@ -836,8 +836,8 @@ impl WorkPlanStore {
         // Completion requires no silent evidence fabrication: an item whose
         // acceptance is entirely `Unmet` with no evidence refs and no owner
         // run/job provenance cannot be marked completed by store callers
-        // without at least one host-correlatable signal. M003 owns the full
-        // arbiter; this is the M002 floor that keeps bare model text from
+        // without at least one host-correlatable signal. A fuller arbiter
+        // exists elsewhere; this is the floor that keeps bare model text from
         // manufacturing `Satisfied`.
         if new_status == WorkItemStatus::Completed {
             let has_signal = current.owner_run_id.is_some()

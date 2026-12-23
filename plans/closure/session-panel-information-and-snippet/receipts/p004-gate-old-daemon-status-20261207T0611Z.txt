@@ -1,0 +1,12 @@
+Daemon is running
+  Daemon ID: codegg-6b06ed81
+  Generation: ab1a5ce3-d55a-45ac-ae27-69562fa59666
+  PID: 26407
+  Started: 2026-12-07T06:11:43.141306+00:00
+  Protocol: v2
+  Binary: 0.1.0
+  Endpoint: unix:///private/tmp/p004-gates-20261128-eff72923/old-daemon/daemon/core.sock
+  Uptime: 38s
+  Active sessions: 0
+  Connected clients: 1
+  Scratch: 0 tree(s), 0 B

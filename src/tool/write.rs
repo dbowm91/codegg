@@ -6,6 +6,7 @@ use crate::bus::events::AppEvent;
 use crate::bus::global::GlobalEventBus;
 use crate::error::ToolError;
 use crate::tool::backend::ToolExecutionContext;
+use crate::tool::util::{directory_target_error, is_directory_target_error};
 use crate::tool::writer_fence::{
     acquire_writer_permit, settle_writer_fence, writer_fence_key, NativeEffectClass,
     WriterFenceOutcome,
@@ -60,6 +61,10 @@ impl WriteTool {
 
 #[async_trait]
 impl Tool for WriteTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "write"
     }
@@ -227,6 +232,12 @@ impl WriteTool {
         .await?;
 
         let effect = match tokio::task::spawn_blocking(move || {
+            if validated_path.is_dir() {
+                return Err((
+                    directory_target_error("write", &validated_path),
+                    WriterFenceOutcome::NoEffect,
+                ));
+            }
             if let Some(parent) = validated_path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| {
                     (
@@ -308,6 +319,12 @@ impl WriteTool {
             // leave a partially written file behind: the effect is unproven,
             // not absent.
             std::fs::write(&validated_path, &bytes_to_write).map_err(|e| {
+                if is_directory_target_error(&e) {
+                    return (
+                        directory_target_error("write", &validated_path),
+                        WriterFenceOutcome::NoEffect,
+                    );
+                }
                 (
                     ToolError::Execution(e.to_string()),
                     WriterFenceOutcome::Unproven(e.to_string()),
@@ -495,6 +512,21 @@ mod write_mode_tests {
             std::fs::read_to_string(&path).expect("read back"),
             "head\ntail\n"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn directory_target_is_refused_with_an_actionable_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("folder");
+        std::fs::create_dir(&target).expect("create target directory");
+        let err = tool_in(&dir)
+            .execute(input(&target, "content"))
+            .await
+            .expect_err("directory target must be refused");
+        let msg = err.to_string();
+        assert!(msg.contains("is a directory"), "got: {msg}");
+        assert!(msg.contains("choose a file path"), "got: {msg}");
+        assert!(target.is_dir(), "directory target must be untouched");
     }
 
     #[tokio::test(flavor = "current_thread")]

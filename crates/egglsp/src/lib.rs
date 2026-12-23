@@ -15,6 +15,7 @@
 pub mod bridges;
 pub mod cache;
 pub mod capability;
+pub mod catalog;
 pub mod client;
 pub mod compatibility;
 pub mod config;

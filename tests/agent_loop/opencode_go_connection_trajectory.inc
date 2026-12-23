@@ -1,7 +1,7 @@
-//! C001: persisted OpenCode Go connection + model selection reaches the correct
+//! Persisted OpenCode Go connection + model selection reaches the correct
 //! multi-surface runtime, without live credentials.
 //!
-//! This is the cross-layer trajectory the M011 closure record could not prove.
+//! This is the cross-layer trajectory the per-layer suites could not prove.
 //! It crosses, in order and with no layer bypassed:
 //!
 //! 1. a durable `other:opencode_go` connection row whose secret reference
@@ -16,7 +16,7 @@
 //!    at the revision the selection pinned;
 //! 6. one inference request on the runtime provider, captured on a loopback
 //!    socket to prove the selected model reached the profile-owned surface;
-//! 7. the M010 revision-scoped credential writer reacting to that outcome; and
+//! 7. the revision-scoped credential writer reacting to that outcome; and
 //! 8. the secret-absence invariant across storage, protocol, and the request.
 //!
 //! Layer (6) needs the origin redirected, because the shared profile pins the
@@ -35,18 +35,23 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use codegg::agent::provider_qualification::InferenceCredentialOutcome;
+use codegg::config::schema::{Config, ReasoningCapabilityStatus};
 use codegg::core::provider_connections::ConnectionManager;
 use codegg::core::provider_qualification::ProviderConnectionCredentialReporter;
 use codegg::core::session_selection::{
     durable_selected_runtime_model, get_selection, update_selection, SelectionUpdateOutcome,
 };
 use codegg_core::identity::{PrincipalId, ProviderConnectionId};
+use codegg_core::model_profile::{ModelProfileResolver, ReasoningCapabilityRecord};
 use codegg_core::provider_connections::{
     Endpoint, NewProviderConnection, ProviderConnectionStore, ProviderKind, ProviderScope,
     SecretBindingLocator, SecretRef, TlsPolicy,
 };
 use codegg_core::session::{CreateSession, SessionStore};
-use codegg_protocol::provider::SessionSelectionDto;
+use codegg_protocol::core::ReasoningMode;
+use codegg_protocol::provider::{
+    reasoning_options, ReasoningCapabilityAxis, ReasoningCapabilityDto, SessionSelectionDto,
+};
 use codegg_providers::{
     ChatRequest, ContentPart, CredentialKind, CredentialStore, Message, Provider,
     ProviderConnectionFactory, ProviderRequestContext,
@@ -58,6 +63,32 @@ const SECRET: &str = "sk-c001-trajectory-secret-value";
 
 const SESSION_ID: &str = "c001-trajectory-session";
 const CATALOG_REVISION: &str = "cat-c001-1";
+
+fn protocol_axis(status: ReasoningCapabilityStatus) -> ReasoningCapabilityAxis {
+    match status {
+        ReasoningCapabilityStatus::Unknown => ReasoningCapabilityAxis::Unknown,
+        ReasoningCapabilityStatus::Supported => ReasoningCapabilityAxis::Supported,
+        ReasoningCapabilityStatus::Unsupported => ReasoningCapabilityAxis::Unsupported,
+        ReasoningCapabilityStatus::Mixed => ReasoningCapabilityAxis::Mixed,
+        ReasoningCapabilityStatus::Conflicting => ReasoningCapabilityAxis::Conflicting,
+    }
+}
+
+fn protocol_capability(record: &ReasoningCapabilityRecord) -> ReasoningCapabilityDto {
+    ReasoningCapabilityDto {
+        effort: protocol_axis(record.effort_status),
+        accepted_effort_labels: record.accepted_effort_labels.clone().unwrap_or_default(),
+        disable: protocol_axis(record.disable_status),
+        budget: protocol_axis(record.budget_status),
+        min_budget_tokens: record
+            .min_thinking_budget
+            .map(|tokens| u64::try_from(tokens).expect("minimum budget fits the protocol")),
+        max_budget_tokens: record
+            .max_thinking_budget
+            .map(|tokens| u64::try_from(tokens).expect("maximum budget fits the protocol")),
+        always_reasons: record.always_reasons,
+    }
+}
 
 /// Persisted exactly as a successful catalog probe would persist them: bounded,
 /// one row per advertised model id. The second row is a Messages-surface model,
@@ -131,7 +162,7 @@ async fn seed_durable_connection(
 }
 
 /// Persist the bounded catalog plus a health row that starts `unverified`.
-/// Catalog reachability is not credential verification (M010), so the
+/// Catalog reachability is not credential verification, so the
 /// trajectory has to be able to *move* this row afterwards.
 async fn seed_catalog_and_health(pool: &sqlx::SqlitePool, connection_id: &ProviderConnectionId) {
     sqlx::query(
@@ -313,6 +344,29 @@ fn spawn_capture(response_body: &'static str) -> (String, std::thread::JoinHandl
     (format!("http://{addr}"), handle)
 }
 
+fn spawn_model_catalog_capture(
+    response_body: String,
+) -> (String, std::thread::JoinHandle<Capture>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind catalog capture server");
+    let addr = listener.local_addr().expect("catalog capture address");
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept catalog request");
+        let capture = read_request(&mut stream);
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            response_body.len()
+        )
+        .expect("write catalog response headers");
+        stream
+            .write_all(response_body.as_bytes())
+            .expect("write captured catalog response");
+        stream.flush().ok();
+        capture
+    });
+    (format!("http://{addr}"), handle)
+}
+
 /// Capture server returning a bare 401, for the typed auth-rejection case.
 fn spawn_rejection() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind rejection server");
@@ -443,7 +497,7 @@ fn pinned_revision(selection: &SessionSelectionDto) -> u64 {
 /// Layers 5: split the projected runtime model the way a turn does, then resolve
 /// the durable connection at the revision the selection pinned.
 ///
-/// `capture_base` is the C001 test-only origin override, installed on *this*
+/// `capture_base` is the test-only origin override, installed on *this*
 /// factory instance. Construction policy, credential resolution, lifecycle
 /// gating, and revision pinning are all the production code paths.
 async fn resolve_runtime_provider(
@@ -536,7 +590,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 async fn durable_opencode_go_selection_reaches_the_profile_owned_responses_surface() {
     let trajectory = durable_half("gpt-5.6-luna").await;
 
-    // Catalog discovery is not credential verification (M010).
+    // Catalog discovery is not credential verification.
     assert_eq!(
         credential_status(&trajectory.pool, &trajectory.connection_id).await,
         "unverified",
@@ -580,7 +634,7 @@ async fn durable_opencode_go_selection_reaches_the_profile_owned_responses_surfa
     // ...and the selected model in the request grammar.
     assert_eq!(capture.body_field("model").as_deref(), Some("gpt-5.6-luna"));
 
-    // M010: a completed authenticated request is what promotes qualification.
+    // A completed authenticated request is what promotes qualification.
     let reporter = ProviderConnectionCredentialReporter::new(
         trajectory.pool.clone(),
         Arc::from(trajectory.connection_id.as_str()),
@@ -771,5 +825,119 @@ async fn a_typed_auth_rejection_writes_a_revision_scoped_verdict() {
     assert_eq!(
         credential_status(&trajectory.pool, &trajectory.connection_id).await,
         "authentication_failed"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn captured_catalog_discovery_resolves_only_declared_effort_choices() {
+    const CAPTURED_CATALOG: &str =
+        include_str!("../../crates/codegg-core/assets/model-adapters/opencode_go_catalog.json");
+    let capture: serde_json::Value =
+        serde_json::from_str(CAPTURED_CATALOG).expect("checked-in captured catalog parses");
+    assert_eq!(
+        capture["captured_on"].as_str(),
+        Some("2026-12-04"),
+        "the selector evidence must name the capture date"
+    );
+
+    let catalog = capture["catalog"].clone();
+    let upstream_ids: Vec<String> = catalog["data"]
+        .as_array()
+        .expect("captured model list")
+        .iter()
+        .map(|model| model["id"].as_str().expect("captured model id").to_owned())
+        .collect();
+    for id in ["deepseek-v4.1-flash", "hy4"] {
+        assert!(upstream_ids.iter().any(|candidate| candidate == id));
+    }
+
+    let response_body = serde_json::to_string(&catalog).expect("capture response serializes");
+    let (capture_base, capture_server) = spawn_model_catalog_capture(response_body);
+    let trajectory = durable_half("gpt-5.6-luna").await;
+    let (provider, _) = resolve_runtime_provider(&trajectory, "gpt-5.6-luna", &capture_base).await;
+    let models = provider.models().await.expect("discover loopback catalog");
+    let request = capture_server.join().expect("catalog capture server joins");
+    assert_eq!(
+        request.request_line, "GET /zen/go/v1/models HTTP/1.1",
+        "the durable factory redirected only the origin; the profile still owns the path"
+    );
+
+    let selected_ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+    assert!(
+        selected_ids.contains(&"deepseek-v4.1-flash"),
+        "the model with an exact capability record remains selectable"
+    );
+    assert!(
+        !selected_ids.contains(&"hy4"),
+        "the captured but unwired model is omitted by provider qualification"
+    );
+
+    let config = Config::default();
+    let resolver = ModelProfileResolver::new(&config);
+    let mut exact_record_seen = false;
+    for model in &models {
+        assert!(
+            upstream_ids.iter().any(|id| id == &model.id),
+            "every selected model id came from the captured discovery response: {}",
+            model.id
+        );
+        let profile = resolver.resolve_for_provider(Some("opencode_go"), &model.id);
+        let options = match profile.reasoning_capability.as_ref() {
+            Some(record) => {
+                let payload = protocol_capability(record);
+                reasoning_options(Some(&payload))
+            }
+            None => reasoning_options(None),
+        };
+        if model.id == "deepseek-v4.1-flash" {
+            let record = profile
+                .reasoning_capability
+                .as_ref()
+                .expect("the exact model capability record resolves");
+            let declared = record
+                .accepted_effort_labels
+                .as_ref()
+                .expect("the exact record declares effort labels");
+            let offered: Vec<String> = options
+                .options
+                .iter()
+                .filter_map(|option| match option {
+                    ReasoningMode::Effort(label) => Some(label.clone()),
+                    ReasoningMode::Budget(_) => None,
+                    ReasoningMode::Off => None,
+                    ReasoningMode::Inherit => None,
+                })
+                .collect();
+            assert_eq!(
+                declared.iter().map(String::as_str).collect::<Vec<_>>(),
+                vec!["low", "high", "max"]
+            );
+            assert_eq!(offered, vec!["low", "high", "max"]);
+            assert_eq!(
+                offered.as_slice(),
+                declared.as_slice(),
+                "the selector preserves record order"
+            );
+            exact_record_seen = true;
+        }
+    }
+    assert!(
+        exact_record_seen,
+        "the captured exact-model record was resolved"
+    );
+
+    let family = resolver.resolve_adapter(Some("opencode_go"), "deepseek-v4-flash");
+    assert_eq!(family.adapter_id, "opencode-go-deepseek");
+    assert!(
+        family.profile.reasoning_capability.is_none(),
+        "the remaining DeepSeek family match deliberately declares no record"
+    );
+    let family_options = reasoning_options(None);
+    assert!(
+        family_options
+            .options
+            .iter()
+            .all(|option| { !matches!(option, ReasoningMode::Effort(_)) }),
+        "the declares-nothing family offers no effort choice"
     );
 }

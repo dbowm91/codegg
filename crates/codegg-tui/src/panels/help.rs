@@ -34,11 +34,9 @@ pub struct HelpPanel {
     dialog: HelpDialog,
     /// The vim setting the current rows were built for.
     ///
-    /// Re-derived on every activate and render so a config reload changes
-    /// what the panel lists, instead of leaving it describing a mode that is
-    /// no longer on. A mismatch rebuilds the row set; the query is dropped
-    /// with it, which is the honest trade — a stale filter over a rebuilt
-    /// list would silently describe a different set than the rows shown.
+    /// Re-derived on every activate and render so a config reload updates the
+    /// listed mode. A mismatch rebuilds the row set and drops the query, which
+    /// prevents a filter from describing a different set than the displayed rows.
     vim_mode: bool,
 }
 
@@ -77,11 +75,15 @@ impl SidePanel for HelpPanel {
         // the common path does no allocation at all.
         if ctx.vim_mode != self.vim_mode || self.dialog.rows_len() == 0 {
             self.vim_mode = ctx.vim_mode;
-            self.dialog = HelpDialog::new_with_mode(
+            let dialog = HelpDialog::new_with_mode(
                 std::sync::Arc::clone(&ctx.theme),
                 self.vim_mode,
                 InputMode::Normal,
             );
+            self.dialog = match ctx.keymap {
+                Some(keymap) => dialog.with_keymap(keymap),
+                None => dialog,
+            };
         }
         // The panel's edge is the shared chrome's: the border, the name and
         // the focus marker all sit on the panel, and the dialog paints its
@@ -105,6 +107,11 @@ impl SidePanel for HelpPanel {
             Some(msg) => PanelKey::Intent(msg),
             None => PanelKey::Consumed,
         }
+    }
+
+    /// The help filter is a text field; looking at the list is not.
+    fn claims_space_text(&self, _ctx: &PanelCtx<'_>) -> bool {
+        self.dialog.claims_space_text()
     }
 
     fn composer_hints(&self, hints: &PanelHints<'_>) -> Option<String> {

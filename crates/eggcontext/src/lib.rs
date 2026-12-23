@@ -64,7 +64,11 @@ impl TokenizerType {
             TokenizerType::Claude
         } else if lower.contains("gemini") {
             TokenizerType::Gemini
-        } else if lower.contains("o200k") || lower.contains("o3") || lower.contains("gpt-4.1") {
+        } else if lower.contains("o200k")
+            || lower.contains("o3")
+            || lower.contains("o1")
+            || lower.contains("gpt-4.1")
+        {
             // o3-mini, o1, gpt-4.1, and explicit o200k hints all
             // use the newer o200k_base vocabulary.
             TokenizerType::O200kBase
@@ -129,8 +133,7 @@ pub struct TokenEstimate {
     pub tokens: usize,
     /// Which tokenizer was used.
     pub tokenizer: TokenizerType,
-    /// True when the count is derived from a per-family
-    /// multiplier rather than an exact BPE encoding.
+    /// True when the count is heuristic or uses a fallback instead of exact BPE.
     pub approximate: bool,
 }
 
@@ -166,41 +169,53 @@ pub fn count_with_tokenizer(text: &str, tokenizer: TokenizerType) -> usize {
 ///
 /// This is the deterministic layer behind [`estimate_with_provenance`].
 /// The returned [`TokenEstimate::approximate`] field is `true` for
-/// Claude and Gemini (heuristic multiplier) and `false` for
-/// `cl100k_base` / `o200k_base` (exact BPE).
+/// Claude and Gemini, or when an encoding asset is unavailable; otherwise
+/// `cl100k_base` / `o200k_base` counts are exact BPE.
 pub fn estimate_for_tokenizer(text: &str, tokenizer: TokenizerType) -> TokenEstimate {
     let base_tokens = match tokenizer {
-        TokenizerType::Cl100kBase => tiktoken::get_encoding("cl100k_base")
-            .map(|enc| enc.encode(text).len())
-            .unwrap_or(0),
+        TokenizerType::Cl100kBase => {
+            tiktoken::get_encoding("cl100k_base").map(|enc| (enc.encode(text).len(), false))
+        }
         TokenizerType::O200kBase => tiktoken::get_encoding("o200k_base")
-            .map(|enc| enc.encode(text).len())
-            .unwrap_or_else(|| {
-                tiktoken::get_encoding("cl100k_base")
-                    .map(|enc| enc.encode(text).len())
-                    .unwrap_or(0)
+            .map(|enc| (enc.encode(text).len(), false))
+            .or_else(|| {
+                tiktoken::get_encoding("cl100k_base").map(|enc| (enc.encode(text).len(), true))
             }),
-        TokenizerType::Claude | TokenizerType::Gemini => tiktoken::get_encoding("cl100k_base")
-            .map(|enc| enc.encode(text).len())
-            .unwrap_or(0),
+        TokenizerType::Claude | TokenizerType::Gemini => {
+            tiktoken::get_encoding("cl100k_base").map(|enc| (enc.encode(text).len(), false))
+        }
+    };
+    estimate_from_base_tokens(text, tokenizer, base_tokens)
+}
+
+fn estimate_from_base_tokens(
+    text: &str,
+    tokenizer: TokenizerType,
+    base_tokens: Option<(usize, bool)>,
+) -> TokenEstimate {
+    let Some((base_tokens, used_fallback)) = base_tokens else {
+        return TokenEstimate {
+            tokens: text.len(),
+            tokenizer,
+            approximate: true,
+        };
     };
 
     let multiplier = tokenizer.multiplier();
-    // Saturating conversion: on 32-bit targets a plain `as usize`
-    // silently truncates near u32::MAX.
     let tokens = (base_tokens as f64 * multiplier) as u64;
+    // Saturate rather than truncate on 32-bit targets.
     let tokens = usize::try_from(tokens).unwrap_or(usize::MAX);
     TokenEstimate {
         tokens,
         tokenizer,
-        approximate: tokenizer.is_approximate(),
+        approximate: tokenizer.is_approximate() || used_fallback,
     }
 }
 
 /// Estimate tokens with full provenance metadata. The returned
 /// `TokenEstimate::approximate` field is `true` for Claude and
-/// Gemini (heuristic multiplier) and `false` for cl100k_base /
-/// o200k_base (exact BPE).
+/// Gemini, or when an encoding asset is unavailable; otherwise
+/// cl100k_base / o200k_base counts are exact BPE.
 ///
 /// This combines the volatile [`TokenizerType::for_model`] mapping with
 /// the deterministic [`estimate_for_tokenizer`] layer; behavior is
@@ -221,17 +236,11 @@ pub fn estimate_with_provenance(text: &str, model: Option<&str>) -> TokenEstimat
             };
             let base_tokens = tiktoken::encoding_for_model(pinned)
                 .or_else(|| tiktoken::encoding_for_model("gpt-3.5-turbo"))
-                .map(|enc| enc.encode(text).len())
-                .unwrap_or_else(|| {
-                    tiktoken::get_encoding("cl100k_base")
-                        .map(|enc| enc.encode(text).len())
-                        .unwrap_or(0)
+                .map(|enc| (enc.encode(text).len(), false))
+                .or_else(|| {
+                    tiktoken::get_encoding("cl100k_base").map(|enc| (enc.encode(text).len(), false))
                 });
-            return TokenEstimate {
-                tokens: base_tokens,
-                tokenizer: TokenizerType::Cl100kBase,
-                approximate: false,
-            };
+            return estimate_from_base_tokens(text, TokenizerType::Cl100kBase, base_tokens);
         }
         return estimate_for_tokenizer(text, mapped);
     }
@@ -280,6 +289,13 @@ mod tests {
             TokenizerType::for_model("o3-mini"),
             TokenizerType::O200kBase
         );
+    }
+
+    #[test]
+    fn tokenizer_for_model_o1_family() {
+        for model in ["o1", "o1-mini", "o1-preview"] {
+            assert_eq!(TokenizerType::for_model(model), TokenizerType::O200kBase);
+        }
     }
 
     #[test]
@@ -354,6 +370,22 @@ mod tests {
         assert!(est.approximate);
         assert_eq!(est.tokenizer, TokenizerType::Claude);
         assert!(est.tokens > 0);
+    }
+
+    #[test]
+    fn missing_tokenizer_uses_an_approximate_fallback() {
+        let estimate = estimate_from_base_tokens("fallback text", TokenizerType::Cl100kBase, None);
+        assert_eq!(estimate.tokens, "fallback text".len());
+        assert!(estimate.approximate);
+        assert_eq!(estimate.tokenizer, TokenizerType::Cl100kBase);
+    }
+
+    #[test]
+    fn secondary_encoding_fallback_is_approximate() {
+        let estimate =
+            estimate_from_base_tokens("fallback", TokenizerType::O200kBase, Some((8, true)));
+        assert_eq!(estimate.tokens, 8);
+        assert!(estimate.approximate);
     }
 
     #[test]

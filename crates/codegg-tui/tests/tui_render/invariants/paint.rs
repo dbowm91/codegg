@@ -34,7 +34,7 @@ use super::fixtures;
 /// The sizes I2 sweeps: the smallest supported one, and a degenerate one.
 pub const SMALL_SIZES: &[(u16, u16)] = &[(20, 6), (1, 1)];
 
-/// The sizes §10's integration list names, for the no-panic sweep.
+/// The sizes integration list names, for the no-panic sweep.
 pub const GRID_SIZES: &[(u16, u16)] = &[(20, 6), (40, 12), (80, 24), (120, 40)];
 
 fn theme() -> Arc<Theme> {
@@ -67,6 +67,10 @@ pub fn paint_is_confined(frame: &Frame, inner: Rect) -> Result<(), String> {
 struct PaintsOneCellTooWide;
 
 impl Component for PaintsOneCellTooWide {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         None
     }
@@ -92,6 +96,10 @@ impl Component for PaintsOneCellTooWide {
 struct PaintsNothing;
 
 impl Component for PaintsNothing {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         None
     }
@@ -107,14 +115,12 @@ impl Component for PaintsNothing {
     }
 }
 
-// ── Work package A: the helper carries style ─────────────────────────
+// ── Hosted-cell style preservation ──────────────────────────────────
 
 #[test]
 fn the_capture_helper_returns_one_styled_cell_per_buffer_position() {
     // WP A's acceptance evidence: the count is exactly `width * height`, and a
-    // cell known to carry the host's border style reports that style. Both
-    // halves matter — a helper that returned the right count and dropped the
-    // colour is the helper this milestone replaces.
+    // The helper must preserve the host border style as well as report the correct cell count.
     let theme = theme();
     let area = Rect::new(0, 0, 44, 16);
     let mut dialog = InfoDialog::new(
@@ -325,7 +331,7 @@ fn every_dialog_renders_at_the_smallest_size_and_only_recorded_ones_decline() {
 
 #[test]
 fn every_dialog_renders_without_panicking_across_the_size_grid() {
-    // §10's integration list. A panic fails the test by unwinding; the
+    // integration list. A panic fails the test by unwinding; the
     // assertion here is the one a panic cannot make: the frame is the size it
     // was asked for, so a render that bailed out still returned a full buffer.
     let theme = theme();

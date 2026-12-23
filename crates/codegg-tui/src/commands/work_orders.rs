@@ -1,10 +1,10 @@
-//! Project Work Orders M003: Task composer, scheduling sheet, and Task view.
+//! Task composer, scheduling sheet, and Task view.
 //!
 //! Frontend projection/controller for project Task mode. Durable
 //! WorkOrder truth stays in daemon/core stores; this module never
 //! creates sessions or jobs directly — a Task confirm sends exactly one
 //! `CoreRequest::WorkOrderCreate` through the canonical WorkOrder
-//! service, and materialization stays daemon-owned (M002).
+//! service, and materialization stays daemon-owned.
 //!
 //! Async discipline mirrors `prompt.rs`: every completion carries the
 //! captured [`UiRouteToken`] plus request/generation identity and is
@@ -15,6 +15,7 @@
 use crate::app::state::{
     build_work_order_create, describe_schedule_full, trigger_creation_key, trigger_rotation_key,
     validate_draft, ComposerMode, OneTimeBearer, OneTimeTriggerSecret, PendingTaskCreate,
+    PendingTaskScheduleProjectResolution, PendingTaskViewAction, PendingTaskViewProjectResolution,
     ProjectExecutionContext, RouteCheck, TaskModelChoice, TaskScheduleDraft, TaskViewRow,
     TaskViewState, TriggerSetupStatus, UiRouteToken, MAX_TASK_VIEW_ROWS,
 };
@@ -24,6 +25,8 @@ use crate::task_lifecycle::TuiTaskKind;
 use codegg::core::CoreClient;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 use codegg::protocol::work_order::{SequenceLaneDto, WorkOrderDto, WorkOrderSummaryDto};
+
+const TASK_PROJECT_GET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Prefetched context for opening the scheduling sheet.
 #[derive(Debug, Clone)]
@@ -46,17 +49,8 @@ pub struct SheetPrefetchData {
 pub(crate) fn toggle_composer_mode(app: &mut App) {
     let mode = app.prompt_state.toggle_composer_mode();
     match mode {
-        ComposerMode::Session => {
-            app.messages_state
-                .toasts
-                .info("Composer: Session — Enter sends a normal prompt");
-        }
-        ComposerMode::Task => {
-            app.messages_state
-                .toasts
-                .info("Composer: Task — Enter opens the scheduling sheet (Tab back to Session)");
-            prefetch_task_model(app);
-        }
+        ComposerMode::Session => {}
+        ComposerMode::Task => prefetch_task_model(app),
     }
 }
 
@@ -64,12 +58,36 @@ pub(crate) fn toggle_composer_mode(app: &mut App) {
 /// Quiet on success; failures only surface when the sheet resolves its
 /// model default (with a visible fallback notice).
 pub(crate) fn prefetch_task_model(app: &mut App) {
+    match crate::commands::workspace_dashboard::begin_composer_target_resolution(app) {
+        crate::commands::workspace_dashboard::ComposerTargetStart::Ready { context, tab_id } => {
+            prefetch_task_model_for_target(app, context, tab_id);
+        }
+        crate::commands::workspace_dashboard::ComposerTargetStart::Pending(request_id) => {
+            if !crate::commands::workspace_dashboard::defer_composer_target_intent(
+                app,
+                request_id,
+                crate::app::state::workspace_view::PendingComposerTargetIntent::TaskModelPrefetch,
+            ) {
+                crate::commands::workspace_dashboard::cancel_composer_target_request(
+                    app, request_id,
+                );
+            }
+        }
+        crate::commands::workspace_dashboard::ComposerTargetStart::Refused(_) => {}
+    }
+}
+
+pub(crate) fn prefetch_task_model_for_target(
+    app: &mut App,
+    context: ProjectExecutionContext,
+    tab_id: crate::app::state::ProjectTabId,
+) {
     let request_id = app.dialog_state.task_model_pref_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
+    let Some(route) = capture_route_for_target(app, request_id, context, tab_id) else {
         let _ = app
             .dialog_state
             .task_model_pref_request
-            .fail(request_id, "No active project tab".to_string());
+            .fail(request_id, "Selected project is unavailable".to_string());
         return;
     };
     let core_client = app.core_client.clone();
@@ -181,6 +199,7 @@ pub(crate) fn apply_task_model_prefetched(
     if !route.matches(&check) {
         return;
     }
+    let revision = app.adopt_runtime_preference_revision(revision);
     app.prompt_state.task_model_choice = Some(TaskModelChoice {
         connection,
         model,
@@ -231,36 +250,55 @@ pub(crate) fn open_task_sheet_for_prompt(app: &mut App, prompt_text: String) {
     if prompt_text.trim().is_empty() {
         return;
     }
-    // M005: Workspace selection owns Task routing while the view is
-    // active; otherwise the active tab. Fail visibly, never cwd/active
-    // fallback when the selection has no tab/root.
-    let context = match crate::commands::workspace_dashboard::composer_execution_context(app) {
-        Ok(context) => context,
-        Err(error) => {
-            app.messages_state.toasts.error(&error);
-            return;
+    match crate::commands::workspace_dashboard::begin_composer_target_resolution(app) {
+        crate::commands::workspace_dashboard::ComposerTargetStart::Ready { context, tab_id } => {
+            open_task_sheet_for_target(app, prompt_text, context, tab_id);
         }
-    };
-    let project_id = match crate::commands::workspace_dashboard::composer_project_id(app)
-        .or_else(|| context.project_id.clone())
-    {
-        Some(project_id) => project_id,
-        None => {
-            app.messages_state
-                .toasts
-                .error("Task mode needs an active project tab; choose a project first");
-            return;
+        crate::commands::workspace_dashboard::ComposerTargetStart::Pending(request_id) => {
+            let stored = crate::commands::workspace_dashboard::defer_composer_target_intent(
+                app,
+                request_id,
+                crate::app::state::workspace_view::PendingComposerTargetIntent::TaskSheet {
+                    prompt: prompt_text,
+                },
+            );
+            if !stored {
+                crate::commands::workspace_dashboard::cancel_composer_target_request(
+                    app, request_id,
+                );
+                app.messages_state
+                    .toasts
+                    .error("Could not retain the pending task action");
+            }
         }
+        crate::commands::workspace_dashboard::ComposerTargetStart::Refused(refusal) => {
+            app.messages_state.toasts.error(&refusal.to_string());
+        }
+    }
+}
+
+pub(crate) fn open_task_sheet_for_target(
+    app: &mut App,
+    prompt_text: String,
+    context: ProjectExecutionContext,
+    tab_id: crate::app::state::ProjectTabId,
+) {
+    if prompt_text.trim().is_empty() {
+        return;
+    }
+    let Some(project_id) = context.project_id.clone() else {
+        app.messages_state.toasts.error("Task mode needs a project");
+        return;
     };
     let request_id = app.dialog_state.task_sheet_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
+    let Some(route) = capture_route_for_target(app, request_id, context, tab_id) else {
         app.messages_state
             .toasts
-            .error("No active project tab; choose a project before scheduling a task");
+            .error("Selected project is unavailable");
         let _ = app
             .dialog_state
             .task_sheet_request
-            .fail(request_id, "No active project tab".to_string());
+            .fail(request_id, "Selected project is unavailable".to_string());
         return;
     };
     let core_client = app.core_client.clone();
@@ -310,11 +348,7 @@ pub(crate) fn open_task_sheet_for_prompt(app: &mut App, prompt_text: String) {
         app.messages_state
             .toasts
             .error("TUI command channel unavailable; task was not scheduled");
-        return;
     }
-    app.messages_state
-        .toasts
-        .info("Loading scheduling options…");
 }
 
 async fn fetch_sheet_context(
@@ -436,15 +470,10 @@ pub(crate) fn apply_sheet_prefetched(
     if !app.dialog_state.task_sheet_request.finish(request_id) {
         return;
     }
-    let Some(check) = current_task_route_check(app) else {
+    let Some(check) = current_route_check_for_token(app, &route) else {
         return;
     };
     if !route.matches(&check) {
-        return;
-    }
-    if crate::commands::workspace_dashboard::composer_project_id(app).as_deref()
-        != Some(project_id.as_str())
-    {
         return;
     }
     let Some(data) = data else {
@@ -454,20 +483,29 @@ pub(crate) fn apply_sheet_prefetched(
         return;
     };
     // Cache the daemon preference for model resolution.
+    let task_pref_revision = app.adopt_runtime_preference_revision(data.task_pref_revision);
     app.prompt_state.task_model_choice = Some(TaskModelChoice {
         connection: data.task_connection.clone(),
         model: data.task_model.clone(),
-        revision: data.task_pref_revision,
+        revision: task_pref_revision,
         from_preference: data.task_model.is_some(),
     });
     let (model, from_pref, fallback_notice) = resolve_task_model(app);
+    if let Some(notice) = fallback_notice {
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec![notice],
+        );
+    }
     let policy = app.policy_ui.cached.clone();
     let mut draft = TaskScheduleDraft::default();
+    draft.project_id = Some(project_id);
+    draft.workspace_id = route.workspace_id.clone();
     if let Some(first) = data.lanes.first() {
         draft.lane_id = Some(first.lane_id.clone());
         draft.lane_label = first.label.clone();
     }
-    // C001: trigger capability hint. Current daemons bundle M005 with
+    // Trigger capability hint. Current daemons bundle with
     // WorkOrders; older servers leave the row disabled. No protocol
     // change: `supported` is the existing capability flag.
     draft.external_trigger_capable = data.capabilities_supported;
@@ -479,9 +517,6 @@ pub(crate) fn apply_sheet_prefetched(
     draft.requested_sandbox = policy
         .as_ref()
         .map(|view| view.effective_profile.as_str().to_string());
-    if let Some(notice) = fallback_notice {
-        app.messages_state.toasts.warning(&notice);
-    }
     app.dialog_state.task_schedule_draft = Some(draft.clone());
     open_task_schedule_dialog(app, &draft, data.lanes, data.summary);
 }
@@ -506,7 +541,7 @@ fn open_task_schedule_dialog(
         .as_ref()
         .and_then(|lane_id| lanes.iter().position(|lane| &lane.lane_id == lane_id))
         .unwrap_or(0);
-    // C001 queue preview: per-lane order + revision + pinned head from
+    // Queue preview: per-lane order + revision + pinned head from
     // the Task-view cache when available (running/claimed head is a
     // frontend pin hint; durable safety stays CAS-guarded).
     let mut queue_orders: Vec<Vec<String>> = Vec::with_capacity(lanes.len());
@@ -579,41 +614,57 @@ pub(crate) fn confirm_task_schedule(
     gate_join_all: bool,
     model: Option<String>,
 ) {
+    confirm_task_schedule_captured(
+        app,
+        crate::app::state::workspace_view::PendingTaskScheduleConfirm {
+            prompt: app.prompt_state.prompt.get_text(),
+            delay_text,
+            not_before_text,
+            repeat_text,
+            sequential,
+            lane_id,
+            queue_insert_position,
+            queue_expected_revision,
+            external_trigger,
+            gate_join_all,
+            model,
+        },
+    );
+}
+
+fn confirm_task_schedule_captured(
+    app: &mut App,
+    captured: crate::app::state::workspace_view::PendingTaskScheduleConfirm,
+) {
     let mut draft = match app.dialog_state.task_schedule_draft.clone() {
         Some(draft) => draft,
-        None => {
-            app.messages_state
-                .toasts
-                .warning("Scheduling sheet is not open");
-            return;
-        }
+        None => return,
     };
-    draft.delay_text = delay_text;
-    draft.not_before_text = not_before_text;
-    draft.repeat_text = repeat_text;
-    draft.sequential = sequential;
-    if sequential {
-        draft.lane_id = lane_id;
-        draft.queue_insert_position = queue_insert_position;
-        draft.queue_expected_revision = queue_expected_revision;
+    draft.delay_text = captured.delay_text.clone();
+    draft.not_before_text = captured.not_before_text.clone();
+    draft.repeat_text = captured.repeat_text.clone();
+    draft.sequential = captured.sequential;
+    if captured.sequential {
+        draft.lane_id = captured.lane_id.clone();
+        draft.queue_insert_position = captured.queue_insert_position;
+        draft.queue_expected_revision = captured.queue_expected_revision;
     } else {
         draft.queue_insert_position = None;
         draft.queue_expected_revision = None;
     }
-    draft.external_trigger = external_trigger;
-    draft.gate_join = if gate_join_all {
+    draft.external_trigger = captured.external_trigger;
+    draft.gate_join = if captured.gate_join_all {
         crate::app::state::GateJoin::All
     } else {
         crate::app::state::GateJoin::Any
     };
-    if let Some(model) = model {
+    if let Some(model) = captured.model.clone() {
         draft.model = Some(model);
     }
     let validated = match validate_draft(&draft) {
         Ok(validated) => validated,
         Err(error) => {
             sync_sheet_error(app, &error);
-            app.messages_state.toasts.warning(&error);
             return;
         }
     };
@@ -624,50 +675,119 @@ pub(crate) fn confirm_task_schedule(
     if let Some(model) = draft.model.clone() {
         let trimmed = model.trim();
         if !trimmed.is_empty() && !known.is_empty() && !known.iter().any(|m| m == trimmed) {
+            let notice = format!("Task model '{trimmed}' is unavailable; using current model");
+            app.messages_state.toasts.warning(&notice);
             let current = app.agent_state.current_model.clone();
-            app.messages_state.toasts.warning(&format!(
-                "Task model '{trimmed}' is unavailable; using current model"
-            ));
             draft.model = Some(current);
             draft.model_from_task_preference = false;
         }
     }
-    let context = match crate::commands::workspace_dashboard::composer_execution_context(app) {
-        Ok(context) => context,
-        Err(error) => {
-            sync_sheet_error(app, &error);
-            app.messages_state.toasts.error(&error);
-            return;
-        }
+    let project_id = draft
+        .project_id
+        .clone()
+        .or_else(|| app.active_project_id().map(str::to_string))
+        .or_else(|| crate::commands::workspace_dashboard::workspace_selected_project_id(app));
+    let Some(project_id) = project_id else {
+        sync_sheet_error(app, "Task mode needs a project; choose a project first");
+        return;
     };
-    let project_id = match crate::commands::workspace_dashboard::composer_project_id(app)
-        .or_else(|| context.project_id.clone())
-    {
-        Some(project_id) => project_id,
-        None => {
-            let error = "Task mode needs an active project tab".to_string();
-            sync_sheet_error(app, &error);
-            app.messages_state.toasts.error(&error);
-            return;
-        }
-    };
-    let prompt = app.prompt_state.prompt.get_text();
+    let prompt = captured.prompt.clone();
     if prompt.trim().is_empty() {
-        let error = "Task prompt is empty".to_string();
-        sync_sheet_error(app, &error);
-        app.messages_state.toasts.warning(&error);
+        sync_sheet_error(app, "Task prompt is empty");
         return;
     }
-    let request_id = app.dialog_state.work_order_create_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
-        let error = "No active project tab".to_string();
-        sync_sheet_error(app, &error);
-        app.messages_state.toasts.error(&error);
-        let _ = app
-            .dialog_state
-            .work_order_create_request
-            .fail(request_id, error);
+    if task_schedule_selection_conflict(app, &project_id, draft.workspace_id.as_deref()) {
+        sync_sheet_error(app, "Task project changed; task was not scheduled");
         return;
+    }
+    let explicit_workspace = selected_task_workspace_selection(app, &project_id);
+    let target_workspace_id = draft
+        .workspace_id
+        .clone()
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| explicit_workspace.flatten());
+    let (had_candidates, target) = {
+        let candidates = target_tab_candidates(app, &project_id, target_workspace_id.as_deref());
+        let had_candidates = !candidates.is_empty();
+        let target = if had_candidates {
+            match preferred_target_tab(app, &candidates) {
+                Some(tab) => ProjectExecutionContext::from_tab(tab)
+                    .ok()
+                    .map(|context| (context, tab.tab_id.clone())),
+                None => {
+                    sync_sheet_error(
+                        app,
+                        "Task project has multiple open tabs; close one to continue",
+                    );
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        (had_candidates, target)
+    };
+    let (context, tab_id) = if let Some(target) = target {
+        if app.project_tabs.active_tab_id() != Some(&target.1) {
+            crate::commands::project_picker::switch_active_tab(app, &target.1);
+        }
+        target
+    } else {
+        if !had_candidates && app.project_tabs.is_at_capacity() {
+            sync_sheet_error(
+                app,
+                &crate::commands::workspace_dashboard::ComposerRefusal::TabCapacity.to_string(),
+            );
+            return;
+        }
+        let Some(workspace_id) = target_workspace_id else {
+            sync_sheet_error(
+                app,
+                "Selected task has no registered checkout binding; choose a checkout again",
+            );
+            return;
+        };
+        if app
+            .dialog_state
+            .task_schedule_project_resolution_request
+            .is_loading()
+        {
+            sync_sheet_error(
+                app,
+                "Task project restoration is already in progress; task was not scheduled",
+            );
+            return;
+        }
+        if let Some(live) = app.dialog_state.task_schedule_draft.as_mut() {
+            live.project_id = Some(project_id.clone());
+            live.workspace_id = Some(workspace_id.clone());
+        }
+        start_task_schedule_project_resolution(app, project_id, workspace_id, captured);
+        return;
+    };
+    if context.project_id.as_deref() != Some(project_id.as_str()) {
+        sync_sheet_error(app, "Task project changed; task was not scheduled");
+        return;
+    }
+    if let Some(captured_workspace) = draft.workspace_id.as_deref() {
+        if context.workspace_id.as_deref() != Some(captured_workspace) {
+            sync_sheet_error(app, "Task project changed; task was not scheduled");
+            return;
+        }
+    }
+    let request_id = app.dialog_state.work_order_create_request.begin();
+    let route = match capture_route_for_target(app, request_id, context.clone(), tab_id) {
+        Some(route) => route,
+        None => {
+            let error = crate::commands::workspace_dashboard::ComposerRefusal::WorkspaceUnavailable
+                .to_string();
+            sync_sheet_error(app, &error);
+            let _ = app
+                .dialog_state
+                .work_order_create_request
+                .fail(request_id, error);
+            return;
+        }
     };
     let lane_preview = draft.lane_label.clone().or(draft.lane_id.clone());
     let schedule_summary = describe_schedule_full(
@@ -898,14 +1018,17 @@ pub(crate) fn apply_work_order_created(
     } else {
         ""
     };
-    app.messages_state.toasts.info(&format!(
-        "Task {short} created: {schedule_summary}{duplicate_note}"
-    ));
+    app.show_short_or_info(
+        crate::components::dialogs::info::InfoType::TaskList,
+        vec![format!(
+            "Task {short} created: {schedule_summary}{duplicate_note}"
+        )],
+    );
     // Remember the snapshotted Task model through the canonical
     // settings service (best-effort; warn-only on failure, like the
     // session model-preference path).
     persist_task_model_best_effort(app, work_order.requested_model.clone());
-    // C001 §6.2: honor the focused queue insertion position. The
+    // Honor the focused queue insertion position. The
     // WorkOrder was appended by creation; move it to the selected
     // position best-effort via the existing lane CAS contract. Stale
     // revisions refresh with `queue changed; retry` instead of a
@@ -915,7 +1038,7 @@ pub(crate) fn apply_work_order_created(
     }
     // A visible Task view for this project refreshes in place.
     refresh_task_view_if_open(app, &project_id);
-    // C001 §6.4: chain exactly one trigger create when the draft
+    // Chain exactly one trigger create when the draft
     // requested an external gate. The WorkOrder stands regardless;
     // trigger failure surfaces setup-incomplete with a retry path.
     if wants_trigger {
@@ -958,13 +1081,10 @@ fn fallback_pending(
     }
 }
 
-// ── Focused queue placement (C001 §6.2) ─────────────────────────────
+// ── Focused queue placement ─────────────────────────────────────────
 
-/// Best-effort placement of a newly created WorkOrder at the sheet's
-/// focused insertion position. Creation appends; this moves the new
-/// member via the existing lane CAS contract. Stale revisions or order
-/// mismatches refresh with `queue changed; retry` instead of a
-/// speculative order. No fake WorkOrder is ever fabricated.
+/// Best-effort placement of a new WorkOrder at the sheet's insertion position
+/// via lane CAS; stale revisions retry, and no fake WorkOrder is fabricated.
 fn place_new_work_order_in_lane(
     app: &mut App,
     project_id: &str,
@@ -973,12 +1093,15 @@ fn place_new_work_order_in_lane(
     desired_position: usize,
 ) {
     let request_id = app.dialog_state.work_order_reorder_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
-        let _ = app
-            .dialog_state
-            .work_order_reorder_request
-            .fail(request_id, "No active project tab".to_string());
-        return;
+    let route = match capture_route(app, request_id) {
+        Ok(route) => route,
+        Err(refusal) => {
+            let _ = app
+                .dialog_state
+                .work_order_reorder_request
+                .fail(request_id, refusal.to_string());
+            return;
+        }
     };
     let generation = app.dialog_state.task_view.generation;
     let core_client = app.core_client.clone();
@@ -1137,7 +1260,7 @@ fn place_new_work_order_in_lane(
     }
 }
 
-// ── External trigger (C001 §6.3–§6.6, §7) ───────────────────────────
+// ── External trigger ────────────────────────────────────────────────
 
 /// Start one project-authorized `WorkOrderTriggerCreate` bound to the
 /// WorkOrder's single external gate (`trigger_ref: None` binds
@@ -1150,16 +1273,37 @@ pub(crate) fn start_trigger_create(
     trigger_ref: Option<String>,
     idempotency_key: Option<String>,
 ) {
+    if app.ui_state.dialog == Dialog::TaskView {
+        if app.dialog_state.task_view.project_id.as_deref() != Some(project_id.as_str()) {
+            app.messages_state
+                .toasts
+                .error("Trigger creation belongs to a different Task project");
+            return;
+        }
+        if defer_task_view_action_if_needed(
+            app,
+            PendingTaskViewAction::TriggerCreate {
+                work_order_id: work_order_id.clone(),
+                trigger_ref: trigger_ref.clone(),
+                key_prefix: idempotency_key.clone(),
+            },
+        ) {
+            return;
+        }
+    }
     let request_id = app.dialog_state.trigger_create_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
-        let _ = app
-            .dialog_state
-            .trigger_create_request
-            .fail(request_id, "No active project tab".to_string());
-        app.messages_state
-            .toasts
-            .error("Trigger setup needs an active project tab");
-        return;
+    let route = match capture_route(app, request_id) {
+        Ok(route) => route,
+        Err(refusal) => {
+            let _ = app
+                .dialog_state
+                .trigger_create_request
+                .fail(request_id, refusal.to_string());
+            app.messages_state
+                .toasts
+                .error("Selected project context is unavailable; trigger setup was not started");
+            return;
+        }
     };
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
@@ -1260,11 +1404,8 @@ pub(crate) fn start_trigger_create(
     }
 }
 
-/// Apply a trigger-create completion. Success shows the one-time bearer
-/// exactly once (route-scoped); stale routes drop foreground display
-/// without logging the secret and leave active metadata for rotation.
-/// Failures retain the WorkOrder and surface setup-incomplete with a
-/// retry path — never a delete, never a secret-read.
+/// Apply a trigger-create completion. Success shows the one-time bearer once;
+/// stale routes drop display without logging it, and failures offer retry.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_trigger_created(
     app: &mut App,
@@ -1283,10 +1424,8 @@ pub(crate) fn apply_trigger_created(
             .trigger_create_request
             .fail(request_id, error.clone())
         {
-            // C001 case C/D: transient/authorization error without commit
-            // keeps the WorkOrder intact and offers idempotent retry.
-            // Ambiguous timeouts should reconcile first; this path is for
-            // explicit errors, so record setup-incomplete directly.
+            // Case C/D: transient/authorization error without commit keeps the
+            // WorkOrder intact; explicit errors record setup-incomplete for retry.
             app.dialog_state
                 .trigger_setup_error
                 .insert(work_order_id.clone(), error.clone());
@@ -1298,9 +1437,9 @@ pub(crate) fn apply_trigger_created(
                     == Some(project_id.as_str())
             {
                 let short: String = work_order_id.chars().take(8).collect();
-                app.messages_state.toasts.warning(&format!(
-                    "Task {short}: trigger setup incomplete ({error}); press t in the Task view to retry"
-                ));
+                app.messages_state
+                    .toasts
+                    .warning(&format!("Task {short}: trigger setup incomplete ({error})"));
                 sync_task_view_dialog(app);
             } else {
                 refresh_task_view_if_open(app, &project_id);
@@ -1344,11 +1483,6 @@ pub(crate) fn apply_trigger_created(
         // Converged retry or lost one-time response: plaintext cannot be
         // reconstructed. Show active metadata and require explicit rotate
         // for a new bearer (never auto-revoke another bearer's credential).
-        let short: String = work_order_id.chars().take(8).collect();
-        app.messages_state.toasts.info(&format!(
-            "Task {short}: trigger {} is active (secret shown only at creation); press T to rotate for a new bearer",
-            short_trigger_id(&trigger.trigger_id)
-        ));
         sync_task_view_dialog(app);
         refresh_task_view_if_open(app, &project_id);
         return;
@@ -1360,7 +1494,7 @@ pub(crate) fn apply_trigger_created(
                 .trigger_setup_error
                 .insert(work_order_id.clone(), error.clone());
             app.messages_state.toasts.warning(&format!(
-                "Trigger created but the one-time response was unusable ({error}); press T to rotate"
+                "Trigger created but the one-time response was unusable ({error})"
             ));
             sync_task_view_dialog(app);
             return;
@@ -1408,64 +1542,93 @@ pub(crate) fn clear_trigger_secret_on_scope_loss(app: &mut App) {
     app.dialog_state.trigger_create_request.cancel();
 }
 
-fn short_trigger_id(id: &str) -> String {
-    id.chars().take(8).collect()
-}
-
 /// Selected Task-view row's WorkOrder identity, if any.
 fn selected_trigger_target(app: &App) -> Option<(String, String)> {
     let row = app.dialog_state.task_view.selected_row()?;
-    let project_id = app
-        .dialog_state
-        .task_view
-        .project_id
-        .clone()
-        .or_else(|| app.active_project_id().map(str::to_string))?;
+    let project_id = app.dialog_state.task_view.project_id.clone()?;
+    if row.work_order.project_id != project_id {
+        return None;
+    }
     Some((project_id, row.work_order.work_order_id.clone()))
 }
 
-/// C001 §7 + §6.6 case D: list metadata first, then decide. If an active
-/// trigger exists but the bearer is unavailable, require explicit rotate.
-/// If none exists, retry creation with the original key. Never blindly
-/// mint a second credential.
+/// Case D: list metadata first, then decide. If an active trigger exists
+/// but the bearer is unavailable, require explicit rotate. If none exists,
+/// retry creation with the original key. Never blindly mint a second
+/// credential.
 pub(crate) fn setup_trigger_for_selected(app: &mut App) {
-    let Some((project_id, work_order_id)) = selected_trigger_target(app) else {
-        app.messages_state.toasts.info("No task selected");
+    let Some((_, work_order_id)) = selected_trigger_target(app) else {
         return;
     };
+    if defer_task_view_action_if_needed(
+        app,
+        PendingTaskViewAction::TriggerSetup {
+            work_order_id: work_order_id.clone(),
+        },
+    ) {
+        return;
+    }
+    setup_trigger_for_work_order(app, &work_order_id);
+}
+
+fn setup_trigger_for_work_order(app: &mut App, work_order_id: &str) {
     // If we already know an active trigger exists, don't create again —
     // point at rotation instead (prevents accidental second credential).
-    if let Some(triggers) = app.dialog_state.trigger_metadata.get(&work_order_id) {
-        if triggers.iter().any(|t| t.status == "active") {
-            app.messages_state.toasts.info(
-                "An active trigger already exists (secret shown only at creation); press T to rotate for a new bearer",
-            );
-            return;
-        }
+    if app
+        .dialog_state
+        .trigger_metadata
+        .get(work_order_id)
+        .is_some_and(|triggers| triggers.iter().any(|trigger| trigger.status == "active"))
+    {
+        return;
     }
-    // Mark setup pending and reconcile via metadata first (ambiguous
-    // timeout safe). The list completion drives creation only when no
-    // active trigger exists.
+    let Some(project_id) = app.dialog_state.task_view.project_id.clone() else {
+        app.messages_state
+            .toasts
+            .error("Task view has no project for trigger setup");
+        return;
+    };
     app.dialog_state
         .trigger_setup_pending
-        .insert(work_order_id.clone());
-    refresh_trigger_for_selected(app);
-    let _ = project_id;
+        .insert(work_order_id.to_string());
+    refresh_trigger_for_work_order(app, &project_id, work_order_id);
 }
 
 /// Fetch trigger metadata for the selected row (never secrets).
 pub(crate) fn refresh_trigger_for_selected(app: &mut App) {
     let Some((project_id, work_order_id)) = selected_trigger_target(app) else {
-        app.messages_state.toasts.info("No task selected");
         return;
     };
-    let request_id = app.dialog_state.trigger_manage_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
-        let _ = app
-            .dialog_state
-            .trigger_manage_request
-            .fail(request_id, "No active project tab".to_string());
+    if defer_task_view_action_if_needed(
+        app,
+        PendingTaskViewAction::TriggerRefresh {
+            work_order_id: work_order_id.clone(),
+        },
+    ) {
         return;
+    }
+    refresh_trigger_for_work_order(app, &project_id, &work_order_id);
+}
+
+fn refresh_trigger_for_work_order(app: &mut App, project_id: &str, work_order_id: &str) {
+    if app.dialog_state.task_view.project_id.as_deref() != Some(project_id) {
+        app.messages_state
+            .toasts
+            .error("Trigger metadata belongs to a different Task project");
+        return;
+    }
+    let project_id = project_id.to_string();
+    let work_order_id = work_order_id.to_string();
+    let request_id = app.dialog_state.trigger_manage_request.begin();
+    let route = match capture_route(app, request_id) {
+        Ok(route) => route,
+        Err(refusal) => {
+            let _ = app
+                .dialog_state
+                .trigger_manage_request
+                .fail(request_id, refusal.to_string());
+            return;
+        }
     };
     let generation = app.dialog_state.task_view.generation;
     let core_client = app.core_client.clone();
@@ -1617,9 +1780,6 @@ pub(crate) fn apply_triggers_listed(
         .remove(&work_order_id)
     {
         if triggers.iter().any(|t| t.status == "active") {
-            app.messages_state.toasts.info(
-                "An active trigger already exists (secret shown only at creation); press T to rotate for a new bearer",
-            );
             return;
         }
         // No durable trigger: retry creation with the stable key so
@@ -1642,7 +1802,6 @@ pub(crate) fn apply_triggers_listed(
 /// mutation; idempotent/monotonic, fail-closed on authority loss).
 pub(crate) fn revoke_trigger_for_selected(app: &mut App) {
     let Some((project_id, work_order_id)) = selected_trigger_target(app) else {
-        app.messages_state.toasts.info("No task selected");
         return;
     };
     let Some(trigger_id) = app
@@ -1652,18 +1811,54 @@ pub(crate) fn revoke_trigger_for_selected(app: &mut App) {
         .and_then(|triggers| triggers.iter().find(|t| t.status == "active"))
         .map(|t| t.trigger_id.clone())
     else {
-        app.messages_state.toasts.info(
-            "No active trigger to revoke (refresh with e to reconcile, or set one up with t)",
-        );
         return;
     };
-    let request_id = app.dialog_state.trigger_manage_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
-        let _ = app
-            .dialog_state
-            .trigger_manage_request
-            .fail(request_id, "No active project tab".to_string());
+    if defer_task_view_action_if_needed(
+        app,
+        PendingTaskViewAction::TriggerRevoke {
+            work_order_id: work_order_id.clone(),
+            trigger_id: trigger_id.clone(),
+        },
+    ) {
         return;
+    }
+    revoke_trigger_for_work_order(app, &project_id, &work_order_id, &trigger_id);
+}
+
+fn revoke_trigger_for_work_order(
+    app: &mut App,
+    project_id: &str,
+    work_order_id: &str,
+    trigger_id: &str,
+) {
+    let current_active = app
+        .dialog_state
+        .trigger_metadata
+        .get(work_order_id)
+        .is_some_and(|triggers| {
+            triggers
+                .iter()
+                .any(|trigger| trigger.status == "active" && trigger.trigger_id == trigger_id)
+        });
+    if app.dialog_state.task_view.project_id.as_deref() != Some(project_id) || !current_active {
+        app.messages_state
+            .toasts
+            .error("Active trigger identity changed; revoke refused");
+        return;
+    }
+    let project_id = project_id.to_string();
+    let work_order_id = work_order_id.to_string();
+    let trigger_id = trigger_id.to_string();
+    let request_id = app.dialog_state.trigger_manage_request.begin();
+    let route = match capture_route(app, request_id) {
+        Ok(route) => route,
+        Err(refusal) => {
+            let _ = app
+                .dialog_state
+                .trigger_manage_request
+                .fail(request_id, refusal.to_string());
+            return;
+        }
     };
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
@@ -1795,7 +1990,6 @@ pub(crate) fn apply_trigger_revoked(
         list.retain(|existing| existing.trigger_id != trigger_id);
     }
     let _ = project_id;
-    app.messages_state.toasts.info("Trigger revoked");
     sync_task_view_dialog(app);
     refresh_task_view_if_open(
         app,
@@ -1807,36 +2001,72 @@ pub(crate) fn apply_trigger_revoked(
     );
 }
 
-/// Explicit rotation (C001 §7): revoke the old trigger (idempotent)
+/// Explicit rotation: revoke the old trigger (idempotent)
 /// then create a replacement bound to the same external gate, showing
 /// only the new bearer. The human must choose it; lost responses never
 /// auto-revoke.
 pub(crate) fn rotate_trigger_for_selected(app: &mut App) {
-    let Some((project_id, work_order_id)) = selected_trigger_target(app) else {
-        app.messages_state.toasts.info("No task selected");
+    let Some((_, work_order_id)) = selected_trigger_target(app) else {
         return;
     };
-    let active = app
+    let trigger_id = app
         .dialog_state
         .trigger_metadata
         .get(&work_order_id)
-        .and_then(|triggers| triggers.iter().find(|t| t.status == "active"))
-        .cloned();
-    // No active trigger: setup covers it (create/retry, not rotate).
-    let Some(active) = active else {
+        .and_then(|triggers| triggers.iter().find(|trigger| trigger.status == "active"))
+        .map(|trigger| trigger.trigger_id.clone());
+    let Some(trigger_id) = trigger_id else {
         setup_trigger_for_selected(app);
         return;
     };
+    if defer_task_view_action_if_needed(
+        app,
+        PendingTaskViewAction::TriggerRotate {
+            work_order_id: work_order_id.clone(),
+            trigger_id: Some(trigger_id.clone()),
+        },
+    ) {
+        return;
+    }
+    rotate_trigger_for_work_order(app, &work_order_id, Some(&trigger_id));
+}
+
+fn rotate_trigger_for_work_order(app: &mut App, work_order_id: &str, trigger_id: Option<&str>) {
+    let Some(trigger_id) = trigger_id else {
+        setup_trigger_for_work_order(app, work_order_id);
+        return;
+    };
+    let project_id = app.dialog_state.task_view.project_id.clone();
+    let current_active = app
+        .dialog_state
+        .trigger_metadata
+        .get(work_order_id)
+        .is_some_and(|triggers| {
+            triggers
+                .iter()
+                .any(|trigger| trigger.status == "active" && trigger.trigger_id == trigger_id)
+        });
+    let Some(project_id) = project_id.filter(|_| current_active) else {
+        app.messages_state
+            .toasts
+            .error("Active trigger identity changed; rotation refused");
+        return;
+    };
+    let work_order_id = work_order_id.to_string();
+    let trigger_id = trigger_id.to_string();
     // Rotation reports via WorkOrderTriggerCreated, so it owns a
     // trigger_create_request id (not manage). Revoke + create happen in
     // one task; only the new bearer is ever displayed.
     let request_id = app.dialog_state.trigger_create_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
-        let _ = app
-            .dialog_state
-            .trigger_create_request
-            .fail(request_id, "No active project tab".to_string());
-        return;
+    let route = match capture_route(app, request_id) {
+        Ok(route) => route,
+        Err(refusal) => {
+            let _ = app
+                .dialog_state
+                .trigger_create_request
+                .fail(request_id, refusal.to_string());
+            return;
+        }
     };
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
@@ -1871,7 +2101,7 @@ pub(crate) fn rotate_trigger_for_selected(app: &mut App) {
                         uuid::Uuid::new_v4()
                     ),
                     CoreRequest::WorkOrderTriggerRevoke {
-                        trigger_id: active.trigger_id.clone(),
+                        trigger_id: trigger_id.clone(),
                     },
                 ))
                 .await
@@ -2117,7 +2347,7 @@ fn persist_task_model_best_effort(app: &mut App, model: Option<String>) {
         .map(|choice| choice.revision);
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    let route = capture_route(app, request_id);
+    let route = capture_route(app, request_id).ok();
     let scope_tab = route
         .as_ref()
         .and_then(|route| route.tab_id.clone())
@@ -2135,6 +2365,7 @@ fn persist_task_model_best_effort(app: &mut App, model: Option<String>) {
             let Some(core_client) = core_client else {
                 return Some(TuiCommand::TaskModelPrefSaved {
                     request_id,
+                    revision: None,
                     error: Some("Core unavailable; Task model was not remembered".to_string()),
                 });
             };
@@ -2150,22 +2381,25 @@ fn persist_task_model_best_effort(app: &mut App, model: Option<String>) {
                 .await
             {
                 Ok(CoreResponse::ApprovalPreference { preference }) => {
-                    let _ = preference;
                     Some(TuiCommand::TaskModelPrefSaved {
                         request_id,
+                        revision: Some(preference.revision),
                         error: None,
                     })
                 }
                 Ok(CoreResponse::Error { code, message }) => Some(TuiCommand::TaskModelPrefSaved {
                     request_id,
+                    revision: None,
                     error: Some(format!("{code}: {message}")),
                 }),
                 Ok(_) => Some(TuiCommand::TaskModelPrefSaved {
                     request_id,
+                    revision: None,
                     error: Some("Unexpected response while saving Task model".to_string()),
                 }),
                 Err(error) => Some(TuiCommand::TaskModelPrefSaved {
                     request_id,
+                    revision: None,
                     error: Some(error.to_string()),
                 }),
             }
@@ -2181,7 +2415,12 @@ fn persist_task_model_best_effort(app: &mut App, model: Option<String>) {
 
 /// Apply the best-effort Task-model persist. Warn-only; never touches
 /// the prompt, the transcript, or the created WorkOrder.
-pub(crate) fn apply_task_model_pref_saved(app: &mut App, request_id: u64, error: Option<String>) {
+pub(crate) fn apply_task_model_pref_saved(
+    app: &mut App,
+    request_id: u64,
+    revision: Option<u64>,
+    error: Option<String>,
+) {
     if let Some(error) = error {
         if app
             .dialog_state
@@ -2193,6 +2432,9 @@ pub(crate) fn apply_task_model_pref_saved(app: &mut App, request_id: u64, error:
             ));
         }
         return;
+    }
+    if let Some(revision) = revision {
+        app.adopt_runtime_preference_revision(revision);
     }
     let _ = app.dialog_state.task_model_pref_request.finish(request_id);
 }
@@ -2219,33 +2461,752 @@ fn sync_sheet_error(app: &mut App, error: &str) {
 /// projection. One `WorkOrderList` + one `WorkOrderSummary` + one
 /// `WorkOrderLaneList`; occurrence detail stays lazy per selected row.
 pub(crate) fn open_task_view(app: &mut App, command_id: &'static str) {
-    let context = match app.project_execution_context() {
-        Ok(context) => context,
-        Err(error) => {
-            app.messages_state.toasts.error(&error);
+    match crate::commands::workspace_dashboard::begin_composer_target_resolution(app) {
+        crate::commands::workspace_dashboard::ComposerTargetStart::Ready { context, tab_id } => {
+            open_task_view_for_target(app, context, tab_id, command_id);
+        }
+        crate::commands::workspace_dashboard::ComposerTargetStart::Pending(request_id) => {
+            if !crate::commands::workspace_dashboard::defer_composer_target_intent(
+                app,
+                request_id,
+                crate::app::state::workspace_view::PendingComposerTargetIntent::TaskView {
+                    command_id,
+                },
+            ) {
+                crate::commands::workspace_dashboard::cancel_composer_target_request(
+                    app, request_id,
+                );
+                app.messages_state
+                    .toasts
+                    .error("Could not retain the pending Task view action");
+            }
+        }
+        crate::commands::workspace_dashboard::ComposerTargetStart::Refused(refusal) => {
+            app.messages_state.toasts.error(&refusal.to_string());
+        }
+    }
+}
+
+pub(crate) fn open_task_view_for_target(
+    app: &mut App,
+    context: ProjectExecutionContext,
+    tab_id: crate::app::state::ProjectTabId,
+    command_id: &'static str,
+) {
+    let Some(project_id) = context.project_id.clone() else {
+        app.messages_state.toasts.error("Task view needs a project");
+        return;
+    };
+    let target_valid = app
+        .project_tabs
+        .get(&tab_id)
+        .is_some_and(|tab| tab.project_id.as_deref() == Some(project_id.as_str()));
+    app.dialog_state.task_view.workspace_id = context.workspace_id.clone();
+    ensure_task_view_dialog(app, &project_id);
+    if !target_valid && defer_task_view_action_if_needed(app, PendingTaskViewAction::Refresh) {
+        return;
+    }
+    start_task_view_refresh(app, project_id, command_id);
+}
+
+/// Queue one Task action behind ProjectGet when its owning tab is unusable; true if consumed.
+pub(crate) fn defer_task_view_action_if_needed(
+    app: &mut App,
+    action: PendingTaskViewAction,
+) -> bool {
+    if app.ui_state.dialog != Dialog::TaskView {
+        return false;
+    }
+    let Some(project_id) = app.dialog_state.task_view.project_id.clone() else {
+        app.messages_state
+            .toasts
+            .error("Task view has no captured project identity");
+        return true;
+    };
+    let workspace_id = app
+        .dialog_state
+        .task_view
+        .workspace_id
+        .clone()
+        .filter(|id| !id.trim().is_empty());
+    let candidates = target_tab_candidates(app, &project_id, workspace_id.as_deref());
+    if let Some(tab) = preferred_target_tab(app, &candidates) {
+        if ProjectExecutionContext::from_tab(tab).is_ok() {
+            return false;
+        }
+    } else if !candidates.is_empty() {
+        app.messages_state
+            .toasts
+            .error("Task project has multiple open tabs");
+        return true;
+    } else if app.project_tabs.is_at_capacity() {
+        report_task_tab_capacity(app);
+        return true;
+    }
+    let Some(workspace_id) = workspace_id else {
+        app.messages_state
+            .toasts
+            .error("Task view has no captured checkout identity; refusing to materialize a tab");
+        return true;
+    };
+    if app
+        .dialog_state
+        .task_view
+        .project_resolution_request
+        .is_loading()
+    {
+        app.messages_state
+            .toasts
+            .warning("Task project restoration is already in progress; action was not queued");
+        return true;
+    }
+    start_task_view_project_resolution(app, project_id, workspace_id, action);
+    true
+}
+
+fn report_task_tab_capacity(app: &mut App) {
+    app.messages_state
+        .toasts
+        .error(&crate::commands::workspace_dashboard::ComposerRefusal::TabCapacity.to_string());
+}
+
+fn start_task_view_project_resolution(
+    app: &mut App,
+    project_id: String,
+    workspace_id: String,
+    action: PendingTaskViewAction,
+) {
+    let request_id = app
+        .dialog_state
+        .task_view
+        .project_resolution_request
+        .begin();
+    let generation = app.dialog_state.task_view.generation;
+    let reconnect_epoch = app.routing_registry.reconnect_epoch;
+    app.dialog_state.task_view.pending_project_resolution =
+        Some(PendingTaskViewProjectResolution {
+            request_id,
+            project_id: project_id.clone(),
+            workspace_id: workspace_id.clone(),
+            generation,
+            reconnect_epoch,
+            action,
+        });
+    let Some(tx) = app.tui_cmd_tx.clone() else {
+        fail_task_project_resolution(
+            app,
+            request_id,
+            "TUI command channel unavailable; Task project was not restored".to_string(),
+        );
+        return;
+    };
+    let core_client = app.core_client.clone();
+    let task_project_id = project_id.clone();
+    let task_id = crate::async_cmd::spawn_registered_tui_task(
+        Some(tx),
+        &mut app.task_registry,
+        TuiTaskKind::Command,
+        "task_project_materialization",
+        async move {
+            let (project, error) = fetch_project_details_for_materialization(
+                core_client,
+                request_id,
+                task_project_id.clone(),
+            )
+            .await;
+            Some(TuiCommand::TaskProjectMaterialized {
+                request_id,
+                project_id: task_project_id,
+                workspace_id,
+                generation,
+                reconnect_epoch,
+                project,
+                error,
+            })
+        },
+    );
+    if task_id.is_none() {
+        fail_task_project_resolution(
+            app,
+            request_id,
+            "TUI task could not be registered; Task project was not restored".to_string(),
+        );
+    }
+}
+
+fn fail_task_project_resolution(app: &mut App, request_id: u64, error: String) {
+    let pending = app.dialog_state.task_view.pending_project_resolution.take();
+    if pending
+        .as_ref()
+        .is_some_and(|pending| pending.request_id != request_id)
+    {
+        app.dialog_state.task_view.pending_project_resolution = pending;
+        return;
+    }
+    if app
+        .dialog_state
+        .task_view
+        .project_resolution_request
+        .is_current(request_id)
+    {
+        let _ = app
+            .dialog_state
+            .task_view
+            .project_resolution_request
+            .fail(request_id, error.clone());
+        if pending.as_ref().is_some_and(|pending| {
+            matches!(pending.action, PendingTaskViewAction::TestRunHistory { .. })
+        }) {
+            app.dialog_state.test_run_history_request.cancel();
+        }
+        app.messages_state.toasts.error(&error);
+    }
+}
+
+/// Apply one ProjectGet only when its captured identities and view generation still hold.
+pub(crate) fn apply_task_project_materialized(
+    app: &mut App,
+    request_id: u64,
+    project_id: String,
+    workspace_id: String,
+    generation: u64,
+    reconnect_epoch: u64,
+    project: Option<Box<codegg::protocol::dto::ProjectDetailsDto>>,
+    error: Option<String>,
+) {
+    let current = app
+        .dialog_state
+        .task_view
+        .pending_project_resolution
+        .as_ref()
+        .is_some_and(|pending| {
+            pending.request_id == request_id
+                && pending.project_id == project_id
+                && pending.workspace_id == workspace_id
+                && pending.generation == generation
+                && pending.reconnect_epoch == reconnect_epoch
+        })
+        && app
+            .dialog_state
+            .task_view
+            .project_resolution_request
+            .is_current(request_id)
+        && app
+            .dialog_state
+            .task_view
+            .project_resolution_request
+            .is_loading()
+        && app.dialog_state.task_view.project_id.as_deref() == Some(project_id.as_str())
+        && app.dialog_state.task_view.workspace_id.as_deref() == Some(workspace_id.as_str())
+        && app.dialog_state.task_view.generation == generation
+        && app.routing_registry.reconnect_epoch == reconnect_epoch
+        && app.ui_state.dialog == Dialog::TaskView;
+    if !current {
+        return;
+    }
+    let project = match (project, error) {
+        (Some(project), None) if project.project.project_id == project_id => project,
+        (Some(_), None) => {
+            fail_task_project_resolution(
+                app,
+                request_id,
+                "ProjectGet returned a different project identity".to_string(),
+            );
+            return;
+        }
+        (_, Some(error)) => {
+            fail_task_project_resolution(app, request_id, error);
+            return;
+        }
+        (None, None) => {
+            fail_task_project_resolution(
+                app,
+                request_id,
+                "ProjectGet returned no project data".to_string(),
+            );
             return;
         }
     };
-    let Some(project_id) = context.project_id.clone() else {
-        app.messages_state
-            .toasts
-            .error("Task view needs an active project tab; choose a project first");
+    let mut workspaces = project
+        .workspaces
+        .iter()
+        .filter(|workspace| workspace.workspace_id == workspace_id);
+    let Some(workspace) = workspaces.next() else {
+        fail_task_project_resolution(
+            app,
+            request_id,
+            "ProjectGet does not contain the Task view's captured workspace".to_string(),
+        );
         return;
     };
-    ensure_task_view_dialog(app, &project_id);
-    start_task_view_refresh(app, project_id, command_id);
+    if workspaces.next().is_some() {
+        fail_task_project_resolution(
+            app,
+            request_id,
+            "ProjectGet contains ambiguous entries for the captured workspace".to_string(),
+        );
+        return;
+    }
+    let Some(root) = workspace
+        .canonical_root
+        .as_deref()
+        .filter(|root| !root.trim().is_empty())
+    else {
+        fail_task_project_resolution(
+            app,
+            request_id,
+            "ProjectGet workspace has no usable canonical root".to_string(),
+        );
+        return;
+    };
+    let candidates = target_tab_candidates(app, &project_id, Some(workspace_id.as_str()));
+    let had_candidates = !candidates.is_empty();
+    let preferred = preferred_target_tab(app, &candidates).map(|tab| tab.tab_id.clone());
+    let tab_id = if let Some(tab_id) = preferred {
+        let Some(tab) = app.project_tabs.get_mut(&tab_id) else {
+            fail_task_project_resolution(
+                app,
+                request_id,
+                "Task project tab disappeared during materialization".to_string(),
+            );
+            return;
+        };
+        tab.workspace_root = Some(std::path::PathBuf::from(root));
+        tab.project_details = Some((*project).clone());
+        tab_id
+    } else if had_candidates {
+        fail_task_project_resolution(
+            app,
+            request_id,
+            "Task project has multiple open tabs; refusing ambiguous materialization".to_string(),
+        );
+        return;
+    } else {
+        if app.project_tabs.is_at_capacity() {
+            fail_task_project_resolution(
+                app,
+                request_id,
+                crate::commands::workspace_dashboard::ComposerRefusal::TabCapacity.to_string(),
+            );
+            return;
+        }
+        let label = if project.project.display_name.trim().is_empty() {
+            workspace.display_name.clone()
+        } else {
+            project.project.display_name.clone()
+        };
+        let mut tab = crate::app::state::ProjectTabState::empty(
+            crate::app::state::ProjectTabId::new(),
+            crate::app::state::project_picker::truncate_tab_label(&label),
+        );
+        tab.project_id = Some(project_id.clone());
+        tab.workspace_id = Some(workspace_id.clone());
+        tab.workspace_root = Some(std::path::PathBuf::from(root));
+        tab.project_details = Some((*project).clone());
+        app.project_tabs.add_tab(tab)
+    };
+    if !app
+        .dialog_state
+        .task_view
+        .project_resolution_request
+        .finish(request_id)
+    {
+        return;
+    }
+    let pending = app
+        .dialog_state
+        .task_view
+        .pending_project_resolution
+        .take()
+        .expect("current Task project resolution has its pending action");
+    crate::commands::project_picker::switch_active_tab(app, &tab_id);
+    app.schedule_manifest_save();
+    continue_task_view_action(app, pending.action);
+}
+
+async fn fetch_project_details_for_materialization(
+    core_client: Option<std::sync::Arc<dyn CoreClient>>,
+    request_id: u64,
+    project_id: String,
+) -> (
+    Option<Box<codegg::protocol::dto::ProjectDetailsDto>>,
+    Option<String>,
+) {
+    let Some(core_client) = core_client else {
+        return (None, Some("Core unavailable".to_string()));
+    };
+    let response = tokio::time::timeout(
+        TASK_PROJECT_GET_TIMEOUT,
+        core_client.request(codegg::core::new_request(
+            format!("task-project-{request_id}-{}", uuid::Uuid::new_v4()),
+            CoreRequest::ProjectGet { project_id },
+        )),
+    )
+    .await;
+    match response {
+        Ok(Ok(CoreResponse::ProjectGet { project })) => (Some(Box::new(project)), None),
+        Ok(Ok(CoreResponse::Error { code, message })) => (None, Some(format!("{code}: {message}"))),
+        Ok(Ok(other)) => (
+            None,
+            Some(format!("unexpected ProjectGet response: {other:?}")),
+        ),
+        Ok(Err(error)) => (None, Some(error.to_string())),
+        Err(_) => (
+            None,
+            Some(format!(
+                "ProjectGet timed out after {} seconds",
+                TASK_PROJECT_GET_TIMEOUT.as_secs()
+            )),
+        ),
+    }
+}
+
+fn start_task_schedule_project_resolution(
+    app: &mut App,
+    project_id: String,
+    workspace_id: String,
+    captured: crate::app::state::workspace_view::PendingTaskScheduleConfirm,
+) {
+    let request_id = app
+        .dialog_state
+        .task_schedule_project_resolution_request
+        .begin();
+    let reconnect_epoch = app.routing_registry.reconnect_epoch;
+    app.dialog_state.pending_task_schedule_project_resolution =
+        Some(PendingTaskScheduleProjectResolution {
+            request_id,
+            project_id: project_id.clone(),
+            workspace_id: workspace_id.clone(),
+            reconnect_epoch,
+            captured,
+        });
+    let Some(tx) = app.tui_cmd_tx.clone() else {
+        fail_task_schedule_project_resolution(
+            app,
+            request_id,
+            "TUI command channel unavailable; task was not scheduled".to_string(),
+        );
+        return;
+    };
+    let core_client = app.core_client.clone();
+    let task_project_id = project_id.clone();
+    let task_id = crate::async_cmd::spawn_registered_tui_task(
+        Some(tx),
+        &mut app.task_registry,
+        TuiTaskKind::Command,
+        "task_schedule_project_materialization",
+        async move {
+            let (project, error) = fetch_project_details_for_materialization(
+                core_client,
+                request_id,
+                task_project_id.clone(),
+            )
+            .await;
+            Some(TuiCommand::TaskScheduleProjectMaterialized {
+                request_id,
+                project_id: task_project_id,
+                workspace_id,
+                reconnect_epoch,
+                project,
+                error,
+            })
+        },
+    );
+    if task_id.is_none() {
+        fail_task_schedule_project_resolution(
+            app,
+            request_id,
+            "TUI task could not be registered; task was not scheduled".to_string(),
+        );
+    }
+}
+
+fn fail_task_schedule_project_resolution(app: &mut App, request_id: u64, error: String) {
+    let pending = app
+        .dialog_state
+        .pending_task_schedule_project_resolution
+        .take();
+    if pending
+        .as_ref()
+        .is_some_and(|pending| pending.request_id != request_id)
+    {
+        app.dialog_state.pending_task_schedule_project_resolution = pending;
+        return;
+    }
+    if app
+        .dialog_state
+        .task_schedule_project_resolution_request
+        .is_current(request_id)
+    {
+        let _ = app
+            .dialog_state
+            .task_schedule_project_resolution_request
+            .fail(request_id, error.clone());
+        sync_sheet_error(app, &error);
+    }
+}
+
+/// Apply one ProjectGet only while the confirmed schedule identity and selection hold.
+pub(crate) fn apply_task_schedule_project_materialized(
+    app: &mut App,
+    request_id: u64,
+    project_id: String,
+    workspace_id: String,
+    reconnect_epoch: u64,
+    project: Option<Box<codegg::protocol::dto::ProjectDetailsDto>>,
+    error: Option<String>,
+) {
+    let matches_pending = app
+        .dialog_state
+        .pending_task_schedule_project_resolution
+        .as_ref()
+        .is_some_and(|pending| {
+            pending.request_id == request_id
+                && pending.project_id == project_id
+                && pending.workspace_id == workspace_id
+                && pending.reconnect_epoch == reconnect_epoch
+        })
+        && app
+            .dialog_state
+            .task_schedule_project_resolution_request
+            .is_current(request_id)
+        && app
+            .dialog_state
+            .task_schedule_project_resolution_request
+            .is_loading()
+        && app.routing_registry.reconnect_epoch == reconnect_epoch;
+    if !matches_pending {
+        return;
+    }
+    let selection_current = app.ui_state.dialog == Dialog::TaskSchedule
+        && app
+            .dialog_state
+            .task_schedule_draft
+            .as_ref()
+            .is_some_and(|draft| {
+                draft.project_id.as_deref() == Some(project_id.as_str())
+                    && draft.workspace_id.as_deref() == Some(workspace_id.as_str())
+            });
+    if !selection_current {
+        app.dialog_state.pending_task_schedule_project_resolution = None;
+        let _ = app
+            .dialog_state
+            .task_schedule_project_resolution_request
+            .fail(
+                request_id,
+                "Task project changed; task was not scheduled".to_string(),
+            );
+        if app.ui_state.dialog == Dialog::TaskSchedule {
+            sync_sheet_error(app, "Task project changed; task was not scheduled");
+        }
+        return;
+    }
+    if task_schedule_selection_conflict(app, &project_id, Some(workspace_id.as_str())) {
+        fail_task_schedule_project_resolution(
+            app,
+            request_id,
+            "Task project changed; task was not scheduled".to_string(),
+        );
+        return;
+    }
+    let project = match (project, error) {
+        (Some(project), None) if project.project.project_id == project_id => project,
+        (Some(_), None) => {
+            fail_task_schedule_project_resolution(
+                app,
+                request_id,
+                "ProjectGet returned a different project identity".to_string(),
+            );
+            return;
+        }
+        (_, Some(error)) => {
+            fail_task_schedule_project_resolution(app, request_id, error);
+            return;
+        }
+        (None, None) => {
+            fail_task_schedule_project_resolution(
+                app,
+                request_id,
+                "ProjectGet returned no project data".to_string(),
+            );
+            return;
+        }
+    };
+    let mut workspaces = project
+        .workspaces
+        .iter()
+        .filter(|workspace| workspace.workspace_id == workspace_id);
+    let Some(workspace) = workspaces.next() else {
+        fail_task_schedule_project_resolution(
+            app,
+            request_id,
+            "ProjectGet does not contain the Task schedule's captured workspace".to_string(),
+        );
+        return;
+    };
+    if workspaces.next().is_some() {
+        fail_task_schedule_project_resolution(
+            app,
+            request_id,
+            "ProjectGet contains ambiguous entries for the captured workspace".to_string(),
+        );
+        return;
+    }
+    let Some(root) = workspace
+        .canonical_root
+        .as_deref()
+        .filter(|root| !root.trim().is_empty())
+    else {
+        fail_task_schedule_project_resolution(
+            app,
+            request_id,
+            "ProjectGet workspace has no usable canonical root".to_string(),
+        );
+        return;
+    };
+    let candidates = target_tab_candidates(app, &project_id, Some(workspace_id.as_str()));
+    let had_candidates = !candidates.is_empty();
+    let preferred = preferred_target_tab(app, &candidates).map(|tab| tab.tab_id.clone());
+    let tab_id = if let Some(tab_id) = preferred {
+        let Some(tab) = app.project_tabs.get_mut(&tab_id) else {
+            fail_task_schedule_project_resolution(
+                app,
+                request_id,
+                "Task project tab disappeared during materialization".to_string(),
+            );
+            return;
+        };
+        tab.workspace_root = Some(std::path::PathBuf::from(root));
+        tab.project_details = Some((*project).clone());
+        tab_id
+    } else if had_candidates {
+        fail_task_schedule_project_resolution(
+            app,
+            request_id,
+            "Task project has multiple open tabs; refusing ambiguous materialization".to_string(),
+        );
+        return;
+    } else {
+        if app.project_tabs.is_at_capacity() {
+            fail_task_schedule_project_resolution(
+                app,
+                request_id,
+                crate::commands::workspace_dashboard::ComposerRefusal::TabCapacity.to_string(),
+            );
+            return;
+        }
+        let label = if project.project.display_name.trim().is_empty() {
+            workspace.display_name.clone()
+        } else {
+            project.project.display_name.clone()
+        };
+        let mut tab = crate::app::state::ProjectTabState::empty(
+            crate::app::state::ProjectTabId::new(),
+            crate::app::state::project_picker::truncate_tab_label(&label),
+        );
+        tab.project_id = Some(project_id.clone());
+        tab.workspace_id = Some(workspace_id.clone());
+        tab.workspace_root = Some(std::path::PathBuf::from(root));
+        tab.project_details = Some((*project).clone());
+        app.project_tabs.add_tab(tab)
+    };
+    if !app
+        .dialog_state
+        .task_schedule_project_resolution_request
+        .finish(request_id)
+    {
+        return;
+    }
+    let Some(pending) = app
+        .dialog_state
+        .pending_task_schedule_project_resolution
+        .take()
+    else {
+        return;
+    };
+    crate::commands::project_picker::switch_active_tab(app, &tab_id);
+    app.schedule_manifest_save();
+    confirm_task_schedule_captured(app, pending.captured);
+}
+
+fn continue_task_view_action(app: &mut App, action: PendingTaskViewAction) {
+    match action {
+        PendingTaskViewAction::Refresh => refresh_task_view(app),
+        PendingTaskViewAction::Open { work_order_id } => open_task_by_id(app, &work_order_id),
+        PendingTaskViewAction::Reorder {
+            work_order_id,
+            delta,
+        } => start_lane_reorder_for(app, &work_order_id, delta),
+        PendingTaskViewAction::Detail { work_order_id } => {
+            fetch_task_detail_for_id(app, &work_order_id)
+        }
+        PendingTaskViewAction::Cancel { work_order_id } => {
+            mutate_task_by_id(app, "cancel", &work_order_id)
+        }
+        PendingTaskViewAction::Resume { work_order_id } => {
+            mutate_task_by_id(app, "resume", &work_order_id)
+        }
+        PendingTaskViewAction::TriggerSetup { work_order_id } => {
+            setup_trigger_for_work_order(app, &work_order_id)
+        }
+        PendingTaskViewAction::TriggerCreate {
+            work_order_id,
+            trigger_ref,
+            key_prefix,
+        } => {
+            let Some(project_id) = app.dialog_state.task_view.project_id.clone() else {
+                app.messages_state
+                    .toasts
+                    .error("Task view has no project for trigger creation");
+                return;
+            };
+            start_trigger_create(app, project_id, work_order_id, trigger_ref, key_prefix);
+        }
+        PendingTaskViewAction::TriggerRefresh { work_order_id } => {
+            let Some(project_id) = app.dialog_state.task_view.project_id.clone() else {
+                app.messages_state
+                    .toasts
+                    .error("Task view has no project for trigger refresh");
+                return;
+            };
+            refresh_trigger_for_work_order(app, &project_id, &work_order_id);
+        }
+        PendingTaskViewAction::TriggerRevoke {
+            work_order_id,
+            trigger_id,
+        } => {
+            let Some(project_id) = app.dialog_state.task_view.project_id.clone() else {
+                app.messages_state
+                    .toasts
+                    .error("Task view has no project for trigger revoke");
+                return;
+            };
+            revoke_trigger_for_work_order(app, &project_id, &work_order_id, &trigger_id)
+        }
+        PendingTaskViewAction::TriggerRotate {
+            work_order_id,
+            trigger_id,
+        } => rotate_trigger_for_work_order(app, &work_order_id, trigger_id.as_deref()),
+        PendingTaskViewAction::TestRunHistory { history_request_id } => {
+            crate::commands::run_rerun::start_test_run_history_for_target(app, history_request_id)
+        }
+    }
 }
 
 /// Refresh the visible Task view projection (no-op when the view is
 /// not bound to a project).
 pub(crate) fn refresh_task_view(app: &mut App) {
-    let Some(project_id) = app
-        .dialog_state
-        .task_view
-        .project_id
-        .clone()
-        .or_else(|| app.active_project_id().map(str::to_string))
-    else {
+    if app.ui_state.dialog == Dialog::TaskView
+        && defer_task_view_action_if_needed(app, PendingTaskViewAction::Refresh)
+    {
+        return;
+    }
+    let project_id = app.dialog_state.task_view.project_id.clone().or_else(|| {
+        (app.ui_state.dialog != Dialog::TaskView)
+            .then(|| app.active_project_id().map(str::to_string))
+            .flatten()
+    });
+    let Some(project_id) = project_id else {
         return;
     };
     ensure_task_view_dialog(app, &project_id);
@@ -2264,23 +3225,28 @@ fn ensure_task_view_dialog(app: &mut App, project_id: &str) {
 
 fn start_task_view_refresh(app: &mut App, project_id: String, command_id: &'static str) {
     let request_id = app.dialog_state.work_order_list_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
-        let _ = app
-            .dialog_state
-            .work_order_list_request
-            .fail(request_id, "No active project tab".to_string());
-        app.dialog_state.task_view.loading = false;
-        return;
+    let route = match capture_route(app, request_id) {
+        Ok(route) => route,
+        Err(refusal) => {
+            let message = refusal.to_string();
+            let _ = app
+                .dialog_state
+                .work_order_list_request
+                .fail(request_id, message.clone());
+            app.dialog_state.task_view.loading = false;
+            app.dialog_state.task_view.error = Some(message);
+            sync_task_view_dialog(app);
+            return;
+        }
     };
     let generation = app.dialog_state.task_view.begin_refresh(&project_id);
     sync_task_view_dialog(app);
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let scope = task_scope(&route);
-    // M007-D: the daemon owns the effect. The listing is the catalog's
-    // `tasks` command (or `task` — the two share one effect, and each is
-    // executed under the id the user typed), and the bound travels as the
-    // command's argument.
+    // The daemon owns the effect. The listing is the catalog's
+    // `tasks` command, and the bound travels as the command's argument.
+    // Retired the `/task` spelling; the daemon serves `tasks` alone.
     let command_scope = crate::command_route::scope_for(app);
     let command_scope = codegg::protocol::core::CommandCatalogScopeDto {
         project_id: project_id.clone(),
@@ -2490,9 +3456,6 @@ pub(crate) fn apply_task_view_refreshed(
                 app.dialog_state.task_view.loading = false;
                 app.dialog_state.task_view.error = Some(error.clone());
                 sync_task_view_dialog(app);
-                if app.ui_state.dialog == Dialog::TaskView {
-                    app.messages_state.toasts.warning(&error);
-                }
             }
         }
         return;
@@ -2609,19 +3572,51 @@ fn sync_task_view_dialog(app: &mut App) {
 
 /// Fetch occurrence detail for the selected row only (never N+1).
 pub(crate) fn fetch_selected_task_detail(app: &mut App) {
-    let Some(row) = app.dialog_state.task_view.selected_row().cloned() else {
-        app.messages_state.toasts.info("No task selected");
+    let Some(row) = app.dialog_state.task_view.selected_row() else {
         return;
     };
     let work_order_id = row.work_order.work_order_id.clone();
+    if defer_task_view_action_if_needed(
+        app,
+        PendingTaskViewAction::Detail {
+            work_order_id: work_order_id.clone(),
+        },
+    ) {
+        return;
+    }
+    fetch_task_detail_for_id(app, &work_order_id);
+}
+
+fn fetch_task_detail_for_id(app: &mut App, work_order_id: &str) {
+    let Some(row) = app
+        .dialog_state
+        .task_view
+        .rows
+        .iter()
+        .find(|row| row.work_order.work_order_id == work_order_id)
+        .cloned()
+    else {
+        return;
+    };
+    if app.dialog_state.task_view.project_id.as_deref() != Some(row.work_order.project_id.as_str())
+    {
+        app.messages_state
+            .toasts
+            .error("Task detail belongs to a different project");
+        return;
+    }
+    let work_order_id = work_order_id.to_string();
     let generation = app.dialog_state.task_view.generation;
     let request_id = app.dialog_state.work_order_occurrence_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
-        let _ = app
-            .dialog_state
-            .work_order_occurrence_request
-            .fail(request_id, "No active project tab".to_string());
-        return;
+    let route = match capture_route(app, request_id) {
+        Ok(route) => route,
+        Err(refusal) => {
+            let _ = app
+                .dialog_state
+                .work_order_occurrence_request
+                .fail(request_id, refusal.to_string());
+            return;
+        }
     };
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
@@ -2759,23 +3754,44 @@ pub(crate) fn apply_occurrence_loaded(
 /// moves. Every move carries the expected lane revision; conflicts
 /// refresh the lane with "queue changed; retry".
 pub(crate) fn start_lane_reorder(app: &mut App, delta: isize) {
-    let Some(row) = app.dialog_state.task_view.selected_row().cloned() else {
-        app.messages_state.toasts.info("No task selected");
+    let Some(row) = app.dialog_state.task_view.selected_row() else {
         return;
     };
-    if row.is_running() {
-        app.messages_state
-            .toasts
-            .warning("Running tasks are pinned; only waiting tasks can be reordered");
-        return;
-    }
-    if row.is_terminal() {
-        app.messages_state
-            .toasts
-            .warning("Terminal tasks cannot be reordered");
-        return;
-    }
     let work_order_id = row.work_order.work_order_id.clone();
+    if defer_task_view_action_if_needed(
+        app,
+        PendingTaskViewAction::Reorder {
+            work_order_id: work_order_id.clone(),
+            delta,
+        },
+    ) {
+        return;
+    }
+    start_lane_reorder_for(app, &work_order_id, delta);
+}
+
+fn start_lane_reorder_for(app: &mut App, work_order_id: &str, delta: isize) {
+    let Some(row) = app
+        .dialog_state
+        .task_view
+        .rows
+        .iter()
+        .find(|row| row.work_order.work_order_id == work_order_id)
+        .cloned()
+    else {
+        return;
+    };
+    if row.is_running() || row.is_terminal() {
+        return;
+    }
+    if app.dialog_state.task_view.project_id.as_deref() != Some(row.work_order.project_id.as_str())
+    {
+        app.messages_state
+            .toasts
+            .error("Task reorder belongs to a different project");
+        return;
+    }
+    let work_order_id = work_order_id.to_string();
     let Some(lane) = app
         .dialog_state
         .task_view
@@ -2784,9 +3800,6 @@ pub(crate) fn start_lane_reorder(app: &mut App, delta: isize) {
         .find(|lane| lane.ordered_work_order_ids.contains(&work_order_id))
         .cloned()
     else {
-        app.messages_state
-            .toasts
-            .warning("Selected task is not in a sequence lane; enable sequential ordering first");
         return;
     };
     // Pinned head: the first member when it has a running/claimed
@@ -2809,19 +3822,19 @@ pub(crate) fn start_lane_reorder(app: &mut App, delta: isize) {
         &work_order_id,
         delta,
     ) else {
-        app.messages_state
-            .toasts
-            .info("Task cannot move there (lane head is pinned or at the edge)");
         return;
     };
     let generation = app.dialog_state.task_view.generation;
     let request_id = app.dialog_state.work_order_reorder_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
-        let _ = app
-            .dialog_state
-            .work_order_reorder_request
-            .fail(request_id, "No active project tab".to_string());
-        return;
+    let route = match capture_route(app, request_id) {
+        Ok(route) => route,
+        Err(refusal) => {
+            let _ = app
+                .dialog_state
+                .work_order_reorder_request
+                .fail(request_id, refusal.to_string());
+            return;
+        }
     };
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
@@ -2927,7 +3940,7 @@ pub(crate) fn apply_lane_reordered(
             && app.dialog_state.task_view.generation == generation
         {
             if error.contains("work_order_revision_conflict") {
-                app.messages_state.toasts.warning("Queue changed; retry");
+                app.messages_state.toasts.warning("Queue changed");
             } else {
                 app.messages_state.toasts.warning(&error);
             }
@@ -2962,7 +3975,6 @@ pub(crate) fn apply_lane_reordered(
     {
         lane.revision = revision;
     }
-    app.messages_state.toasts.info("Task order updated");
     refresh_task_view(app);
 }
 
@@ -2980,34 +3992,63 @@ pub(crate) fn resume_selected_task(app: &mut App) {
 }
 
 fn mutate_selected_task(app: &mut App, op: &str) {
-    let Some(row) = app.dialog_state.task_view.selected_row().cloned() else {
-        app.messages_state.toasts.info("No task selected");
+    let Some(row) = app.dialog_state.task_view.selected_row() else {
         return;
     };
-    if row.is_running() {
-        app.messages_state.toasts.warning(
-            "Running tasks use session controls (stop/cancel/steer); Task view only cancels waiting work",
-        );
+    if row.is_running()
+        || (op == "resume" && row.work_order.state != "paused")
+        || (op == "cancel" && row.is_terminal())
+    {
         return;
     }
-    if op == "resume" && row.work_order.state != "paused" {
+    let work_order_id = row.work_order.work_order_id.clone();
+    let action = match op {
+        "cancel" => PendingTaskViewAction::Cancel {
+            work_order_id: work_order_id.clone(),
+        },
+        "resume" => PendingTaskViewAction::Resume {
+            work_order_id: work_order_id.clone(),
+        },
+        _ => return,
+    };
+    if defer_task_view_action_if_needed(app, action) {
+        return;
+    }
+    mutate_task_by_id(app, op, &work_order_id);
+}
+
+fn mutate_task_by_id(app: &mut App, op: &str, work_order_id: &str) {
+    let Some(row) = app
+        .dialog_state
+        .task_view
+        .rows
+        .iter()
+        .find(|row| row.work_order.work_order_id == work_order_id)
+        .cloned()
+    else {
+        return;
+    };
+    if app.dialog_state.task_view.project_id.as_deref() != Some(row.work_order.project_id.as_str())
+        || row.is_running()
+        || (op == "resume" && row.work_order.state != "paused")
+        || (op == "cancel" && row.is_terminal())
+    {
         app.messages_state
             .toasts
-            .warning("Only paused tasks can be resumed");
-        return;
-    }
-    if op == "cancel" && row.is_terminal() {
-        app.messages_state.toasts.info("Task is already terminal");
+            .error("Task action no longer matches its project or state");
         return;
     }
     let generation = app.dialog_state.task_view.generation;
     let request_id = app.dialog_state.work_order_mutation_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
-        let _ = app
-            .dialog_state
-            .work_order_mutation_request
-            .fail(request_id, "No active project tab".to_string());
-        return;
+    let route = match capture_route(app, request_id) {
+        Ok(route) => route,
+        Err(refusal) => {
+            let _ = app
+                .dialog_state
+                .work_order_mutation_request
+                .fail(request_id, refusal.to_string());
+            return;
+        }
     };
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
@@ -3103,8 +4144,8 @@ pub(crate) fn apply_task_mutation_finished(
     request_id: u64,
     route: UiRouteToken,
     generation: u64,
-    op: String,
-    work_order_id: String,
+    _op: String,
+    _work_order_id: String,
     error: Option<String>,
 ) {
     if let Some(error) = error {
@@ -3133,15 +4174,6 @@ pub(crate) fn apply_task_mutation_finished(
     if !route.matches(&check) {
         return;
     }
-    let short: String = work_order_id.chars().take(8).collect();
-    app.messages_state.toasts.info(&format!(
-        "Task {short} {}",
-        if op == "cancel" {
-            "cancelled"
-        } else {
-            "resumed"
-        }
-    ));
     refresh_task_view(app);
 }
 
@@ -3152,46 +4184,101 @@ pub(crate) fn apply_task_mutation_finished(
 /// machinery; a future WorkOrder fetches task detail instead of
 /// opening a fake session.
 pub(crate) fn open_selected_task(app: &mut App) {
-    let Some(row) = app.dialog_state.task_view.selected_row().cloned() else {
-        app.messages_state.toasts.info("No task selected");
+    let Some(row) = app.dialog_state.task_view.selected_row() else {
         return;
     };
+    let work_order_id = row.work_order.work_order_id.clone();
+    if defer_task_view_action_if_needed(
+        app,
+        PendingTaskViewAction::Open {
+            work_order_id: work_order_id.clone(),
+        },
+    ) {
+        return;
+    }
+    open_task_by_id(app, &work_order_id);
+}
+
+fn open_task_by_id(app: &mut App, work_order_id: &str) {
+    let Some(row) = app
+        .dialog_state
+        .task_view
+        .rows
+        .iter()
+        .find(|row| row.work_order.work_order_id == work_order_id)
+        .cloned()
+    else {
+        return;
+    };
+    if app.dialog_state.task_view.project_id.as_deref() != Some(row.work_order.project_id.as_str())
+    {
+        app.messages_state
+            .toasts
+            .error("Task open belongs to a different project");
+        return;
+    }
     let Some(session_id) = row.materialized_session_id().map(str::to_string) else {
         // Future work: show detail/edit actions, never a fake session.
-        fetch_selected_task_detail(app);
-        app.messages_state.toasts.info(
-            "Future task: showing detail (no session exists until the WorkOrder materializes)",
-        );
+        if defer_task_view_action_if_needed(
+            app,
+            PendingTaskViewAction::Detail {
+                work_order_id: work_order_id.to_string(),
+            },
+        ) {
+            return;
+        }
+        fetch_task_detail_for_id(app, work_order_id);
         return;
     };
-    // Project-correct routing: the task's project must own the target
-    // tab. Cross-project opens switch to that project's tab first.
-    if app.active_project_id() != Some(row.work_order.project_id.as_str()) {
-        let target = app
-            .project_tabs
-            .find_by_project(&row.work_order.project_id)
-            .map(|tab| tab.tab_id.clone());
-        match target {
-            Some(tab_id) => {
+    // Project/workspace-correct routing: the task keeps its captured
+    // project and workspace identity. Reuse an active or unique matching
+    // tab, otherwise restore one through Task project materialization.
+    let project_id = row.work_order.project_id.clone();
+    let captured_workspace = app
+        .dialog_state
+        .task_view
+        .workspace_id
+        .clone()
+        .filter(|id| !id.trim().is_empty());
+    let candidates = target_tab_candidates(app, &project_id, captured_workspace.as_deref());
+    let candidate_count = candidates.len();
+    let preferred_tab_id = preferred_target_tab(app, &candidates).map(|tab| tab.tab_id.clone());
+    match preferred_tab_id {
+        Some(tab_id) => {
+            if app.project_tabs.active_tab_id() != Some(&tab_id) {
                 crate::commands::project_picker::switch_active_tab(app, &tab_id);
             }
-            None => {
-                app.messages_state
-                    .toasts
-                    .warning("Task belongs to a project with no open tab; open its project first");
-                return;
-            }
+        }
+        None if candidate_count == 0 => {
+            // A Task action retains its project/workspace identity and can
+            // restore this tab; never turn tab absence into an instruction
+            // to manually open the project.
+            let _ = defer_task_view_action_if_needed(
+                app,
+                PendingTaskViewAction::Open {
+                    work_order_id: work_order_id.to_string(),
+                },
+            );
+            return;
+        }
+        None => {
+            app.messages_state
+                .toasts
+                .error("Task project has multiple open tabs");
+            return;
         }
     }
     let generation = app.dialog_state.task_view.generation;
-    let project_id = row.work_order.project_id.clone();
     let request_id = app.dialog_state.session_messages_request.begin();
-    let Some(route) = capture_route(app, request_id) else {
-        let _ = app
-            .dialog_state
-            .session_messages_request
-            .fail(request_id, "No active project tab".to_string());
-        return;
+    let route = match capture_route(app, request_id) {
+        Ok(route) => route,
+        Err(refusal) => {
+            let _ = app
+                .dialog_state
+                .session_messages_request
+                .fail(request_id, refusal.to_string());
+            return;
+        }
     };
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
@@ -3347,53 +4434,224 @@ pub(crate) fn apply_task_session_focus(
 /// an async reply, while the Task view mounts a box that belongs to
 /// `TaskView` and is still loading.
 pub(crate) fn start_tasks_command(app: &mut App) -> crate::panels::PanelFill {
-    let context = match app.project_execution_context() {
-        Ok(context) => context,
-        Err(_) => {
-            // No project scope (or legacy session-only state): keep the
-            // legacy schedule surface rather than failing.
-            super::tasks::start_list_tasks(app);
-            return crate::panels::PanelFill::Loading;
+    match crate::commands::workspace_dashboard::begin_composer_target_resolution(app) {
+        crate::commands::workspace_dashboard::ComposerTargetStart::Ready { context, tab_id } => {
+            if context.project_id.is_none() {
+                super::tasks::start_list_tasks(app);
+                return crate::panels::PanelFill::Loading;
+            }
+            open_task_view_for_target(app, context, tab_id, "tasks");
+            crate::panels::PanelFill::OpenedAs(crate::panels::SidePanelId::TaskView)
         }
-    };
-    if context.project_id.is_none() {
-        super::tasks::start_list_tasks(app);
-        return crate::panels::PanelFill::Loading;
+        crate::commands::workspace_dashboard::ComposerTargetStart::Pending(request_id) => {
+            if !crate::commands::workspace_dashboard::defer_composer_target_intent(
+                app,
+                request_id,
+                crate::app::state::workspace_view::PendingComposerTargetIntent::TaskView {
+                    command_id: "tasks",
+                },
+            ) {
+                crate::commands::workspace_dashboard::cancel_composer_target_request(
+                    app, request_id,
+                );
+                app.messages_state
+                    .toasts
+                    .error("Could not retain the pending Task view action");
+            }
+            crate::panels::PanelFill::Loading
+        }
+        crate::commands::workspace_dashboard::ComposerTargetStart::Refused(refusal) => {
+            if crate::commands::workspace_dashboard::workspace_selected_project_id(app).is_none()
+                && app.active_project_id().is_none()
+            {
+                // Compatibility schedule listing remains available when no
+                // project target exists at all; it is not project authority.
+                super::tasks::start_list_tasks(app);
+            } else {
+                app.messages_state.toasts.error(&refusal.to_string());
+            }
+            crate::panels::PanelFill::Loading
+        }
     }
-    open_task_view(app, "tasks");
-    crate::panels::PanelFill::OpenedAs(crate::panels::SidePanelId::TaskView)
 }
 
 // ── Route/scope helpers ──────────────────────────────────────────────
 
-fn capture_route(app: &App, request_id: u64) -> Option<UiRouteToken> {
-    // `composer_execution_context` validates explicit project scope
-    // (never process cwd); the token carries the same scope plus tab,
-    // session, view-epoch, and reconnect identity for stale guards.
-    // M005: Workspace selection owns routing while the view is active.
-    let context = crate::commands::workspace_dashboard::composer_execution_context(app).ok()?;
-    let tab_id = crate::commands::workspace_dashboard::composer_tab_id(app)?;
+struct TaskAuthorityTarget {
+    project_id: String,
+    workspace_id: Option<String>,
+}
+
+fn task_authority_target(app: &App) -> Option<TaskAuthorityTarget> {
+    let (project_id, workspace_id) = match app.ui_state.dialog {
+        Dialog::TaskView => (
+            app.dialog_state.task_view.project_id.clone(),
+            app.dialog_state.task_view.workspace_id.clone(),
+        ),
+        Dialog::TaskSchedule => match app.dialog_state.task_schedule_draft.as_ref() {
+            Some(draft) => (draft.project_id.clone(), draft.workspace_id.clone()),
+            None => (None, None),
+        },
+        _ => return None,
+    };
+    project_id.map(|project_id| TaskAuthorityTarget {
+        project_id,
+        workspace_id: workspace_id.filter(|id| !id.trim().is_empty()),
+    })
+}
+
+fn target_tab_candidates<'a>(
+    app: &'a App,
+    project_id: &str,
+    workspace_id: Option<&str>,
+) -> Vec<&'a crate::app::state::ProjectTabState> {
+    let active_id = app.project_tabs.active_tab_id();
+    let mut candidates: Vec<_> = app
+        .project_tabs
+        .ordered()
+        .into_iter()
+        .filter(|tab| {
+            tab.project_id.as_deref() == Some(project_id)
+                && workspace_id.map_or(true, |expected| {
+                    tab.workspace_id.as_deref() == Some(expected)
+                })
+        })
+        .collect();
+    if let Some(index) = candidates
+        .iter()
+        .position(|tab| active_id.is_some_and(|active| active == &tab.tab_id))
+    {
+        let active = candidates.remove(index);
+        candidates.insert(0, active);
+    }
+    candidates
+}
+
+fn preferred_target_tab<'a>(
+    app: &App,
+    candidates: &[&'a crate::app::state::ProjectTabState],
+) -> Option<&'a crate::app::state::ProjectTabState> {
+    let active_id = app.project_tabs.active_tab_id();
+    if let Some(active) = candidates
+        .iter()
+        .find(|tab| active_id.is_some_and(|id| id == &tab.tab_id))
+    {
+        return Some(*active);
+    }
+    (candidates.len() == 1).then(|| candidates[0])
+}
+
+fn project_target_for_id(
+    app: &App,
+    project_id: &str,
+    workspace_id: Option<&str>,
+) -> Option<(ProjectExecutionContext, crate::app::state::ProjectTabId)> {
+    let candidates = target_tab_candidates(app, project_id, workspace_id);
+    let tab = preferred_target_tab(app, &candidates)?;
+    let context = ProjectExecutionContext::from_tab(tab).ok()?;
+    if context.project_id.as_deref() != Some(project_id) {
+        return None;
+    }
+    if let Some(expected) = workspace_id {
+        if context.workspace_id.as_deref() != Some(expected) {
+            return None;
+        }
+    }
+    Some((context, tab.tab_id.clone()))
+}
+
+fn capture_route_for_target(
+    app: &App,
+    request_id: u64,
+    context: ProjectExecutionContext,
+    tab_id: crate::app::state::ProjectTabId,
+) -> Option<UiRouteToken> {
+    let tab = app.project_tabs.get(&tab_id)?;
+    if tab.project_id.as_deref() != context.project_id.as_deref() {
+        return None;
+    }
     Some(UiRouteToken::new(
         Some(tab_id),
-        context
-            .project_id
-            .clone()
-            .or_else(|| app.active_project_id().map(str::to_string)),
-        context
-            .workspace_id
-            .clone()
-            .or_else(|| app.active_workspace_id().map(str::to_string)),
-        context
-            .session_id
-            .clone()
-            .or_else(|| app.active_session_id().map(str::to_string)),
+        context.project_id,
+        context.workspace_id,
+        context.session_id,
         app.view_switch.active_view_epoch,
         app.routing_registry.reconnect_epoch,
         request_id,
     ))
 }
 
+fn capture_route(
+    app: &mut App,
+    request_id: u64,
+) -> Result<UiRouteToken, crate::commands::workspace_dashboard::ComposerRefusal> {
+    // A mounted Task surface owns its project/workspace identity; a different
+    // composer selection must never retarget its reads or mutations.
+    if let Some(target) = task_authority_target(app) {
+        let candidates =
+            target_tab_candidates(app, &target.project_id, target.workspace_id.as_deref());
+        let had_candidates = !candidates.is_empty();
+        let preferred = preferred_target_tab(app, &candidates).map(|tab| tab.tab_id.clone());
+        let Some(tab_id) = preferred else {
+            if !had_candidates && app.project_tabs.is_at_capacity() {
+                return Err(crate::commands::workspace_dashboard::ComposerRefusal::TabCapacity);
+            }
+            return Err(
+                crate::commands::workspace_dashboard::ComposerRefusal::WorkspaceUnavailable,
+            );
+        };
+        let Some(tab) = app.project_tabs.get(&tab_id) else {
+            return Err(
+                crate::commands::workspace_dashboard::ComposerRefusal::WorkspaceUnavailable,
+            );
+        };
+        let Ok(context) = ProjectExecutionContext::from_tab(tab) else {
+            return Err(
+                crate::commands::workspace_dashboard::ComposerRefusal::WorkspaceUnavailable,
+            );
+        };
+        if context.project_id.as_deref() != Some(target.project_id.as_str())
+            || target
+                .workspace_id
+                .as_deref()
+                .is_some_and(|expected| context.workspace_id.as_deref() != Some(expected))
+        {
+            return Err(
+                crate::commands::workspace_dashboard::ComposerRefusal::WorkspaceUnavailable,
+            );
+        }
+        return capture_route_for_target(app, request_id, context, tab_id)
+            .ok_or(crate::commands::workspace_dashboard::ComposerRefusal::WorkspaceUnavailable);
+    }
+    // Otherwise resolve and activate the composer target before capturing it.
+    let (context, tab_id) = crate::commands::workspace_dashboard::resolve_composer_target(app)?;
+    capture_route_for_target(app, request_id, context, tab_id)
+        .ok_or(crate::commands::workspace_dashboard::ComposerRefusal::WorkspaceUnavailable)
+}
+
+fn current_task_route_check_for_project(
+    app: &App,
+    project_id: &str,
+    workspace_id: Option<&str>,
+) -> Option<RouteCheck> {
+    let (context, tab_id) = project_target_for_id(app, project_id, workspace_id)?;
+    Some(app.routing_registry.check_for(
+        Some(&tab_id),
+        context.project_id.as_deref(),
+        context.workspace_id.as_deref(),
+        context.session_id.as_deref(),
+        app.view_switch.active_view_epoch,
+    ))
+}
+
 fn current_task_route_check(app: &App) -> Option<RouteCheck> {
+    if let Some(target) = task_authority_target(app) {
+        return current_task_route_check_for_project(
+            app,
+            &target.project_id,
+            target.workspace_id.as_deref(),
+        );
+    }
     let context = crate::commands::workspace_dashboard::composer_execution_context(app).ok()?;
     let tab_id = crate::commands::workspace_dashboard::composer_tab_id(app);
     Some(app.routing_registry.check_for(
@@ -3403,6 +4661,59 @@ fn current_task_route_check(app: &App) -> Option<RouteCheck> {
         context.session_id.as_deref(),
         app.view_switch.active_view_epoch,
     ))
+}
+
+fn current_route_check_for_token(app: &App, route: &UiRouteToken) -> Option<RouteCheck> {
+    let tab_id = route.tab_id.as_ref()?;
+    let tab = app.project_tabs.get(tab_id)?;
+    let context = ProjectExecutionContext::from_tab(tab).ok()?;
+    Some(app.routing_registry.check_for(
+        Some(tab_id),
+        context.project_id.as_deref(),
+        context.workspace_id.as_deref(),
+        context.session_id.as_deref(),
+        app.view_switch.active_view_epoch,
+    ))
+}
+
+fn selected_task_workspace_selection(app: &App, project_id: &str) -> Option<Option<String>> {
+    if !crate::commands::workspace_dashboard::is_workspace_view_active(app) {
+        return None;
+    }
+    let row = crate::commands::workspace_view::selected_row(app)?;
+    if row.project_id != project_id {
+        return None;
+    }
+    if !matches!(
+        row.kind,
+        crate::app::state::workspace_view::TreeKind::Workspace
+            | crate::app::state::workspace_view::TreeKind::Worktree
+    ) {
+        return None;
+    }
+    Some(row.workspace_id)
+}
+
+fn task_schedule_selection_conflict(
+    app: &App,
+    project_id: &str,
+    captured_workspace_id: Option<&str>,
+) -> bool {
+    if !crate::commands::workspace_dashboard::is_workspace_view_active(app) {
+        return false;
+    }
+    if crate::commands::workspace_dashboard::workspace_selected_project_id(app).as_deref()
+        != Some(project_id)
+    {
+        return true;
+    }
+    if let (Some(Some(selected)), Some(captured)) = (
+        selected_task_workspace_selection(app, project_id),
+        captured_workspace_id.filter(|id| !id.trim().is_empty()),
+    ) {
+        return selected != captured;
+    }
+    false
 }
 
 /// Registry scope for WorkOrder background tasks: abort on tab switch
@@ -3428,7 +4739,19 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::mpsc;
 
-    struct FakeWorkOrderClient;
+    #[derive(Default)]
+    pub(super) struct FakeWorkOrderClient {
+        run_list_workspaces: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FakeWorkOrderClient {
+        pub(super) fn run_list_workspaces(&self) -> Vec<String> {
+            self.run_list_workspaces
+                .lock()
+                .expect("run-list capture lock")
+                .clone()
+        }
+    }
 
     fn capabilities() -> WorkOrderCapabilitiesDto {
         WorkOrderCapabilitiesDto {
@@ -3476,7 +4799,7 @@ mod tests {
         }
     }
 
-    fn occurrence_dto(
+    pub(crate) fn occurrence_dto(
         work_order_id: &str,
         state: &str,
         session_id: Option<&str>,
@@ -3617,6 +4940,16 @@ mod tests {
                         updated_at_ms: 1,
                     },
                 },
+                CoreRequest::RunList { workspace_id, .. } => {
+                    self.run_list_workspaces
+                        .lock()
+                        .expect("run-list capture lock")
+                        .push(workspace_id.clone());
+                    CoreResponse::RunList {
+                        workspace_id,
+                        runs: Vec::new(),
+                    }
+                }
                 _ => CoreResponse::Error {
                     code: "unsupported_in_test".to_string(),
                     message: "fake client does not implement this request".to_string(),
@@ -3631,18 +4964,23 @@ mod tests {
     }
 
     pub(crate) fn test_app_with_project() -> App {
+        test_app_with_project_and_client().0
+    }
+
+    pub(super) fn test_app_with_project_and_client() -> (App, Arc<FakeWorkOrderClient>) {
         let mut app = App::new_for_testing("/tmp".to_string());
         if let Some(tab) = app.project_tabs.active_mut() {
             tab.project_id = Some("project-1".to_string());
             tab.workspace_id = Some("workspace-1".to_string());
         }
-        app.set_core_client(Arc::new(FakeWorkOrderClient));
+        let client = Arc::new(FakeWorkOrderClient::default());
+        app.set_core_client(client.clone());
         let (tx, _rx) = mpsc::channel(32);
         app.tui_cmd_tx = Some(tx);
-        app
+        (app, client)
     }
 
-    pub(crate) fn test_route(app: &App, request_id: u64) -> UiRouteToken {
+    pub(crate) fn test_route(app: &mut App, request_id: u64) -> UiRouteToken {
         capture_route(app, request_id).expect("fixture has a project tab")
     }
 
@@ -3781,7 +5119,7 @@ mod tests {
         use crate::input::{default_bindings, vim_bindings, InputAction};
         use crossterm::event::{KeyCode, KeyModifiers};
         for bindings in [default_bindings(), vim_bindings()] {
-            // C001: bare Tab owns the composer cycle at root prompt focus.
+            // Bare Tab owns the composer cycle at root prompt focus.
             assert_eq!(
                 bindings.get(&(KeyModifiers::NONE, KeyCode::Tab)),
                 Some(&InputAction::ToggleComposerMode)
@@ -3832,24 +5170,51 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn task_mode_enter_opens_sheet_without_touching_transcript() {
         let mut app = test_app_with_project();
+        let (tx, mut rx) = mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
         app.prompt_state.composer_mode = ComposerMode::Task;
         app.prompt_state
             .prompt
             .set_text("schedule this work".to_string());
         let messages_before = app.messages_state.messages.messages.len();
 
-        app.process_msg(crate::app::TuiMsg::SubmitPrompt);
+        app.on_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ));
 
-        // Sheet prefetch started; the prompt stays editable and nothing
-        // was submitted to the session transcript.
+        // A real composer Enter starts prefetch; a successful completion
+        // must mount the scheduling sheet without submitting a turn.
         assert!(app.dialog_state.task_sheet_request.is_loading());
+        let completion = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .expect("Task sheet prefetch should complete")
+            .expect("the command channel remains open");
+        let TuiCommand::TaskSheetPrefetched {
+            request_id,
+            route,
+            project_id,
+            data,
+            error,
+        } = completion
+        else {
+            panic!("Task-mode Enter must request a scheduling-sheet prefetch");
+        };
+        apply_sheet_prefetched(&mut app, request_id, route, project_id, data, error);
+
+        assert!(!app.dialog_state.task_sheet_request.is_loading());
+        assert!(app.dialog_state.task_schedule_draft.is_some());
+        assert_eq!(
+            app.focus_manager.active_dialog_type(),
+            crate::components::component::DialogType::TaskSchedule
+        );
         assert_eq!(app.prompt_state.prompt.get_text(), "schedule this work");
         assert_eq!(app.messages_state.messages.messages.len(), messages_before);
         assert!(app.session_state.session.is_none());
     }
 
-    #[test]
-    fn remembered_task_model_falls_back_visibly_when_unknown() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn remembered_task_model_falls_back_visibly_when_unknown() {
         let mut app = test_app_with_project();
         // Opt in to a model catalog explicitly: `App::new_for_testing`
         // starts with none, because seeding a compiled-in list made a failed
@@ -3876,7 +5241,7 @@ mod tests {
     fn create_failure_restores_prompt_exactly_once() {
         let mut app = test_app_with_project();
         let request_id = app.dialog_state.work_order_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         let pending = PendingTaskCreate {
             request_id,
             prompt: "task prompt".to_string(),
@@ -3920,7 +5285,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         app.tui_cmd_tx = Some(tx);
         let request_id = app.dialog_state.work_order_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         let pending = PendingTaskCreate {
             request_id,
             prompt: "task prompt".to_string(),
@@ -3953,11 +5318,16 @@ mod tests {
             .history
             .iter()
             .any(|entry| entry.text == "task prompt"));
-        assert!(app
-            .messages_state
-            .toasts
-            .iter()
-            .any(|toast| toast.message.contains("Task wo-creat created")));
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("task creation opens the persistent TaskList info dialog");
+        assert!(
+            report.contains("Task wo-creat created"),
+            "created task should be reported in the info dialog, got: {report}"
+        );
         // Best-effort Task-model persist was spawned (not the ordinary
         // session preference path).
         let saved = rx.recv().await.expect("task model persist completion");
@@ -3974,7 +5344,7 @@ mod tests {
         // (epoch-0 tokens predate view tracking and match openly).
         app.view_switch.bump_epoch();
         let request_id = app.dialog_state.work_order_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         app.prompt_state.pending_task_create = Some(PendingTaskCreate {
             request_id,
             prompt: "task prompt".to_string(),
@@ -4019,7 +5389,7 @@ mod tests {
         let mut app = test_app_with_project();
         prime_view_with_lane(&mut app);
         let request_id = app.dialog_state.work_order_list_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         let rows_before = app.dialog_state.task_view.rows.len();
 
         // A superseding refresh bumps the generation first.
@@ -4055,7 +5425,7 @@ mod tests {
         prime_view_with_lane(&mut app);
         app.dialog_state.task_view.selected = 1;
         let request_id = app.dialog_state.work_order_reorder_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         let generation = app.dialog_state.task_view.generation;
 
         apply_lane_reordered(
@@ -4072,7 +5442,7 @@ mod tests {
             .messages_state
             .toasts
             .iter()
-            .any(|toast| toast.message.contains("Queue changed; retry")));
+            .any(|toast| toast.message.contains("Queue changed")));
         // Conflict triggers a canonical refresh, never speculative order.
         assert!(app.dialog_state.work_order_list_request.is_loading());
     }
@@ -4084,7 +5454,7 @@ mod tests {
         app.dialog_state.task_view.rows[0].occurrence =
             Some(occurrence_dto("wo-a", "running", Some("sess-1")));
         let request_id = app.dialog_state.session_messages_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         let generation = app.dialog_state.task_view.generation;
         let session = codegg::protocol::dto::Session {
             id: "sess-1".to_string(),
@@ -4134,7 +5504,7 @@ mod tests {
     fn tab_close_cancels_ui_only_never_daemon_work() {
         let mut app = test_app_with_project();
         let request_id = app.dialog_state.work_order_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         let pending = PendingTaskCreate {
             request_id,
             prompt: "task prompt".to_string(),
@@ -4162,6 +5532,68 @@ mod tests {
         start_tasks_command(&mut app);
         assert_eq!(app.ui_state.dialog, Dialog::TaskView);
         assert!(app.dialog_state.work_order_list_request.is_loading());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn schedule_confirmation_uses_the_active_workspace_tab_for_duplicate_projects() {
+        let mut app = test_app_with_project();
+        let mut second = crate::app::state::project_tabs::ProjectTabState::empty(
+            crate::app::state::ProjectTabId::new(),
+            "same project, other workspace".to_string(),
+        );
+        second.project_id = Some("project-1".to_string());
+        second.workspace_id = Some("workspace-2".to_string());
+        second.workspace_root = Some(std::path::PathBuf::from("/tmp/project-1-other"));
+        let second_tab_id = app.project_tabs.add_tab(second);
+
+        // Two tabs for one project are legitimate; the active matching tab
+        // is the unambiguous schedule target when the draft has no explicit
+        // workspace capture.
+        let active_target = second_tab_id.clone();
+        assert!(app.switch_active_tab(&active_target));
+        let expected_workspace = app
+            .project_tabs
+            .get(&active_target)
+            .and_then(|tab| tab.workspace_id.clone())
+            .expect("active target has a workspace");
+
+        let mut draft = TaskScheduleDraft::default();
+        draft.project_id = Some("project-1".to_string());
+        app.dialog_state.task_schedule_draft = Some(draft);
+        app.prompt_state
+            .prompt
+            .set_text("duplicate project task".to_string());
+
+        confirm_task_schedule(
+            &mut app,
+            "0".to_string(),
+            String::new(),
+            "1".to_string(),
+            false,
+            None,
+            None,
+            None,
+            false,
+            true,
+            Some("opencode_zen/big-pickle".to_string()),
+        );
+
+        let pending = app
+            .prompt_state
+            .pending_task_create
+            .as_ref()
+            .expect("confirmation captures a create continuation");
+        assert_eq!(pending.route.tab_id.as_ref(), Some(&active_target));
+        assert_eq!(pending.route.project_id.as_deref(), Some("project-1"));
+        assert_eq!(
+            pending.route.workspace_id.as_deref(),
+            Some(expected_workspace.as_str())
+        );
+        assert_eq!(
+            app.project_tabs.len(),
+            2,
+            "routing must not close a user tab"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -4219,25 +5651,38 @@ mod tests {
             other => panic!("expected WorkOrderCreated, got {other:?}"),
         }
         assert_eq!(app.prompt_state.prompt.get_text(), "");
-        assert!(app
-            .messages_state
-            .toasts
-            .iter()
-            .any(|toast| toast.message.contains("Run now")));
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("task creation opens the persistent TaskList info dialog");
+        assert!(
+            report.contains("Run now"),
+            "schedule summary should be in the creation report, got: {report}"
+        );
     }
 }
 
 #[cfg(test)]
 mod isolation_tests {
-    use super::tests::{prime_view_with_lane, test_app_with_project, test_route, work_order_dto};
+    use super::tests::{
+        occurrence_dto, prime_view_with_lane, test_app_with_project,
+        test_app_with_project_and_client, test_route, work_order_dto, FakeWorkOrderClient,
+    };
     use super::*;
+    use async_trait::async_trait;
+    use codegg::core::CoreClient;
+    use codegg::protocol::core::{CoreEvent, CoreResponse, EventEnvelope, RequestEnvelope};
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
 
     #[tokio::test(flavor = "current_thread")]
     async fn create_completion_for_other_project_is_dropped() {
         let mut app = test_app_with_project();
         app.view_switch.bump_epoch();
         let request_id = app.dialog_state.work_order_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         app.prompt_state.pending_task_create = Some(PendingTaskCreate {
             request_id,
             prompt: "task prompt".to_string(),
@@ -4286,11 +5731,37 @@ mod isolation_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn task_view_route_stays_bound_to_its_project_after_composer_switch() {
+        let mut app = test_app_with_project();
+        prime_view_with_lane(&mut app);
+        let task_tab_id = app.active_tab_id().unwrap().clone();
+
+        let mut other = crate::app::state::project_tabs::ProjectTabState::empty(
+            crate::app::state::ProjectTabId::new(),
+            "other".to_string(),
+        );
+        other.project_id = Some("project-2".to_string());
+        other.workspace_id = Some("workspace-2".to_string());
+        other.workspace_root = Some(std::path::PathBuf::from("/tmp/other"));
+        let other_id = app.project_tabs.add_tab(other);
+        assert!(app.switch_active_tab(&other_id));
+        app.ui_state.dialog = Dialog::TaskView;
+
+        let request_id = app.dialog_state.work_order_list_request.begin();
+        let route =
+            capture_route(&mut app, request_id).expect("Task view project tab remains open");
+
+        assert_eq!(app.active_project_id(), Some("project-2"));
+        assert_eq!(route.project_id.as_deref(), Some("project-1"));
+        assert_eq!(route.tab_id.as_ref(), Some(&task_tab_id));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn view_refresh_for_other_project_is_dropped() {
         let mut app = test_app_with_project();
         prime_view_with_lane(&mut app);
         let request_id = app.dialog_state.work_order_list_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         let generation = app.dialog_state.task_view.generation;
         // Rebind the active tab to another project before completion.
         if let Some(tab) = app.project_tabs.active_mut() {
@@ -4317,6 +5788,894 @@ mod isolation_tests {
             .rows
             .iter()
             .all(|row| row.work_order.work_order_id != "wo-intruder"));
+    }
+
+    fn task_view_without_project_tab() -> App {
+        task_view_without_project_tab_with_client().0
+    }
+
+    fn task_view_without_project_tab_with_client() -> (App, Arc<FakeWorkOrderClient>) {
+        let (mut app, client) = test_app_with_project_and_client();
+        prime_view_with_lane(&mut app);
+        app.dialog_state.task_view.workspace_id = Some("workspace-1".to_string());
+        ensure_task_view_dialog(&mut app, "project-1");
+        let tab_id = app
+            .active_tab_id()
+            .expect("fixture has a project tab")
+            .clone();
+        app.project_tabs
+            .remove_tab(&tab_id)
+            .expect("remove the Task view's project tab");
+        assert!(app.project_tabs.find_by_project("project-1").is_none());
+        (app, client)
+    }
+
+    fn project_details(
+        project_id: &str,
+        workspaces: Vec<codegg::protocol::dto::ProjectWorkspaceSummaryDto>,
+    ) -> codegg::protocol::dto::ProjectDetailsDto {
+        codegg::protocol::dto::ProjectDetailsDto {
+            project: codegg::protocol::dto::ProjectSummaryDto {
+                project_id: project_id.to_string(),
+                display_name: "project label".to_string(),
+                lifecycle: "active".to_string(),
+                description: None,
+                tags: Vec::new(),
+                time_last_opened_at: None,
+                registration_source: "local".to_string(),
+                archived_at: None,
+                created_at: 0,
+                updated_at: 0,
+            },
+            workspaces,
+            session_count: 0,
+            health: None,
+        }
+    }
+
+    fn workspace_summary(
+        workspace_id: &str,
+        canonical_root: Option<&str>,
+    ) -> codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+        codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+            workspace_id: workspace_id.to_string(),
+            display_name: "workspace label".to_string(),
+            canonical_root: canonical_root.map(str::to_string),
+        }
+    }
+
+    fn apply_project_get(app: &mut App, project: codegg::protocol::dto::ProjectDetailsDto) {
+        let pending = app
+            .dialog_state
+            .task_view
+            .pending_project_resolution
+            .clone()
+            .expect("a deferred Task-view action has a ProjectGet pending");
+        apply_task_project_materialized(
+            app,
+            pending.request_id,
+            pending.project_id,
+            pending.workspace_id,
+            pending.generation,
+            pending.reconnect_epoch,
+            Some(Box::new(project)),
+            None,
+        );
+    }
+
+    fn schedule_project_details() -> codegg::protocol::dto::ProjectDetailsDto {
+        project_details(
+            "project-1",
+            vec![
+                workspace_summary("workspace-1", Some("/tmp/project-1")),
+                workspace_summary("workspace-2", Some("/tmp/project-1-b")),
+            ],
+        )
+    }
+
+    fn add_project_tab(
+        app: &mut App,
+        workspace_id: &str,
+        root: &str,
+    ) -> crate::app::state::ProjectTabId {
+        let mut tab = crate::app::state::project_tabs::ProjectTabState::empty(
+            crate::app::state::ProjectTabId::new(),
+            format!("project one {workspace_id}"),
+        );
+        tab.project_id = Some("project-1".to_string());
+        tab.workspace_id = Some(workspace_id.to_string());
+        tab.workspace_root = Some(std::path::PathBuf::from(root));
+        app.project_tabs.add_tab(tab)
+    }
+
+    fn confirm_schedule(app: &mut App) {
+        confirm_task_schedule(
+            app,
+            "0".to_string(),
+            String::new(),
+            "1".to_string(),
+            false,
+            None,
+            None,
+            None,
+            false,
+            true,
+            None,
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mounted_task_view_captures_captured_workspace_tab_while_another_workspace_tab_is_active(
+    ) {
+        let mut app = test_app_with_project();
+        let workspace_a_tab = app.active_tab_id().expect("fixture tab").clone();
+        let workspace_b_tab = add_project_tab(&mut app, "workspace-2", "/tmp/project-1-b");
+        assert!(app.switch_active_tab(&workspace_a_tab));
+        prime_view_with_lane(&mut app);
+        app.dialog_state.task_view.workspace_id = Some("workspace-2".to_string());
+        ensure_task_view_dialog(&mut app, "project-1");
+        assert_eq!(app.ui_state.dialog, Dialog::TaskView);
+
+        let request_id = app.dialog_state.work_order_list_request.begin();
+        let route = capture_route(&mut app, request_id).expect("captured workspace tab routes");
+
+        assert_eq!(route.tab_id.as_ref(), Some(&workspace_b_tab));
+        assert_eq!(route.project_id.as_deref(), Some("project-1"));
+        assert_eq!(route.workspace_id.as_deref(), Some("workspace-2"));
+        assert_eq!(route.request_generation, request_id);
+        assert_eq!(
+            app.active_tab_id(),
+            Some(workspace_a_tab.clone()),
+            "mounted Task routing must not retarget the composer tab"
+        );
+        let check = current_task_route_check(&app).expect("current task route check");
+        assert!(route.matches(&check));
+
+        app.dialog_state.task_view.workspace_id = Some("workspace-1".to_string());
+        let changed = current_task_route_check(&app).expect("changed task route check");
+        assert!(!route.matches(&changed));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn task_view_open_switches_to_captured_workspace_tab_before_focusing_session() {
+        let mut app = test_app_with_project();
+        let (tx, mut rx) = mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
+        let workspace_a_tab = app.active_tab_id().expect("fixture tab").clone();
+        let workspace_b_tab = add_project_tab(&mut app, "workspace-2", "/tmp/project-1-b");
+        assert!(app.switch_active_tab(&workspace_a_tab));
+        prime_view_with_lane(&mut app);
+        app.dialog_state.task_view.workspace_id = Some("workspace-2".to_string());
+        ensure_task_view_dialog(&mut app, "project-1");
+        app.dialog_state.task_view.rows[0].occurrence =
+            Some(occurrence_dto("wo-a", "running", Some("sess-1")));
+        app.dialog_state.task_view.selected = 0;
+
+        open_selected_task(&mut app);
+
+        assert_eq!(app.active_tab_id(), Some(workspace_b_tab.clone()));
+        assert!(app.project_tabs.get(&workspace_a_tab).is_some());
+        let command = loop {
+            let next = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .expect("session focus completion arrives")
+                .expect("command channel remains open");
+            if matches!(next, TuiCommand::TaskSessionFocus { .. }) {
+                break next;
+            }
+        };
+        match command {
+            TuiCommand::TaskSessionFocus {
+                route,
+                project_id,
+                session_id,
+                ..
+            } => {
+                assert_eq!(project_id, "project-1");
+                assert_eq!(session_id, "sess-1");
+                assert_eq!(route.tab_id.as_ref(), Some(&workspace_b_tab));
+                assert_eq!(route.workspace_id.as_deref(), Some("workspace-2"));
+            }
+            other => panic!("expected TaskSessionFocus, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn schedule_confirmation_preserves_captured_workspace_when_another_workspace_tab_is_active(
+    ) {
+        let mut app = test_app_with_project();
+        let workspace_a_tab = app.active_tab_id().expect("fixture tab").clone();
+        let workspace_b_tab = add_project_tab(&mut app, "workspace-2", "/tmp/project-1-b");
+        assert!(app.switch_active_tab(&workspace_a_tab));
+        let mut draft = TaskScheduleDraft::default();
+        draft.project_id = Some("project-1".to_string());
+        draft.workspace_id = Some("workspace-2".to_string());
+        app.dialog_state.task_schedule_draft = Some(draft);
+        app.prompt_state
+            .prompt
+            .set_text("captured workspace task".to_string());
+
+        confirm_schedule(&mut app);
+
+        assert_eq!(app.active_tab_id(), Some(workspace_b_tab.clone()));
+        let pending = app
+            .prompt_state
+            .pending_task_create
+            .as_ref()
+            .expect("confirmation captures a create continuation");
+        assert_eq!(pending.route.tab_id.as_ref(), Some(&workspace_b_tab));
+        assert_eq!(pending.route.project_id.as_deref(), Some("project-1"));
+        assert_eq!(pending.route.workspace_id.as_deref(), Some("workspace-2"));
+        assert_eq!(pending.context.workspace_id.as_deref(), Some("workspace-2"));
+        assert_eq!(
+            pending.context.workspace_root,
+            std::path::PathBuf::from("/tmp/project-1-b")
+        );
+        assert!(app.project_tabs.get(&workspace_a_tab).is_some());
+        assert_eq!(app.project_tabs.len(), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn schedule_confirmation_materializes_captured_workspace_and_submits_captured_route() {
+        let mut app = test_app_with_project();
+        let (tx, mut rx) = mpsc::channel(16);
+        app.tui_cmd_tx = Some(tx);
+        let workspace_a_tab = app.active_tab_id().expect("fixture tab").clone();
+        let mut draft = TaskScheduleDraft::default();
+        draft.project_id = Some("project-1".to_string());
+        draft.workspace_id = Some("workspace-2".to_string());
+        app.dialog_state.task_schedule_draft = Some(draft.clone());
+        app.prompt_state
+            .prompt
+            .set_text("materialize workspace task".to_string());
+        open_task_schedule_dialog(&mut app, &draft, Vec::new(), None);
+        assert_eq!(app.ui_state.dialog, Dialog::TaskSchedule);
+
+        confirm_schedule(&mut app);
+
+        assert!(app
+            .dialog_state
+            .task_schedule_project_resolution_request
+            .is_loading());
+        let pending_resolution = app
+            .dialog_state
+            .pending_task_schedule_project_resolution
+            .as_ref()
+            .expect("missing workspace tab queues ProjectGet materialization")
+            .clone();
+        assert_eq!(pending_resolution.project_id, "project-1");
+        assert_eq!(pending_resolution.workspace_id, "workspace-2");
+        assert!(app.prompt_state.pending_task_create.is_none());
+        assert_eq!(app.project_tabs.len(), 1);
+
+        apply_task_schedule_project_materialized(
+            &mut app,
+            pending_resolution.request_id,
+            pending_resolution.project_id.clone(),
+            pending_resolution.workspace_id.clone(),
+            pending_resolution.reconnect_epoch,
+            Some(Box::new(schedule_project_details())),
+            None,
+        );
+
+        assert!(app
+            .dialog_state
+            .pending_task_schedule_project_resolution
+            .is_none());
+        assert!(!app
+            .dialog_state
+            .task_schedule_project_resolution_request
+            .is_loading());
+        assert!(app.dialog_state.task_schedule_draft.is_none());
+        assert_ne!(app.ui_state.dialog, Dialog::TaskSchedule);
+        assert_eq!(app.project_tabs.len(), 2);
+        assert!(app.project_tabs.get(&workspace_a_tab).is_some());
+        let created_tab = app
+            .project_tabs
+            .ordered()
+            .into_iter()
+            .find(|tab| tab.workspace_id.as_deref() == Some("workspace-2"))
+            .expect("captured workspace tab materializes");
+        let created_tab_id = created_tab.tab_id.clone();
+        assert_eq!(created_tab.project_id.as_deref(), Some("project-1"));
+        assert_eq!(
+            created_tab.workspace_root.as_deref(),
+            Some(std::path::Path::new("/tmp/project-1-b"))
+        );
+        assert_eq!(app.active_tab_id(), Some(created_tab_id.clone()));
+        let pending = app
+            .prompt_state
+            .pending_task_create
+            .as_ref()
+            .expect("materialization resumes the confirmed schedule");
+        assert_eq!(pending.project_id, "project-1");
+        assert_eq!(pending.route.tab_id.as_ref(), Some(&created_tab_id));
+        assert_eq!(pending.route.project_id.as_deref(), Some("project-1"));
+        assert_eq!(pending.route.workspace_id.as_deref(), Some("workspace-2"));
+        assert_eq!(pending.context.workspace_id.as_deref(), Some("workspace-2"));
+        assert_eq!(
+            pending.context.workspace_root,
+            std::path::PathBuf::from("/tmp/project-1-b")
+        );
+
+        let created = loop {
+            let next = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .expect("create completion arrives")
+                .expect("command channel remains open");
+            if let TuiCommand::WorkOrderCreated {
+                route,
+                project_id,
+                prompt,
+                error,
+                ..
+            } = next
+            {
+                if project_id == "project-1" && prompt == "materialize workspace task" {
+                    break (route, error);
+                }
+            }
+        };
+        assert!(created.1.is_none());
+        assert_eq!(created.0.tab_id.as_ref(), Some(&created_tab_id));
+        assert_eq!(created.0.workspace_id.as_deref(), Some("workspace-2"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn schedule_confirmation_at_capacity_reports_refusal_without_opening_or_closing_tabs() {
+        let mut app = test_app_with_project();
+        let workspace_a_tab = app.active_tab_id().expect("fixture tab").clone();
+        while !app.project_tabs.is_at_capacity() {
+            let tab_id = crate::app::state::ProjectTabId::new();
+            app.project_tabs
+                .add_tab(crate::app::state::project_tabs::ProjectTabState::empty(
+                    tab_id,
+                    "other".to_string(),
+                ));
+        }
+        let len_before = app.project_tabs.len();
+        let active_before = app.project_tabs.active_tab_id().cloned();
+        let mut draft = TaskScheduleDraft::default();
+        draft.project_id = Some("project-1".to_string());
+        draft.workspace_id = Some("workspace-2".to_string());
+        app.dialog_state.task_schedule_draft = Some(draft);
+        app.prompt_state
+            .prompt
+            .set_text("capacity task".to_string());
+
+        confirm_schedule(&mut app);
+
+        assert_eq!(app.project_tabs.len(), len_before);
+        assert_eq!(app.project_tabs.active_tab_id(), active_before.as_ref());
+        assert!(app.project_tabs.get(&workspace_a_tab).is_some());
+        assert!(app
+            .dialog_state
+            .pending_task_schedule_project_resolution
+            .is_none());
+        assert!(!app
+            .dialog_state
+            .task_schedule_project_resolution_request
+            .is_loading());
+        assert!(app.prompt_state.pending_task_create.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn schedule_materialization_cancels_when_captured_workspace_changes() {
+        let mut app = test_app_with_project();
+        let workspace_a_tab = app.active_tab_id().expect("fixture tab").clone();
+        let mut draft = TaskScheduleDraft::default();
+        draft.project_id = Some("project-1".to_string());
+        draft.workspace_id = Some("workspace-2".to_string());
+        app.dialog_state.task_schedule_draft = Some(draft);
+        app.prompt_state
+            .prompt
+            .set_text("stale schedule task".to_string());
+        confirm_schedule(&mut app);
+        let pending = app
+            .dialog_state
+            .pending_task_schedule_project_resolution
+            .as_ref()
+            .expect("missing tab queues materialization")
+            .clone();
+        app.dialog_state
+            .task_schedule_draft
+            .as_mut()
+            .expect("sheet draft remains open")
+            .workspace_id = Some("workspace-1".to_string());
+
+        apply_task_schedule_project_materialized(
+            &mut app,
+            pending.request_id,
+            pending.project_id,
+            pending.workspace_id,
+            pending.reconnect_epoch,
+            Some(Box::new(schedule_project_details())),
+            None,
+        );
+
+        assert_eq!(app.project_tabs.len(), 1);
+        assert_eq!(app.active_tab_id(), Some(workspace_a_tab.clone()));
+        assert!(app.prompt_state.pending_task_create.is_none());
+        assert!(app
+            .dialog_state
+            .pending_task_schedule_project_resolution
+            .is_none());
+        assert!(!app
+            .dialog_state
+            .task_schedule_project_resolution_request
+            .is_loading());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closing_schedule_sheet_cancels_pending_materialization_and_late_apply_opens_no_tab() {
+        let mut app = test_app_with_project();
+        let workspace_a_tab = app.active_tab_id().expect("fixture tab").clone();
+        let mut draft = TaskScheduleDraft::default();
+        draft.project_id = Some("project-1".to_string());
+        draft.workspace_id = Some("workspace-2".to_string());
+        app.dialog_state.task_schedule_draft = Some(draft.clone());
+        app.prompt_state
+            .prompt
+            .set_text("closed sheet task".to_string());
+        open_task_schedule_dialog(&mut app, &draft, Vec::new(), None);
+        assert_eq!(app.ui_state.dialog, Dialog::TaskSchedule);
+        confirm_schedule(&mut app);
+        let pending = app
+            .dialog_state
+            .pending_task_schedule_project_resolution
+            .as_ref()
+            .expect("missing tab queues materialization")
+            .clone();
+        assert!(app
+            .dialog_state
+            .task_schedule_project_resolution_request
+            .is_loading());
+
+        app.close_dialog();
+
+        assert!(app
+            .dialog_state
+            .pending_task_schedule_project_resolution
+            .is_none());
+        assert!(!app
+            .dialog_state
+            .task_schedule_project_resolution_request
+            .is_loading());
+        assert!(app.dialog_state.task_schedule_draft.is_none());
+        assert_ne!(app.ui_state.dialog, Dialog::TaskSchedule);
+
+        apply_task_schedule_project_materialized(
+            &mut app,
+            pending.request_id,
+            pending.project_id,
+            pending.workspace_id,
+            pending.reconnect_epoch,
+            Some(Box::new(schedule_project_details())),
+            None,
+        );
+
+        assert_eq!(app.project_tabs.len(), 1);
+        assert_eq!(app.active_tab_id(), Some(workspace_a_tab.clone()));
+        assert!(app.prompt_state.pending_task_create.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn task_view_refresh_surfaces_tab_capacity_refusal() {
+        let mut app = test_app_with_project();
+        let workspace_a_tab = app.active_tab_id().expect("fixture tab").clone();
+        while !app.project_tabs.is_at_capacity() {
+            app.project_tabs
+                .add_tab(crate::app::state::project_tabs::ProjectTabState::empty(
+                    crate::app::state::ProjectTabId::new(),
+                    "other".to_string(),
+                ));
+        }
+        let len_before = app.project_tabs.len();
+        let active_before = app.project_tabs.active_tab_id().cloned();
+        prime_view_with_lane(&mut app);
+        app.dialog_state.task_view.workspace_id = Some("workspace-2".to_string());
+        ensure_task_view_dialog(&mut app, "project-1");
+
+        let request_id = app.dialog_state.work_order_list_request.begin();
+        let refusal = capture_route(&mut app, request_id).expect_err("capacity is a data refusal");
+        assert_eq!(
+            refusal,
+            crate::commands::workspace_dashboard::ComposerRefusal::TabCapacity
+        );
+        let refusal_text = refusal.to_string();
+
+        start_task_view_refresh(&mut app, "project-1".to_string(), "tasks");
+
+        assert_eq!(app.project_tabs.len(), len_before);
+        assert_eq!(app.project_tabs.active_tab_id(), active_before.as_ref());
+        assert!(app.project_tabs.get(&workspace_a_tab).is_some());
+        assert!(!app.dialog_state.work_order_list_request.is_loading());
+        assert_eq!(
+            app.dialog_state.task_view.error.as_deref(),
+            Some(refusal_text.as_str())
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closed_task_tab_restores_from_project_get_and_resumes_captured_row_action() {
+        let mut app = task_view_without_project_tab();
+        app.dialog_state.task_view.selected = 0;
+
+        open_selected_task(&mut app);
+
+        let pending = app
+            .dialog_state
+            .task_view
+            .pending_project_resolution
+            .as_ref()
+            .expect("opening a row queues materialization");
+        assert_eq!(
+            pending.action,
+            PendingTaskViewAction::Open {
+                work_order_id: "wo-a".to_string(),
+            }
+        );
+        // A later selection change cannot retarget the queued action.
+        app.dialog_state.task_view.selected = 1;
+        apply_project_get(
+            &mut app,
+            project_details(
+                "project-1",
+                vec![workspace_summary("workspace-1", Some("/tmp/project-1"))],
+            ),
+        );
+
+        let restored = app
+            .project_tabs
+            .find_by_project("project-1")
+            .expect("ProjectGet materializes the owning tab");
+        assert_eq!(restored.workspace_id.as_deref(), Some("workspace-1"));
+        assert_eq!(
+            restored.workspace_root,
+            Some(std::path::PathBuf::from("/tmp/project-1"))
+        );
+        assert_eq!(app.active_project_id(), Some("project-1"));
+        assert!(app.dialog_state.work_order_occurrence_request.is_loading());
+        assert!(app
+            .dialog_state
+            .task_view
+            .pending_project_resolution
+            .is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closed_task_tab_defers_trigger_creation_until_materialized() {
+        let mut app = task_view_without_project_tab();
+
+        start_trigger_create(
+            &mut app,
+            "project-1".to_string(),
+            "wo-a".to_string(),
+            Some("external-ref".to_string()),
+            Some("stable-key".to_string()),
+        );
+
+        let pending = app
+            .dialog_state
+            .task_view
+            .pending_project_resolution
+            .as_ref()
+            .expect("trigger creation waits for project materialization");
+        assert_eq!(
+            pending.action,
+            PendingTaskViewAction::TriggerCreate {
+                work_order_id: "wo-a".to_string(),
+                trigger_ref: Some("external-ref".to_string()),
+                key_prefix: Some("stable-key".to_string()),
+            }
+        );
+        assert!(!app.dialog_state.trigger_create_request.is_loading());
+
+        apply_project_get(
+            &mut app,
+            project_details(
+                "project-1",
+                vec![workspace_summary("workspace-1", Some("/tmp/project-1"))],
+            ),
+        );
+
+        assert!(app.dialog_state.trigger_create_request.is_loading());
+        assert!(app.project_tabs.find_by_project("project-1").is_some());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closed_task_tab_captures_cancel_by_work_order_id() {
+        let mut app = task_view_without_project_tab();
+        app.dialog_state.task_view.selected = 0;
+
+        cancel_selected_task(&mut app);
+
+        assert_eq!(
+            app.dialog_state
+                .task_view
+                .pending_project_resolution
+                .as_ref()
+                .map(|pending| &pending.action),
+            Some(&PendingTaskViewAction::Cancel {
+                work_order_id: "wo-a".to_string(),
+            })
+        );
+        assert!(!app.dialog_state.work_order_mutation_request.is_loading());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn project_get_must_match_project_membership_and_nonblank_workspace_root() {
+        let cases = [
+            (
+                project_details(
+                    "different-project",
+                    vec![workspace_summary("workspace-1", Some("/tmp/project-1"))],
+                ),
+                "different project identity",
+            ),
+            (
+                project_details(
+                    "project-1",
+                    vec![workspace_summary(
+                        "different-workspace",
+                        Some("/tmp/project-1"),
+                    )],
+                ),
+                "does not contain the Task view's captured workspace",
+            ),
+            (
+                project_details(
+                    "project-1",
+                    vec![workspace_summary("workspace-1", Some("  "))],
+                ),
+                "no usable canonical root",
+            ),
+        ];
+
+        for (project, expected_error) in cases {
+            let mut app = task_view_without_project_tab();
+            assert!(defer_task_view_action_if_needed(
+                &mut app,
+                PendingTaskViewAction::Refresh,
+            ));
+
+            apply_project_get(&mut app, project);
+
+            assert!(app.project_tabs.find_by_project("project-1").is_none());
+            assert!(!app.dialog_state.work_order_list_request.is_loading());
+            assert!(app
+                .messages_state
+                .toasts
+                .iter()
+                .any(|toast| toast.message.contains(expected_error)));
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closed_task_tab_resumes_each_deferred_action_after_materialization() {
+        let actions = vec![
+            PendingTaskViewAction::Refresh,
+            PendingTaskViewAction::Reorder {
+                work_order_id: "wo-a".to_string(),
+                delta: 1,
+            },
+            PendingTaskViewAction::Detail {
+                work_order_id: "wo-a".to_string(),
+            },
+            PendingTaskViewAction::Cancel {
+                work_order_id: "wo-a".to_string(),
+            },
+            PendingTaskViewAction::Resume {
+                work_order_id: "wo-a".to_string(),
+            },
+            PendingTaskViewAction::TriggerSetup {
+                work_order_id: "wo-a".to_string(),
+            },
+            PendingTaskViewAction::TriggerRefresh {
+                work_order_id: "wo-a".to_string(),
+            },
+            PendingTaskViewAction::TriggerRevoke {
+                work_order_id: "wo-a".to_string(),
+                trigger_id: "trigger-1".to_string(),
+            },
+            PendingTaskViewAction::TriggerRotate {
+                work_order_id: "wo-a".to_string(),
+                trigger_id: Some("trigger-1".to_string()),
+            },
+        ];
+
+        for action in actions {
+            let mut app = task_view_without_project_tab();
+            if matches!(&action, PendingTaskViewAction::Resume { .. }) {
+                app.dialog_state.task_view.rows[0].work_order.state = "paused".to_string();
+            }
+            if matches!(
+                &action,
+                PendingTaskViewAction::TriggerRevoke { .. }
+                    | PendingTaskViewAction::TriggerRotate { .. }
+            ) {
+                app.dialog_state.trigger_metadata.insert(
+                    "wo-a".to_string(),
+                    vec![trigger_metadata_for("wo-a", "active", "trigger-1")],
+                );
+            }
+            assert!(defer_task_view_action_if_needed(&mut app, action.clone()));
+
+            // A valid response for the captured project/workspace is the
+            // successful materialization path, not a stale/error completion.
+            apply_project_get(
+                &mut app,
+                project_details(
+                    "project-1",
+                    vec![workspace_summary("workspace-1", Some("/tmp/project-1"))],
+                ),
+            );
+
+            match action {
+                PendingTaskViewAction::Refresh => {
+                    assert!(app.dialog_state.work_order_list_request.is_loading());
+                }
+                PendingTaskViewAction::Reorder { .. } => {
+                    assert!(app.dialog_state.work_order_reorder_request.is_loading());
+                }
+                PendingTaskViewAction::Detail { .. } => {
+                    assert!(app.dialog_state.work_order_occurrence_request.is_loading());
+                }
+                PendingTaskViewAction::Cancel { .. } | PendingTaskViewAction::Resume { .. } => {
+                    assert!(app.dialog_state.work_order_mutation_request.is_loading());
+                }
+                PendingTaskViewAction::TriggerSetup { .. } => {
+                    assert!(app.dialog_state.trigger_manage_request.is_loading());
+                    assert!(app.dialog_state.trigger_setup_pending.contains("wo-a"));
+                }
+                PendingTaskViewAction::TriggerRefresh { .. }
+                | PendingTaskViewAction::TriggerRevoke { .. } => {
+                    assert!(app.dialog_state.trigger_manage_request.is_loading());
+                }
+                PendingTaskViewAction::TriggerRotate { .. } => {
+                    assert!(app.dialog_state.trigger_create_request.is_loading());
+                }
+                PendingTaskViewAction::Open { .. }
+                | PendingTaskViewAction::TriggerCreate { .. }
+                | PendingTaskViewAction::TestRunHistory { .. } => {
+                    panic!("action is covered by its dedicated continuation test");
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closed_task_tab_resumes_test_run_history_for_materialized_workspace() {
+        let (mut app, client) = task_view_without_project_tab_with_client();
+
+        crate::commands::run_rerun::start_test_run_history(&mut app);
+
+        let pending = app
+            .dialog_state
+            .task_view
+            .pending_project_resolution
+            .as_ref()
+            .expect("test history waits for project materialization");
+        assert!(matches!(
+            pending.action,
+            PendingTaskViewAction::TestRunHistory { .. }
+        ));
+        assert!(app.dialog_state.test_run_history_request.is_loading());
+
+        apply_project_get(
+            &mut app,
+            project_details(
+                "project-1",
+                vec![workspace_summary("workspace-1", Some("/tmp/project-1"))],
+            ),
+        );
+
+        let tab = app
+            .project_tabs
+            .find_by_project("project-1")
+            .expect("ProjectGet materializes the history workspace");
+        assert_eq!(tab.workspace_id.as_deref(), Some("workspace-1"));
+        assert!(app
+            .dialog_state
+            .task_view
+            .pending_project_resolution
+            .is_none());
+        for _ in 0..32 {
+            if !client.run_list_workspaces().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            client.run_list_workspaces(),
+            vec!["workspace-1".to_string()]
+        );
+    }
+
+    struct SilentCoreClient;
+
+    #[async_trait]
+    impl CoreClient for SilentCoreClient {
+        async fn request(
+            &self,
+            _request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, codegg::error::AppError> {
+            std::future::pending().await
+        }
+
+        fn subscribe(&self) -> mpsc::Receiver<EventEnvelope<CoreEvent>> {
+            let (_tx, rx) = mpsc::channel(1);
+            rx
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn silent_project_get_times_out_and_keeps_task_action_unapplied() {
+        let mut app = task_view_without_project_tab();
+        app.set_core_client(Arc::new(SilentCoreClient));
+        let (tx, mut rx) = mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
+
+        assert!(defer_task_view_action_if_needed(
+            &mut app,
+            PendingTaskViewAction::Refresh,
+        ));
+        assert!(app
+            .dialog_state
+            .task_view
+            .project_resolution_request
+            .is_loading());
+
+        let command = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the local ProjectGet deadline should win")
+            .expect("the TUI command sender remains open");
+        let TuiCommand::TaskProjectMaterialized {
+            request_id,
+            project_id,
+            workspace_id,
+            generation,
+            reconnect_epoch,
+            project,
+            error,
+        } = command
+        else {
+            panic!("silent ProjectGet must complete with TaskProjectMaterialized");
+        };
+        assert_eq!(project_id, "project-1");
+        assert_eq!(workspace_id, "workspace-1");
+        assert!(error
+            .as_deref()
+            .is_some_and(|message| message.contains("ProjectGet timed out")));
+
+        apply_task_project_materialized(
+            &mut app,
+            request_id,
+            project_id,
+            workspace_id,
+            generation,
+            reconnect_epoch,
+            project,
+            error.clone(),
+        );
+
+        assert!(app.project_tabs.find_by_project("project-1").is_none());
+        assert!(app
+            .dialog_state
+            .task_view
+            .pending_project_resolution
+            .is_none());
+        assert!(!app
+            .dialog_state
+            .task_view
+            .project_resolution_request
+            .is_loading());
+        assert!(!app.dialog_state.work_order_list_request.is_loading());
+        assert!(app
+            .messages_state
+            .toasts
+            .iter()
+            .any(|toast| { toast.message.contains("ProjectGet timed out") }));
     }
 
     fn trigger_metadata(
@@ -4354,7 +6713,7 @@ mod isolation_tests {
         // the prompt is restored exactly once.
         let mut app = test_app_with_project();
         let request_id = app.dialog_state.work_order_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         app.prompt_state.pending_task_create = Some(PendingTaskCreate {
             request_id,
             prompt: "gated task".to_string(),
@@ -4389,7 +6748,7 @@ mod isolation_tests {
     fn trigger_success_shows_secret_once_and_caches_metadata() {
         let mut app = test_app_with_project();
         let request_id = app.dialog_state.trigger_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         apply_trigger_created(
             &mut app,
             request_id,
@@ -4424,7 +6783,7 @@ mod isolation_tests {
     fn trigger_duplicate_converges_without_new_secret() {
         let mut app = test_app_with_project();
         let request_id = app.dialog_state.trigger_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         apply_trigger_created(
             &mut app,
             request_id,
@@ -4443,7 +6802,7 @@ mod isolation_tests {
             .messages_state
             .toasts
             .iter()
-            .any(|toast| toast.message.contains("rotate")));
+            .all(|toast| !toast.message.contains("rotate")));
     }
 
     #[test]
@@ -4451,7 +6810,7 @@ mod isolation_tests {
         let mut app = test_app_with_project();
         prime_view_with_lane(&mut app);
         let request_id = app.dialog_state.trigger_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         apply_trigger_created(
             &mut app,
             request_id,
@@ -4485,7 +6844,7 @@ mod isolation_tests {
         let mut app = test_app_with_project();
         app.view_switch.bump_epoch();
         let request_id = app.dialog_state.trigger_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         app.view_switch.bump_epoch();
         apply_trigger_created(
             &mut app,
@@ -4523,7 +6882,7 @@ mod isolation_tests {
         assert!(app.dialog_state.trigger_setup_pending.contains("wo-a"));
         // List with no trigger drives creation with a stable key.
         let request_id = app.dialog_state.trigger_manage_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         let generation = app.dialog_state.task_view.generation;
         // Finish the pending list probe started by setup (its request is
         // already in flight against the fake client in production; here
@@ -4551,7 +6910,7 @@ mod isolation_tests {
         let mut app = test_app_with_project();
         prime_view_with_lane(&mut app);
         let request_id = app.dialog_state.trigger_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         apply_trigger_created(
             &mut app,
             request_id,
@@ -4612,7 +6971,7 @@ mod isolation_tests {
         let mut app = test_app_with_project();
         prime_view_with_lane(&mut app);
         let request_id = app.dialog_state.trigger_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         apply_trigger_created(
             &mut app,
             request_id,
@@ -4652,7 +7011,7 @@ mod isolation_tests {
             vec![trigger_metadata_for("wo-a", "active", "trigger-fresh")],
         );
         let request_id = app.dialog_state.trigger_manage_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         let stale_generation = app.dialog_state.task_view.generation.wrapping_add(10);
         // Bump generation so the completion is superseded.
         let _new = app.dialog_state.task_view.begin_refresh("project-1");
@@ -4675,7 +7034,7 @@ mod isolation_tests {
             .is_some_and(|list| list.iter().any(|t| t.trigger_id == "trigger-fresh")));
         // Stale revoke error never surfaces a bearer.
         let revoke_id = app.dialog_state.trigger_manage_request.begin();
-        let revoke_route = test_route(&app, revoke_id);
+        let revoke_route = test_route(&mut app, revoke_id);
         apply_trigger_revoked(
             &mut app,
             revoke_id,
@@ -4693,7 +7052,7 @@ mod isolation_tests {
     fn project_tab_switch_never_displays_bearer_in_wrong_scope() {
         let mut app = test_app_with_project();
         let request_id = app.dialog_state.trigger_create_request.begin();
-        let route = test_route(&app, request_id);
+        let route = test_route(&mut app, request_id);
         // Switch project before the trigger response arrives.
         if let Some(tab) = app.project_tabs.active_mut() {
             tab.project_id = Some("project-2".to_string());

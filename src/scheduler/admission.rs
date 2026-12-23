@@ -76,7 +76,7 @@ pub enum BlockReason {
     KeyContended {
         key: String,
     },
-    /// M007: a counted quota scope is at its limit.
+    /// A counted quota scope is at its limit.
     ///
     /// Unlike a contended exclusivity key, a quota scope can admit
     /// several holders up to its limit. The scope is reported so the
@@ -148,7 +148,7 @@ pub enum UnschedulableReason {
         requested: u16,
         budget: u32,
     },
-    /// M007: the request asks for more slots than the scope's limit.
+    /// The request asks for more slots than the scope's limit.
     ///
     /// The limit is configuration-owned, so this is an admin/config
     /// matter, not a transient one.
@@ -160,7 +160,7 @@ pub enum UnschedulableReason {
     QuotaRequestOverflow {
         key: String,
     },
-    /// M007: the request names a quota namespace the controller does
+    /// The request names a quota namespace the controller does
     /// not know.
     ///
     /// Refused rather than ignored. An unenforced bound that was
@@ -201,7 +201,7 @@ struct InnerState {
     /// conflicting key like `workspace-mutation` must be exclusive
     /// (count > 0).
     held_keys: HashMap<String, u32>,
-    /// M007: map of quota key -> weighted slots currently held.
+    /// Map of quota key -> weighted slots currently held.
     ///
     /// A counted scope, unlike a contended exclusivity key: several
     /// holders may share a scope up to its configured limit. The key is
@@ -238,7 +238,7 @@ pub struct AdmissionState {
     pub used_io: u32,
     pub used_network: u32,
     pub held_keys: HashMap<String, u32>,
-    /// M007: weighted slots currently held per quota scope.
+    /// Weighted slots currently held per quota scope.
     pub held_quotas: HashMap<String, u32>,
     /// Admitted remote executions per node.
     pub used_remote: HashMap<String, u32>,
@@ -398,7 +398,7 @@ impl AdmissionController {
                 available: budget.max_network_slots.saturating_sub(g.used_network) as u16,
             });
         }
-        // M007/A003: keyed quota scopes. Aggregate duplicate keys first so
+        // Keyed quota scopes. Aggregate duplicate keys first so
         // one request cannot ask for the same scope twice and pass each
         // individual check against the same stale `held` count. BTreeMap
         // gives deterministic validation/reservation order.
@@ -419,7 +419,7 @@ impl AdmissionController {
             };
             *entry = total;
         }
-        // M007: keyed quota scopes. A counted bound, not a mutex: a
+        // Keyed quota scopes. A counted bound, not a mutex: a
         // scope admits several holders up to its configuration-owned
         // limit, and the scope key keeps unrelated workspaces apart.
         for (key, slots) in &requested_quotas {
@@ -596,7 +596,7 @@ impl AdmissionController {
                 }
             }
         }
-        // M007: release the weighted quota slots the guard held. The
+        // Release the weighted quota slots the guard held. The
         // release happens when the permit guard drops, which is after
         // the executor's process lifetime ends — a cancelled job never
         // returns its slots early.

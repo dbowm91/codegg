@@ -1,0 +1,45 @@
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐┌ Session ───────────────────┐
+│                                                                                                                       │[-]  Todos (0)              │
+│                                                        codegg                                                         │  No todos                  │
+│                                                                                                                       │                            │
+│                                                Type a prompt to begin                                                 │[-]  Subagents (0)          │
+│                                                                                                                       │  No subagents              │
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Test Run History ──────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │> complete  924397e8-cf90-4acd-9392-16fb626c69d2  cargo test                            ││                            │
+│                             │                                                                                        ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │                                                                                        ││  No snippets               │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ j/k move · Enter/r rerun ──────────────────────────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   rerun-project  build  default  interactive · workspace-write                                             ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

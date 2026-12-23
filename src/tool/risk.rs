@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn classify_canonical_evidence_tools_match_codesearch_alias() {
-        // M001 compatibility parity: the retained `codesearch` alias must not
+        // Compatibility parity: the retained `codesearch` alias must not
         // diverge from its canonical `repo_search` replacement, and the other
         // read-only evidence tools must share the same Read classification.
         for tool in &[
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn classify_removed_multiedit_alias_has_no_write_path() {
-        // M001: `multiedit` was removed from the registry. It must not retain
+        // `Multiedit` was removed from the registry. It must not retain
         // a live Write classification that could shadow a future tool.
         assert_eq!(
             classify_tool_risk("multiedit", &json!({})),

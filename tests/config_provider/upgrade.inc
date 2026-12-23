@@ -47,8 +47,8 @@ fn test_version_info_up_to_date() {
 
 #[test]
 fn test_installer_invocation_pins_supported_env() {
-    // Regression: the installer honors CODEGG_VERSION. Exporting any other
-    // name (e.g. INSTALL_VERSION) silently installs latest instead.
+    // The installer uses CODEGG_VERSION; other variable names do not set
+    // the requested version.
     let (script_url, env) = installer_invocation("v2.0.0");
 
     assert_eq!(

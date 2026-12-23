@@ -9,6 +9,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`/advisor` is a control now, and it is per checkout.** The bare form opens
+  the shared model picker in an **advisor-target mode**, so choosing a model
+  changes the advisor's model and leaves the session's alone; `/advisor on` and
+  `/advisor off` set and clear the state of the checkout you are in, and
+  `/advisor model <provider/model>` sets the model without enabling it.
+  `/advisor status` reports the state, names the scope it read, and still
+  prints the forwarding disclosure. The state is durable and keyed by the
+  checkout's own identity rather than by anything a client supplies, so two
+  worktrees of one project can disagree, and a restart keeps the answer.
+  **Off stays the default**: a checkout with no preference behaves exactly as
+  its `[advisor]` configuration says, and a preference can narrow that
+  configuration but never widen it.
+- **`/statusline` chooses what the footer row shows.** A new command opens a
+  box over the footer with a **live preview** line at the top, so every edit
+  is shown before it is committed. The elements are grouped into the left,
+  middle and right thirds of the row, each with a checkbox; `space` toggles the
+  highlighted row, `J`/`K` move it within its group, `Enter` saves, `Esc`
+  cancels, and `i` filters the list. The status and the undo notice are
+  **pinned** — they are the row's identity and its only handle on a
+  destructive action — and everything else is yours to switch off. The
+  selection is saved globally and comes back the next time you start,
+  including when you attach to a daemon that is already running.
+- **`/models` tells you what a model actually supports.** Opening the box asks
+  the daemon for each model's reasoning capability, so the levels you see are
+  the levels that model publishes instead of a dash on every row. A model the
+  daemon published nothing for is shown on the known-label ladder and marked
+  as a **fallback**, so the box says "this is a guess" rather than "this model
+  accepts no levels". The `NOR`/`INS` badge also holds one column now, so it
+  names the mode in the same place no matter how long the filter is.
+- **Every dialog's verbs now sit on its bottom border.** The commands a box
+  accepts used to be a line of text *inside* the box, which meant the box was
+  taller the more it could do. They now live on the frame's own bottom edge,
+  where they belong, and a new guard keeps every dialog honest about it.
+
+- **`d` removes a worktree from `/worktree`.** Two presses, because it is the
+  box’s only destructive verb: the first arms and names the checkout, the second
+  sends `ManagedWorktreeCleanup` carrying the lease generation the row reported,
+  and `Esc` cancels the arm without leaving the box. The row this session is
+  running in is refused before anything is sent, and every other refusal is the
+  daemon’s own — a stale generation, a live lease, a checkout whose health
+  forbids removal — shown in its own words rather than translated into a guess. A
+  successful removal re-reads the list instead of dropping the row locally, so the
+  box shows what the store says. No catalog form and no new frontend action: the
+  box issues the request the daemon already serves, and the writer disposition
+  that covers it was already recorded for `module.worktree_service`.
 - **The editor now has its own command palette.** `space ?` opens a centred
   box with a filter bar, a match count and the editor's commands — the same
   shape as Helix's, for the same reason: a list you have to scroll is a list
@@ -128,6 +173,134 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`/agents` manages agents and subagents instead of selecting one.** Bare
+  `/agents` opens the agents panel, where every agent is listed with its
+  origin and its badges — `subagent`, `disabled`, `default` — **including the
+  disabled ones**, which used to vanish from every list and could therefore
+  never be re-enabled. `a` asks for a scope and opens a template that exposes
+  every option an agent file accepts; `e` edits; `d` deletes a custom agent or
+  **disables** a built-in, and removes that flag when pressed again; `r`
+  restores an edited default; `s` moves an agent between the global, project
+  and worktree roots. The project root is the catalog project's **primary
+  checkout** — a third named authority, separately gated — so an agent can be
+  shared by every worktree of a project without becoming global. The agent
+  picker is gone: `Ctrl+A` still cycles the session agent, and nothing inside
+  the panel can change it.
+- **The footer row is composed from a table of elements, and each one says the
+  shortest thing that is still clear.** `build` rather than `agent:build`,
+  `minimal` rather than `reasoning:minimal`, `tasks 3` rather than `tasks:3`.
+  The row used to hold a set of labelled fields and parse its own display
+  strings back into them, so "what does this chip mean" had more than one
+  answer. There is now one table of elements, and the box that lets you
+  choose them and the row that paints them cannot disagree.
+- **`/themes` is a plain list of names.** The colour codes and the filled
+  colour chips are gone: a theme is chosen by its name and shown by the **live
+  preview**, which repaints the whole interface as you move the highlight. The
+  list **wraps** — from the last theme one step reaches the first, and from
+  the first one step reaches the last — while a page clamps, because a page is
+  a window rather than a step. It filters, like the other lists in the app.
+- **Sixteen command spellings are gone, and two commands now hold their
+  verbs.** `/agent`, `/tests`, `/thinking`, `/task`, `/task-del`,
+  `/edit-undo`, `/edit-reapply`, `/edit-checkpoints` (with `/checkpoints` and
+  `/history`), `/tool-backends` (with `/tools` and `/backends`) and
+  `/tool-contracts` have retired. `/edit` and `/tool` replace them: type the
+  bare name and the box prints the verbs it has. Every retired spelling is
+  recorded, so none of them can come back unnoticed under a new alias.
+
+- **Deleting a worktree now refuses while a session still stands on it.** The
+  picker already refused the checkout it was running in, but that was a
+  frontend behaviour: `ManagedWorktreeCleanup` carries no caller identity, and
+  the lease the daemon checks belongs to a *running* agent run — an idle
+  session deliberately holds none — so a session’s checkout stayed removable
+  by any other client and that session’s next turn started in a directory that
+  no longer existed. The daemon now refuses while any open session still stands
+  on the checkout, names the count and the remedy, and refuses when it cannot
+  read the session store at all: an unreadable store is not an empty one. This
+  is the deletion-side use of the rule delegated reuse already applies to a
+  checkout a session is bound to. No wire change — the request is unchanged, so
+  every client inherits the refusal.
+
+  **The identity is the checkout's path, and the first cut had it wrong.** A managed
+  worktree records the *source* workspace a launch started from
+  (`src/core/session_launch.rs:564`), never the checkout's own, so a rule keyed on
+  `managed_worktree.workspace_id` reads zero for every launch-created checkout. The live
+  receipt measured that before this entry could be trusted. The gate now asks by path —
+  an open session whose `directory` is the checkout, or whose workspace is rooted there —
+  and reads 4/1/1/1 where it read 0/0/0/0. The list keys on the project instead, because
+  a worktree list has to show every checkout of the project rather than the one row the
+  caller stands in: the same store's box went from empty to four rows from inside a
+  checkout. Evidence:
+  `plans/closure/command-surface-projects-and-worktree-corrective/live-receipts-2026-12-01.md`.
+- **`/worktree new [<name>]` creates a worktree and switches to it.** The
+  worktree manager grew the verb it was missing: `/worktree new` asks the
+  daemon for a checkout on its own generated `codegg/worktree/<id>` branch and
+  lands you on the session in it, and `/worktree new <name>` uses the branch
+  name you typed. The box gained `n` for the same gesture, and `/worktree `
+  lists `new` above the project's worktrees so the verb is the first row
+  rather than a spelling to remember. There is one creation path —
+  `SessionLaunch { NewManagedCheckout }`, the launch the session tree already
+  uses — so the launch path's admission and the daemon's authorization stay
+  the only authorities, and the frontend mints no name of its own. The catalog
+  moves to version 18.
+- **A refusal from the prompt is now visible.** `/worktree <unknown>` typed at
+  the prompt recorded its notice on the picker's own line, which is only
+  painted when the box is open — so a refusal from the composer said nothing at
+  all. The box keeps its own line; a refusal with no box open is a toast. This
+  also fixes the in-flight guard: it was a flag in the box, cleared only by a
+  list answer the composer path never asks for, so one create disabled every
+  later create for the rest of the session, and closing the box discarded the
+  flag exactly when it had to hold. The guard now reads the launch tracker,
+  which is armed by the launch and cleared by its own answer.
+- **A frontend effect may request a daemon effect.** ADR-0052 rule 5 always
+  said so; the declared action set had no way to express it, so a form that
+  creates daemon state could not be declared at all. `CreateWorktree` is the
+  first such declaration, serving `/worktree new`. It records who dispatches
+  the form, not who performs the effect: the daemon still refuses a caller
+  without `worktree_create`.
+- **`/worktree` is a worktree manager, not an opener.** Bare `/worktree` now
+  opens its own box listing the current project's managed worktrees; `Enter`
+  switches by launching a session onto the selected one, `Esc` closes. It no
+  longer navigates into the project surface — `/projects` is how that route
+  is reached, and the deep link it used to be is gone. `/worktree <name>`
+  switches directly, and a name the daemon does not report is refused in the
+  box rather than launched at. The rows are one bounded
+  `ManagedWorktreeList` answer: no cache, no second list, and the launch
+  path's own admission remains the only authority. Rows the daemon does not
+  call `ready` are listed and refused in words rather than launched onto.
+- **The catalog can now declare where a form's argument values come from.**
+  `CommandForm` gains `argument_source: Option<ArgumentSource>`
+  (ADR-0077), defaulted to `None` so no entry changed shape, with
+  `WorktreeNames` as its first variant. `/worktree`'s form declares it, which
+  is what lets `/worktree ` list one row per worktree before any box is open.
+  The catalog still holds no runtime data and still changes only with a build;
+  the guard fails a declared source on a form with no argument hint — the form
+  must *accept* an argument, not require one, or the bare spelling would be
+  spent on the hint and could never open the picker. The catalog moves to
+  version 17.
+- **`check_command_catalog_ownership.py`'s self-test no longer names a
+  retired command.** Three of its injections looked for `/models-refresh`'s
+  catalog name, TUI row and description, which the fold into `/models refresh`
+  had removed, so the self-test could not run at all while normal mode stayed
+  green. The injections are now anchored on catalog structure — the last
+  descriptor, the first described row, the last builtin row — so a rename
+  cannot silently disarm them again.
+- **`/workspace` is now `/projects`.** `workspace` and `worktree` read as near
+  synonyms sitting beside each other as two commands, and `workspace` was
+  standing in for the thing this project calls a **project**. The dashboard,
+  the hotkey (`Ctrl+O` / `Shift+W`) and the route are unchanged; only the
+  spelling moved, and `/workspace` is retired rather than kept as an alias,
+  so a stale habit fails loudly instead of half working. The catalog moves to
+  version 16. Internal identifiers keep the word where it still means one
+  concrete checkout — `WorkspaceId`, `workspace_root` and `Route::Workspace`
+  are untouched.
+- **`/models-refresh` is now `/models refresh`.** The refresh is a form of the
+  model command rather than a separate top-level name, so one command carries
+  both jobs: bare `/models` opens the picker, `refresh` re-reads provider
+  discovery. The hyphenated spelling and its `refresh-models` alias are
+  retired, and the daemon still executes the refresh as the same
+  `CommandExecute` request. The catalog moves to version 15, which is how a
+  frontend pinned to the old spelling is refused instead of silently
+  spelling a name that no longer exists.
 - **The inline editor's prompt is a full-width band under the cursor, not a box
   in the middle of the screen.** `space q a` now opens the prompt on the row
   directly below the cursor's line, spanning the editor's whole width. The code
@@ -267,6 +440,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The footer no longer says the same thing twice.** It showed `build` for
+  the agent *and* `agent build`, because a hand-kept list of the words the row
+  already speaks had fallen out of date — and the unit tests could not see it,
+  because their fixture carried no `agent` chip. Which words the row already
+  speaks is now worked out from the row itself, so a new element cannot
+  double a word that is already there, and removing one cannot orphan a chip
+  that was only hidden because a list said so.
+- **`/models` showed a dash on every row.** The box had never asked the daemon
+  which levels each model supports, so it drew the fallback ladder as though
+  the model published none. It asks now, when it opens.
+- **The themes box could show an empty list.** Its row budget did not count
+  the rows that wrapped, so at a small enough height it produced no themes and
+  no message at all. One theme is one row now, and the budget cannot disagree
+  with what is painted.
+
+- **A command whose name another command starts with now runs.** `/models`,
+  `/agent`, `/connect`, `/stop`, `/task` and `/test` were unreachable from the
+  composer: the resolver counted an exact name as one of several prefix
+  matches and swallowed Enter, so the popup stayed open and a second Enter did
+  the same thing. An exact name, or a candidate's own alias, now outranks its
+  prefix-sharing neighbours, while a genuine partial filter still only narrows.
+  A command that requires an argument also no longer leaves the popup sitting
+  over the hint it prints.
 - **Inline editor generation works against OpenCode Go.** The request left the
   provider's session context empty, and OpenCode Go refuses such a request
   locally before any network I/O; the refusal reached the editor as a generic

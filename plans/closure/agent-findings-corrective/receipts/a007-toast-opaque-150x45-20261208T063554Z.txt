@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+││ This message is deliberately long so that it wraps across the full width of the transcr┌ INFO ────────────────────────────────────────────────────┐
+││ real text underneath the toast box that floats at the top right of the pane, which is e│Nothing to redo                                           │
+││ background repair is about. Reply with exactly the two parts PINE and 42 joined by a hy└──────────────────────────────────────────────────────────┘
+│PINE-42                                                                                                                │CONTEXT         20% 26k/128k│
+│                                                                                                                       │██████░░░░░░░░░░░░░░░░░░░░░░│
+│                                                                                                                       │                            │
+│                                                                                                                       │SPEED (TURN)        12 tok/s│
+│                                                                                                                       │avg 12 · peak 12 · out 84   │
+│                                                                                                                       │                            │
+│                                                                                                                       │CACHE       0% hit · idle 0s│
+│                                                                                                                       │────────────────────────────│
+│                                                                                                                       │read 0 · write – · new 26k  │
+│                                                                                                                       │                            │
+│                                                                                                                       │[-]  Todos (0)              │
+│                                                                                                                       │  No todos                  │
+│                                                                                                                       │                            │
+│                                                                                                                       │[-]  Subagents (0)          │
+│                                                                                                                       │  No subagents              │
+│                                                                                                                       │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers (1)            │
+│                                                                                                                       │* eggsearch · connected ·…  │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Skills                     │
+│                                                                                                                       │  No skills                 │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Snippets                   │
+│                                                                                                                       │  No snippets               │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│ ▌ Esc normal · type                                                                                                   │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                          ↓26k ↑84 20% │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

@@ -212,6 +212,10 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import rust_test_scan  # noqa: E402  (path is set above)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TARGET = REPO_ROOT / "crates" / "codegg-tui" / "src" / "commands" / "editor.rs"
 
@@ -432,37 +436,16 @@ class Analysis:
     violations: list[Violation]
 
 
-def strip_comment(line: str) -> str:
-    """Drop a trailing `//` comment, respecting string and char literals.
+def strip_comment(line: str):
+    """Comment-free Rust, through the shared scanner.
 
-    Rust char literals matter here: `KeyCode::Char('/')` contains a slash, and a
-    naive scan would read it as the start of a comment.
+    The private stripper this replaced could not tell a double-slash
+    inside a string literal from a comment, and a hand-rolled scanner
+    cannot decide where a block comment ends. rust_test_scan.strip_comments
+    blanks every comment, keeps the literals, and preserves the newline
+    count so a reported line number stays true.
     """
-    in_string = False
-    in_char = False
-    escaped = False
-    index = 0
-    while index < len(line):
-        char = line[index]
-        if escaped:
-            escaped = False
-        elif char == "\\":
-            escaped = True
-        elif in_string:
-            if char == '"':
-                in_string = False
-        elif in_char:
-            if char == "'":
-                in_char = False
-        elif char == '"':
-            in_string = True
-        elif char == "'":
-            in_char = True
-        elif char == "/" and line[index : index + 2] == "//":
-            return line[:index]
-        index += 1
-    return line
-
+    return rust_test_scan.strip_comments(line)
 
 def strip_all_comments(lines: list[str]) -> list[str]:
     """Comment-free lines with the same indices, so line numbers stay true."""

@@ -149,7 +149,7 @@ impl PlannedBackend {
 
 /// The actual backend that executed the command.
 ///
-/// This is what was REALLY used to run the command. It can differ from
+/// It can differ from
 /// `PlannedBackend` when an active dispatch fails and falls back to raw
 /// shell, or when a planned structured backend owns its own record.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -218,7 +218,7 @@ pub enum RunKind {
     Search,
     Python,
     NativeTool,
-    /// M007-D: a daemon-effect slash command, audited as a canonical
+    /// A daemon-effect slash command, audited as a canonical
     /// `Run` under the `command.execute` capability.
     Command,
 }
@@ -573,7 +573,7 @@ pub struct RunManifest {
     /// failed and fell back to raw shell).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<FallbackRecord>,
-    /// Resource-limit outcome of a remote execution (M003).
+    /// Resource-limit outcome of a remote execution.
     ///
     /// `None` for every local run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -684,7 +684,7 @@ pub struct RunCompletion {
     /// Set if execution diverged from the planned backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<FallbackRecord>,
-    /// Resource-limit outcome of a remote execution (M003).
+    /// Resource-limit outcome of a remote execution.
     ///
     /// `None` for every local run: a local execution has no node-enforced
     /// limits, and a missing record must not be read as "limits applied".
@@ -1682,7 +1682,7 @@ impl RunStore for FsRunStore {
         manifest.projection = completion.projection;
         manifest.changes = completion.changes;
         manifest.rerun = completion.rerun;
-        // M003: promote the remote resource-limit outcome into the
+        // Promote the remote resource-limit outcome into the
         // manifest so the durable record shows what the node actually
         // did with each requested limit.
         if completion.remote_resources.is_some() {
@@ -2082,7 +2082,7 @@ impl RunStore for MemRunStore {
         manifest.projection = completion.projection;
         manifest.changes = completion.changes;
         manifest.rerun = completion.rerun;
-        // M003: promote the remote resource-limit outcome into the
+        // Promote the remote resource-limit outcome into the
         // manifest so the durable record shows what the node actually
         // did with each requested limit.
         if completion.remote_resources.is_some() {
@@ -2658,11 +2658,7 @@ mod tests {
         assert_eq!(runs[0].status, RunStatus::Complete);
     }
 
-    /// Regression for the workstream-A deadlock: `complete_run` previously
-    /// acquired `self.lock` and then called `rewrite_index`, which tried to
-    /// acquire the same non-reentrant `tokio::sync::Mutex` from the same
-    /// task. The second `.await` would never resolve. Running the lifecycle
-    /// repeatedly exercises the path.
+    /// Repeated completion updates the run index without deadlocking.
     #[tokio::test]
     async fn fs_store_complete_updates_index_repeated() {
         for i in 0..25 {

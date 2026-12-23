@@ -48,6 +48,10 @@ pub struct Theme {
     pub secondary: Color,
     pub success: Color,
     pub warning: Color,
+    /// Foreground for uncommitted-change highlights in the files panel and
+    /// editor gutter. Projected from the semantic theme's `diff.modified`;
+    /// legacy palettes derive it from their warning amber.
+    pub changed: Color,
     pub error: Color,
     pub muted: Color,
     pub border: Color,
@@ -116,6 +120,7 @@ impl ThemeData {
             secondary: Color::Rgb(self.secondary.0, self.secondary.1, self.secondary.2),
             success: Color::Rgb(self.success.0, self.success.1, self.success.2),
             warning: Color::Rgb(self.warning.0, self.warning.1, self.warning.2),
+            changed: Color::Rgb(self.warning.0, self.warning.1, self.warning.2),
             error: Color::Rgb(self.error.0, self.error.1, self.error.2),
             muted: Color::Rgb(self.muted.0, self.muted.1, self.muted.2),
             border: Color::Rgb(self.border.0, self.border.1, self.border.2),
@@ -869,6 +874,52 @@ impl Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self::dark()
+    }
+}
+
+/// True when the theme background is light enough that traffic-light status
+/// colours need their darker variants for contrast.
+pub(crate) fn is_light_background(theme: &Theme) -> bool {
+    match theme.background {
+        Color::Rgb(r, g, b) => {
+            (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000 > 140
+        }
+        _ => false,
+    }
+}
+
+/// Fixed traffic-light status colours, independent of a theme's semantic
+/// status slots: the default Cyber Red theme maps `success` to crimson and
+/// `error` to blue, which would invert green/red status meaning.
+pub(crate) mod traffic_light {
+    use super::{is_light_background, Color, Theme};
+
+    pub(crate) fn good(theme: &Theme) -> Color {
+        if is_light_background(theme) {
+            Color::Rgb(24, 128, 60)
+        } else {
+            Color::Rgb(80, 200, 120)
+        }
+    }
+
+    pub(crate) fn partial(theme: &Theme) -> Color {
+        if is_light_background(theme) {
+            Color::Rgb(28, 92, 190)
+        } else {
+            Color::Rgb(120, 180, 255)
+        }
+    }
+
+    pub(crate) fn error(theme: &Theme) -> Color {
+        if is_light_background(theme) {
+            Color::Rgb(190, 36, 36)
+        } else {
+            Color::Rgb(255, 80, 80)
+        }
+    }
+
+    pub(crate) fn inactive() -> Color {
+        Color::Rgb(100, 100, 110)
     }
 }
 

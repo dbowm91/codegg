@@ -63,7 +63,7 @@ asset management.
 ### Execution Lifecycle
 
 ```
-TurnSubmit (daemon)
+TurnSubmit (daemon) — agent trust: allowed or inherited, else a typed refusal
   → DefaultTurnRuntime builds TurnRunInput
     → AgentLoop constructed per turn
       → PromptCompiler::compile() assembles system prompt
@@ -85,6 +85,37 @@ TurnSubmit (daemon)
         and budget-intact), projection, goal accounting, follow-ups,
         goal continuation, SessionEnd hooks
 ```
+
+The trust gate is that first step and has no second home: `agent_execution_refusal`
+(`src/core/daemon_projects.rs`) reads the launch directory's grant inside the
+`TurnSubmit` arm, before a loop exists, so a refused directory never starts an
+agent run. `architecture/workspace.md`, "Agent trust is a directory grant".
+
+### Remote workspace execution (R005)
+
+A session bound to a remote workspace carries `WorkspaceTarget` on its
+`SessionRuntime` with an empty local `workspace_root`. At turn admission
+`src/core/daemon_turns.rs` resolves `RemoteExecutionBinding::resolve` through
+the host supervisor and refuses an unregistered or unattached workspace
+(`remote_workspace_attach_*`), a host/root mismatch or a malformed binding
+(`remote_execution_binding_invalid`) before turn state advances. The turn's
+`ExecutionContext` carries the remote target and its tool registry is
+converted by `RemoteExecutionBinding::remote_registry`: coordinator-only tools
+stay local, per-target and must-refuse tools become typed refusals, and
+forwarded tools execute on the node (see `architecture/remote-workspace.md`).
+Model, permission, approval, audit, session storage and job ownership remain
+on the coordinator. Specialized agents are refused with
+`remote_agent_unsupported`, and a new remote worktree/branch launch is refused
+with `remote_worktree_r006_dependency` because remote Git/worktrees are R006;
+a session starts at the remote root.
+
+`SubAgentRequest.remote_execution` propagates the binding to delegated
+children. `src/agent/worker.rs` refuses a remote child that also carries a
+local `workspace_root` and refuses specialized agents; it builds a private
+coordinator template scratch root only to construct local tool templates, then
+converts the registry to remote proxies and applies the remote path policy.
+Turn cancellation reaches remote proxy invocations through the unconditionally
+installed cancel receiver.
 
 ### Semantic model routing
 
@@ -159,10 +190,83 @@ foreground scheduler-backed test calls request cancellation for their exact
 job and wait for its terminal state. Explicit background jobs keep their
 durable lifetime beyond the submitting turn.
 
+### Bounded advisor consultation (advisor M001)
+
+`advisor` is the loop's third one-shot helper call, alongside the bounded
+provider reviewer (`src/permission/reviewer.rs`) and title runtime
+(`src/agent/title.rs`). `advisor_tool_available` in
+`src/agent/request_preparation.rs` advertises it only after `[advisor].model`
+resolves through the configured `ProviderRegistry`; `advisor_batch_context`
+projects the provider-visible messages and pins `original_user_prompt`. The
+refusing `AdvisorTool` stub is registered only by the owning session's
+`src/tool/factory.rs`; child registries do not register it.
+
+`execute_tool_calls_impl` in `src/agent/tool_batch.rs` intercepts the call
+before generic registry dispatch. The turn-scoped `AdvisorBatchContext`
+enforces one in-flight consultation and no per-turn count (ADR-0070): a run is bounded by the
+turn's `ExecutionLimits`, the per-call deadline and that one-in-flight guard, and a consultation
+whose advice changed is progress rather than a repeat.
+`crate::advisor::build_request` uses the resolved second model and its own
+reasoning selections, with `tools: None`; the advisor has no tool, permission,
+scheduler, writer, or configuration authority. `run_advisor_consultation`
+races the provider future against turn cancellation, a new operator message,
+and the deadline; timeout, cancellation, provider failure, empty output, and
+malformed output return explicit tool results without retrying or failing the
+main turn. Streaming output is bounded and a truncation note is appended when
+the cap is reached.
+
+`AdvisorConfig` in `crates/codegg-config/src/schema.rs` defaults the deadline
+to 300,000 ms (clamped to 30,000..=300,000), and output to 6,000 characters
+(clamped to 1,000..=16,384); it holds no consultation count. `account_advisor_usage` adds reported usage to in-memory turn totals
+and goal-accounting deltas. It writes no request-ledger row:
+`ProviderTurnAdapter::ledger_open_attempt` in
+`src/agent/provider_turn.rs` records a `TurnRequestAttempt` only for a
+turn-owned provider request, and the advisor call does not enter that seam;
+adding a non-turn ledger row would require a schema change. Logs contain only
+bounded metadata (provider/model ids, elapsed time, outcome class, and output
+character count). M001 does not supply the forwarding-disclosure surface;
+ADR-0067 assigns that point-of-selection disclosure to M002.
+
+### The advisor’s model resolution order (M005, ADR-0079)
+
+The advisor resolves **one** effective model, and the order is fixed:
+
+1. the **checkout preference** `advisor.model`, when the session’s own
+   durable binding resolves to a checkout scope and that row exists;
+2. otherwise the **configuration** `[advisor].model`, resolved against the
+   session’s provider (`provider/model` selects the provider; a bare id
+   resolves against the turn provider).
+
+The effective *enabled* state is not a second resolution: it is decided in
+one place (`src/advisor.rs::AdvisorPreferences::resolve_effective`).
+
+| Rows present | Who decides | Enabled when |
+|---|---|---|
+| neither `advisor.enabled` nor `advisor.model` | the configuration | `[advisor].model` is configured and resolves |
+| at least one row | the preference layer | `advisor.enabled` is the string `true` **and** the effective model resolves |
+
+So a checkout with no rows behaves exactly as it did before M005, `/advisor
+off` (which deletes every row) is indistinguishable from "never
+configured", and `/advisor model X` on its own leaves the advisor **off**.
+The preference layer narrows what the configuration allows and never
+widens it.
+
+The scope is resolved **server-side**, from the session’s own durable
+binding (`advisor_preference_scope` → `resolve_worktree_scope`); a
+client-supplied scope id is never acceptable. A session with no pool, no
+session id, or an unbound or delegated child session resolves to
+`AdvisorScope::Config` — the configuration decides — and that is not an
+error. A store that is **present but unreadable** is
+`AdvisorError::PreferenceUnavailable`: the tool is not advertised and an
+`AppEvent::Error` is published. An unreadable store is never reported as
+"off", because "off" is a decision and an unreadable store has not made
+one.
+
 ### Provider-turn attempt safety (execution-reliability M001)
 
-Each logical turn runs at most 3 attempts under one UUID-scoped attempt
-chain. Every attempt publishes `ProviderAttemptStarted`; failures publish
+Each logical provider call runs up to the configured attempt bound (default
+3, ceiling 8) under one UUID-scoped attempt chain, with no wall-clock chain
+deadline. Every attempt publishes `ProviderAttemptStarted`; failures publish
 `ProviderAttemptFailed` (secret-safe `error_class`, `visible_output`,
 `will_retry`); abandonment after visible output publishes
 `ProviderAttemptSuperseded` instead of replaying.
@@ -173,10 +277,16 @@ chain. Every attempt publishes `ProviderAttemptStarted`; failures publish
   `interrupted after visible output (attempt <id>, class <class>)` stream
   error. The partial buffer is discarded, so an abandoned tool-call start
   is never executed and two generations never merge.
+- Provider inference has no total wall-clock deadline. Inactivity bounds
+  resolve per selected provider (`provider.<id>.timeout`, default 1,800 s
+  setup, 1,800 s first event, 1,800 s inter-event idle) and the idle timer
+  resets on every decoded event and on content-free stream activity without
+  visible output; `Disabled(true)` removes the inactivity bounds.
 - Backoff is bounded exponential (1s/2s/4s, 30s cap) with full jitter;
-  a capped server `Retry-After` hint raises the floor. Sleeps and the
-  inter-event loop observe the turn `cancel_rx`; cancellation returns a
-  `provider turn cancelled` error with no further attempt.
+  a server `Retry-After` hint, honored up to 60 s, raises the floor. Sleeps,
+  setup/first-event waits, the inter-event loop and active streams observe
+  the turn `cancel_rx`; cancellation returns a prompt cancellation error with
+  no further attempt.
 - The same provider object and request are reused; session-selected
   provider/model never changes here. Attempt diagnostics log only
   provider/model logical IDs plus error class — never credentials or URLs.
@@ -203,19 +313,122 @@ chain. Every attempt publishes `ProviderAttemptStarted`; failures publish
 The table, the single writer, the 256-row retention bound, and the
 digest-versus-body rule are in [session.md](session.md).
 
-### Agent Resolution (5-layer priority)
+### Agent Resolution (6-layer priority)
 
 1. Compiled built-in agents (from `assets/agents/*.toml` → generated.rs)
-2. Global user files: `~/.config/codegg/agents/*.toml|*.md`
-3. Project files: `.codegg/agents/*.toml|*.md` (relative to workspace root)
-4. Config `agent` map overrides
-5. Config `mode` compatibility overrides
+2. Global user files: `<config>/codegg/agents/*.toml|*.md`
+3. Project files: the catalog project's **primary checkout**
+   `.codegg/agents/*.toml|*.md` — the project root, which is *not* the
+   workspace root when the session runs inside a managed worktree
+4. Workspace files: the **current checkout** `.codegg/agents/*.toml|*.md`
+5. Config `agent` map overrides
+6. Config `mode` compatibility overrides
+
+Layers 3 and 4 are two different roots and the distinction is load-bearing: a
+session in a managed worktree resolves the project layer from the checkout the
+project was catalogued against, and the worktree layer from the checkout the
+turn is running in.
 
 Overlay behavior: file-based agents merge by default; `replace = true` for
-full replacement; `disable = true` removes an agent. TOML files support
-`extends = "<base>"` for inheritance. Config layers merge on top of existing
-agents. The safety envelope (`apply_safety_envelope`) bounds permissions by
-the most restrictive across agent, session, config, and hard-deny.
+full replacement. TOML files support `extends = "<base>"` for inheritance.
+Config layers merge on top of existing agents. The safety envelope
+(`apply_safety_envelope`) bounds permissions by the most restrictive across
+agent, session, config, and hard-deny.
+
+**`disable = true` is state, not removal.** A disabling overlay — at any file
+layer, and the config `agent` layer alike — marks the resolved agent
+`ResolvedAgent::disabled = true` and records an Info diagnostic. The agent
+**stays in the registry**: it drops out of every enabled projection
+(`list_visible`, `list_selectable`, `list_spawnable`, `get_selectable`)
+and therefore out of every frontend that could pick or spawn it, but it remains
+in `list_managed()`, so `/agents` can show it, disable it again or restore
+it. Deleting the name from resolution instead would have made a disabled
+default invisible and unrecoverable — the one thing the management surface
+exists to prevent. A disabling overlay for a name that resolves to nothing
+marks nothing: it is not a way to invent an agent.
+
+### Agent roster axes
+
+Each resolved agent has three independent boolean axes: `selectable` controls
+user choice as a session agent, `subagent` controls whether the model may spawn
+it through `task`, and `default` selects the initial session agent.
+`Agent::resolved_axes()` is the common projection: legacy `mode` values supply
+`selectable`/`subagent` only when those fields are absent, while explicitly
+declared axes win, including in an `extends` overlay. `default` is independent
+of `mode`; a non-selectable agent may be the startup default. If no default is
+declared, startup falls back to the first selectable agent (or first resolved
+agent if none is selectable). Multiple declared defaults produce a diagnostic
+and the alphabetically first name wins deterministically.
+
+Enforcement follows the axis owner, and each projection has exactly one
+owner:
+
+| Projection | Owner | Contains |
+|------------|-------|----------|
+| `list_managed()` | the `/agents` management surface | every resolved definition, including hidden and disabled |
+| `list_visible()` | browse surfaces | enabled and not hidden |
+| `list_selectable()` | the session agent cycler, the mention picker, and `--agent` | enabled and `selectable` |
+| `list_spawnable()` | the `task` tool | enabled and `subagent` |
+| `get_selectable(name)` | one session-agent choice | that agent, if enabled and `selectable` |
+
+The TUI cycle, the mention picker (`src/agent/mention.rs`), `headless
+--agent`, and `exec --agent` use `selectable`. `list_spawnable()` supplies
+the one spawnable set to the `task` tool's schema and its pre-creation
+refusal, and the system prompt's spawnable roster is that same set, built by
+filtering the agent list on the `subagent` axis (`src/agent/prompt.rs`).
+
+The **asset snapshot** is a third surface and it is not a spawnable set. Its
+agent map is every *enabled* definition — `list_managed()` minus `disabled` —
+and it is what the model is told about and what the snapshot fingerprint
+covers. A subagent (spawned through `task`) and an agent marked `hidden`
+(hidden from pickers only) both belong in it, so projecting it through
+`selectable` or `spawnable` silently narrows the model's view of its own
+environment while the fingerprint still matches. `hidden` changes
+presentation only and grants or removes no authority. Roster axes do not
+change tool permissions.
+
+`disabled` is **not** a fourth axis and it is not the same thing as
+`selectable = false`: an agent can be non-selectable and still spawnable, and
+a disabled agent is one whose *definition* was switched off at some layer. A
+disabled agent is absent from every enabled projection and present in
+`list_managed()`, which is what makes it restorable.
+
+`/agents` reads `list_managed()`, because management must show a disabled
+agent in order to restore it; `list_visible()` stays the browse filter. The
+agent picker is gone: `/agents` manages agents and subagents and does not
+select one (M004), and `Ctrl+A` still cycles the session agent.
+
+The spawn refusal is a `TaskTool` boundary, not a daemon-wide one. A job the
+scheduler dispatches directly (`src/scheduler/executors.rs`) and a collaboration
+route's agent reference (`src/core/daemon.rs`, shape validation in
+`crates/codegg-core/src/collaboration/validation.rs`) are built from an
+already-resolved agent name and never pass through `TaskTool::execute`, so
+`subagent` is not re-checked there. Those paths are host- or operator-initiated
+rather than model-initiated, and the axis bounds what a *model* may spawn.
+Validating a scheduled job's agent at schedule-creation time is a named
+follow-up; it is a record of the boundary, not an exemption from it.
+
+### Delegated specialized runtimes
+
+A `research` or `security-review` child runs host preparation before the model
+is called: `prepare_delegated` builds the plan or bundle, `coordinate_research`
+submits the evidence children through the pool the worker already holds, and
+`finalize` maps the terminal outcome into the child's result. The ledger is
+host-supplied and reaches the child's prompt as evidence, not as instructions,
+so a model does not re-derive what the host already validated. The finalized
+validation evidence and artifacts travel on `SubAgentResult` and are recorded by
+the durable subagent executor (`src/scheduler/executors.rs`), so a parent reads a
+validated result rather than model prose.
+
+Preparation runs only on the **scheduler-admitted** route. An unscheduled worker
+holds a `SubAgentPool` semaphore permit for the whole of its run, and the
+coordinator's evidence children need permits from that same pool, so
+coordination there can deadlock under saturation. The specialized path therefore
+refuses an unscheduled run with a `SpecializedRuntimeStageError` naming the
+runtime and the stage, before provider entry; it never falls back to an ordinary
+loop. Machine-capacity ownership for the unscheduled route — `send_and_wait`
+against `send_and_wait_scheduled` — stays an open decision of its own, and this
+refusal records the boundary rather than exempting anything from it.
 
 ### Canonical Prompt Compilation
 
@@ -280,6 +493,33 @@ read-only tools and distinguish source-established behavior from inference or
 unverified claims. This is an evidence-quality rule, not additional tool
 authority.
 
+Prompt compilation names its **subject**. `PromptSubject::Primary` is the
+principal that reads results — the session turn (`src/agent/turn_runtime.rs`)
+and the CLI's single-shot run (`crates/codegg-cli/src/main.rs`).
+`PromptSubject::Delegated` is the child run that returns one
+(`src/agent/worker.rs`). The subject is a required field on `PromptCompilerInput`
+and `PromptContext` with no `Default` and no `Option` form, so a new construction
+site fails to compile rather than inheriting a subject: a delegated contract
+reaching the session agent, and a contract vanishing from a child, are both
+silent failures otherwise.
+
+Exactly one block is gated on it: `agent:output:{role}`
+(`subagent_output_contract`), which is written for a run that *returns* a result
+and is now emitted only for `Delegated`. A declared `role` therefore buys an
+output contract only on the delegated path — the session agent is not told to
+return a summary to a parent it does not have. The adjacent follow-up contract
+(`agent:follow-up-output-precedence`) keeps its `role.is_some()` gate: "treat a
+follow-up as the current task direction" is true for any agent, and gating it on
+the subject would drop guidance from every primary turn.
+
+A literal that is really a property is not a name. Plan mode is
+`Agent::is_planner()` (`role == "planner"`), the session default is
+`file_agents::find_default_agent` (the declared `default` axis), and the few
+places that hold a name and nothing else — raw tool arguments, where no roster is
+in scope to resolve one against — read it from `src/agent/names.rs`.
+`scripts/check_agent_identity_literals.py` enforces both halves: no production
+comparison against a builtin name outside that module, and no prompt asset that
+nothing reads.
 ### Per-Turn Reasoning Capability
 
 The resolved model profile carries a per-model **reasoning capability
@@ -477,8 +717,8 @@ is legitimately slow, or diagnose the cause if it should have been fast. This
 follows OpenCode's model-visible per-call timeout; like OpenCode and Codex,
 CodeGG has no total turn deadline (see below).
 
-Note there is still no *total turn deadline*: `ExecutionLimits.timeout`
-(default 600s) is checked at the **provider-iteration boundary** — never around
+Note there is still no *default total turn deadline*: `ExecutionLimits.timeout`
+(off by default; opt-in through `execution.wall_clock_timeout_secs`) is checked at the **provider-iteration boundary** — never around
 an in-flight tool batch — and the batch itself is awaited without an outer
 wrapper. A check that fires retains its reason and publishes it as the turn's
 `stop_reason`, after at most one tool-stripped summary call, so a turn that ran
@@ -572,6 +812,9 @@ pub struct Agent {
     pub permissions: HashMap<String, String>,
     pub git_read_only: bool,
     pub hidden: bool,
+    pub selectable: bool,
+    pub subagent: bool,
+    pub default: bool,
     pub thinking_budget: Option<usize>,
     pub reasoning_effort: Option<String>,
     pub runtime_kind: Option<AgentRuntimeKind>,
@@ -641,25 +884,28 @@ pub struct AgentLoopState {
 }
 ```
 
-### ExecutionLimits (`src/agent/loop.rs:74`)
+### ExecutionLimits (`src/agent/loop.rs`)
 
 ```rust
 pub struct ExecutionLimits {
-    pub max_turns: usize,      // Default: 100
-    pub max_tokens: usize,     // Default: 1,000,000
-    pub timeout: Duration,     // Default: 600 seconds
+    pub max_turns: Option<usize>,   // Default: None (no cap)
+    pub max_tokens: Option<usize>,  // Default: None (no cap)
+    pub timeout: Option<Duration>,  // Default: None (no timeout)
 }
 ```
 
-`check_limits` retains the reason it returns. That reason is published on
-`CoreEvent::TurnCompleted.stop_reason` and `AppEvent::AgentFinished.stop_reason`
-instead of the previous provider finish (an interrupt or cancel still wins and
-publishes `interrupted`). The token cap reads `AgentLoopState::total_tokens`,
-which mirrors the run's provider-reported usage as each `Finish` arrives; a run
-that reports no usage never trips it. The capability bound is `max_turns`: each
-provider iteration consumes one turn, so a trajectory that needs hundreds of
-provider rounds still stops at 100 — visibly, and with a reason the next turn can
-read.
+Every cap is opt-in through `execution.max_turns`, `execution.max_tokens` and
+`execution.wall_clock_timeout_secs`; an omitted key leaves that axis unbounded.
+`check_limits` retains the reason it returns and only enforces a configured cap.
+That reason is published on `CoreEvent::TurnCompleted.stop_reason` and
+`AppEvent::AgentFinished.stop_reason` instead of the previous provider finish
+(an interrupt or cancel still wins and publishes `interrupted`). The token cap
+reads `AgentLoopState::total_tokens`, which mirrors the run's provider-reported
+usage as each `Finish` arrives; a run that reports no usage never trips it. The
+configured `max_tool_calls` cap is tracked separately on the loop and preserves a
+tighter value. Configured counters carry across compaction and continuation for
+one logical run. When no cap is configured, typed progress-recovery termination
+and cancellation remain the stop paths.
 
 Three tool-result classifications are part of the same contract:
 
@@ -716,12 +962,14 @@ live `CancellationToken`.
 
 Each delegated attempt carries `AgentRunBudget.max_wall_clock_secs` through
 the scheduler into its worker. The worker applies the smaller of that budget
-and `subagent.wall_clock_timeout_secs`; an unset or zero config value uses the
-600-second default. When the deadline expires, the worker signals the child's
-existing cancellation channel, allows up to five seconds for tool and process
-cleanup, then records a typed timeout as `deadline_exceeded`. This bound is
-per delegated attempt; it does not impose a total deadline on a foreground
-agent turn.
+and `subagent.wall_clock_timeout_secs`. Both are optional per attempt: an
+omitted value means no wall-clock timeout, and an explicit per-spawn value is
+never clamped to the parent or durable run budget. An explicit value below the
+1,200-second floor is refused. When a timeout is in force and expires, the
+worker signals the child's existing cancellation channel, allows up to five
+seconds for tool and process cleanup, then records a typed timeout as
+`deadline_exceeded`. This bound is per delegated attempt; it does not impose a
+total deadline on a foreground agent turn.
 
 Mutation-capable durable children are automatically allocated a
 `WorktreeLease` during `Preparing`, before the child loop is built. The
@@ -986,6 +1234,8 @@ pub struct SubAgentRequest {
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
     pub writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
+    pub remote_execution:
+        Option<std::sync::Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
 }
 ```
 
@@ -998,6 +1248,9 @@ own instance identity (the worker fills a fresh UUID when it is empty) and
 `originating_turn_id` is the turn the child was dispatched from;
 `process_admission` and `writer_fence` carry the scheduler-bound process
 admission and checkout-writer authorities the child executor was given.
+`remote_execution` carries the remote workspace binding for a child of a remote
+turn; a remote child with a local `workspace_root`, and specialized agents on a
+remote workspace, are refused.
 
 ### SubAgentReport (`src/agent/worker.rs:31`)
 
@@ -1050,12 +1303,18 @@ session state is active; WorkOrder remains distinct from live task delegation.
 `MemoryRead`, `PluginExecute`. The capability set is
 monotonic and supports intersection for parent ceiling enforcement.
 
-### AgentRegistry (`src/agent/registry.rs:378`)
+### AgentRegistry (`src/agent/registry.rs:697`)
 
 Central registry separating declarative sources from resolved runtime
-agents. API: `load_for_context()`, `get()`, `list()`, `list_visible()`,
-`list_primary()`, `list_spawnable()`, `diagnostics()`, `source_stack()`.
-Uses `BTreeMap` for deterministic iteration order.
+agents. API: `load_for_context()`, `get()`, `get_selectable()`,
+`list_managed()`, `list_visible()`, `list_selectable()`,
+`list_spawnable()`, `diagnostics()`, `source_stack()` and `axis_source()`.
+The default startup agent is resolved by `find_default_agent()`. There is no
+ambiguous `list()`: every projection names its own audience, so a consumer
+that wants everything says `list_managed()` and a consumer that wants "what
+the user may pick" says `list_selectable()`. `list_visible()` remains a
+browse-only `!hidden` filter. Uses `BTreeMap` for deterministic iteration
+order.
 
 ## Configuration Surface
 
@@ -1066,6 +1325,7 @@ Uses `BTreeMap` for deterministic iteration order.
 | `medium_model` | ModelRouter medium-tier model |
 | `auto_route_models` | Enable ModelRouter (default: false) |
 | `agent.<name>` | Per-agent overrides (model, prompt, permissions, etc.) |
+| `[advisor]` | Optional bounded second-model consultation; distinct from local `[tool_advisor]` ranking |
 | `mode.<name>` | Mode definitions applied to matching agents |
 | `compaction.*` | Compaction settings (mode, policy, thresholds) |
 | `server.max_parallel_tools` | Override max parallel tool executions |
@@ -1150,9 +1410,9 @@ rows stay notify-only (see `architecture/jobs.md` and
 tool observation into an `IncidentKind` and provides bounded guidance
 (`Nudge` → `Correct` → `RestoreBasePalette` → `Replan`). Repetition alone does
 not terminate a turn: observations without a correlated state revision and
-complete-work signal are `Unknown`, not confirmed stagnation. The existing
-`ExecutionLimits::max_turns`, goal limits, cancellation and policy outcomes
-remain terminal authorities. No production observation path currently emits
+complete-work signal are `Unknown`, not confirmed stagnation. Configured
+`ExecutionLimits` caps, goal limits, typed progress-recovery termination,
+cancellation and policy outcomes remain terminal authorities. No production observation path currently emits
 affirmative `ConfirmedStagnation`; adding one requires trustworthy state and
 completeness evidence.
 
@@ -1197,8 +1457,9 @@ registry has no entry for that tool name — *unknown*, never read-only, matchin
 `ToolEffectClass`'s own conservative default. A `ProgressSignal` variant with
 no producer is not a hook for a future signal; `ChildAdvanced` sat permanently
 `false` at the only construction site and was removed rather than left to read
-as supported. The outer bound on a run is `ExecutionLimits::max_turns` (default
-100), not this ladder.
+as supported. A configured `ExecutionLimits::max_turns` remains an opt-in outer
+cap, not this ladder; with none configured, only typed stop signals,
+cancellation and policy outcomes terminate the run.
 
 ### Session transcript persistence
 
@@ -1327,39 +1588,54 @@ prompts, and credentials are never promoted into system/developer instructions.
   Markdown files are merge-only (no overlay flags).
 - **TOML-only features**: `bash_permission`, `path_permission`, `replace`,
   `merge` keys only work in TOML format, not markdown.
-- **`disable = true`** removes an agent from resolution (Info diagnostic).
+- **`disable = true`** marks an agent disabled (Info diagnostic). It stays
+  resolved and keeps its place in the management projection; see §Agent
+  Resolution.
 
-### Editing agents from the TUI (M006-F)
+### Editing agents from the TUI (M004)
 
-The `/agents` panel writes agent config through the same registry and the
+The `/agents` surface writes agent config through the same registry and the
 same `document.v1` surface every other file uses — there is no second write
 path, and the loader above is unchanged.
 
-- **Two authorities, not two paths into one.** A **project** agent
-  (`.codegg/agents/<name>.toml`) is inside the workspace and is edited under
-  `DocumentScope::Workspace`. A **global** agent
-  (`~/.config/codegg/agents/<name>.toml`) is outside every workspace, so it is
-  edited under `DocumentScope::GlobalAgent` — a second daemon authority
-  (`src/core/global_agent_authority.rs`) with its own root and write gate, not
-  a relaxed workspace. Its allowed shape is **narrower**: a bare
-  `<name>.toml`, one level, `[A-Za-z0-9_-]{1,64}`, with no LSP managed
-  document. See `architecture/tui.md` § *Scope: two authorities*.
-- **The global root is shared state.** `:wq` on a global agent changes what
-  every project on the machine does, which is why the scope is on screen
-  (editor badge, `/agents` row badge, template header) rather than inferred
-  from a path that reads the same at either scope.
+- **Three authorities, not three paths into one.** A **worktree** agent
+  (`<checkout>/.codegg/agents/<name>.toml`) is inside the workspace and is
+  edited under `DocumentScope::Workspace`. A **project** agent
+  (`<primary checkout>/.codegg/agents/<name>.toml`) is outside the current
+  workspace when the session runs in a managed worktree, so it is edited
+  under `DocumentScope::ProjectAgent` — a daemon authority
+  (`src/core/project_agent_authority.rs`) with its own root, its own
+  per-project write gate, and a primary checkout resolved from the **catalog
+  project's own durable record**, never from a caller-supplied path. A
+  **global** agent (`<config>/codegg/agents/<name>.toml`) is outside every
+  workspace and every project, so it is edited under
+  `DocumentScope::GlobalAgent` — the third daemon authority
+  (`src/core/global_agent_authority.rs`). The project and global scopes share
+  the **narrower** allowed shape: a bare `<name>.toml`, one level,
+  `[A-Za-z0-9_-]{1,64}`, with no LSP managed document. See
+  `architecture/tui.md` § *Scope: three authorities*.
+- **The global root is shared state, and the project root is
+  project-shared.** `:wq` on a global agent changes what every project on the
+  machine does; `:wq` on a project agent changes what every worktree of that
+  project sees. That is why the scope is on screen (editor badge, `/agents`
+  row badge, template header) rather than inferred from a path that reads the
+  same at every scope.
 - **Precedence is the registry's, unchanged.** The loader layers
-  builtin → global → project, so a default carrying overrides at both scopes
-  is defined by the project one. `/agents` presents the effective file.
+  builtin → global → project → worktree, so a default carrying overrides at
+  several scopes is defined by the innermost one. `/agents` presents the
+  effective file.
 - **Authorization is not yet tiered.** One daemon serves one OS user today, so
   an admin capability would be untestable theatre. The seam is recorded: when
   one daemon serves many agents, an admin capability must gate the global root
   resolution, and `DocumentScope` (already on the wire) is the discriminator.
 - **Built-ins have no file.** `build`/`explore` are compiled into
-  `generated.rs`. "Editing" one writes a project overlay; "restoring" drops
-  that overlay and falls back to the compiled definition, which is exact
+  `generated.rs`. "Editing" one materialises an override; "restoring" drops
+  that override and falls back to the compiled definition, which is exact
   because there is no saved copy to go stale. They cannot be deleted —
-  deleting would only remove the overlay and leave the agent present.
+  deleting would only remove the override and leave the agent present. A
+  built-in is global by construction (ADR-0078 R3), so its override and its
+  `disable = true` flag are written at the global scope; the management
+  surface offers a built-in **override** and **disable**, never a scope.
 - **A save is the only thing that publishes.** `:wq` on an agent config
   triggers the daemon `AssetRefresh`, so a new agent appears in `/agents`
   without a second command. Nothing appears until the file is written.
@@ -1423,6 +1699,34 @@ verification remains authoritative.
 - [scheduler.md](scheduler.md) — global admission scheduler
 
 ## Source Verification
+
+Verified 2026-12-17 for lax provider inactivity defaults and stream-activity
+liveness against `DEFAULT_PROVIDER_SETUP_TIMEOUT_MS`,
+`DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS` and
+`DEFAULT_PROVIDER_IDLE_TIMEOUT_MS` in `crates/codegg-config/src/schema.rs`,
+`ChatEvent::StreamActivity` in `crates/codegg-providers/src/provider_core.rs`,
+`shared_stream` in `crates/codegg-providers/src/wire.rs`, and
+`stream_once_inner` and `stream_idle_timeout` in
+`src/agent/provider_turn.rs`. Defaults are 1,800 s for setup, first event
+and inter-event idle; activity restarts the active bound without visible
+output. This supersedes the 300 s / 300 s / 180 s defaults in the 2026-12-16
+entry below.
+
+Verified 2026-12-16 for plan 006 execution autonomy against
+`SubagentConfig` and `ExecutionConfig` in `crates/codegg-config/src/schema.rs`,
+`ExecutionLimits` and `AgentLoop::new` in `src/agent/loop.rs`, `check_limits`
+in `src/agent/turn_completion.rs`, `resolve_subagent_wall_clock_timeout_secs`
+and `run_with_subagent_wall_clock_timeout` in `src/agent/worker.rs`, and the
+legacy notification wiring in `src/tool/task.rs`.
+
+Verified 2026-12-16 for provider-turn timeout and retry policy against
+`ProviderTimeout`, `ProviderTimeoutPhases` and `ResolvedProviderTimeout` in
+`crates/codegg-config/src/schema.rs`; `provider_timeout_bounds`,
+`stream_idle_timeout`, `next_event_with_idle_timeout` and `retry_delay` in
+`src/agent/provider_turn.rs`; and `RetryContext::for_provider_inference` /
+`for_operation` in `crates/codegg-providers/src/retry.rs`. This supersedes
+the fixed `MAX_ATTEMPTS` 3 and fixed timeout constants recorded in the
+2026-10-06 and 2026-10-23 entries below.
 
 Verified 2026-10-06 against source. Corrected: `AgentLoop` field count
 32 → 34 (all 34 names now listed, `src/agent/loop.rs:86` — the count has
@@ -1560,3 +1864,21 @@ variants `SoloPreferred`/`ConvergenceCapable`
 `AgentLoopBuildInput` (`agent_loop_factory.rs:27`); the 10 built-in agents in
 `generated.rs` (and 10 `assets/agents/*.toml`); and the absence of
 `src/agent/team.rs`.
+
+2026-12-17 — checked `src/tool/task.rs::format_durable_task_get`; the durable
+snapshot reports `child_started`, `last_model_activity_age_secs` and
+`no_progress_seconds`, and emits a no-progress warning for a non-terminal run
+without a live loop after 60 s.
+
+2026-12-17 — checked `src/tool/task.rs::group_member_progress`,
+`member_progress_snapshot` and `format_group_summary`; `status_group` and timed-out
+`wait_group` now print each member's `turn_count`,
+`last_child_tool_call_age_secs`, `no_progress_seconds` and the same 60 s stall
+warning used by `task get`.
+
+2026-12-20 — checked R005 remote execution propagation against
+`src/core/remote_execution.rs::RemoteExecutionBinding`,
+`src/core/daemon_turns.rs` remote binding admission,
+`src/core/session_runtime.rs::SessionRuntime`,
+`src/agent/worker.rs::SubAgentRequest.remote_execution` and remote
+registry/refusal paths, and the unconditional `set_cancel_receiver` wiring.

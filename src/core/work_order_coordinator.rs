@@ -1,4 +1,4 @@
-//! Project Work Orders M002: daemon-owned release coordinator.
+//! Daemon-owned release coordinator.
 //!
 //! The `WorkOrderCoordinator` is a readiness/materialization coordinator,
 //! not a scheduler or executor. It evaluates release gates, claims ready
@@ -19,6 +19,7 @@
 //! another model or widens approval/sandbox policy.
 
 use codegg_core::jobs::ExecutionTarget;
+use codegg_core::session::qualified_model::ModelAddress;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -386,7 +387,7 @@ impl super::daemon::CoreDaemon {
 
     /// Resolve the canonical project workspace root for a work order.
     ///
-    /// Used by the Eggplan M003 binding request path, which must validate a
+    /// Used by the Eggplan binding request path, which must validate a
     /// repository-local state root against the concrete shared workspace
     /// rather than a caller-supplied path.
     pub async fn project_workspace_root(
@@ -417,7 +418,7 @@ impl super::daemon::CoreDaemon {
         Ok(record.canonical_root.clone())
     }
 
-    /// Eggplan M003 binding service handle for occurrence materialization.
+    /// Eggplan binding service handle for occurrence materialization.
     fn repository_binding_service(
         &self,
     ) -> Result<crate::work_plan_repository_binding::RepositoryBindingService, String> {
@@ -480,7 +481,9 @@ impl super::daemon::CoreDaemon {
         // providers (provider-kind check; full catalog-ID resolution stays
         // on the existing TurnSubmit selection path). No silent fallback.
         if let Some(requested) = work_order.requested_model.as_deref() {
-            let provider_kind = requested.split('/').next().unwrap_or(requested);
+            let provider_kind = ModelAddress::parse(requested)
+                .map(|address| address.provider_kind().to_string())
+                .unwrap_or_else(|_| requested.split('/').next().unwrap_or(requested).to_string());
             let mut registry = crate::provider::ProviderRegistry::new();
             let config = super::load_config_or_default();
             // Same authority the turn path uses. Without it a provider whose
@@ -496,7 +499,7 @@ impl super::daemon::CoreDaemon {
                 &locators,
                 None,
             );
-            if registry.get(provider_kind).is_none() {
+            if registry.get_any_of_kind(&provider_kind).is_none() {
                 let attention = self
                     .work_orders
                     .transition_occurrence(
@@ -521,7 +524,7 @@ impl super::daemon::CoreDaemon {
         let is_mutation = true;
         let is_git = self.project_has_git_repository(&project).await;
         let action = resolve_workspace_action(work_order.workspace_policy, is_git, is_mutation);
-        // Eggplan M003 §18: a bound occurrence only supports shared
+        // A bound occurrence only supports shared
         // repository state. A managed worktree does not reliably carry the
         // repository-local untracked `.eggplan` root, and the state root is
         // never copied into one. Attention is recorded and nothing launches.
@@ -704,7 +707,7 @@ impl super::daemon::CoreDaemon {
             }
         }
 
-        // Eggplan M003 §18 materialization ordering: re-open and validate the
+        // Eggplan materialization ordering: re-open and validate the
         // repository state root, prove identity, revalidate plan lifecycle and
         // intent digest, and create the occurrence session's mirror *before*
         // the initial turn is submitted. Failure records Attention; the
@@ -1048,7 +1051,7 @@ impl super::daemon::CoreDaemon {
             .work_orders
             .list_incomplete_occurrences(project, 64)
             .await?;
-        // M002 reconciliation is durable-state convergence: every partial
+        // Reconciliation is durable-state convergence: every partial
         // row already carries its canonical links (workspace/session/job)
         // persisted before the next side effect, so a wake that finds the
         // links resumes without duplicating work. Link-less claiming rows

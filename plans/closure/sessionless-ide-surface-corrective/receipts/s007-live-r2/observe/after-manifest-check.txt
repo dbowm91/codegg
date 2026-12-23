@@ -1,0 +1,10 @@
+manifest=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/observe/after-tab-manifest.json
+mode=target_present
+target_project_id=ff864975-cd97-4cf8-b9cc-4889f1350f8b
+anchor_project_id=9df9b07c-e59a-4cc4-9921-7361552da840
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['9df9b07c-e59a-4cc4-9921-7361552da840', 'ff864975-cd97-4cf8-b9cc-4889f1350f8b']
+active_project_id=ff864975-cd97-4cf8-b9cc-4889f1350f8b
+active_session_id=None
+target_tab={'project_id': 'ff864975-cd97-4cf8-b9cc-4889f1350f8b', 'workspace_id': 'b72c5e59-9120-4999-8c93-be0a4aaa8752', 'session_id': None, 'label_hint': 'target-observe', 'selected_model_id': None, 'selected_agent': None, 'order_key': '0001#207ccb09-e0a0-4680-bd6f-b5d84681a4d2'}

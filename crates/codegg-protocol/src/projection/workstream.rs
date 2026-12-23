@@ -9,6 +9,9 @@ use super::snapshot::SessionProjectionSnapshot;
 pub const MAX_WORKSTREAM_MEMBERS: usize = 16;
 pub const MAX_WORKSTREAM_CLAIMS: usize = 128;
 pub const MAX_WORKSTREAM_DEPENDENCIES: usize = 512;
+pub const MAX_WORKSTREAM_CLAIM_NOTE_CHARS: usize = 512;
+pub const MAX_WORKSTREAM_CLAIM_INSTRUCTION_PATH_BYTES: usize = 256;
+pub const MAX_WORKSTREAM_CLAIM_INSTRUCTION_ANCHOR_CHARS: usize = 128;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentWorkstreamSnapshot {
@@ -34,6 +37,12 @@ pub struct AgentWorkstreamSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkstreamClaimInstructionRefProjection {
+    pub document_path: String,
+    pub anchor: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkstreamClaimProjection {
     pub claim_id: String,
     pub project_id: String,
@@ -47,6 +56,10 @@ pub struct WorkstreamClaimProjection {
     pub version: u64,
     pub lease_generation: u64,
     pub lease_expires_at: Option<i64>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub instruction: Option<WorkstreamClaimInstructionRefProjection>,
     pub updated_at: i64,
 }
 
@@ -177,6 +190,24 @@ pub fn project_workstream_with_claims(
             version: claim.version,
             lease_generation: claim.lease_generation,
             lease_expires_at: claim.lease_expires_at,
+            note: claim
+                .note
+                .as_ref()
+                .map(|note| note.chars().take(MAX_WORKSTREAM_CLAIM_NOTE_CHARS).collect()),
+            instruction: claim.instruction.as_ref().map(|reference| {
+                WorkstreamClaimInstructionRefProjection {
+                    document_path: truncate_str(
+                        &reference.document_path,
+                        MAX_WORKSTREAM_CLAIM_INSTRUCTION_PATH_BYTES,
+                    )
+                    .into_owned(),
+                    anchor: reference
+                        .anchor
+                        .chars()
+                        .take(MAX_WORKSTREAM_CLAIM_INSTRUCTION_ANCHOR_CHARS)
+                        .collect(),
+                }
+            }),
             updated_at: claim.updated_at,
         });
     }
@@ -384,6 +415,8 @@ mod tests {
                 version: 2,
                 lease_generation: 1,
                 lease_expires_at: None,
+                note: None,
+                instruction: None,
                 updated_at: 4,
             },
             WorkstreamClaimProjection {
@@ -399,6 +432,8 @@ mod tests {
                 version: 1,
                 lease_generation: 1,
                 lease_expires_at: None,
+                note: None,
+                instruction: None,
                 updated_at: 4,
             },
         ];
@@ -456,5 +491,28 @@ mod tests {
         assert_eq!(view.group.member_run_ids.len(), MAX_WORKSTREAM_MEMBERS);
         assert!(view.members.len() <= MAX_WORKSTREAM_MEMBERS);
         assert!(view.unavailable_member_run_ids.len() <= MAX_WORKSTREAM_MEMBERS);
+    }
+
+    #[test]
+    fn old_claim_projection_payload_defaults_note_and_instruction() {
+        let old_payload = serde_json::json!({
+            "claim_id": "claim-a",
+            "project_id": "project-a",
+            "workspace_id": "workspace-a",
+            "group_id": "group-a",
+            "kind": "path",
+            "target": "src/lib.rs",
+            "state": "claimed",
+            "owner_kind": "run",
+            "owner_id": "run-a",
+            "version": 1,
+            "lease_generation": 1,
+            "lease_expires_at": null,
+            "updated_at": 4
+        });
+        let projection: WorkstreamClaimProjection =
+            serde_json::from_value(old_payload).expect("legacy claim projection decodes");
+        assert_eq!(projection.note, None);
+        assert_eq!(projection.instruction, None);
     }
 }

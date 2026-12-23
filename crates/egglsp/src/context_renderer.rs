@@ -470,7 +470,7 @@ fn build_notes_section(
 }
 
 // ---------------------------------------------------------------------------
-// Phase 10 section builders
+// Request-specific section builders
 // ---------------------------------------------------------------------------
 
 fn build_impact_analysis_section(
@@ -788,7 +788,7 @@ pub fn render_lsp_context_for_agent(
     // Status line always present.
     sections.push(render_lsp_status_line(packet));
 
-    // Phase 10 request-specific sections.
+    // Request-specific sections.
     let has_phase10 = matches!(
         packet.request,
         crate::context::LspContextRequest::ImpactAnalysis { .. }
@@ -1595,12 +1595,12 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Phase 15 verification: prompt bloat + policy flag propagation
+    // Policy flag propagation and prompt size.
     // -----------------------------------------------------------------------
 
     #[test]
     fn test_render_config_has_include_cross_file_and_include_hierarchy_fields() {
-        // Phase 15 fix: LspContextRenderConfig must carry policy flags
+        // LspContextRenderConfig must carry policy flags
         // for cross-file and hierarchy inclusion. Verify the fields exist
         // and are present in the default value.
         let config = LspContextRenderConfig::default();
@@ -1612,7 +1612,7 @@ mod tests {
 
     #[test]
     fn test_to_render_config_propagates_policy_flags() {
-        // Phase 15 fix: LspContextPolicy::to_render_config must propagate
+        // LspContextPolicy::to_render_config must propagate
         // include_cross_file and include_hierarchy verbatim. Confirmed by
         // direct struct construction here to avoid depending on defaults.
         let on_policy = crate::context_policy::LspContextPolicy {
@@ -1654,7 +1654,7 @@ mod tests {
 
     #[test]
     fn test_render_lsp_context_does_not_include_verbose_diagnostics() {
-        // Phase 15 fix: render_lsp_context_for_agent is the normal
+        // render_lsp_context_for_agent is the normal
         // agent-prompt renderer and must NOT include verbose diagnostics
         // markers. The on-demand diagnostics surface lives in
         // LspContextDiagnostics::render_compact, not here.

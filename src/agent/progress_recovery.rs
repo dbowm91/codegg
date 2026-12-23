@@ -86,6 +86,7 @@ pub enum ToolExecutionStatus {
 pub struct ToolExecutionOutcome {
     pub status: ToolExecutionStatus,
     pub model_text: String,
+    pub attachments: Vec<crate::tool::backend::ToolAttachment>,
 }
 
 impl ToolExecutionOutcome {
@@ -93,6 +94,7 @@ impl ToolExecutionOutcome {
         Self {
             status: ToolExecutionStatus::Success,
             model_text: model_text.into(),
+            attachments: Vec::new(),
         }
     }
 
@@ -123,7 +125,7 @@ impl ToolExecutionOutcome {
             // (rather than a transport fault) keeps it on the same recovery
             // path as any other refusal.
             | crate::error::ToolError::MissingWorkspaceRoot { .. }
-            // M005 C005: a refused process launch is a deterministic
+            // A refused process launch is a deterministic
             // refusal, exactly like a missing workspace root: the call was
             // not permitted by the checkout's profile, and the same call
             // will be refused again while the reservation holds. It is not
@@ -135,6 +137,7 @@ impl ToolExecutionOutcome {
         Self {
             status,
             model_text: format!("Error: {error}"),
+            attachments: Vec::new(),
         }
     }
 }
@@ -387,16 +390,19 @@ impl RecoveryController {
             && successful
             && observation.error_class.is_none()
             && is_read_effect(observation.effect_class);
+        let argument_free = is_argument_free(&observation);
+        let prior_result_changed = self.history.iter().any(|o| {
+            o.action_key() == action_key && o.result_fingerprint != observation.result_fingerprint
+        });
+        let prior_result_identical = self.history.iter().any(|o| {
+            o.action_key() == action_key && o.result_fingerprint == observation.result_fingerprint
+        });
         let novel_read_result = is_read_effect(observation.effect_class)
             && successful
             && observation.error_class.is_none()
-            // Only the first changed result for an action is evidence. This
-            // bounded rule prevents volatile output from resetting recovery
-            // forever while still recognizing a genuine read transition.
-            && same_action_count == 1
-            && self.history.iter().any(|o| {
-                o.action_key() == action_key && o.result_fingerprint != observation.result_fingerprint
-            });
+            && prior_result_changed
+            && (same_action_count == 1
+                || (argument_free && same_action_count >= 1 && !prior_result_identical));
         // Deliberately narrow, and deliberately *not* widened to "the call
         // succeeded". A successful mutating or process-class call — `bash`,
         // git, a job submission — carries no progress signal on its own,
@@ -488,15 +494,15 @@ impl RecoveryController {
                 o.action_key() == current.action_key() && o.error_class == current.error_class
             })
         {
-            // Keyed on the whole call, like every other incident. It used to
-            // compare `canonical_tool` and `error_class` alone, so any second
-            // failure of the same tool counted as equivalent work — five
-            // different commands failing the same way climbed the whole ladder
-            // and terminated a turn that had never repeated anything. The error
-            // *text* deliberately does not participate: the argument
-            // fingerprint already identifies the call, and letting wording into
-            // the key would make classification unstable across phrasings of
-            // the same failure.
+            // Keyed on the whole call, like every other incident. Comparing
+            // `canonical_tool` and `error_class` alone would count any second
+            // failure of the same tool as equivalent work — five different
+            // commands failing the same way would climb the whole ladder and
+            // terminate a turn that never repeated anything. The error *text*
+            // deliberately does not participate: the argument fingerprint
+            // already identifies the call, and letting wording into the key
+            // would make classification unstable across phrasings of the same
+            // failure.
             return Some(IncidentKind::EquivalentError);
         }
         if same_action >= 1 {
@@ -525,6 +531,15 @@ impl RecoveryController {
         }
         self.history.push_back(observation);
     }
+}
+
+fn is_argument_free(observation: &ProgressObservation) -> bool {
+    let Some(actual) = observation.argument_fingerprint.as_deref() else {
+        return false;
+    };
+    [serde_json::json!({}), serde_json::Value::Null]
+        .iter()
+        .any(|arguments| fingerprint(&normalize_json(arguments)).1 == actual)
 }
 
 pub fn fingerprint<T: Serialize>(value: &T) -> (String, String) {
@@ -660,6 +675,76 @@ mod tests {
     }
 
     #[test]
+    fn parameterless_read_changes_are_progress_but_repeated_advice_is_not() {
+        let mut controller = RecoveryController::default();
+        for result in [
+            "advice one",
+            "advice two",
+            "advice three",
+            "advice four",
+            "advice five",
+        ] {
+            let mut observation =
+                ProgressObservation::tool("advisor", "advisor", &serde_json::json!({}), result, 0);
+            observation.effect_class = Some(ToolEffectClass::ReadOnly);
+            observation.execution_status = Some(ToolExecutionStatus::Success);
+            assert_eq!(controller.observe(observation), RecoveryDecision::Progress);
+        }
+
+        let mut repeated = ProgressObservation::tool(
+            "advisor",
+            "advisor",
+            &serde_json::json!({}),
+            "advice five",
+            0,
+        );
+        repeated.effect_class = Some(ToolEffectClass::ReadOnly);
+        repeated.execution_status = Some(ToolExecutionStatus::Success);
+        assert!(matches!(
+            controller.observe(repeated),
+            RecoveryDecision::Recover {
+                incident: RecoveryIncident {
+                    kind: IncidentKind::EquivalentResult,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        let mut null_arguments = RecoveryController::default();
+        for result in ["null advice one", "null advice two"] {
+            let mut observation = ProgressObservation::tool(
+                "advisor",
+                "advisor",
+                &serde_json::Value::Null,
+                result,
+                0,
+            );
+            observation.effect_class = Some(ToolEffectClass::ReadOnly);
+            observation.execution_status = Some(ToolExecutionStatus::Success);
+            assert_eq!(
+                null_arguments.observe(observation),
+                RecoveryDecision::Progress
+            );
+        }
+    }
+
+    #[test]
+    fn argument_bearing_read_result_variation_is_credited_at_most_once() {
+        let mut controller = RecoveryController::default();
+        assert_eq!(
+            controller.observe(read_obs("read", "path-a", "one")),
+            RecoveryDecision::Progress
+        );
+        assert_eq!(
+            controller.observe(read_obs("read", "path-a", "two")),
+            RecoveryDecision::Progress
+        );
+        let decision = controller.observe(read_obs("read", "path-a", "three"));
+        assert!(!matches!(decision, RecoveryDecision::Progress));
+    }
+
+    #[test]
     fn equivalent_result_is_scoped_to_action_identity() {
         let mut c = RecoveryController::default();
         c.observe(obs("read", "a", "shared"));
@@ -738,6 +823,7 @@ mod tests {
             let outcome = ToolExecutionOutcome {
                 status,
                 model_text: "permission denied timeout cancelled".into(),
+                attachments: Vec::new(),
             };
             c.observe_tool_result(&outcome, observation.clone());
             let decision = c.observe_tool_result(&outcome, observation);
@@ -763,11 +849,10 @@ mod tests {
     }
     /// A retry with different arguments is a different call, not a repeat.
     ///
-    /// This test used to assert the opposite — that `bash("command-a")` followed
-    /// by `bash("command-b")`, both failing with the same `tool_error` class,
-    /// was `EquivalentError`. That assertion *was* the defect: it is why five
-    /// distinct failing commands climbed the ladder. The equivalent-error key is
-    /// now the whole `action_key()`.
+    /// `bash("command-a")` followed by `bash("command-b")`, both failing with
+    /// the same `tool_error` class, are not `EquivalentError`: the
+    /// equivalent-error key is the whole `action_key()`, so five distinct
+    /// failing commands never climb the ladder together.
     #[test]
     fn a_retry_with_different_arguments_is_not_equivalent_work() {
         let mut c = RecoveryController::default();
@@ -897,7 +982,7 @@ mod tests {
     }
 
     /// W6 sweep: read-heavy exploration across many files — the shape the
-    /// removed `ShortCycle` arm used to kill.
+    /// removed `ShortCycle` arm terminated.
     #[test]
     fn read_heavy_exploration_does_not_stall() {
         let mut c = RecoveryController::default();
@@ -1067,14 +1152,12 @@ mod tests {
         assert_eq!(c.recovery_count(), 1);
     }
 
-    /// Regression: `detect` had a `ShortCycle` arm that compared
-    /// `canonical_tool` alone while every other check used the whole
-    /// `action_key`. It therefore fired exactly when the same tool was
-    /// reached for again with *different* arguments — reading a second file,
-    /// running a second grep — which is the ordinary shape of a model
-    /// exploring a codebase. The bounded ladder then ran Nudge → Correct →
-    /// RestoreBasePalette → Replan → Stall and killed the turn, so a model
-    /// that was simply reading and grepping was reported as "stalled".
+    /// Pins the action-key contract: `detect` compares the whole `action_key`,
+    /// not `canonical_tool` alone. Comparing only the tool would fire when
+    /// the same tool is reached for again with *different* arguments —
+    /// reading a second file, running a second grep — the ordinary shape of a
+    /// model exploring a codebase, and the bounded ladder would run Nudge →
+    /// Correct → RestoreBasePalette → Replan → Stall and kill the turn.
     #[test]
     fn reaching_for_the_same_tool_with_new_arguments_is_not_an_incident() {
         let mut c = RecoveryController::default();

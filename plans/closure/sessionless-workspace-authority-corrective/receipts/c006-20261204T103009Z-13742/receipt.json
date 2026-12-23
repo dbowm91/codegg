@@ -1,0 +1,27 @@
+{
+  "captured_at": "2026-12-04T10:31:42.509560+00:00",
+  "detach_path": "crates/codegg-tui/src/runtime/event_loop.rs::run_event_loop -> crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown -> src/core/transport/daemon_socket.rs::handle_client -> src/core/daemon.rs::CoreDaemon::note_client_disconnected",
+  "failures": [
+    "expect-before-close: expected visible text 'C006_BEFORE_CLOSE'",
+    "turn status before close was 'failed', expected 'accepted'",
+    "first TUI did not exit after the graceful two-press q sequence",
+    "provider event not observed: stream_chunk/C006_DURING_CLOSE",
+    "turn status while TUI closed was 'failed', expected 'accepted'",
+    "no durable transcript progress captured while the TUI was closed",
+    "after-reopen-before-next-chunk: screenshot capture failed",
+    "after-reopen-before-next-chunk: text frame capture failed",
+    "driver exception: FileNotFoundError: [Errno 2] No such file or directory: '/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T103009Z-13742/frame-after-reopen-before-next-chunk.txt'"
+  ],
+  "follow_up": null,
+  "isolation": {
+    "daemon_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T103009Z-13742/daemon",
+    "data_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T103009Z-13742/data",
+    "provider": "loopback-only OpenAI-compatible deterministic stream",
+    "workspace": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T103009Z-13742/workspace"
+  },
+  "milestone": "C006",
+  "result": {
+    "driver_error": "FileNotFoundError: [Errno 2] No such file or directory: '/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T103009Z-13742/frame-after-reopen-before-next-chunk.txt'"
+  },
+  "verdict": "proof inconclusive"
+}

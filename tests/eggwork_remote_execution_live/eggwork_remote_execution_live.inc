@@ -161,7 +161,7 @@ async fn ensure_helper_built(path: &Path) {
     static BUILT: OnceCell<()> = OnceCell::const_new();
     BUILT
         .get_or_init(|| async {
-            // M002 WP1: CI prebuilds both fixtures once via
+            // WP1: CI prebuilds both fixtures once via
             // `scripts/prebuild-eggwork-fixtures.sh` and exports
             // `CODEGG_EGGWORK_FIXTURES_PREBUILT=1`. Assert on the
             // prebuilt binaries instead of having every per-test
@@ -588,7 +588,7 @@ impl LiveNode {
             required_capabilities: Vec::new(),
             isolation_policy: codegg_config::schema::EggworkIsolationPolicy::None,
             network_policy: codegg_config::schema::EggworkNetworkPolicy::Unrestricted,
-            // M003 added the per-node resource ceiling; the live fixture
+            // The per-node resource ceiling exists; the live fixture
             // asserts on limits in its own tests and configures none here.
             resource_limits: None,
         };
@@ -1439,7 +1439,7 @@ async fn live_scheduler_end_to_end_remote_only() {
 async fn live_derived_workspace_reuse_under_required_isolation() {
     let mut live = LiveNode::start().await;
     live.node.isolation_policy = codegg_config::schema::EggworkIsolationPolicy::Required;
-    // The node must advertise the M003 capability this test qualifies;
+    // The node must advertise the capability this test qualifies;
     // support is never inferred from version strings.
     let capabilities = live.client().capabilities().await.expect("capabilities");
     assert!(
@@ -1525,7 +1525,7 @@ async fn live_blob_upload_and_workspace_materialization() {
     live.shutdown().await;
 }
 
-/// Eggwork M002: the real node serves the host telemetry it polled from a
+/// The real node serves the host telemetry it polled from a
 /// provider, and CodeGG's projection reports exactly what the node said.
 ///
 /// The node runs with the synthetic loopback provider, so the numbers below
@@ -1609,7 +1609,7 @@ async fn live_node_serves_its_provider_host_telemetry() {
     live.shutdown().await;
 }
 
-/// Eggwork M002: a node with no provider is honest about it. The node
+/// A node with no provider is honest about it. The node
 /// answers the telemetry route with the provider state, and CodeGG reports
 /// the absence rather than a zero.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1643,13 +1643,9 @@ async fn live_node_without_a_provider_reports_no_observation() {
 /// `isolation.landlock.workspace-rw.v1`, and the executor then refuses every
 /// required-isolation run.
 ///
-/// Cargo installs that helper with the process umask, so a host with a
-/// permissive umask used to produce a group-writable helper inside a
-/// group-writable target directory. The node refused it, five live
-/// qualifications failed on an otherwise identical tree, and the outcome
-/// followed the operator's umask instead of the product. Staging must make
-/// the trust chain independent of both the umask and the build tree's own
-/// directory modes.
+/// Cargo installs the helper with the process umask. Staging enforces a
+/// trusted helper mode regardless of the umask or build-tree directory modes,
+/// so the node can accept required-isolation runs consistently.
 #[test]
 fn a_staged_sandbox_helper_is_trusted_whatever_the_umask() {
     use std::os::unix::fs::PermissionsExt;

@@ -66,6 +66,15 @@ impl PreflightDecision {
         }
     }
 
+    /// Returns the first explicit escalation finding (`Warn` or `Block`
+    /// severity). Informational `Annotate` findings are advisory only and
+    /// never produce an escalation.
+    pub fn escalation_finding(&self) -> Option<&PreflightFinding> {
+        self.findings()
+            .iter()
+            .find(|finding| finding.severity != PreflightSeverity::Annotate)
+    }
+
     /// Format findings as a human-readable summary for tool output enrichment.
     pub fn summary(&self) -> String {
         let findings = self.findings();

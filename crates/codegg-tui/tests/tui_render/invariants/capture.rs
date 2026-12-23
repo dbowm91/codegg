@@ -4,11 +4,10 @@
 //!
 //! `crates/codegg-tui/tests/tui_render/tui_info_dialog_panel_chrome.inc` already renders a
 //! hosted column and reads it back, but it maps every cell to
-//! `cell.symbol()` and discards the style. A colour regression therefore
-//! passes it — and the I5 invariant is *about* colour, so a string-only
-//! helper can not express it at all. This module returns [`Cell`] records
-//! carrying `symbol`, `fg`, `bg` and `modifiers`, so "the same glyph, in a
-//! different colour" is a difference the assertions can see.
+//! `cell.symbol()` and discards style data, so string-only assertions cannot
+//! verify the I5 colour invariant. This module returns [`Cell`] records with
+//! `symbol`, `fg`, `bg`, and `modifiers`, allowing assertions to distinguish
+//! identical glyphs rendered with different styles.
 //!
 //! ## The three entry points
 //!
@@ -425,6 +424,7 @@ impl Panels {
             chat,
             terminal,
             vim_mode: false,
+            keymap: None,
             chat_project: None,
             area: inner,
             focused,

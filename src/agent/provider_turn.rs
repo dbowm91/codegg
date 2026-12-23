@@ -1,15 +1,16 @@
-//! Provider-turn normalization and attempt safety (M001).
+//! Provider-turn normalization and attempt safety.
 //!
 //! Each logical turn has a UUID-scoped chain; retries publish new attempt IDs.
 //! Only transient failures retry, with bounded cancellation-aware backoff.
 //! Once visible output starts, the adapter emits supersession and returns a
 //! typed interruption rather than replaying an ambiguous stream. It reuses
 //! the selected provider and request; fallback switching is not a production
-//! turn-path behavior (C003).
+//! turn-path behavior.
 
 use super::r#loop::AgentLoop;
 use crate::agent::provider_qualification::InferenceCredentialOutcome;
 use crate::bus::events::AppEvent;
+use crate::config::schema::{ProviderTimeout, ResolvedProviderTimeout};
 use crate::error::{AppError, ProviderError};
 use crate::provider::{ChatEvent, ChatRequest, RetryContext, RetryDisposition};
 use std::sync::Arc;
@@ -19,23 +20,13 @@ use std::time::{Duration, Instant};
 /// chat events. The turn driver does not need to know wire compatibility
 /// details; it consumes the canonical event stream.
 ///
-/// M002: the retry loop consumes the caller's [`RetryContext`] rather than
+/// The retry loop consumes the caller's [`RetryContext`] rather than
 /// an independent budget. Provider caps remain lower ceilings; a caller chain
 /// with fewer remaining attempts narrows this loop, and nested layers can
 /// never replenish it.
 pub(super) struct ProviderTurnAdapter;
 
 impl ProviderTurnAdapter {
-    /// Legacy single-chain entry point. Preserved for callers that have
-    /// not yet threaded a parent [`RetryContext`](crate::provider::RetryContext).
-    #[allow(dead_code)]
-    pub(super) async fn receive(
-        loop_: &mut AgentLoop,
-        request: &ChatRequest,
-    ) -> Result<Vec<ChatEvent>, AppError> {
-        stream_with_retry(loop_, request, None).await
-    }
-
     pub(super) async fn receive_with_retry_context(
         loop_: &mut AgentLoop,
         request: &mut ChatRequest,
@@ -67,7 +58,7 @@ impl ProviderTurnAdapter {
                         stream_with_retry_inner(
                             loop_,
                             request,
-                            Some(RetryContext::new(1, Duration::from_secs(120))),
+                            Some(RetryContext::without_deadline(1)),
                         )
                         .await
                     }
@@ -82,35 +73,38 @@ impl ProviderTurnAdapter {
     }
 }
 
-const MAX_ATTEMPTS: usize = 3;
 const BASE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
-const STREAM_SETUP_TIMEOUT: Duration = Duration::from_secs(120);
-// Give the first event 240 seconds; keep the later-event idle bound unchanged.
-const FIRST_EVENT_IDLE_TIMEOUT: Duration = Duration::from_secs(240);
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Defensive ceiling for a configured wait. Values above this are clamped so
+/// a timer deadline never overflows, not treated as a total request deadline.
+const MAX_PROVIDER_WAIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
-fn stream_idle_timeout(decoded_event_count: u64) -> Duration {
+fn provider_timeout_bounds(loop_: &AgentLoop) -> ResolvedProviderTimeout {
+    let provider_id = loop_.services.provider.id();
+    loop_
+        .services
+        .config
+        .provider
+        .as_ref()
+        .and_then(|providers| providers.get(provider_id))
+        .and_then(|provider| provider.timeout.as_ref())
+        .map(ProviderTimeout::resolve)
+        .unwrap_or_default()
+}
+
+fn stream_idle_timeout(
+    decoded_event_count: u64,
+    bounds: &ResolvedProviderTimeout,
+) -> Option<Duration> {
     if decoded_event_count == 0 {
-        FIRST_EVENT_IDLE_TIMEOUT
+        bounds.first_event
     } else {
-        STREAM_IDLE_TIMEOUT
+        bounds.idle
     }
 }
 
-async fn stream_with_retry(
-    loop_: &mut AgentLoop,
-    request: &ChatRequest,
-    retry: Option<RetryContext>,
-) -> Result<Vec<ChatEvent>, AppError> {
-    let result = stream_with_retry_inner(loop_, request, retry).await;
-    // M010: the terminal outcome of a real inference request is the first and
-    // only genuinely authenticated signal a connection produces for providers
-    // whose catalog discovery cannot validate a credential. Reporting is
-    // derived from the typed error class, revision-scoped on the writer side,
-    // and never blocks or retries the turn.
-    report_credential_outcome(loop_, &result);
-    result
+fn bounded_wait(bound: Option<Duration>) -> Option<Duration> {
+    bound.map(|duration| duration.min(MAX_PROVIDER_WAIT))
 }
 
 /// Return a provider's explicit hard context maximum for a rejected request.
@@ -178,22 +172,15 @@ async fn stream_with_retry_inner(
     let mut attempt_request = request.clone();
     let mut deferred_schema_downgraded = false;
 
-    // M002: bind to the caller chain when present; otherwise fall back to
-    // the provider-local ceiling. The effective bound is always the
-    // minimum, so a parent budget can only narrow this loop.
-    let mut chain = retry.unwrap_or_else(RetryContext::for_provider_turn);
+    let bounds = provider_timeout_bounds(loop_);
+    // Bind to the caller chain when present; otherwise fall back to the
+    // provider-local chain. Provider inference is attempt-bounded only:
+    // any passed wall-clock deadline is cleared, and a parent budget can
+    // only narrow the attempt count.
+    let mut chain = retry.unwrap_or_else(RetryContext::for_provider_inference);
+    chain.clear_deadline();
     let chain_id = chain.chain_id().as_str().to_string();
-    let effective_max = (MAX_ATTEMPTS as u8).min(chain.attempts_remaining().max(1)) as usize;
-    if chain.is_expired() {
-        tracing::warn!(
-            session_id = %session_id,
-            chain_id = %chain_id,
-            "provider retry chain already expired; no attempt made"
-        );
-        return Err(AppError::Provider(ProviderError::Timeout(
-            "provider retry chain expired".to_string(),
-        )));
-    }
+    let effective_max = bounds.retry_attempts.min(chain.attempts_remaining().max(1)) as usize;
 
     let ledger = open_ledger_turn(loop_).await;
 
@@ -219,6 +206,7 @@ async fn stream_with_retry_inner(
             &attempt_id,
             attempt_index,
             ledger.as_ref(),
+            &bounds,
         )
         .await
         {
@@ -257,10 +245,7 @@ async fn stream_with_retry_inner(
                         return Err(cancelled_error());
                     }
                     chain.consume_one();
-                    if chain.is_expired()
-                        || attempt_index + 1 >= effective_max
-                        || chain.attempts_remaining() == 0
-                    {
+                    if attempt_index + 1 >= effective_max || chain.attempts_remaining() == 0 {
                         publish_attempt_failed(
                             &session_id,
                             &attempt_id,
@@ -355,39 +340,15 @@ async fn stream_with_retry_inner(
                     ))));
                 }
 
-                // M002: consume the shared chain for every failed attempt,
+                // Consume the shared chain for every failed attempt,
                 // including the terminal one, so nested layers observe the
-                // same bound. Cancellation/deadline wins over backoff.
+                // same attempt bound. Cancellation wins over backoff.
                 chain.consume_one();
-                if chain.is_expired() {
-                    publish_attempt_failed(
-                        &session_id,
-                        &attempt_id,
-                        attempt_index,
-                        &error_class,
-                        visible_output,
-                        false,
-                    );
-                    tracing::warn!(
-                        session_id = %session_id,
-                        chain_id = %chain_id,
-                        attempt_id = %attempt_id,
-                        attempt_index,
-                        error_class = %error_class,
-                        attempts_left = chain.attempts_remaining(),
-                        remaining_ms = chain.remaining_time().map_or(0, |remaining| {
-                            remaining.as_millis().min(u64::MAX as u128) as u64
-                        }),
-                        "provider retry chain deadline reached; stopping"
-                    );
-                    return Err(error);
-                }
                 let attempts_left =
                     (effective_max - attempt_index - 1).min(chain.attempts_remaining() as usize);
                 if retryable && attempts_left > 0 {
                     let hint = provider_retry_after(&error);
-                    let cap = backoff_cap(attempt_index, hint);
-                    let delay = apply_full_jitter(cap);
+                    let delay = retry_delay(attempt_index, hint);
                     publish_attempt_failed(
                         &session_id,
                         &attempt_id,
@@ -668,19 +629,16 @@ async fn ledger_settle_attempt(
     }
 }
 
-/// Deterministic pre-jitter backoff ceiling for retry ordinal
+/// Deterministic pre-jitter exponential backoff ceiling for retry ordinal
 /// `failed_attempt_index` (0-based index of the attempt that just failed).
-/// Bounded exponential (`BASE * 2^n`, capped at [`MAX_RETRY_DELAY`]);
-/// a server `Retry-After` hint raises the floor but never the cap.
-fn backoff_cap(failed_attempt_index: usize, hint: Option<Duration>) -> Duration {
+/// Bounded exponential (`BASE * 2^n`, capped at [`MAX_RETRY_DELAY`]).
+fn backoff_cap(failed_attempt_index: usize) -> Duration {
     let shift = failed_attempt_index.min(5) as u32;
-    let exponential = BASE_RETRY_DELAY
-        .saturating_mul(1 << shift)
-        .min(MAX_RETRY_DELAY);
-    match hint {
-        None => exponential,
-        Some(h) => exponential.max(h.min(MAX_RETRY_DELAY)),
-    }
+    Duration::from_millis(codegg_core::backoff::capped_exponential(
+        BASE_RETRY_DELAY.as_millis() as u64,
+        shift,
+        MAX_RETRY_DELAY.as_millis() as u64,
+    ))
 }
 
 /// Full jitter: uniform random in `[0, cap]`.
@@ -688,6 +646,74 @@ fn apply_full_jitter(cap: Duration) -> Duration {
     let cap_ms = cap.as_millis().min(u64::MAX as u128) as u64;
     let jitter_ms = rand::random::<u64>() % cap_ms.saturating_add(1);
     Duration::from_millis(jitter_ms)
+}
+
+/// Full-jitter backoff floored by a bounded server Retry-After hint.
+/// Exponential backoff stays capped at [`MAX_RETRY_DELAY`]; Retry-After is
+/// honored up to [`crate::provider::MAX_RETRY_AFTER_HINT`].
+fn retry_delay(failed_attempt_index: usize, hint: Option<Duration>) -> Duration {
+    let jittered = apply_full_jitter(backoff_cap(failed_attempt_index));
+    match hint {
+        Some(hint) => jittered.max(hint.min(crate::provider::MAX_RETRY_AFTER_HINT)),
+        None => jittered,
+    }
+}
+
+/// Outcome of waiting on one provider-stream event, its idle bound and
+/// cancellation.
+enum ProviderStreamWait<T> {
+    Ready(T),
+    IdleExpired,
+    Cancelled,
+}
+
+async fn wait_for_cancel(cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    let Some(rx) = cancel_rx.as_mut() else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    loop {
+        if *rx.borrow() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn wait_with_optional_bound<F: std::future::Future>(
+    future: F,
+    bound: Option<Duration>,
+) -> Option<F::Output> {
+    match bound {
+        Some(duration) => tokio::time::timeout(duration, future).await.ok(),
+        None => Some(future.await),
+    }
+}
+
+async fn next_event_with_idle_timeout<T, F>(
+    next: F,
+    idle_timeout: Option<Duration>,
+    cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
+) -> ProviderStreamWait<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    let idle = async {
+        match idle_timeout {
+            Some(duration) => tokio::time::sleep(duration).await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(next);
+    tokio::pin!(idle);
+    tokio::select! {
+        biased;
+        _ = wait_for_cancel(cancel_rx) => ProviderStreamWait::Cancelled,
+        _ = &mut idle => ProviderStreamWait::IdleExpired,
+        result = &mut next => ProviderStreamWait::Ready(result),
+    }
 }
 
 /// Cancellation-aware sleep. Returns `true` when cancellation was observed.
@@ -698,13 +724,10 @@ async fn sleep_cancellable(loop_: &mut AgentLoop, duration: Duration) -> bool {
     if is_cancelled(loop_) {
         return true;
     }
-    let Some(rx) = loop_.cancel_rx.as_mut() else {
-        tokio::time::sleep(duration).await;
-        return false;
-    };
     tokio::select! {
+        biased;
+        _ = wait_for_cancel(&mut loop_.cancel_rx) => true,
         _ = tokio::time::sleep(duration) => is_cancelled(loop_),
-        _ = async { let _ = rx.changed().await; } => true,
     }
 }
 
@@ -721,12 +744,13 @@ async fn stream_once(
     attempt_id: &str,
     attempt_index: usize,
     ledger: Option<&LedgerTurn>,
+    bounds: &ResolvedProviderTimeout,
 ) -> Result<(Vec<ChatEvent>, bool), (AppError, bool)> {
     let ledger_row = match ledger {
         Some(ledger) => ledger_open_attempt(ledger, request, attempt_index, attempt_id).await,
         None => None,
     };
-    let outcome = stream_once_inner(loop_, request, attempt_id).await;
+    let outcome = stream_once_inner(loop_, request, attempt_id, bounds).await;
     if let (Some(ledger), Some(row_id)) = (ledger, ledger_row.as_deref()) {
         ledger_settle_attempt(ledger, row_id, request, &outcome).await;
     }
@@ -737,6 +761,7 @@ async fn stream_once_inner(
     loop_: &mut AgentLoop,
     request: &ChatRequest,
     attempt_id: &str,
+    bounds: &ResolvedProviderTimeout,
 ) -> Result<(Vec<ChatEvent>, bool), (AppError, bool)> {
     let stream_span = tracing::info_span!(
         "provider_stream_attempt",
@@ -752,41 +777,50 @@ async fn stream_once_inner(
         provider_span_id = ?span_id,
         "provider_stream_setup_started"
     );
-    let stream = tokio::time::timeout(
-        STREAM_SETUP_TIMEOUT,
-        tracing::Instrument::instrument(
+    let stream = {
+        let setup = tracing::Instrument::instrument(
             loop_.services.provider.stream(request),
             stream_span.clone(),
-        ),
-    )
-    .await
-    .map_err(|_| {
-        tracing::warn!(
-            attempt_id = %attempt_id,
-            provider_span_id = ?span_id,
-            elapsed_ms = setup_started.elapsed().as_millis() as u64,
-            stage = "response_headers",
-            "provider_stream_setup_timeout"
         );
-        (
-            AppError::Provider(ProviderError::Timeout(
-                "provider stream timeout".to_string(),
-            )),
-            false,
-        )
-    })?
-    .map_err(|e| {
-        let error = AppError::Provider(e);
-        tracing::warn!(
-            attempt_id = %attempt_id,
-            provider_span_id = ?span_id,
-            elapsed_ms = setup_started.elapsed().as_millis() as u64,
-            stage = "response_headers",
-            error_class = %provider_error_class(&error),
-            "provider_stream_setup_failed"
-        );
-        (error, false)
-    })?;
+        tokio::pin!(setup);
+        let setup_result = tokio::select! {
+            biased;
+            _ = wait_for_cancel(&mut loop_.cancel_rx) => {
+                return Err((cancelled_error(), false));
+            }
+            result = wait_with_optional_bound(setup.as_mut(), bounded_wait(bounds.setup)) => result,
+        };
+        let Some(result) = setup_result else {
+            tracing::warn!(
+                attempt_id = %attempt_id,
+                provider_span_id = ?span_id,
+                elapsed_ms = setup_started.elapsed().as_millis() as u64,
+                stage = "response_headers",
+                "provider_stream_setup_timeout"
+            );
+            return Err((
+                AppError::Provider(ProviderError::Timeout(
+                    "provider stream timeout".to_string(),
+                )),
+                false,
+            ));
+        };
+        match result {
+            Ok(stream) => stream,
+            Err(e) => {
+                let error = AppError::Provider(e);
+                tracing::warn!(
+                    attempt_id = %attempt_id,
+                    provider_span_id = ?span_id,
+                    elapsed_ms = setup_started.elapsed().as_millis() as u64,
+                    stage = "response_headers",
+                    error_class = %provider_error_class(&error),
+                    "provider_stream_setup_failed"
+                );
+                return Err((error, false));
+            }
+        }
+    };
     tracing::debug!(
         attempt_id = %attempt_id,
         provider_span_id = ?span_id,
@@ -811,31 +845,38 @@ async fn stream_once_inner(
             return Err((cancelled_error(), visible_output));
         }
         let wait_started = Instant::now();
-        let next_event = next_event_with_idle_timeout(
+        let next_event = match next_event_with_idle_timeout(
             tracing::Instrument::instrument(stream.next(), stream_span.clone()),
-            stream_idle_timeout(decoded_event_count),
+            bounded_wait(stream_idle_timeout(decoded_event_count, bounds)),
+            &mut loop_.cancel_rx,
         )
         .await
-        .map_err(|_| {
-            tracing::warn!(
-                attempt_id = %attempt_id,
-                provider_span_id = ?span_id,
-                decoded_event_count,
+        {
+            ProviderStreamWait::Cancelled => {
+                return Err((cancelled_error(), visible_output));
+            }
+            ProviderStreamWait::IdleExpired => {
+                tracing::warn!(
+                    attempt_id = %attempt_id,
+                    provider_span_id = ?span_id,
+                    decoded_event_count,
                     elapsed_since_setup_ms = setup_started.elapsed().as_millis() as u64,
                     since_last_decoded_event_ms = setup_started
                         .elapsed()
                         .saturating_sub(last_decoded_event_elapsed)
                         .as_millis() as u64,
-                idle_wait_ms = wait_started.elapsed().as_millis() as u64,
-                "provider_stream_idle_timeout"
-            );
-            (
-                AppError::Provider(ProviderError::Timeout(
-                    "provider stream stalled waiting for next event".to_string(),
-                )),
-                visible_output,
-            )
-        })?;
+                    idle_wait_ms = wait_started.elapsed().as_millis() as u64,
+                    "provider_stream_idle_timeout"
+                );
+                return Err((
+                    AppError::Provider(ProviderError::Timeout(
+                        "provider stream stalled waiting for next event".to_string(),
+                    )),
+                    visible_output,
+                ));
+            }
+            ProviderStreamWait::Ready(next_event) => next_event,
+        };
         let Some(event) = next_event else {
             tracing::debug!(
                 attempt_id = %attempt_id,
@@ -845,6 +886,14 @@ async fn stream_once_inner(
             );
             break;
         };
+        if matches!(&event, Ok(ChatEvent::StreamActivity)) {
+            tracing::trace!(
+                attempt_id = %attempt_id,
+                provider_span_id = ?span_id,
+                "provider_stream_activity"
+            );
+            continue;
+        }
         decoded_event_count = decoded_event_count.saturating_add(1);
         last_decoded_event_elapsed = setup_started.elapsed();
         match event {
@@ -958,11 +1007,9 @@ async fn stream_once_inner(
                             .state
                             .run_output_tokens
                             .saturating_add(usage.output_tokens);
-                        // The hard token cap reads this counter. It used to be
-                        // initialised to zero and never assigned, so
-                        // `ExecutionLimits::max_tokens` could not fire. Mirror
-                        // the run accumulator the same usage report already
-                        // updates instead of adding a second usage parser.
+                        // The hard token cap reads this counter. Keeping it at zero would
+                        // stop `ExecutionLimits::max_tokens` from firing, so mirror
+                        // the run accumulator the same usage report already updates.
                         loop_.state.total_tokens = loop_
                             .state
                             .run_input_tokens
@@ -998,20 +1045,11 @@ async fn stream_once_inner(
     Ok((events, visible_output))
 }
 
-async fn next_event_with_idle_timeout<T, F>(
-    next: F,
-    idle_timeout: Duration,
-) -> Result<Option<T>, tokio::time::error::Elapsed>
-where
-    F: std::future::Future<Output = Option<T>>,
-{
-    tokio::time::timeout(idle_timeout, next).await
-}
-
 fn chat_event_kind(event: &ChatEvent) -> &'static str {
     match event {
         ChatEvent::TextDelta(_) => "text_delta",
         ChatEvent::ReasoningDelta(_) => "reasoning_delta",
+        ChatEvent::StreamActivity => "stream_activity",
         ChatEvent::ToolCall(_) => "tool_call",
         ChatEvent::ToolResult { .. } => "tool_result",
         ChatEvent::Finish { .. } => "finish",
@@ -1022,9 +1060,12 @@ fn chat_event_kind(event: &ChatEvent) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::schema::{Config, ProviderConfig, ProviderTimeoutPhases};
     use crate::provider::Message;
     use futures_util::{stream, StreamExt};
     use std::str::FromStr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
     /// One scripted provider response: the events a single `stream` call emits.
@@ -1104,8 +1145,156 @@ mod tests {
         }
     }
 
+    enum TimedStep {
+        Delay(Duration),
+        Item(Result<ChatEvent, ProviderError>),
+        Stall,
+    }
+
+    #[derive(Default)]
+    struct TimedScript {
+        setup_delay: Option<Duration>,
+        setup_stall: bool,
+        steps: Vec<TimedStep>,
+    }
+
+    #[derive(Clone)]
+    struct TimedProvider {
+        id: &'static str,
+        calls: Arc<AtomicUsize>,
+        models_seen: Arc<Mutex<Vec<String>>>,
+        scripts: Arc<Mutex<std::collections::VecDeque<TimedScript>>>,
+    }
+
+    impl TimedProvider {
+        fn new(scripts: Vec<TimedScript>) -> Self {
+            Self::with_id("provider-turn-timed", scripts)
+        }
+
+        fn with_id(id: &'static str, scripts: Vec<TimedScript>) -> Self {
+            Self {
+                id,
+                calls: Arc::new(AtomicUsize::new(0)),
+                models_seen: Arc::new(Mutex::new(Vec::new())),
+                scripts: Arc::new(Mutex::new(scripts.into())),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::provider::Provider for TimedProvider {
+        fn id(&self) -> &str {
+            self.id
+        }
+
+        fn name(&self) -> &str {
+            self.id
+        }
+
+        fn clone_box(&self) -> Box<dyn crate::provider::Provider> {
+            Box::new(self.clone())
+        }
+
+        async fn stream(
+            &self,
+            request: &ChatRequest,
+        ) -> Result<crate::provider::EventStream, ProviderError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.models_seen
+                .lock()
+                .expect("models_seen mutex")
+                .push(request.model.clone());
+            let script = self
+                .scripts
+                .lock()
+                .expect("scripts mutex")
+                .pop_front()
+                .unwrap_or_default();
+            if script.setup_stall {
+                std::future::pending::<()>().await;
+            }
+            if let Some(delay) = script.setup_delay {
+                tokio::time::sleep(delay).await;
+            }
+            let steps: std::collections::VecDeque<TimedStep> = script.steps.into();
+            let events = stream::unfold(steps, |mut steps| async move {
+                loop {
+                    match steps.pop_front() {
+                        Some(TimedStep::Delay(delay)) => tokio::time::sleep(delay).await,
+                        Some(TimedStep::Item(item)) => return Some((item, steps)),
+                        Some(TimedStep::Stall) => std::future::pending::<()>().await,
+                        None => return None,
+                    }
+                }
+            });
+            Ok(Box::pin(events))
+        }
+
+        async fn models(&self) -> Result<Vec<crate::provider::ModelInfo>, ProviderError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn timed_phases(
+        setup_ms: u64,
+        first_event_ms: u64,
+        idle_ms: u64,
+        retry_attempts: u8,
+    ) -> ProviderTimeoutPhases {
+        ProviderTimeoutPhases {
+            setup_ms: Some(setup_ms),
+            first_event_ms: Some(first_event_ms),
+            idle_ms: Some(idle_ms),
+            retry_attempts: Some(retry_attempts),
+        }
+    }
+
+    fn config_with_timeout(provider_id: &str, timeout: ProviderTimeout) -> Config {
+        let mut config = Config::default();
+        config.provider = Some(
+            [(
+                provider_id.to_string(),
+                ProviderConfig {
+                    timeout: Some(timeout),
+                    ..ProviderConfig::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        config
+    }
+
+    fn text_event(text: &str) -> Result<ChatEvent, ProviderError> {
+        Ok(ChatEvent::TextDelta(Arc::new(text.to_string())))
+    }
+
+    fn failure_script(error: ProviderError) -> TimedScript {
+        TimedScript {
+            steps: vec![TimedStep::Item(Err(error))],
+            ..TimedScript::default()
+        }
+    }
+
+    fn success_script(text: &str) -> TimedScript {
+        TimedScript {
+            steps: vec![
+                TimedStep::Item(text_event(text)),
+                TimedStep::Item(Ok(finish(1, 1))),
+            ],
+            ..TimedScript::default()
+        }
+    }
+
     fn loop_with_provider(
         provider: Box<dyn crate::provider::Provider>,
+    ) -> (crate::agent::r#loop::AgentLoop, tempfile::TempDir) {
+        loop_with_config(provider, Config::default())
+    }
+
+    fn loop_with_config(
+        provider: Box<dyn crate::provider::Provider>,
+        config: Config,
     ) -> (crate::agent::r#loop::AgentLoop, tempfile::TempDir) {
         let workspace = tempfile::tempdir().expect("temporary workspace");
         let session_id = format!("provider-turn-{}", uuid::Uuid::new_v4());
@@ -1114,7 +1303,7 @@ mod tests {
             provider,
             crate::permission::PermissionChecker::new(None, None),
             crate::tool::ToolRegistry::default(),
-            crate::config::schema::Config::default(),
+            config,
             None,
             None,
             std::sync::Arc::new(crate::context::InMemoryArtifactStore::new()),
@@ -1153,6 +1342,15 @@ mod tests {
         let (mut agent_loop, _workspace) = loop_with_provider(Box::new(provider));
         agent_loop.state.total_tokens = 1_000_000;
         assert_eq!(
+            agent_loop.check_limits(),
+            None,
+            "omitted execution caps leave the run unbounded"
+        );
+        agent_loop.set_limits(crate::agent::r#loop::ExecutionLimits {
+            max_tokens: Some(1_000_000),
+            ..Default::default()
+        });
+        assert_eq!(
             agent_loop.check_limits().as_deref(),
             Some("max tokens (1000000) reached")
         );
@@ -1177,24 +1375,37 @@ mod tests {
     }
 
     #[test]
-    fn backoff_cap_grows_and_respects_hint_cap() {
-        assert_eq!(backoff_cap(0, None), Duration::from_secs(1));
-        assert_eq!(backoff_cap(1, None), Duration::from_secs(2));
-        assert_eq!(backoff_cap(2, None), Duration::from_secs(4));
-        assert_eq!(backoff_cap(10, None), MAX_RETRY_DELAY);
-        // Hint raises the floor but never exceeds the cap.
+    fn backoff_cap_grows_and_saturates_at_thirty_seconds() {
+        assert_eq!(backoff_cap(0), Duration::from_secs(1));
+        assert_eq!(backoff_cap(1), Duration::from_secs(2));
+        assert_eq!(backoff_cap(2), Duration::from_secs(4));
+        assert_eq!(backoff_cap(4), Duration::from_secs(16));
+        assert_eq!(backoff_cap(5), MAX_RETRY_DELAY);
+        assert_eq!(backoff_cap(6), MAX_RETRY_DELAY);
+        assert_eq!(backoff_cap(usize::MAX), MAX_RETRY_DELAY);
+    }
+
+    #[test]
+    fn retry_delay_honors_retry_after_up_to_sixty_seconds() {
+        for _ in 0..200 {
+            assert!(retry_delay(0, None) <= MAX_RETRY_DELAY);
+            assert!(retry_delay(10, None) <= MAX_RETRY_DELAY);
+        }
         assert_eq!(
-            backoff_cap(0, Some(Duration::from_secs(5))),
+            retry_delay(0, Some(Duration::from_secs(5))),
             Duration::from_secs(5)
         );
         assert_eq!(
-            backoff_cap(0, Some(Duration::from_secs(3600))),
-            MAX_RETRY_DELAY
+            retry_delay(0, Some(Duration::from_secs(3600))),
+            Duration::from_secs(60)
         );
         assert_eq!(
-            backoff_cap(2, Some(Duration::from_secs(1))),
-            Duration::from_secs(4)
+            retry_delay(10, Some(Duration::from_secs(45))),
+            Duration::from_secs(45)
         );
+        let hinted = retry_delay(10, Some(Duration::from_secs(1)));
+        assert!(hinted >= Duration::from_secs(1));
+        assert!(hinted <= MAX_RETRY_DELAY);
     }
 
     #[test]
@@ -1217,40 +1428,53 @@ mod tests {
 
     #[tokio::test]
     async fn delayed_first_event_is_allowed_within_stream_idle_bound() {
-        assert_eq!(stream_idle_timeout(0), Duration::from_secs(240));
-        assert_eq!(stream_idle_timeout(1), Duration::from_secs(120));
+        let bounds = ResolvedProviderTimeout::default();
+        assert_eq!(
+            stream_idle_timeout(0, &bounds),
+            Some(Duration::from_secs(1800))
+        );
+        assert_eq!(
+            stream_idle_timeout(1, &bounds),
+            Some(Duration::from_secs(1800))
+        );
         let mut events = Box::pin(stream::once(async {
             tokio::time::sleep(Duration::from_millis(30)).await;
             Ok::<_, ProviderError>(ChatEvent::TextDelta(Arc::new("first event".to_string())))
         }));
 
-        let next = next_event_with_idle_timeout(events.next(), stream_idle_timeout(0))
-            .await
-            .expect("first event should arrive within the configured idle bound");
-        assert!(
-            matches!(next, Some(Ok(ChatEvent::TextDelta(text))) if text.as_str() == "first event")
-        );
+        let next = next_event_with_idle_timeout(
+            events.next(),
+            Some(Duration::from_millis(200)),
+            &mut None,
+        )
+        .await;
+        assert!(matches!(
+            next,
+            ProviderStreamWait::Ready(Some(Ok(ChatEvent::TextDelta(text))))
+                if text.as_str() == "first event"
+        ));
     }
 
     #[test]
-    fn operation_retry_window_covers_a_first_event_timeout_and_retry_backoff() {
-        let retry = RetryContext::for_operation();
-        let minimum_retry_window = FIRST_EVENT_IDLE_TIMEOUT + MAX_RETRY_DELAY;
-        assert!(
-            retry.remaining_time().unwrap() > minimum_retry_window,
-            "operation retry window must exceed the first-event timeout plus maximum backoff"
-        );
-        assert!(retry.attempts_remaining() > 1);
+    fn provider_inference_retry_chain_has_no_wall_clock_deadline() {
+        let retry = RetryContext::for_provider_inference();
+        assert!(retry.remaining_time().is_none());
+        assert!(!retry.is_expired());
+        assert_eq!(retry.attempts_remaining(), 3);
+
+        let operation = RetryContext::for_operation();
+        assert!(operation.remaining_time().is_some());
+        assert!(operation.attempts_remaining() > 1);
     }
 
     #[tokio::test]
     async fn a_silent_provider_stream_still_times_out() {
         let mut events = Box::pin(stream::pending::<Result<ChatEvent, ProviderError>>());
-        let timeout = Duration::from_millis(10);
+        let wait =
+            next_event_with_idle_timeout(events.next(), Some(Duration::from_millis(10)), &mut None)
+                .await;
 
-        assert!(next_event_with_idle_timeout(events.next(), timeout)
-            .await
-            .is_err());
+        assert!(matches!(wait, ProviderStreamWait::IdleExpired));
     }
 
     #[test]
@@ -1370,6 +1594,7 @@ mod tests {
         let profile =
             crate::model_profile::ModelProfileResolver::new(&config).resolve("test-model");
         crate::agent::prompt::PromptCompiler::compile(crate::agent::prompt::PromptCompilerInput {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             model_profile: &profile,
             config: &config,
@@ -1681,5 +1906,734 @@ mod tests {
             per_insert < Duration::from_millis(50),
             "one indexed insert must not stall dispatch: {per_insert:?}"
         );
+    }
+
+    #[test]
+    fn resolved_bounds_follow_the_selected_provider_timeout_config() {
+        let (provider, _calls, _tools) = recording_provider(vec![]);
+        let mut config = Config::default();
+        config.provider = Some(
+            [
+                (
+                    "provider-turn-recording".to_string(),
+                    ProviderConfig {
+                        timeout: Some(ProviderTimeout::Phases(timed_phases(25, 40, 15, 4))),
+                        ..ProviderConfig::default()
+                    },
+                ),
+                (
+                    "other-provider".to_string(),
+                    ProviderConfig {
+                        timeout: Some(ProviderTimeout::Disabled(true)),
+                        ..ProviderConfig::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let (agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let bounds = provider_timeout_bounds(&agent_loop);
+        assert_eq!(bounds.setup, Some(Duration::from_millis(25)));
+        assert_eq!(bounds.first_event, Some(Duration::from_millis(40)));
+        assert_eq!(bounds.idle, Some(Duration::from_millis(15)));
+        assert_eq!(bounds.retry_attempts, 4);
+
+        let (default_provider, _calls, _tools) = recording_provider(vec![]);
+        let (default_loop, _workspace) = loop_with_provider(Box::new(default_provider));
+        let defaults = provider_timeout_bounds(&default_loop);
+        assert_eq!(defaults, ResolvedProviderTimeout::default());
+        assert_eq!(defaults.setup, Some(Duration::from_secs(1800)));
+        assert_eq!(defaults.first_event, Some(Duration::from_secs(1800)));
+        assert_eq!(defaults.idle, Some(Duration::from_secs(1800)));
+        assert_eq!(defaults.retry_attempts, 3);
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn setup_timeout_uses_the_configured_bound_and_retries_before_output() {
+        let provider = TimedProvider::new(vec![
+            TimedScript {
+                setup_stall: true,
+                ..TimedScript::default()
+            },
+            TimedScript {
+                setup_stall: true,
+                ..TimedScript::default()
+            },
+        ]);
+        let calls = provider.calls.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(10, 1000, 1000, 2)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let result =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await;
+        let elapsed = started.elapsed();
+        assert!(matches!(
+            result,
+            Err(AppError::Provider(ProviderError::Timeout(ref message)))
+                if message == "provider stream timeout"
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(elapsed >= Duration::from_millis(20));
+        assert!(elapsed < Duration::from_secs(2));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn first_event_and_inter_event_bounds_reset_on_each_decoded_event() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            steps: vec![
+                TimedStep::Delay(Duration::from_millis(40)),
+                TimedStep::Item(text_event("a")),
+                TimedStep::Delay(Duration::from_millis(40)),
+                TimedStep::Item(text_event("b")),
+                TimedStep::Delay(Duration::from_millis(40)),
+                TimedStep::Item(Ok(finish(2, 2))),
+            ],
+            ..TimedScript::default()
+        }]);
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 50, 50, 1)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let events =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await
+                .expect("each 40ms gap stays below the 50ms phase bounds");
+        assert!(started.elapsed() >= Duration::from_millis(120));
+        let text: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                ChatEvent::TextDelta(delta) => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, vec!["a", "b"]);
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn first_event_uses_first_event_bound_even_when_idle_bound_is_shorter() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            steps: vec![
+                TimedStep::Delay(Duration::from_millis(30)),
+                TimedStep::Item(text_event("first")),
+                TimedStep::Item(Ok(finish(1, 1))),
+            ],
+            ..TimedScript::default()
+        }]);
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 50, 10, 1)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let events =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await
+                .expect("the 30ms first-event wait is governed by the 50ms first-event bound");
+        assert!(events.iter().any(
+            |event| matches!(event, ChatEvent::TextDelta(delta) if delta.as_str() == "first")
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn silent_stream_after_first_event_times_out_at_the_idle_bound_without_retry() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            steps: vec![
+                TimedStep::Delay(Duration::from_millis(10)),
+                TimedStep::Item(text_event("partial")),
+                TimedStep::Stall,
+            ],
+            ..TimedScript::default()
+        }]);
+        let calls = provider.calls.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 1000, 25, 3)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let result =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await;
+        let elapsed = started.elapsed();
+        let message = match result {
+            Err(AppError::Provider(ProviderError::Stream(message))) => message,
+            _ => panic!("expected a superseded visible-output interruption"),
+        };
+        assert!(message.contains("interrupted after visible output"));
+        assert!(message.contains("provider stream stalled waiting for next event"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(elapsed >= Duration::from_millis(35));
+        assert!(elapsed < Duration::from_millis(50));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn silent_stream_before_first_event_times_out_at_the_first_event_bound() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            steps: vec![TimedStep::Stall],
+            ..TimedScript::default()
+        }]);
+        let calls = provider.calls.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 25, 1000, 1)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let result =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await;
+        let elapsed = started.elapsed();
+        assert!(matches!(
+            result,
+            Err(AppError::Provider(ProviderError::Timeout(ref message)))
+                if message == "provider stream stalled waiting for next event"
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(elapsed >= Duration::from_millis(25));
+        assert!(elapsed < Duration::from_millis(40));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn default_first_event_bound_accepts_a_1500_second_wait() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            steps: vec![
+                TimedStep::Delay(Duration::from_secs(1500)),
+                TimedStep::Item(text_event("slow")),
+                TimedStep::Item(Ok(finish(1, 1))),
+            ],
+            ..TimedScript::default()
+        }]);
+        let (mut agent_loop, _workspace) = loop_with_provider(Box::new(provider));
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let events =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await
+                .expect("1500s first event is within the 1800s default bound");
+        let elapsed = started.elapsed();
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, ChatEvent::TextDelta(delta) if delta.as_str() == "slow")));
+        assert!(elapsed >= Duration::from_secs(1500));
+        assert!(elapsed < Duration::from_secs(1501));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn stream_activity_resets_the_first_event_bound_without_visible_output() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            steps: vec![
+                TimedStep::Delay(Duration::from_millis(40)),
+                TimedStep::Item(Ok(ChatEvent::StreamActivity)),
+                TimedStep::Delay(Duration::from_millis(40)),
+                TimedStep::Item(Ok(ChatEvent::StreamActivity)),
+                TimedStep::Delay(Duration::from_millis(40)),
+                TimedStep::Item(text_event("after activity")),
+                TimedStep::Item(Ok(finish(1, 1))),
+            ],
+            ..TimedScript::default()
+        }]);
+        let calls = provider.calls.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 60, 10, 1)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let events =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await
+                .expect("each activity arrives within the 60ms first-event bound");
+        let elapsed = started.elapsed();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(elapsed >= Duration::from_millis(120));
+        assert!(elapsed < Duration::from_millis(200));
+        assert!(events.iter().any(
+            |event| matches!(event, ChatEvent::TextDelta(delta) if delta.as_str() == "after activity")
+        ));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, ChatEvent::StreamActivity)),
+            "activity is liveness, not a delivered event: {events:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn stream_activity_resets_the_inter_event_bound() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            steps: vec![
+                TimedStep::Delay(Duration::from_millis(10)),
+                TimedStep::Item(text_event("start")),
+                TimedStep::Delay(Duration::from_millis(30)),
+                TimedStep::Item(Ok(ChatEvent::StreamActivity)),
+                TimedStep::Delay(Duration::from_millis(30)),
+                TimedStep::Item(text_event("more")),
+                TimedStep::Item(Ok(finish(2, 2))),
+            ],
+            ..TimedScript::default()
+        }]);
+        let calls = provider.calls.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 1000, 50, 1)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let events =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await
+                .expect("each 30ms gap stays below the 50ms idle bound");
+        let elapsed = started.elapsed();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(elapsed >= Duration::from_millis(70));
+        assert!(elapsed < Duration::from_millis(150));
+        let text: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                ChatEvent::TextDelta(delta) => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, vec!["start", "more"]);
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn disabled_timeout_has_no_inactivity_bound_and_cancels_during_setup() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            setup_stall: true,
+            ..TimedScript::default()
+        }]);
+        let calls = provider.calls.clone();
+        let config = config_with_timeout("provider-turn-timed", ProviderTimeout::Disabled(true));
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        agent_loop.set_cancel_receiver(cancel_rx);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let cancel = async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            cancel_tx.send(true).expect("cancel receiver stays alive");
+        };
+        let (result, ()) = tokio::join!(
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None),
+            cancel
+        );
+        assert!(matches!(result, Err(AppError::Cancelled)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(started.elapsed() >= Duration::from_millis(5));
+        assert!(started.elapsed() < Duration::from_millis(20));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn cancellation_during_first_event_wait_is_prompt() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            steps: vec![TimedStep::Stall],
+            ..TimedScript::default()
+        }]);
+        let calls = provider.calls.clone();
+        let (mut agent_loop, _workspace) = loop_with_provider(Box::new(provider));
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        agent_loop.set_cancel_receiver(cancel_rx);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let cancel = async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            cancel_tx.send(true).expect("cancel receiver stays alive");
+        };
+        let (result, ()) = tokio::join!(
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None),
+            cancel
+        );
+        assert!(matches!(result, Err(AppError::Cancelled)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(started.elapsed() >= Duration::from_millis(5));
+        assert!(started.elapsed() < Duration::from_millis(20));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn cancellation_during_active_streaming_is_prompt() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            steps: vec![
+                TimedStep::Delay(Duration::from_millis(1)),
+                TimedStep::Item(text_event("partial")),
+                TimedStep::Stall,
+            ],
+            ..TimedScript::default()
+        }]);
+        let calls = provider.calls.clone();
+        let (mut agent_loop, _workspace) = loop_with_provider(Box::new(provider));
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        agent_loop.set_cancel_receiver(cancel_rx);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let cancel = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            cancel_tx.send(true).expect("cancel receiver stays alive");
+        };
+        let (result, ()) = tokio::join!(
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None),
+            cancel
+        );
+        assert!(matches!(result, Err(AppError::Cancelled)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(started.elapsed() >= Duration::from_millis(10));
+        assert!(started.elapsed() < Duration::from_millis(30));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn cancellation_during_retry_backoff_prevents_another_attempt() {
+        let provider = TimedProvider::new(vec![
+            failure_script(ProviderError::rate_limited(Some(Duration::from_secs(60)))),
+            success_script("should not be requested"),
+        ]);
+        let calls = provider.calls.clone();
+        let (mut agent_loop, _workspace) = loop_with_provider(Box::new(provider));
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        agent_loop.set_cancel_receiver(cancel_rx);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let cancel = async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            cancel_tx.send(true).expect("cancel receiver stays alive");
+        };
+        let (result, ()) = tokio::join!(
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None),
+            cancel
+        );
+        assert!(matches!(result, Err(AppError::Cancelled)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(started.elapsed() >= Duration::from_millis(5));
+        assert!(started.elapsed() < Duration::from_millis(20));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn retry_after_hint_is_honored_for_pre_output_rate_limits() {
+        let provider = TimedProvider::new(vec![
+            failure_script(ProviderError::rate_limited(Some(Duration::from_secs(45)))),
+            success_script("recovered"),
+        ]);
+        let calls = provider.calls.clone();
+        let (mut agent_loop, _workspace) = loop_with_provider(Box::new(provider));
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let events =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await
+                .expect("same provider retry after the hinted wait succeeds");
+        let elapsed = started.elapsed();
+        assert!(events.iter().any(
+            |event| matches!(event, ChatEvent::TextDelta(delta) if delta.as_str() == "recovered")
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(elapsed >= Duration::from_secs(45));
+        assert!(elapsed < Duration::from_secs(46));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn retry_after_hint_above_sixty_seconds_is_capped() {
+        let provider = TimedProvider::new(vec![
+            failure_script(ProviderError::RateLimited {
+                retry_after: Some(Duration::from_secs(3600)),
+            }),
+            success_script("capped"),
+        ]);
+        let (mut agent_loop, _workspace) = loop_with_provider(Box::new(provider));
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+            .await
+            .expect("the capped wait still retries and succeeds");
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_secs(60));
+        assert!(elapsed < Duration::from_secs(61));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn pre_output_transient_retry_keeps_selected_provider_and_model() {
+        let provider = TimedProvider::with_id(
+            "provider-turn-timed",
+            vec![
+                failure_script(ProviderError::Timeout("transient setup".into())),
+                success_script("after retry"),
+            ],
+        );
+        let calls = provider.calls.clone();
+        let models_seen = provider.models_seen.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 1000, 1000, 2)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        request.model = "selected/model-a".to_string();
+        let events =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await
+                .expect("second attempt succeeds on the same provider");
+        assert!(events.iter().any(
+            |event| matches!(event, ChatEvent::TextDelta(delta) if delta.as_str() == "after retry")
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            models_seen.lock().expect("models_seen mutex").as_slice(),
+            &[
+                "selected/model-a".to_string(),
+                "selected/model-a".to_string()
+            ]
+        );
+        assert_eq!(agent_loop.services.provider.id(), "provider-turn-timed");
+        assert_eq!(agent_loop.services.provider.name(), "provider-turn-timed");
+        assert_eq!(request.model, "selected/model-a");
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn retry_attempts_bound_provider_calls() {
+        let provider = TimedProvider::new(vec![
+            failure_script(ProviderError::Timeout("first".into())),
+            failure_script(ProviderError::Timeout("second".into())),
+            success_script("never reached"),
+        ]);
+        let calls = provider.calls.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 1000, 1000, 2)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let result =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await;
+        assert!(matches!(
+            result,
+            Err(AppError::Provider(ProviderError::Timeout(ref message))) if message == "second"
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn expired_passed_chain_does_not_stop_provider_retry() {
+        let provider = TimedProvider::new(vec![
+            failure_script(ProviderError::Timeout("first".into())),
+            failure_script(ProviderError::Timeout("second".into())),
+            success_script("third attempt succeeds"),
+        ]);
+        let calls = provider.calls.clone();
+        let (mut agent_loop, _workspace) = loop_with_provider(Box::new(provider));
+        let mut request = token_request();
+        let chain = RetryContext::new(3, Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            chain.is_expired(),
+            "the caller chain carries an expired deadline"
+        );
+        let events = ProviderTurnAdapter::receive_with_retry_context(
+            &mut agent_loop,
+            &mut request,
+            Some(chain),
+        )
+        .await
+        .expect("provider inference ignores the passed wall-clock deadline");
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, ChatEvent::TextDelta(delta) if delta.as_str() == "third attempt succeeds")));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn caller_chain_attempts_still_narrow_provider_retries() {
+        let provider = TimedProvider::new(vec![
+            failure_script(ProviderError::Timeout("first".into())),
+            success_script("must not be reached"),
+        ]);
+        let calls = provider.calls.clone();
+        let (mut agent_loop, _workspace) = loop_with_provider(Box::new(provider));
+        let mut request = token_request();
+        let chain = RetryContext::without_deadline(1);
+        let result = ProviderTurnAdapter::receive_with_retry_context(
+            &mut agent_loop,
+            &mut request,
+            Some(chain),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(AppError::Provider(ProviderError::Timeout(ref message))) if message == "first"
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn pre_output_stream_error_is_retried_within_attempt_bound() {
+        let provider = TimedProvider::new(vec![
+            failure_script(ProviderError::Stream(
+                "provider stream reported an error".into(),
+            )),
+            success_script("recovered after stream error"),
+        ]);
+        let calls = provider.calls.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 1000, 1000, 2)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let events =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await
+                .expect("pre-output stream error is retried on the same provider");
+        assert!(events.iter().any(
+            |event| matches!(event, ChatEvent::TextDelta(delta) if delta.as_str() == "recovered after stream error")
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn visible_output_failure_is_not_retried() {
+        let provider = TimedProvider::new(vec![
+            TimedScript {
+                steps: vec![
+                    TimedStep::Item(text_event("partial")),
+                    TimedStep::Item(Err(ProviderError::Stream("connection reset".into()))),
+                ],
+                ..TimedScript::default()
+            },
+            success_script("must not be requested"),
+        ]);
+        let calls = provider.calls.clone();
+        let (mut agent_loop, _workspace) = loop_with_provider(Box::new(provider));
+        let mut request = token_request();
+        let result =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await;
+        let message = match result {
+            Err(AppError::Provider(ProviderError::Stream(message))) => message,
+            _ => panic!("expected a superseded visible-output error"),
+        };
+        assert!(message.contains("interrupted after visible output"));
+        assert!(message.contains("connection reset"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn terminal_provider_error_text_does_not_expose_url_credentials() {
+        let secret = "sk-provider-turn-secret-value";
+        let provider = TimedProvider::new(vec![failure_script(ProviderError::api_with_url(
+            "500",
+            "upstream failed",
+            format!("https://api.example.test/v1?key={secret}"),
+        ))]);
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 1000, 1000, 1)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let result =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await;
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("the 500 is terminal at one configured attempt"),
+        };
+        assert!(!error.to_string().contains(secret));
+        assert!(!provider_error_class(&error).contains(secret));
+
+        let transport: AppError = AppError::Provider(
+            eggfetch_core::Error::InvalidUrl(format!("https://api.example.test/v1?key={secret}"))
+                .into(),
+        );
+        assert!(!transport.to_string().contains(secret));
+        assert!(!format!("{transport:?}").contains(secret));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn concurrent_slow_turns_complete_with_independent_timers() {
+        let script = || TimedScript {
+            steps: vec![
+                TimedStep::Delay(Duration::from_millis(30)),
+                TimedStep::Item(text_event("a")),
+                TimedStep::Delay(Duration::from_millis(20)),
+                TimedStep::Item(Ok(finish(1, 1))),
+            ],
+            ..TimedScript::default()
+        };
+        let provider_a = TimedProvider::new(vec![script()]);
+        let provider_b = TimedProvider::new(vec![script()]);
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(500, 40, 25, 1)),
+        );
+        let (mut loop_a, _ws_a) = loop_with_config(Box::new(provider_a), config.clone());
+        let (mut loop_b, _ws_b) = loop_with_config(Box::new(provider_b), config);
+        let mut request_a = token_request();
+        let mut request_b = token_request();
+        let started = tokio::time::Instant::now();
+        let (result_a, result_b) = tokio::join!(
+            ProviderTurnAdapter::receive_with_retry_context(&mut loop_a, &mut request_a, None),
+            ProviderTurnAdapter::receive_with_retry_context(&mut loop_b, &mut request_b, None),
+        );
+        assert!(result_a.is_ok());
+        assert!(result_b.is_ok());
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(50));
+        assert!(elapsed < Duration::from_millis(80));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn cancelling_one_concurrent_turn_leaves_the_other_complete() {
+        let script = || TimedScript {
+            steps: vec![
+                TimedStep::Delay(Duration::from_millis(30)),
+                TimedStep::Item(text_event("a")),
+                TimedStep::Delay(Duration::from_millis(20)),
+                TimedStep::Item(Ok(finish(1, 1))),
+            ],
+            ..TimedScript::default()
+        };
+        let provider_a = TimedProvider::new(vec![script()]);
+        let provider_b = TimedProvider::new(vec![script()]);
+        let calls_a = provider_a.calls.clone();
+        let calls_b = provider_b.calls.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(500, 50, 40, 1)),
+        );
+        let (mut loop_a, _ws_a) = loop_with_config(Box::new(provider_a), config.clone());
+        let (mut loop_b, _ws_b) = loop_with_config(Box::new(provider_b), config);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        loop_a.set_cancel_receiver(cancel_rx);
+        let (_keep_b_tx, cancel_rx_b) = tokio::sync::watch::channel(false);
+        loop_b.set_cancel_receiver(cancel_rx_b);
+        let mut request_a = token_request();
+        let mut request_b = token_request();
+        let cancel_a = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            cancel_tx.send(true).expect("cancel receiver stays alive");
+        };
+        let (result_a, result_b, ()) = tokio::join!(
+            ProviderTurnAdapter::receive_with_retry_context(&mut loop_a, &mut request_a, None),
+            ProviderTurnAdapter::receive_with_retry_context(&mut loop_b, &mut request_b, None),
+            cancel_a
+        );
+        assert!(matches!(result_a, Err(AppError::Cancelled)));
+        let events_b = result_b.expect("the uncancelled turn completes with independent timers");
+        assert!(events_b
+            .iter()
+            .any(|event| matches!(event, ChatEvent::TextDelta(delta) if delta.as_str() == "a")));
+        assert_eq!(calls_a.load(Ordering::SeqCst), 1);
+        assert_eq!(calls_b.load(Ordering::SeqCst), 1);
     }
 }

@@ -1,0 +1,7 @@
+{
+  "pid": 35055,
+  "ready": false,
+  "recording": "",
+  "session": "c006-first-34027",
+  "shell_pid": 35056
+}

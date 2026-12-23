@@ -147,6 +147,17 @@ pub enum PartData {
     Image {
         url: String,
     },
+    Media {
+        media_type: String,
+        handle: String,
+        size_bytes: u64,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
+    },
     File {
         path: String,
         content: String,

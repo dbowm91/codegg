@@ -1,8 +1,5 @@
-//! The `/compact` command's truthfulness (C001, re-cut for C002).
-//!
-//! C001 stopped the command claiming a compaction it did not cause. C002
-//! (ADR-0060) gives it a **sender**: it asks the daemon to compact, and it
-//! reports the daemon's answer — a refusal included, as a refusal.
+//! The `/compact` command requests daemon compaction and reports the daemon's
+//! response, including refusals.
 
 use super::App;
 use codegg::core::CoreClient;
@@ -40,6 +37,7 @@ fn last_toast(app: &App) -> String {
 fn bound_session(id: &str) -> codegg::session::Session {
     codegg::session::Session {
         id: id.into(),
+        origin: codegg::session::SessionOrigin::Explicit,
         project_id: String::new(),
         workspace_id: None,
         parent_id: None,
@@ -290,16 +288,35 @@ async fn an_answer_about_another_session_is_not_reported_as_this_sessions_compac
     );
 }
 
-/// With no session attached there is nothing to compact, and the command says
-/// so instead of asking.
+/// With no session, the compact command asks for one instead of repeating the
+/// empty session state the TUI already renders. With no daemon to ask, it
+/// reports the transport cause rather than a session precondition.
 #[test]
-fn the_compact_command_says_so_when_no_session_is_attached() {
+fn the_compact_command_requests_a_session_instead_of_repeating_empty_state() {
     let mut app = App::new_for_testing("/tmp".into());
     dispatch(&mut app, "/compact");
-    let toast = last_toast(&app);
     assert!(
-        toast.contains("No session is attached"),
-        "the command must say why it did nothing: {toast:?}"
+        app.session_state.session.is_none(),
+        "the fixture must have no session, or this case proves nothing"
+    );
+    assert_eq!(
+        app.session_state.compaction_count, 0,
+        "no session means no compaction can have happened"
+    );
+    let announced: Vec<&str> = app
+        .messages_state
+        .toasts
+        .iter()
+        .map(|toast| toast.message.as_str())
+        .collect();
+    assert_eq!(
+        announced.len(),
+        1,
+        "the command reports the one thing that stopped it: {announced:?}"
+    );
+    assert!(
+        !announced[0].to_ascii_lowercase().contains("session"),
+        "the refusal names the transport, not a session: {announced:?}"
     );
 }
 

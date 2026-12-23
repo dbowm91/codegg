@@ -1,0 +1,210 @@
+{
+  "observed_date": "2026-12-05",
+  "binary": {
+    "path": "target/release/codegg",
+    "size_bytes": 122092336,
+    "mtime_utc": "2026-12-05T18:15:27+0000",
+    "build_commit_sha_inferred": "612a575c162730f7691a4a58b499d799638d00c2",
+    "build_commit_basis": "last Git commit timestamp at or before binary mtime; no verifiable source SHA is embedded in the executable",
+    "built_from_sha_exactness": "inferred, not independently proven",
+    "rebuilt": false
+  },
+  "prior_gates": [
+    {
+      "gate": "A",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-A/unanswered-retry-150x45.png; plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-A/verified-empty-150x45.png"
+    },
+    {
+      "gate": "B",
+      "result": "not met",
+      "finding": "Old daemon reported Protocol: v2, but after /snippet the box stayed reading snippets… and the panel stayed Loading snippets…; expect text snippets unavailable timed out at 10 s.",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-B/old-daemon-150x45.png"
+    },
+    {
+      "gate": "C",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-C/A-stale-title-pending.png; plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-C/B-surviving-record.png"
+    }
+  ],
+  "lane": "p004-live-e009-E",
+  "result": "met",
+  "environment": {
+    "session": "e009d-E",
+    "sizes": [
+      "150x45",
+      "240x45"
+    ],
+    "home": "/private/tmp/codegg-e009e/home",
+    "xdg_config": "/private/tmp/codegg-e009e/xdg-config",
+    "xdg_data": "/private/tmp/codegg-e009e/xdg-data",
+    "xdg_cache": "/private/tmp/codegg-e009e/xdg-cache",
+    "daemon_home": "/private/tmp/codegg-e009e/daemon",
+    "cwd": "/private/tmp/codegg-e009e/repo"
+  },
+  "records": {
+    "count": 2,
+    "title": "E009 ambiguous title",
+    "different_bodies": true,
+    "ids": [
+      "abdb5c78-f166-4cb9-aa2e-27979ff872bb",
+      "acb44162-6df2-4226-a4f5-35b3fd237848"
+    ]
+  },
+  "observations": {
+    "150x45": {
+      "result": "met",
+      "notice_lines": [
+        "2 snippets are titled E009 ambiguous title:",
+        "abdb5c78-f166-4cb9-aa2e-27979ff872bb,",
+        "acb44162-6df2-4226-a4f5-35b3fd237848"
+      ],
+      "both_ids_visible": true,
+      "composer": "Ask anything…",
+      "inserted": false,
+      "artifacts": [
+        "ambiguous-150x45.txt",
+        "ambiguous-150x45.png"
+      ]
+    },
+    "240x45": {
+      "result": "met",
+      "notice_lines": [
+        "2 snippets are titled E009 ambiguous title:",
+        "abdb5c78-f166-4cb9-aa2e-27979ff872bb,",
+        "acb44162-6df2-4226-a4f5-35b3fd237848"
+      ],
+      "both_ids_visible": true,
+      "composer": "Ask anything…",
+      "inserted": false,
+      "artifacts": [
+        "ambiguous-240x45.txt",
+        "ambiguous-240x45.png"
+      ]
+    }
+  },
+  "artifacts": [
+    "records-created-150x45.txt",
+    "records-created-150x45.png",
+    "ambiguous-150x45.txt",
+    "ambiguous-150x45.png",
+    "ambiguous-240x45.txt",
+    "ambiguous-240x45.png"
+  ],
+  "commands": [
+    {
+      "command": "tui-test --session e009d-E run --backend xtermjs --cols 150 --rows 45 --cwd /private/tmp/codegg-e009e/repo -- /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/release/codegg",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-E submit \"/snippet add\"",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-E type \"E009 ambiguous title\"",
+      "occurrences": 2,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-E type \"body-one\"",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-E type \"body-two\"",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-E key press Tab",
+      "occurrences": 2,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-E key press Enter",
+      "occurrences": 2,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-E key press a",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-E submit \"/snippet E009 ambiguous title\"",
+      "occurrences": 2,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-E text --full > <absolute artifact path>",
+      "occurrences": 3,
+      "exit_code": 0,
+      "artifact_paths": [
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-E/records-created-150x45.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-E/ambiguous-150x45.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-E/ambiguous-240x45.txt"
+      ]
+    },
+    {
+      "command": "tui-test --session e009d-E screenshot <absolute artifact path>",
+      "occurrences": 3,
+      "exit_code": 0,
+      "artifact_paths": [
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-E/records-created-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-E/ambiguous-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-E/ambiguous-240x45.png"
+      ]
+    },
+    {
+      "command": "tui-test --session e009d-E resize 240 45",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-E close",
+      "occurrences": 1,
+      "exit_code": 0
+    }
+  ],
+  "source_symbols": [
+    "crates/codegg-tui/src/commands/snippet.rs::resolve_title",
+    "crates/codegg-tui/src/commands/snippet.rs::apply_resolution",
+    "crates/codegg-tui/src/commands/snippet.rs::report"
+  ],
+  "other_validation": {
+    "focused_tests": "not run",
+    "guards": "not run",
+    "release_build": "not run"
+  },
+  "all_gate_results": [
+    {
+      "gate": "A",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-A/unanswered-retry-150x45.png; plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-A/verified-empty-150x45.png"
+    },
+    {
+      "gate": "B",
+      "result": "not met",
+      "finding": "Old daemon reported Protocol: v2, but after /snippet the box stayed reading snippets… and the panel stayed Loading snippets…; expect text snippets unavailable timed out at 10 s.",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-B/old-daemon-150x45.png"
+    },
+    {
+      "gate": "C",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-C/A-stale-title-pending.png; plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-C/B-surviving-record.png"
+    },
+    {
+      "gate": "D",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/receipt.json"
+    },
+    {
+      "gate": "E",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-E/receipt.json"
+    }
+  ],
+  "observation_capture_timing": "For each width, the text and frame were captured immediately after the second Enter dispatch; no retry was made."
+}

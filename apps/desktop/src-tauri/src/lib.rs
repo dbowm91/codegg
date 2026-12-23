@@ -1548,7 +1548,6 @@ while True:
                         "-u".to_owned(),
                         server_script.to_string_lossy().into_owned(),
                     ],
-                    extensions: Some(vec!["rs".to_owned()]),
                     disabled: None,
                     env: Some(env),
                     initialization: None,
@@ -1636,6 +1635,7 @@ while True:
                 title: Some("M002 shared frontends".into()),
                 project_id: Some(project_id.clone()),
                 workspace_id: Some(workspace_id.clone()),
+                origin: codegg_protocol::core::SessionOrigin::Explicit,
             }))
             .await
             .expect("create fixture session")
@@ -1693,7 +1693,7 @@ while True:
             .await
             .expect("production TUI socket attachment"),
         );
-        let tui_session = codegg::tui::document_session::TuiDocumentSession::new(tui.clone());
+        let tui_session = codegg_tui::document_session::TuiDocumentSession::new(tui.clone());
         tui_session
             .controller()
             .open(
@@ -1709,12 +1709,16 @@ while True:
             .await
             .expect("production desktop document attachment");
         daemon.publish_diagnostics_once().await;
+        let warm_deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !start_count.exists() && Instant::now() < warm_deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         assert!(
             start_count.exists(),
             "opening a Rust document must warm the configured fixture server"
         );
 
-        let mut app = codegg::tui::app::App::new_for_testing(root.to_string_lossy().into_owned());
+        let mut app = codegg_tui::app::App::new_for_testing(root.to_string_lossy().into_owned());
         let tab = app.active_tab_mut().expect("default project tab");
         tab.project_id = Some(project_id.clone());
         tab.workspace_id = Some(workspace_id.clone());
@@ -1722,13 +1726,13 @@ while True:
         tab.session_id = Some(session_id);
         app.ui_state
             .routes
-            .navigate_to(codegg::tui::route::Route::Editor);
-        app.ui_state.input_mode = codegg::tui::input::InputMode::Normal;
+            .navigate_to(codegg_tui::route::Route::Editor);
+        app.ui_state.input_mode = codegg_tui::input::InputMode::Normal;
         let mut session = tui_session;
-        session.presentation_mut().mode = codegg::tui::editor::EditorMode::Normal;
+        session.presentation_mut().mode = codegg_tui::editor::EditorMode::Normal;
         app.editor_state.session = Some(session);
         app.editor_state.path = Some("src/lib.rs".into());
-        app.editor_state.status = codegg::tui::app::state::editor::EditorStatus::Synced;
+        app.editor_state.status = codegg_tui::app::state::editor::EditorStatus::Synced;
         app.set_core_client(tui.clone());
         let (tx, mut tui_results) = tokio::sync::mpsc::channel(8);
         app.tui_cmd_tx = Some(tx);
@@ -1757,7 +1761,7 @@ while True:
             .expect("production TUI hover completes")
             .expect("TUI command channel remains open")
         {
-            codegg::tui::app::TuiCommand::EditorLspReadFinished {
+            codegg_tui::app::TuiCommand::EditorLspReadFinished {
                 operation,
                 result: Some(result),
                 error: None,
@@ -1772,9 +1776,16 @@ while True:
         assert_eq!(desktop_navigation.status, "ready");
         let desktop_completion = desktop_completion.expect("production desktop completion");
         assert_eq!(desktop_completion.status, "ready");
-        let warm = document::desktop_document_diagnostics_with_state(&desktop_state, 1)
-            .await
-            .expect("production desktop warm diagnostics pull");
+        let warm_deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let warm = loop {
+            let view = document::desktop_document_diagnostics_with_state(&desktop_state, 1)
+                .await
+                .expect("production desktop warm diagnostics pull");
+            if view.status == "ready" || Instant::now() >= warm_deadline {
+                break view;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
         assert_eq!(warm.status, "ready");
         assert!(!warm.diagnostics.is_empty());
         assert_eq!(service.client_keys().await.len(), 1);

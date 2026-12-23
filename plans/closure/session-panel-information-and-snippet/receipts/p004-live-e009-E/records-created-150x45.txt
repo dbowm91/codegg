@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                                                       │ Session                    │
+│                                                        codegg                                                         │no session                  │
+│                                                                                                                       │                            │
+│                                                Type a prompt to begin                                                 │ Git                        │
+│                                                                                                                       │branch: master              │
+│                                  /new new session · Ctrl+L change model · /help help                                  │status: 1 untracked         │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Config                     │
+│                                                                                                                       │agent: build                │
+│                                                                                                                       │model:                      │
+│                             ┌ Snippets ──────────────────────────────────────────────────────────────────────────────┐│                            │
+│                             │▸ E009 ambiguous title                                                                  ││[-]  Todos (0)              │
+│                             │  E009 ambiguous title                                                                  ││  No todos                  │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││[-]  Subagents (0)          │
+│                             │                                                                                        ││  No subagents              │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││[-]  Jobs (0)               │
+│                             │                                                                                        ││  No jobs                   │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││ MCP Servers                │
+│                             │                                                                                        ││  MCP servers unavailable   │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││ Snippets (2)               │
+│                             │                                                                                        ││  E009 ambiguous title      │
+│                             │                                                                                        ││  E009 ambiguous title      │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │saved E009 ambiguous title i to filter snippets   NOR                                   ││                            │
+│                             └ esc close · a add · e edit · d delete · enter insert · i filter · hjkl move ───────────┘│                            │
+│                                                           ┌ INFO ────────────────────────────────────────────────────┐│                            │
+│                                                           │Restored runtime policy: approval=interactive             ││                            │
+│                                                           │sandbox=workspace_write (revision 0). workspace_write     ││                            │
+│                                                           │requested; filesystem enforced (landlock); network        ││                            │
+│                                                           │unrestricted (no OS isolation) No last-used model         ││                            │
+│                                                           └──────────────────────────────────────────────────────────┘│                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   repo  build  default  interactive · workspace-write                                                      ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

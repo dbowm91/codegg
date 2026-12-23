@@ -55,7 +55,7 @@ STORE = "crates/codegg-core/src/session/request_ledger.rs"
 SEAM = "src/agent/provider_turn.rs"
 SCHEMA = "crates/codegg-core/src/session/schema.rs"
 STORAGE = "crates/codegg-core/src/storage/mod.rs"
-DOCTOR = "crates/codegg-cli/src/main.rs"
+DOCTOR = "crates/codegg-cli/src/commands/doctor.rs"
 
 TABLE = "turn_request_ledger"
 BOUND = "MAX_REQUEST_LEDGER_ROWS_PER_SESSION"

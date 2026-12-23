@@ -1,12 +1,5 @@
-//! Integration tests for the unified `ProjectAssetSnapshot` runtime
-//! surface (Runtime Assets Milestone 002).
-//!
-//! These tests exercise the production builder from outside the
-//! library and assert the invariants promised by the plan: two
-//! concurrently active projects never cross-contaminate; the root
-//! application and daemon turn runtime can consume the unified
-//! snapshot; skill discovery remains source-aware; and unchanged
-//! inputs reconstruct identical fingerprints across rebuilds.
+//! Integration tests for the unified `ProjectAssetSnapshot` runtime surface.
+//! Active projects stay isolated, runtime consumers share the snapshot, discovery remains source-aware, and unchanged inputs retain fingerprints.
 
 use std::fs;
 use std::sync::Arc;
@@ -201,6 +194,37 @@ fn changed_agent_file_changes_only_expected_fingerprint() {
     );
     assert_eq!(before_watcher.agent.description, "v1");
     assert_eq!(after_watcher.agent.description, "v2");
+}
+
+/// The snapshot is the roster **the model** is told about, so it is every
+/// enabled definition — not the selectable ones. A subagent is spawned through
+/// `task` and a hidden agent is hidden from pickers, not from the model; a
+/// projection that dropped either would change nothing the model can see and
+/// nothing the fingerprint could notice.
+#[test]
+fn the_snapshot_roster_carries_subagents_and_hidden_agents() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join(".codegg/agents")).unwrap();
+    fs::write(
+        dir.path().join(".codegg/agents/spawner.toml"),
+        "name = \"spawner\"\nmode = \"subagent\"\nsubagent = true\nprompt = \"spawn\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join(".codegg/agents/quiet.toml"),
+        "name = \"quiet\"\nhidden = true\nprompt = \"quiet\"\n",
+    )
+    .unwrap();
+
+    let snapshot = default_builder().build(&ctx_for(dir.path())).unwrap();
+
+    for name in ["spawner", "quiet"] {
+        assert!(
+            snapshot.get_agent(name).is_some(),
+            "the model's roster must carry {name}: {:?}",
+            snapshot.agents().map(|(name, _)| name).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Work package A: the fixture document and its test-local DTO.
+//! Fixture format contract and test-local DTO.
 //!
 //! The format is a contract, not an accident of the first scenario, so its
 //! decode rules are tested before any scenario uses them: every supported
@@ -43,6 +43,7 @@ fn fixture_round_trip_covers_every_supported_variant() {
             ChatEvent::ToolResult { .. } => "tool_result",
             ChatEvent::Finish { .. } => "finish",
             ChatEvent::Error(_) => "error",
+            ChatEvent::StreamActivity => "stream_activity",
         })
         .collect();
     assert_eq!(

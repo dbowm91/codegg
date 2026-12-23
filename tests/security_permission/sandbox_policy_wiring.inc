@@ -1,6 +1,6 @@
-//! M005 production sandbox policy wiring.
+//! Production sandbox policy wiring.
 //!
-//! Covers plan §10 at the narrowest meaningful scope: profile → config /
+//! Covers plan at the narrowest meaningful scope: profile → config /
 //! enforcement mapping, FullHost truthfulness, filesystem/network
 //! separation, ApprovalMode orthogonality, parent-child ceiling, worktree
 //! roots, restart re-resolution, escape/fail-closed, and production
@@ -531,7 +531,7 @@ fn enforcement_dto_is_truthful_and_additive() {
         codegg_protocol::core::FilesystemEnforcementDto::FullHost
     ));
 
-    // Pre-M005 payloads without enforcement still decode.
+    // Payloads written before enforcement still decode.
     let legacy = serde_json::json!({
         "approval_mode": "interactive",
         "sandbox_profile": "workspace_write",

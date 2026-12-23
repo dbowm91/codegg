@@ -1,4 +1,4 @@
-//! Project Work Orders M002 — release coordinator and session
+//! Release coordinator and session
 //! materialization.
 //!
 //! Exactly-once claim/materialization through the existing global scheduler
@@ -539,7 +539,7 @@ async fn non_git_mutation_and_sharing_follow_the_truthful_policy() {
     );
     //
     // The diagnostic's *reason* changed when the corrective landed: the
-    // checkout-scoped writer reservation now exists (C002–C004) and native
+    // checkout-scoped writer reservation now exists and native
     // writers are routed through it, so the truthful reason for the refusal
     // is that no production path places a WorkOrder on a group's shared
     // checkout, and that the shared profile is opt-in and platform-gated.

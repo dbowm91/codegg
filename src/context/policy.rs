@@ -31,7 +31,7 @@ pub struct ContextPolicyDecision {
     pub selected_tool_count: usize,
     pub selected_tools: Vec<String>,
     pub omitted_tools: Vec<String>,
-    /// For WarnOnly decisions: the counts that *would* have been selected/omitted if reduction had been applied (dry-run).
+    /// For WarnOnly decisions: the counts that reduction would have selected/omitted (dry-run).
     /// None for non-warn or when not computed.
     pub would_selected_tool_count: Option<usize>,
     pub would_omitted_tool_count: Option<usize>,

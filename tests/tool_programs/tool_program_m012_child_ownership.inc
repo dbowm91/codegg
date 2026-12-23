@@ -1,6 +1,6 @@
-//! M012 scheduler-owned descendant lineage and cancellation tests.
+//! Scheduler-owned descendant lineage and cancellation tests.
 //!
-//! Covers closure criteria C-12 through C-18:
+//! Verifies scheduler-owned descendant lineage and cancellation:
 //! - C-12: Every child is durably correlated to parent program, job, attempt, call ID, and sequence.
 //! - C-13: Parent cancellation, scheduler timeout, lost-worker reconciliation, and daemon-generation
 //!   abandonment cancel active descendants without relying on the parent executor future.

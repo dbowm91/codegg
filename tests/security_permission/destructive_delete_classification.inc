@@ -1,9 +1,9 @@
-//! Destructive-delete classification coverage (C002).
+//! Destructive-delete classification coverage.
 //!
 //! The built-in destructive-command classification is an **advisory risk
 //! signal** under ADR-0045: it tells the truth about risk so the approval
 //! path can escalate, and it never guarantees that the effect cannot happen.
-//! This member pins that classification against the fixture set the C002 plan
+//! This member pins that classification against the fixture set the plan
 //! names, and it pins the human-shell block in the other direction: a scoped
 //! absolute path must **not** be hard-blocked as a root delete.
 //!

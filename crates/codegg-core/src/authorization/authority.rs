@@ -206,12 +206,12 @@ pub async fn bounded_resolver_for_principal(
     BoundedProjectResolver::new(allowed)
 }
 
-/// Copy audit decision provenance from a gate-enforced decision (M004).
+/// Copy audit decision provenance from a gate-enforced decision.
 ///
 /// The daemon boundary calls this with the [`AuthorizationDecision`] it
 /// just enforced, so the resulting
 /// [`crate::audit::AuditDecisionProvenance`] carries the real decision
-/// linkage into the append-only audit store. Instrumentation (M005) MUST
+/// linkage into the append-only audit store. Instrumentation MUST
 /// use this bridge rather than fabricating provenance: request payloads
 /// supply locators but never authority.
 pub fn audit_provenance(decision: &AuthorizationDecision) -> crate::audit::AuditDecisionProvenance {

@@ -40,31 +40,41 @@ impl JobDispatcher for SubAgentJobDispatcher {
             return Ok(());
         }
 
-        let (prompt, agent, model, parent_id, denied_tools, allowed_paths, max_tool_calls) =
-            match &job.payload {
-                JobPayload::Subagent {
-                    prompt,
-                    agent,
-                    model,
-                    parent_id,
-                    denied_tools,
-                    allowed_paths,
-                    max_tool_calls,
-                } => (
-                    prompt.clone(),
-                    agent.clone(),
-                    model.clone(),
-                    parent_id.clone(),
-                    denied_tools.clone(),
-                    allowed_paths.clone(),
-                    *max_tool_calls,
-                ),
-                _ => {
-                    return Err(DispatchError::UnsupportedKind(
-                        job.kind.as_str().to_string(),
-                    ));
-                }
-            };
+        let (
+            prompt,
+            agent,
+            model,
+            parent_id,
+            denied_tools,
+            allowed_paths,
+            max_tool_calls,
+            parent_approval_mode,
+        ) = match &job.payload {
+            JobPayload::Subagent {
+                prompt,
+                agent,
+                model,
+                parent_id,
+                denied_tools,
+                allowed_paths,
+                max_tool_calls,
+                parent_approval_mode,
+            } => (
+                prompt.clone(),
+                agent.clone(),
+                model.clone(),
+                parent_id.clone(),
+                denied_tools.clone(),
+                allowed_paths.clone(),
+                *max_tool_calls,
+                *parent_approval_mode,
+            ),
+            _ => {
+                return Err(DispatchError::UnsupportedKind(
+                    job.kind.as_str().to_string(),
+                ));
+            }
+        };
 
         let task_id = job
             .job_id
@@ -91,15 +101,17 @@ impl JobDispatcher for SubAgentJobDispatcher {
             max_wall_clock_secs: None,
             parent_model: model,
             workspace_root,
+            remote_execution: None,
             default_working_directory: None,
-            workspace_id: None,
+            workspace_id: Some(job.workspace_id.clone()),
             workspace_locks: None,
-            // M005: durable-job fallback inherits the default ceiling.
+            // Durable-job fallback inherits the default ceiling.
             parent_sandbox_profile: None,
+            parent_approval_mode,
             sandbox_profile: None,
             process_admission: None,
             writer_fence: None,
-            // M005 corrective C009: this fallback path binds no actor, so the
+            // This fallback path binds no actor, so the
             // child's write stays unattributed.
             execution_audit: None,
         };

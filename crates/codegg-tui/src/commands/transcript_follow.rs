@@ -1,8 +1,7 @@
-//! M003 — the delegated run's **live transcript follow**.
+//! The delegated run's **live transcript follow**.
 //!
-//! The tab used to be a boundary read: it showed whatever the session
-//! projection carried when it opened, and it never changed again. This
-//! module makes it a follow, without turning it into a poll.
+//! The tab follows the run's transcript through bounded reads rather than
+//! polling: it updates on a hint, a tab boundary, or a terminal run.
 //!
 //! # What drives a read
 //!
@@ -33,7 +32,7 @@
 //!   the tab's lifetime: when the store still holds rows beyond the page
 //!   that was last read, the tab yields and schedules the next bounded
 //!   pass through the command channel, so a long transcript is walked over
-//!   several passes instead of stopping at the fourth page.
+//!   several passes rather than stopping at one page.
 //! - A fair share across open tabs ([`MAX_TRANSCRIPT_FETCHES_PER_PASS`]).
 //!   Only the **focused** tab reads eagerly; a background tab remembers
 //!   that it is dirty and reads when it is focused, so a hidden tab has no
@@ -131,9 +130,9 @@ fn is_terminal_status(status: &str) -> bool {
 /// stays the run inspector it was. Nothing is ever joined by display name
 /// or by a numeric task id.
 ///
-/// A cache whose run id no longer matches the row is **replaced**: a run
-/// that was replaced under the same tab id is a different conversation, and
-/// keeping the old rows under the new run's name would be a lie.
+/// A cache with a different run id is **replaced**: a run replaced under the
+/// same tab id is a different conversation, and keeping the old rows under the
+/// new run's name would be a lie.
 pub(crate) fn ensure_cache(app: &mut App, tab_id: &SubagentTabId) -> bool {
     let Some(run_id) = app
         .ui_state
@@ -608,8 +607,8 @@ pub(crate) fn apply_page(app: &mut App, completion: TranscriptPageCompletion) {
         }
         if unsupported {
             // The daemon does not serve the typed page read. Fall back to
-            // the session snapshot the tab used to read, so an older peer
-            // still shows whatever it can vouch for.
+            // the session snapshot so an older peer still shows whatever it
+            // can vouch for.
             app.refresh_delegated_transcript();
         }
         return;
@@ -860,7 +859,7 @@ mod tests {
 
     const RUN_ID: &str = "run-follow-1";
 
-    /// A fake M002 page provider.
+    /// A fake page provider.
     ///
     /// It serves the pages it was given and records every read it was asked
     /// for, so a test can assert **how many** reads a hint caused and **from
@@ -1496,7 +1495,7 @@ mod tests {
         }
     }
 
-    /// C001 L1: a transcript longer than one pass's page budget is caught
+    /// L1: a transcript longer than one pass's page budget is caught
     /// up in full — with no new hint, no retry and no refocus.
     ///
     /// The old tree stopped after four pages: the cursor sat at 256 of 384
@@ -1565,7 +1564,7 @@ mod tests {
         let _focused_page = rx.recv().await.expect("a page read is issued");
 
         // The background tab's page lands. The store still holds rows for
-        // it, but the tab is no longer the focused one.
+        // it, but the tab is unfocused.
         crate::runtime::command_dispatch::dispatch_tui_command(&mut app, background_page).await;
 
         let background = app
@@ -1601,7 +1600,7 @@ mod tests {
     /// The rows are in the store before the tab opens, so the assertion is
     /// about the whole path rather than about a fake. The run is still
     /// *running*: the tab shows its recorded rows while the child has not
-    /// finished, which is the claim the milestone makes.
+    /// finished.
     #[tokio::test]
     async fn the_tab_reads_a_real_daemons_real_store_and_paints_the_recorded_row() {
         use codegg::core::runtime_deps::CoreRuntimeDeps;
@@ -1718,8 +1717,8 @@ mod tests {
     /// the production TUI path.
     ///
     /// The rows are committed before the tab opens, so the daemon holds
-    /// every one of them when the first read is issued — the shape that
-    /// used to stop at the fourth page with the tab behind the store.
+    /// every one of them when the first read is issued; a bounded pass must
+    /// not leave the tab behind the store.
     #[tokio::test]
     async fn the_tab_catches_up_a_real_daemons_long_transcript() {
         use codegg::core::runtime_deps::CoreRuntimeDeps;
@@ -1819,7 +1818,7 @@ mod tests {
         );
     }
 
-    /// C002-C: the whole chain, composed.
+    /// The whole chain, composed.
     ///
     /// The daemon's producer publishes a body-free advisory through the
     /// daemon's canonical event log; the projection adapter turns it into
@@ -2025,7 +2024,7 @@ mod tests {
         );
     }
 
-    /// C002-C: a reconnect crosses the epoch, and the tab reads the run's
+    /// A reconnect crosses the epoch, and the tab reads the run's
     /// transcript again.
     ///
     /// The rows a tab fetched were authorized under the **old** transport

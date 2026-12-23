@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::command_intent::CommandIntentKind;
 
-/// What was actually used to execute the command.
+/// The executor that actually ran the command.
 ///
 /// This is distinct from `ActualBackend` because:
 ///   - `ActualBackend` is the persistence-side enum for RunStore

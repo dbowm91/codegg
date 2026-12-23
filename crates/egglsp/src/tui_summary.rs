@@ -301,7 +301,7 @@ pub fn render_tui_summary_detail(summary: &LspTuiSummary) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Workflow display rendering (Phase 14)
+// Workflow display rendering
 // ---------------------------------------------------------------------------
 
 /// Render a workflow display result as human-readable text for TUI toast/panel.
@@ -363,7 +363,7 @@ pub fn render_workflow_display(display: &crate::workflow_recipes::LspWorkflowDis
 }
 
 // ---------------------------------------------------------------------------
-// Phase 9: Lifecycle status DTOs
+// Lifecycle status DTOs
 // ---------------------------------------------------------------------------
 
 /// Detailed per-server status for lifecycle debugging.
@@ -710,7 +710,7 @@ pub fn render_root_diagnosis(diag: &RootDiagnosis) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Preview list / detail helpers (Phase 8)
+// Preview list and detail helpers
 // ---------------------------------------------------------------------------
 
 /// Compact one-line summary of a preview entry for list views.
@@ -1455,7 +1455,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Pass 8: Extended TUI summary tests
+    // Extended TUI summary tests
     // -----------------------------------------------------------------------
 
     #[test]
@@ -1743,7 +1743,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Phase 8: preview list / detail / apply-candidate tests
+    // Preview lifecycle and apply-candidate tests
     // -----------------------------------------------------------------------
 
     #[test]
@@ -1995,7 +1995,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Phase 9: Lifecycle status DTO tests
+    // Lifecycle status DTO tests
     // -----------------------------------------------------------------------
 
     #[test]
@@ -2954,7 +2954,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Phase 9 / 12 hardening: validate_preview_apply (testable boundary)
+    // Preview-apply validation tests
     //
     // These tests prove the validation surface that the TUI handler uses
     // before any file mutation. They do NOT touch the filesystem; the
@@ -3265,7 +3265,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Phase 9 / 12 write-side: write_preview_apply_plan_atomically_enough
+    // Atomic preview-apply plan tests
 
     fn make_write_plan(files: Vec<PreviewApplyFilePlan>) -> PreviewApplyPlan {
         PreviewApplyPlan {

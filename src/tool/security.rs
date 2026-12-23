@@ -23,6 +23,10 @@ impl Default for SecurityTool {
 
 #[async_trait]
 impl Tool for SecurityTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "security"
     }
@@ -71,7 +75,7 @@ impl Tool for SecurityTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: deterministic scanning is specialist for ordinary coding;
+    /// Deterministic scanning is specialist for ordinary coding;
     /// deferred with immediate override for the `security-review` role.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())

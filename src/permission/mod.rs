@@ -14,6 +14,7 @@ pub mod approval;
 pub mod modes;
 pub mod reviewer;
 
+use crate::agent::{AgentCapability, ResolvedAgentAuthority};
 use crate::config::schema::{AgentConfig, Config, PermissionRule};
 use crate::error::PermissionError;
 use crate::tool::ToolCategory;
@@ -51,7 +52,7 @@ fn compute_signature(
     if let Some(p) = path {
         mac.update(p.as_bytes());
     }
-    // M007: the capability scope is part of the signed material so a
+    // The capability scope is part of the signed material so a
     // stored narrow grant cannot be tampered into a broader one by
     // dropping the scope. Unscoped (legacy-shaped) decisions sign the
     // empty scope.
@@ -75,7 +76,7 @@ fn verify_signature(decision: &PersistentDecision, key: &[u8; 32]) -> bool {
     if expected == decision.signature {
         return true;
     }
-    // Pre-M007 signed decisions carry no scope material. Unscoped rows
+    // Decisions signed before capability scopes carry no scope material. Unscoped rows
     // keep verifying against the legacy shape so existing persisted
     // broad grants remain readable; scoped rows never fall back.
     if decision.scope.is_none() {
@@ -138,15 +139,9 @@ pub const PERMISSION_TYPES: &[&str] = &[
     "plan_exit",
 ];
 
-/// Returns the `ToolCategory` for a tool name, by name.
-///
-/// This mirrors the `Tool::category()` override in each tool, but is
-/// accessible without a `Tool` instance. Used by the permission checker
-/// to short-circuit read-only and safe-mutating tools so they never
-/// produce a permission prompt.
+/// Classify a tool name when no `Tool` instance is available.
 pub fn tool_category_for_name(name: &str) -> ToolCategory {
     match name {
-        // Read-only
         "read"
         | "glob"
         | "grep"
@@ -175,19 +170,36 @@ pub fn tool_category_for_name(name: &str) -> ToolCategory {
         | "memory_get"
         | "context_read"
         | "extension_search"
-        | "present" => ToolCategory::ReadOnly,
-        "extension_install_request" => ToolCategory::SafeMutating,
-        // Safe-mutating (in-app state only)
-        "todowrite" | "todoread" | "question" | "invalid" => ToolCategory::SafeMutating,
-        // Shell
-        "bash" | "terminal" | "test" | "python_script" | "job" | "ci_watch" => {
+        | "todoread"
+        | "present"
+        | "unit_convert"
+        | "browser"
+        | "git_read"
+        | "git_query"
+        | "text_replace_check"
+        | "validate_json"
+        | "config_preflight"
+        | "text_equal"
+        | "identifier_inspect"
+        | "text_diff_explain"
+        | "text_fingerprint"
+        | "text_inspect"
+        | "command_preflight"
+        | "path_normalize"
+        | "math_eval"
+        | "validate_toml"
+        | "review"
+        | "lsp_read"
+        | "text_security_inspect"
+        | "structured_data_compare"
+        | "tool_program" => ToolCategory::ReadOnly,
+        "extension_install_request" | "skill_proposal" => ToolCategory::SafeMutating,
+        "todowrite" | "question" | "invalid" => ToolCategory::SafeMutating,
+        "bash" | "test" | "python_script" | "job" | "ci_watch" | "verify" => {
             ToolCategory::ShellExec
         }
-        // Explicit checked LSP preview application is a filesystem
-        // mutation; keep the semantic map named and aligned with the tool
-        // contract rather than relying on the conservative fallback.
+        // Checked LSP preview application is a filesystem mutation.
         "lsp_preview_apply" => ToolCategory::Mutating,
-        // Everything else mutates the filesystem or external systems
         _ => ToolCategory::Mutating,
     }
 }
@@ -214,6 +226,7 @@ impl PermissionLevel {
 pub enum PermissionResult {
     Allow,
     Deny,
+    DenyWithReason(String),
     Ask(PermissionRequest),
 }
 
@@ -233,10 +246,8 @@ fn permission_result_for_level(
     }
 }
 
-/// The only tool that can honor a temp-root redirect offer today.
 const TEMP_ROOT_REDIRECT_TOOL: &str = "write";
 
-/// Whether a tool-rule name pattern covers `tool`.
 fn tool_rule_name_matches(pattern: &str, tool: &str) -> bool {
     if pattern == "*" || pattern == tool {
         return true;
@@ -247,8 +258,6 @@ fn tool_rule_name_matches(pattern: &str, tool: &str) -> bool {
     false
 }
 
-/// A stable key for the offer state: the canonical target, or the lexical
-/// form when the target cannot be canonicalized.
 fn canonical_target_key(requested: &Path) -> String {
     crate::tool::util::canonicalize_with_missing_tail(requested)
         .unwrap_or_else(|| requested.to_path_buf())
@@ -256,11 +265,7 @@ fn canonical_target_key(requested: &Path) -> String {
         .to_string()
 }
 
-/// The ephemeral receipt produced when the permission boundary accepts a call.
-///
-/// This deliberately contains only evaluated state.  In particular, callers
-/// must not manufacture policy or workspace revisions from unrelated session
-/// identifiers after permission evaluation has completed.
+/// Evaluated permission state; callers cannot synthesize revisions from session identifiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionDecisionReceipt {
     pub decision_id: String,
@@ -416,12 +421,7 @@ impl Default for PermissionRuleset {
 pub struct PersistentDecision {
     pub tool: String,
     pub path: Option<String>,
-    /// M007 additive capability scope (for example `cmd:cargo` or
-    /// `git:commit`). `None` is the legacy broad shape: it matches every
-    /// command family for the tool/path. `Some` narrows the grant to one
-    /// deterministic command family; it never matches a request with a
-    /// different scope. Missing in pre-M007 JSON (`#[serde(default)]`),
-    /// so legacy persisted decisions stay readable.
+    /// `None` preserves legacy broad grants; `Some` narrows to one command family.
     #[serde(default)]
     pub scope: Option<String>,
     pub level: PermissionLevel,
@@ -430,16 +430,11 @@ pub struct PersistentDecision {
     pub session_id: Option<String>,
 }
 
-/// Maximum serialized length of a capability scope. Scopes are short
-/// deterministic fingerprints, never raw command text.
+/// Maximum serialized scope length; scopes never contain raw command text.
 pub const DECISION_SCOPE_MAX_LEN: usize = 80;
 
-/// Normalize a shell command into a reusable permission scope.
-///
-/// A simple, unambiguous command uses `cmd:<argv0>`. Commands whose shell
-/// shape is complex use a digest of the complete invocation, so a saved
-/// family grant cannot authorize a compound command. This is a permission
-/// cache key only; it is not a shell security boundary.
+/// Use `cmd:<argv0>` for simple commands and an exact-invocation digest for complex shapes.
+/// This is a permission cache key, not a shell security boundary.
 pub fn decision_scope_for_shell_command(command: &str) -> Option<String> {
     use crate::command_intent::shell_shape::ShellShape;
 
@@ -524,18 +519,8 @@ fn exact_command_scope(command: &str) -> String {
     format!("cmd:exact:{}", hex::encode(digest))
 }
 
-/// Reasons that stop a command from being split into segments.
-///
-/// The hazard is a construct whose *interior is not statically known*: the
-/// splitter works on literal text outside quotes, so a `;` or `|` inside
-/// `$( … )`, `${ … }` or a heredoc body could be mistaken for a real separator
-/// and leave the tail looking like a clean `cmd:<argv0>` family grant for text
-/// the operator never actually saw. Unbalanced quotes make every split point
-/// untrustworthy for the same reason.
-///
-/// Everything else — pipes, sequencing, redirections, globs, tildes — is
-/// literal, and each resulting segment is still scoped independently, so a
-/// segment that contains any of these resolves to an exact scope of its own.
+/// Substitution, expansion, heredoc, or unbalanced quotes hide segment boundaries and force an exact scope.
+/// Other syntax remains literal and scopes each segment independently.
 fn is_segmentable_reason(
     reason: &crate::command_intent::shell_shape::ShellComplexityReason,
 ) -> bool {
@@ -549,15 +534,7 @@ fn is_segmentable_reason(
     )
 }
 
-/// Split a compound shell command into its top-level segments.
-///
-/// Returns `None` unless the command's only complexity is control operators.
-/// A redirection, substitution, expansion, glob, or heredoc means the
-/// segments are not interchangeable with their simple form, so the caller must
-/// fall back to one exact scope for the entire invocation.
-///
-/// Separators are recognized only outside quotes, so a `;` or `|` that is
-/// argument *data* is never mistaken for a control operator.
+/// Split top-level control operators outside quotes; return `None` when other syntax makes scopes unsafe.
 fn split_top_level_segments(command: &str) -> Option<Vec<String>> {
     use crate::command_intent::shell_shape::{parse_shell_words, ShellShape};
 
@@ -587,8 +564,6 @@ fn split_top_level_segments(command: &str) -> Option<Vec<String>> {
             _ => {}
         }
         if !in_single && !in_double && matches!(ch, ';' | '|' | '&' | '\n' | '\r') {
-            // A separator run (`&&`, `||`, a trailing `;`) contributes no
-            // empty segment; only a real command ends one.
             if !current.trim().is_empty() {
                 segments.push(std::mem::take(&mut current));
             } else {
@@ -599,7 +574,6 @@ fn split_top_level_segments(command: &str) -> Option<Vec<String>> {
         current.push(ch);
     }
     if in_single || in_double {
-        // Unbalanced quotes: the split points are not trustworthy.
         return None;
     }
     if !current.trim().is_empty() {
@@ -613,15 +587,7 @@ fn split_top_level_segments(command: &str) -> Option<Vec<String>> {
     (parts.len() > 1).then_some(parts)
 }
 
-/// Every scope that together authorizes one shell command.
-///
-/// A simple command has exactly one scope. A compound command sequenced with
-/// only control operators (`a | b && c`) gets one scope per segment, so a
-/// saved grant on `git status` also covers `git status && git diff` *without*
-/// granting anything about `git diff` itself: the compound command is allowed
-/// only when every segment independently resolves to an Allow. That is what
-/// makes "Allow always" converge instead of re-prompting on every slightly
-/// different pipeline.
+/// Compound commands require an independent grant for every segment; simple commands use one scope.
 pub fn decision_scopes_for_shell_command(command: &str) -> Vec<String> {
     let segments = split_top_level_segments(command);
     let scopes: Vec<String> = match &segments {
@@ -643,8 +609,6 @@ pub fn decision_scopes_for_shell_command(command: &str) -> Vec<String> {
     scopes
 }
 
-/// Scopes for any tool call, using the multi-segment derivation for shell
-/// tools. See [`decision_scopes_for_shell_command`].
 pub fn decision_scopes_for_tool_call(tool: &str, args: Option<&serde_json::Value>) -> Vec<String> {
     let Some(args) = args else {
         return Vec::new();
@@ -673,9 +637,7 @@ fn is_env_assignment(token: &str) -> bool {
             .is_none_or(|c| c.is_ascii_alphabetic() || c == '_')
 }
 
-/// Normalize a git subcommand into a capability scope (`git:<subcommand>`).
-/// Only the first whitespace-delimited token is used, normalized like a
-/// shell family.
+/// Normalize the first Git subcommand token as `git:<subcommand>`.
 pub fn decision_scope_for_git_subcommand(subcommand: &str) -> Option<String> {
     let first = subcommand.split_whitespace().next()?.trim().to_lowercase();
     let normalized: String = first
@@ -692,18 +654,7 @@ pub fn decision_scope_for_git_subcommand(subcommand: &str) -> Option<String> {
     Some(scope)
 }
 
-/// Capability scope for a tool call from its structured arguments.
-///
-/// - `bash`/`terminal`/`test` (shell execution): `cmd:<argv0>` from the
-///   `command`/`cmd` argument.
-/// - `git`: `git:<subcommand>` from the `subcommand`/`command` argument.
-/// - everything else: `None` (broad legacy behavior unchanged).
-///
-/// `None` means "no deterministic family available": the decision stays
-/// broad rather than inventing a narrower grant from unparseable input.
-/// Extract the command/subcommand text a scope should be derived from.
-///
-/// Accepts either a bare string or the usual tool-argument object.
+/// Derive a deterministic shell or Git family scope from structured arguments; otherwise keep the legacy broad scope.
 fn scope_command_text(args: &serde_json::Value, keys: &[&str]) -> Option<String> {
     if let Some(text) = args.as_str() {
         return Some(text.to_string());
@@ -747,13 +698,11 @@ impl PermissionStore {
         }
     }
 
-    /// Canonical path backing this store, when durable.
     pub fn store_path(&self) -> Option<&std::path::PathBuf> {
         self.store_path.as_ref()
     }
 
-    /// Record a decision; returns `false` when persistence failed so the
-    /// caller can retry/notify (in-memory decision is still applied).
+    /// Record in memory and persist when configured; `false` signals a persistence failure.
     pub fn add_decision(
         &mut self,
         tool: &str,
@@ -764,13 +713,7 @@ impl PermissionStore {
         self.add_decision_scoped(tool, path, None, level, session_id)
     }
 
-    /// Record a capability-scoped decision (M007).
-    ///
-    /// `Some(scope)` narrows the grant to one deterministic command
-    /// family; `None` is the legacy broad shape. A scoped row coexists
-    /// with broad rows for the same tool/path: lookups prefer the exact
-    /// scope and fall back to broad rows, so narrowing never widens and
-    /// legacy grants stay readable.
+    /// Scoped grants coexist with broad legacy rows; exact matches are preferred without widening.
     pub fn add_decision_scoped(
         &mut self,
         tool: &str,
@@ -815,11 +758,7 @@ impl PermissionStore {
         self.get_decision_scoped(tool, path, None, session_id)
     }
 
-    /// Scoped lookup (M007): exact-scope rows first (session, then
-    /// global), then legacy broad rows (session, then global) when the
-    /// request carries a scope. A scoped row never matches a different
-    /// scope; a broad row (scope `None`) still matches every scope, so
-    /// pre-M007 grants keep working.
+    /// Prefer exact session/global scopes, then legacy broad session/global rows; scoped rows never cross-match.
     pub fn get_decision_scoped(
         &self,
         tool: &str,
@@ -843,10 +782,6 @@ impl PermissionStore {
             return Some(level);
         }
 
-        // Broad fallback: legacy unscoped rows still authorize scoped
-        // requests. Scoped rows never authorize a different scope, and a
-        // scope is never silently dropped to reach further than the
-        // exact pass already did.
         if scope.is_some() {
             let key = get_signature_key();
             if let Some(sid) = session_id {
@@ -952,9 +887,7 @@ impl PermissionStore {
         self.save()
     }
 
-    /// Persist decisions; returns `false` on failure (already logged) so
-    /// callers can surface retry/notify UI. Returns `true` when there is
-    /// nothing to persist or the write succeeded.
+    /// Persist decisions; `false` lets callers surface a retry or notification.
     fn save(&self) -> bool {
         if let Some(ref path) = self.store_path {
             if let Some(parent) = path.parent() {
@@ -970,8 +903,7 @@ impl PermissionStore {
                     return false;
                 }
             };
-            // Atomic temp+rename so a crash mid-write cannot truncate
-            // the persisted decisions.
+            // Atomic replacement prevents a crash from truncating persisted decisions.
             let tmp_path = path.with_extension("json.tmp");
             if let Err(e) =
                 std::fs::write(&tmp_path, json).and_then(|_| std::fs::rename(&tmp_path, path))
@@ -1001,8 +933,6 @@ fn load_decisions(path: Option<&std::path::Path>) -> Vec<PersistentDecision> {
 }
 
 fn canonicalize_tool_rules(rules: &[ToolRule]) -> Vec<CanonicalizedToolRule> {
-    // Cache canonicalizations: the same path string often appears in
-    // multiple rules, and each `canonicalize()` is a syscall chain.
     let mut cache: std::collections::HashMap<&str, Option<PathBuf>> =
         std::collections::HashMap::new();
     rules
@@ -1033,8 +963,11 @@ fn canonicalize_tool_rules(rules: &[ToolRule]) -> Vec<CanonicalizedToolRule> {
 
 pub struct PermissionChecker {
     config_rules: PermissionRuleset,
+    explicit_config_rules: PermissionRuleset,
+    explicit_default_ask: bool,
     session_rules: PermissionRuleset,
     agent_rules: PermissionRuleset,
+    agent_capability: AgentCapability,
     store: Arc<RwLock<PermissionStore>>,
     compiled_globs: Vec<(globset::GlobMatcher, PermissionLevel)>,
     canonicalized_config_tool_rules: Vec<CanonicalizedToolRule>,
@@ -1042,11 +975,9 @@ pub struct PermissionChecker {
     canonicalized_session_tool_rules: Vec<CanonicalizedToolRule>,
     canonicalized_agent_tool_rules: Vec<CanonicalizedToolRule>,
     legacy_exec_mode: bool,
+    child_git_read_preapproval: bool,
     path_cache: Arc<RwLock<HashMap<String, (PathBuf, Instant)>>>,
-    /// The (tool, canonical target) pairs already answered with a temp-root
-    /// redirect offer in this session. Session-scoped and in-memory: a daemon
-    /// restart clears it, so the next attempt is offered again — the
-    /// conservative direction.
+    /// Session-scoped redirect offers; restart clears them so the next attempt is offered again.
     temp_root_offers: Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
@@ -1054,6 +985,10 @@ impl PermissionChecker {
     pub fn new(config: Option<&Config>, store_path: Option<std::path::PathBuf>) -> Self {
         let config_rules = config_ruleset(config);
         let explicit_config_rules = explicit_config_ruleset(config);
+        let explicit_default_ask = config
+            .and_then(|config| config.permission.as_ref())
+            .and_then(|permission| permission.default.as_deref())
+            .is_some_and(|level| parse_level(level) == PermissionLevel::Ask);
         let store = PermissionStore::new(store_path);
         let compiled_globs = compile_path_rules(&config_rules.path_rules);
         let canonicalized_config_tool_rules = canonicalize_tool_rules(&config_rules.tool_rules);
@@ -1062,8 +997,11 @@ impl PermissionChecker {
 
         Self {
             config_rules,
+            explicit_config_rules,
+            explicit_default_ask,
             session_rules: PermissionRuleset::default(),
             agent_rules: PermissionRuleset::default(),
+            agent_capability: AgentCapability::Full,
             store: Arc::new(RwLock::new(store)),
             compiled_globs,
             canonicalized_config_tool_rules,
@@ -1071,6 +1009,7 @@ impl PermissionChecker {
             canonicalized_session_tool_rules: Vec::new(),
             canonicalized_agent_tool_rules: Vec::new(),
             legacy_exec_mode: false,
+            child_git_read_preapproval: false,
             path_cache: Arc::new(RwLock::new(HashMap::new())),
             temp_root_offers: Arc::new(std::sync::Mutex::new(HashSet::new())),
         }
@@ -1091,18 +1030,28 @@ impl PermissionChecker {
         self
     }
 
-    /// Apply any built-in mode declared in `config.mode` as agent-level
-    /// rules. This wires built-in modes (review/debug/docs) into the main
-    /// agent's permission checker. A built-in mode is activated by having
-    /// a key in `config.mode` matching its name (e.g. `[mode.review]` in
-    /// TOML, with the value being the user-customization `ModeConfig`).
-    /// User-defined modes (custom names) are ignored here.
+    pub fn with_agent_authority(mut self, authority: ResolvedAgentAuthority) -> Self {
+        self.agent_capability = authority.capability;
+        self.agent_rules = authority.permission_ruleset;
+        self.compiled_globs = compile_path_rules(&self.effective_path_rules());
+        self.canonicalized_agent_tool_rules = canonicalize_tool_rules(&self.agent_rules.tool_rules);
+        self
+    }
+
+    pub fn agent_capability(&self) -> AgentCapability {
+        self.agent_capability
+    }
+
+    pub(crate) fn with_child_git_read_preapproval(mut self) -> Self {
+        self.child_git_read_preapproval = true;
+        self
+    }
+
+    /// Apply configured built-in modes as agent-level rules; custom mode names are ignored.
     pub fn with_active_mode(mut self, config: &Config) -> Self {
         if let Some(mode_map) = &config.mode {
             for (mode_name, mode_cfg) in mode_map {
                 if let Some(mode_def) = modes::get_builtin_mode(mode_name) {
-                    // Apply the user customization (if any) on top of the
-                    // built-in definition.
                     let customized =
                         modes::ModeDefinition::from_config(mode_cfg, Some(&mode_def.to_ruleset()));
                     let rules = customized.to_ruleset();
@@ -1116,16 +1065,7 @@ impl PermissionChecker {
         self
     }
 
-    /// Configure for exec mode (CI/CD) where no TUI is available to respond
-    /// to permission requests. All destructive tools are auto-allowed.
-    ///
-    /// M007 compatibility note: this is the legacy permissive headless
-    /// path, retained so existing CI keeps working. New headless callers
-    /// should prefer the explicit `ApprovalMode`/`SandboxProfile` contract
-    /// (`AgentLoop::set_approval_mode`/`set_sandbox_profile`, or the
-    /// `codegg exec --approval-mode/--sandbox` flags), which keeps
-    /// deterministic denies, security escalations, and sandbox
-    /// enforcement truthful instead of Allow-all.
+    /// Legacy permissive headless mode. New callers should use explicit approval and sandbox settings.
     pub fn with_exec_mode(mut self) -> Self {
         self.legacy_exec_mode = true;
         self.session_rules = PermissionRuleset {
@@ -1174,10 +1114,20 @@ impl PermissionChecker {
         path: Option<&str>,
         session_id: Option<&str>,
     ) -> PermissionResult {
-        // Read-only and safe-mutating tools never require permission.
-        // Persistent Deny decisions in the store still take precedence
-        // (so the user can explicitly revoke a previously-allowed tool).
-        if tool_category_for_name(tool).is_permission_free() {
+        self.check_with_category(tool, tool_category_for_name(tool), path, session_id)
+            .await
+    }
+
+    /// Check using the registered tool category, falling back to name classification.
+    pub async fn check_with_category(
+        &self,
+        tool: &str,
+        category: ToolCategory,
+        path: Option<&str>,
+        session_id: Option<&str>,
+    ) -> PermissionResult {
+        // Read-only and safe-mutating tools need no permission unless a stored Deny revokes them.
+        if category.is_permission_free() {
             {
                 let store = self.store.read().await;
                 if let Some(PermissionLevel::Deny) = store.get_decision(tool, path, session_id) {
@@ -1266,17 +1216,76 @@ impl PermissionChecker {
         }
     }
 
-    /// Resolve a model file mutation addressed to one of the host-authenticated
-    /// writable roots (the session workspace or private scratch). The ordinary
-    /// decision still wins whenever it is Allow or Deny. Only the general
-    /// permission default Ask is relaxed; stored decisions, explicit tool
-    /// rules, path rules, and hard policy denials remain authoritative.
-    pub async fn check_trusted_root_mutation(
+    /// Read-only tools auto-allow only within allowed roots; stored/operator decisions and hard denials retain precedence.
+    pub async fn check_sandbox_scoped(
+        &self,
+        tool: &str,
+        category: ToolCategory,
+        path: Option<&str>,
+        session_id: Option<&str>,
+        allowed_roots: &[&Path],
+    ) -> PermissionResult {
+        if !category.is_permission_free() {
+            return self
+                .check_with_category(tool, category, path, session_id)
+                .await;
+        }
+
+        {
+            let store = self.store.read().await;
+            if let Some(PermissionLevel::Deny) = store.get_decision(tool, path, session_id) {
+                return PermissionResult::Deny;
+            }
+        }
+        if self.effective_policy_denies(tool, path, None).await
+            || (self.legacy_exec_mode && self.configured_policy_denies(tool, path, None).await)
+        {
+            return PermissionResult::Deny;
+        }
+        if category == ToolCategory::SafeMutating || path.is_none() {
+            return PermissionResult::Allow;
+        }
+        let requested = path.unwrap_or_default();
+        if self.is_under_any_root(Path::new(requested), allowed_roots) {
+            return PermissionResult::Allow;
+        }
+
+        {
+            let store = self.store.read().await;
+            if let Some(level) = store.get_decision(tool, Some(requested), session_id) {
+                return permission_result_for_level(tool, Some(requested), level);
+            }
+        }
+        if let Some(level) = self.effective_tool_rule(tool, Some(requested)).await {
+            return permission_result_for_level(tool, Some(requested), level);
+        }
+        if let Ok(canonical) = self.canonicalize_path(requested).await {
+            let canonical_string = canonical.to_string_lossy();
+            for (matcher, level) in &self.compiled_globs {
+                if matcher.is_match(canonical_string.as_ref()) {
+                    return permission_result_for_level(tool, Some(requested), level.clone());
+                }
+            }
+        }
+        match self.effective_default() {
+            PermissionLevel::Allow => PermissionResult::Allow,
+            PermissionLevel::Deny => PermissionResult::Deny,
+            PermissionLevel::Ask => PermissionResult::Ask(PermissionRequest {
+                tool: tool.to_string(),
+                path: Some(requested.to_string()),
+                args: None,
+            }),
+        }
+    }
+
+    /// Relax only implicit `Ask` for writes inside authenticated roots, and only under a write-enabled sandbox.
+    pub async fn check_sandbox_scoped_mutation(
         &self,
         tool: &str,
         path: &str,
         allowed_roots: &[&Path],
         session_id: Option<&str>,
+        profile: codegg_core::approval::SandboxProfile,
     ) -> PermissionResult {
         if !matches!(tool, "write" | "edit" | "apply_patch" | "replace") {
             return PermissionResult::Deny;
@@ -1285,11 +1294,13 @@ impl PermissionChecker {
         if !matches!(&ordinary, PermissionResult::Ask(_)) {
             return ordinary;
         }
+        if profile == codegg_core::approval::SandboxProfile::ReadOnly {
+            return ordinary;
+        }
         let requested = Path::new(path);
         let mut canonical_target = None;
         for (index, root) in allowed_roots.iter().enumerate() {
-            // Relative structured file paths resolve from the workspace root;
-            // never reinterpret one under scratch or another secondary root.
+            // Resolve relative paths from the workspace root only.
             if !requested.is_absolute() && index > 0 {
                 continue;
             }
@@ -1348,21 +1359,24 @@ impl PermissionChecker {
         PermissionResult::Allow
     }
 
-    /// The non-authoritative redirect offer for a structured write of a
-    /// recognized host temporary root that is not an authorized root.
-    ///
-    /// The offer exists so the model can be answered *before* the human is
-    /// asked. The model is told the actionable scratch path; a model that
-    /// follows it never involves a human at all. A model that insists on the
-    /// same restricted path is not offered again, so the normal human
-    /// approval path then runs exactly as before.
-    ///
-    /// It is issued only when the pending `Ask` came from the implicit
-    /// default. An operator tool rule, an operator path rule, a stored
-    /// decision, or a hard deny keeps its authority and the human is asked
-    /// directly. The offer grants nothing and rewrites nothing: the
-    /// restricted path is still refused, and the human is still the only
-    /// authority for it.
+    pub async fn check_trusted_root_mutation(
+        &self,
+        tool: &str,
+        path: &str,
+        allowed_roots: &[&Path],
+        session_id: Option<&str>,
+    ) -> PermissionResult {
+        self.check_sandbox_scoped_mutation(
+            tool,
+            path,
+            allowed_roots,
+            session_id,
+            codegg_core::approval::SandboxProfile::WorkspaceWrite,
+        )
+        .await
+    }
+
+    /// Advisory only: a one-time scratch suggestion never grants or rewrites access, and explicit decisions keep precedence.
     pub async fn temp_root_redirect_offer(
         &self,
         tool: &str,
@@ -1371,36 +1385,26 @@ impl PermissionChecker {
         private_scratch: Option<&Path>,
         session_id: Option<&str>,
     ) -> Option<String> {
-        // Only the structured `write` tool can honor the suggestion today:
-        // the edit family is rooted at the workspace and cannot write into a
-        // scratch root, so offering it there would be a broken promise.
+        // Only structured `write` can honor a scratch suggestion; `edit` is workspace-rooted.
         if tool != TEMP_ROOT_REDIRECT_TOOL {
             return None;
         }
         let requested = Path::new(path);
-        // The target must be an absolute path under a known host temp root.
         crate::tool::util::relative_to_known_temp_root(requested)?;
-        // It must be outside every authorized root. A target inside one is
-        // already allowed by the trusted-root relaxation and needs no offer.
         if self.is_under_any_root(requested, allowed_roots) {
             return None;
         }
-        // The suggestion must be actionable, and the operator must not have
-        // spoken about this tool or this path.
         let message = crate::tool::util::temp_root_redirect_message(requested, private_scratch)?;
         if self.operator_spoke_about(tool, requested, session_id).await {
             return None;
         }
-        // One offer per (session, tool, canonical target). The second
-        // identical attempt is the model insisting, and it reaches the human.
+        // One offer per session, tool, and canonical target; repeats reach the human.
         let key = format!(
             "{}\u{1f}{tool}\u{1f}{}",
             session_id.unwrap_or_default(),
             canonical_target_key(requested)
         );
         {
-            // A poisoned lock is not a reason to skip the offer; it is a
-            // reason to let the human decide.
             let Ok(mut offered) = self.temp_root_offers.lock() else {
                 return None;
             };
@@ -1411,7 +1415,6 @@ impl PermissionChecker {
         Some(message)
     }
 
-    /// True when the target resolves under one of the authorized roots.
     fn is_under_any_root(&self, requested: &Path, allowed_roots: &[&Path]) -> bool {
         allowed_roots.iter().any(|root| {
             let Ok(candidate) = crate::tool::util::validate_target_path(requested, root) else {
@@ -1424,12 +1427,7 @@ impl PermissionChecker {
         })
     }
 
-    /// True when an operator decision already speaks about this call.
-    ///
-    /// The built-in default ruleset pre-populates a `write` rule, so it does
-    /// not count here: only the operator's own statements, the agent's and
-    /// the session's rules, a stored decision, and an operator path rule
-    /// make the pending `Ask` an explicit one.
+    /// True when an operator, agent, session, stored, or path rule explicitly covers this call.
     async fn operator_spoke_about(
         &self,
         tool: &str,
@@ -1503,6 +1501,92 @@ impl PermissionChecker {
             .await
     }
 
+    pub async fn check_git_invocation(
+        &self,
+        path: Option<&str>,
+        subcommand: &str,
+        args: &[String],
+        session_id: Option<&str>,
+    ) -> PermissionResult {
+        let result = self.check_git(path, Some(subcommand), session_id).await;
+        if !self.child_git_read_preapproval || !matches!(&result, PermissionResult::Ask(_)) {
+            return result;
+        }
+        if !Self::child_git_invocation_is_read_only(subcommand, args) {
+            return PermissionResult::DenyWithReason(
+                "missing child Git mutation capability: raw mutating subcommands are unavailable; use a read-only Git operation or ask the parent to run the mutation in an isolated managed worktree.".into(),
+            );
+        }
+        if self
+            .child_git_read_requires_explicit_approval(path, subcommand, session_id)
+            .await
+        {
+            return PermissionResult::DenyWithReason(
+                "missing parent approval capability: this child cannot obtain the explicit Git approval this read requires; have the parent run it or revise the explicit Git rule.".into(),
+            );
+        }
+        PermissionResult::Allow
+    }
+
+    async fn child_git_read_requires_explicit_approval(
+        &self,
+        path: Option<&str>,
+        subcommand: &str,
+        session_id: Option<&str>,
+    ) -> bool {
+        if self.explicit_default_ask {
+            return true;
+        }
+        let scope = decision_scope_for_git_subcommand(subcommand);
+        {
+            let store = self.store.read().await;
+            if store.get_decision("git", path, session_id).is_some()
+                || scope.as_deref().is_some_and(|scope| {
+                    store
+                        .get_decision_scoped("git", path, Some(scope), session_id)
+                        .is_some()
+                })
+            {
+                return true;
+            }
+        }
+        let canonical_path = match path {
+            Some(path) => self.canonicalize_path(path).await.ok(),
+            None => None,
+        };
+        for rules in [
+            &self.agent_rules.tool_rules,
+            &self.session_rules.tool_rules,
+            &self.explicit_config_rules.tool_rules,
+        ] {
+            if find_tool_rule_with_args(rules, "git", canonical_path.as_deref(), Some(subcommand))
+                .await
+                == Some(PermissionLevel::Ask)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn child_git_invocation_is_read_only(subcommand: &str, args: &[String]) -> bool {
+        if codegg_git::operation::subcommand_is_read_only(subcommand) {
+            return true;
+        }
+        if subcommand != "branch" {
+            return false;
+        }
+        let mut argv = vec!["git".to_string(), subcommand.to_string()];
+        let mut args = args.to_vec();
+        if args.first().map(String::as_str) == Some(subcommand) {
+            args.remove(0);
+        }
+        argv.extend(args);
+        codegg_git::parse_git_argv(&argv)
+            .map(|operation| operation.is_read_only())
+            .unwrap_or(false)
+    }
+
     pub async fn check_with_args(
         &self,
         tool: &str,
@@ -1510,17 +1594,21 @@ impl PermissionChecker {
         args: Option<&str>,
         session_id: Option<&str>,
     ) -> PermissionResult {
+        // Verifier commands outside the read-only set refuse before any path can ask for human approval.
+        if self.agent_capability == AgentCapability::Verify
+            && matches!(tool, "bash" | "terminal")
+            && !args.is_some_and(verify_classifies_command_read_only)
+        {
+            return PermissionResult::Deny;
+        }
+
         if self.effective_policy_denies(tool, path, args).await
             || (self.legacy_exec_mode && self.configured_policy_denies(tool, path, args).await)
         {
             return PermissionResult::Deny;
         }
 
-        // Persistent decisions remain reusable after current Deny rules are
-        // honored. Simple commands use a family scope; a compound command
-        // sequenced with only control operators contributes one scope per
-        // segment; anything else uses an exact-invocation digest. Legacy broad
-        // rows remain compatible.
+        // Persistent grants use family scopes, per-segment scopes, or an exact digest; current Deny rules still win.
         let scopes = match tool {
             "bash" | "terminal" | "test" => args
                 .map(decision_scopes_for_shell_command)
@@ -1533,11 +1621,7 @@ impl PermissionChecker {
         };
         {
             let store = self.store.read().await;
-            // Intersection semantics: a compound command is authorized only
-            // when *every* segment has already been granted. One unresolved
-            // segment leaves the whole invocation to the normal decision path,
-            // so segmenting can never widen a grant beyond what the operator
-            // actually approved. Any explicit Deny still wins outright.
+            // Every segment must be granted; explicit Deny still wins.
             let mut unresolved = false;
             for scope in &scopes {
                 match store.get_decision_scoped(tool, path, Some(scope.as_str()), session_id) {
@@ -1605,15 +1689,11 @@ impl PermissionChecker {
             }
         }
 
-        // For shell tools, apply the destructive-pattern fallback. If the
-        // user's ruleset would allow the command but it's destructive, return
-        // Ask so the user is prompted. If the ruleset would ask and the
-        // command is non-destructive, allow it (auto-approve).
+        // Destructive shell patterns escalate Allow to Ask; safe Ask commands auto-allow.
         if matches!(tool_category_for_name(tool), ToolCategory::ShellExec) {
             if let Some(cmd) = args {
                 if let Some(pattern_name) = crate::tool::destructive::destructive_match(cmd) {
-                    // Only escalate to Ask; never downgrade an explicit
-                    // Deny. Persistent Deny/Allow are handled at the top.
+                    // Escalate only to Ask; never downgrade Deny.
                     return PermissionResult::Ask(PermissionRequest {
                         tool: tool.to_string(),
                         path: path.map(|p| p.to_string()),
@@ -1623,19 +1703,11 @@ impl PermissionChecker {
                         })),
                     });
                 }
-                // Advisory escalation signals (pipe-to-shell, redirects to a
-                // block device, inline interpreters, chmod/chown to a system
-                // path, …). These used to be terminal rejections inside the
-                // bash tool, which made them a boundary around the
-                // *invocation* rather than the program — trivially bypassed,
-                // and it only taught callers to reword. They are reviewed
-                // here instead so the operator decides under the configured
-                // approval mode and sandbox. Under ADR-0028 even genuinely
-                // catastrophic shapes are advisory here: the default
-                // blocked-command set is empty by design, so built-in
-                // syntax/risk never implies host safety. Terminal authority
-                // is explicit configured deny/allowlist, obtained permission,
-                // and sandbox enforcement; FullHost leaves host-global risk.
+                // Advisory patterns (pipe-to-shell, device redirects, inline interpreters,
+                // and risky path changes) request operator review, not terminal refusal.
+                // Explicit policy, obtained permission, and the sandbox enforce the boundary;
+                // the default blocked-command set is empty, so syntax alone proves no safety.
+                // FullHost still leaves host-global risk.
                 if let Some(pattern_name) = crate::tool::bash::policy::find_ask_pattern(cmd) {
                     return PermissionResult::Ask(PermissionRequest {
                         tool: tool.to_string(),
@@ -1661,11 +1733,7 @@ impl PermissionChecker {
         }
     }
 
-    /// Record an always-allow decision. Returns `true` when the decision
-    /// was persisted (or when there is no store path and the decision is
-    /// intentionally ephemeral). Returns `false` when persistence failed:
-    /// the in-memory decision still applies for the current run, but the
-    /// caller must surface that it was not persisted.
+    /// Persist Always-Allow when configured; the in-memory decision still applies on failure.
     pub async fn always_allow(
         &self,
         tool: &str,
@@ -1675,9 +1743,7 @@ impl PermissionChecker {
         self.always_allow_scoped(tool, path, None, session_id).await
     }
 
-    /// Record a capability-scoped always-allow decision (M007). `scope`
-    /// comes from [`decision_scope_for_tool_call`] at the persist seam;
-    /// `None` keeps the legacy broad shape.
+    /// Record a scoped Always-Allow; `None` preserves the legacy broad shape.
     pub async fn always_allow_scoped(
         &self,
         tool: &str,
@@ -1698,8 +1764,6 @@ impl PermissionChecker {
         self.always_allow(tool, path, None).await
     }
 
-    /// Record an always-deny decision. See [`Self::always_allow`] for the
-    /// persistence-failure contract.
     pub async fn always_deny(
         &self,
         tool: &str,
@@ -1709,8 +1773,6 @@ impl PermissionChecker {
         self.always_deny_scoped(tool, path, None, session_id).await
     }
 
-    /// Record a capability-scoped always-deny decision (M007). See
-    /// [`Self::always_allow_scoped`].
     pub async fn always_deny_scoped(
         &self,
         tool: &str,
@@ -1731,12 +1793,10 @@ impl PermissionChecker {
         self.always_deny(tool, path, None).await
     }
 
-    /// Canonical store path when durable persistence is configured.
     pub async fn store_path(&self) -> Option<PathBuf> {
         self.store.read().await.store_path().cloned()
     }
 
-    /// `true` when `Always` decisions survive restart on this checker.
     pub async fn is_persistent(&self) -> bool {
         self.store.read().await.store_path().is_some()
     }
@@ -1858,11 +1918,7 @@ impl PermissionChecker {
         &self.config_rules.default
     }
 
-    /// Returns the effective permission level for a tool by checking rules in priority order:
-    /// agent_rules > session_rules > config_rules.
-    ///
-    /// If a tool-specific rule exists with a non-Ask level, it is returned.
-    /// Otherwise returns None, indicating the default or path rules should be used.
+    /// Resolve a tool rule by agent, session, then config precedence.
     async fn effective_tool_rule(&self, tool: &str, path: Option<&str>) -> Option<PermissionLevel> {
         let canonical_path = match path {
             Some(p) => match self.canonicalize_path(p).await {
@@ -1881,7 +1937,6 @@ impl PermissionChecker {
         {
             return Some(level);
         }
-        // If agent default is non-Ask, it overrides lower-level tool rules
         if self.agent_rules.default != PermissionLevel::Ask {
             return Some(self.agent_rules.default.clone());
         }
@@ -1895,7 +1950,6 @@ impl PermissionChecker {
         {
             return Some(level);
         }
-        // If session default is non-Ask, it overrides lower-level tool rules
         if self.session_rules.default != PermissionLevel::Ask {
             return Some(self.session_rules.default.clone());
         }
@@ -1939,7 +1993,6 @@ impl PermissionChecker {
         {
             return Some(level);
         }
-        // If agent default is non-Ask, it overrides lower-level tool rules
         if self.agent_rules.default != PermissionLevel::Ask {
             return Some(self.agent_rules.default.clone());
         }
@@ -1954,7 +2007,6 @@ impl PermissionChecker {
         {
             return Some(level);
         }
-        // If session default is non-Ask, it overrides lower-level tool rules
         if self.session_rules.default != PermissionLevel::Ask {
             return Some(self.session_rules.default.clone());
         }
@@ -2359,6 +2411,48 @@ fn build_config_ruleset(
     }
 }
 
+/// Whether a `verify` agent's shell command stays inside the read-only family set.
+///
+/// Classification has to be sound before it is permissive: `matches_bash_command`
+/// globs the whole string, so `cat*` would otherwise match `cat x; rm -rf y`. A
+/// command is therefore refused when any character could hide a second command or a
+/// write (substitution, control operators, redirection, escapes), and otherwise every
+/// top-level segment must independently name a read-only family.
+///
+/// This is deliberately stricter than "a redirect to a tracked path is refused":
+/// every redirection is refused, because resolving which path a redirect targets is a
+/// second classifier and ADR-0069 rule 3 forbids one.
+pub fn verify_classifies_command_read_only(command: &str) -> bool {
+    fn opaque(text: &str) -> bool {
+        text.chars().any(|c| {
+            matches!(
+                c,
+                '$' | '`' | ';' | '&' | '|' | '<' | '>' | '(' | ')' | '\\' | '\n'
+            )
+        })
+    }
+
+    let families = default_bash_allow_patterns();
+    let segments =
+        split_top_level_segments(command).unwrap_or_else(|| vec![command.trim().to_string()]);
+    if segments.is_empty() {
+        return false;
+    }
+    segments.iter().all(|segment| {
+        let segment = segment.trim();
+        if segment.is_empty() || opaque(segment) {
+            return false;
+        }
+        families.iter().any(|pattern| {
+            if pattern == segment {
+                return true;
+            }
+            Glob::new(pattern)
+                .map(|glob| glob.compile_matcher().is_match(segment))
+                .unwrap_or(false)
+        })
+    })
+}
 /// Default bash commands that are read-only and non-destructive.
 /// These are auto-allowed without user confirmation.
 pub fn default_bash_allow_patterns() -> Vec<String> {
@@ -2496,10 +2590,9 @@ pub fn default_ruleset() -> PermissionRuleset {
         });
     }
 
-    // Git mutating subcommands require permission. `remote` and `config` are
-    // listed because they mutate repository configuration and were previously
-    // absent; `branch`, `stash`, and `tag` are here because their names are
-    // shared with a read-only form.
+    // Git mutating subcommands require permission. `remote` and `config` mutate
+    // repository configuration; `branch`, `stash`, and `tag` share names with
+    // read-only forms.
     let git_write = [
         "add",
         "commit",
@@ -2723,35 +2816,75 @@ impl DoomLoopDetector {
         use std::hash::{Hash, Hasher};
         let mut hasher = DefaultHasher::new();
         tool_name.hash(&mut hasher);
-        // Sort JSON object keys for deterministic hashing
-        let canonical = Self::canonicalize_json(arguments);
+        // Deterministic hashing; quoted keys keep the doom-loop key injective.
+        let canonical = crate::util::canonical_json::canonicalize_json(
+            arguments,
+            crate::util::canonical_json::KeyEncoding::Quoted,
+        );
         canonical.hash(&mut hasher);
         format!("{}:{:x}", tool_name, hasher.finish())
-    }
-
-    fn canonicalize_json(value: &serde_json::Value) -> String {
-        match value {
-            serde_json::Value::Object(map) => {
-                let mut sorted: Vec<_> = map.iter().collect();
-                sorted.sort_by_key(|(k, _)| (*k).clone());
-                let parts: Vec<String> = sorted
-                    .iter()
-                    .map(|(k, v)| format!("\"{}\":{}", k, Self::canonicalize_json(v)))
-                    .collect();
-                format!("{{{}}}", parts.join(","))
-            }
-            serde_json::Value::Array(arr) => {
-                let items: Vec<String> = arr.iter().map(Self::canonicalize_json).collect();
-                format!("[{}]", items.join(","))
-            }
-            other => other.to_string(),
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_verify_classifier_allows_each_read_only_family() {
+        // Each family's own representative must classify, so adding a family to the
+        // list cannot leave the verifier unable to run it.
+        for pattern in default_bash_allow_patterns() {
+            let command = pattern.trim_end_matches('*');
+            assert!(
+                verify_classifies_command_read_only(command),
+                "family `{pattern}` must classify read-only, got a refusal for `{command}`"
+            );
+        }
+    }
+
+    #[test]
+    fn the_verify_classifier_refuses_mutation_and_opaque_commands() {
+        for command in [
+            "rm -rf /",
+            "cargo test && rm -rf /",
+            "cat Cargo.toml; rm -rf src",
+            "cat $(rm -rf src)",
+            "cargo test > tracked.txt",
+            "ls `rm -rf /`",
+            // ADR-0069 rule 7: a script body is not statically enumerable.
+            "bash scripts/verify.sh",
+        ] {
+            assert!(
+                !verify_classifies_command_read_only(command),
+                "`{command}` must be refused under the verify capability"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_verify_agent_is_refused_an_unclassified_command_rather_than_asked() {
+        let authority = ResolvedAgentAuthority {
+            selectable: true,
+            subagent: false,
+            default: false,
+            capability: AgentCapability::Verify,
+            permission_ruleset: PermissionRuleset::default(),
+        };
+        let checker = PermissionChecker::new(None, None).with_agent_authority(authority);
+
+        let refused = checker.check_bash(None, Some("rm -rf /"), None).await;
+        assert!(
+            matches!(refused, PermissionResult::Deny),
+            "an unclassifiable command must deny, never park on an ask: got {refused:?}"
+        );
+
+        let classified = checker.check_bash(None, Some("cargo test"), None).await;
+        assert!(
+            !matches!(classified, PermissionResult::Deny),
+            "a classified family must not be refused by the capability gate, got {classified:?}"
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn read_only_tools_short_circuit_to_allow() {
@@ -2781,6 +2914,153 @@ mod tests {
                 result
             );
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn declared_permission_free_tools_do_not_prompt() {
+        let checker = PermissionChecker::new(None, None);
+        let registry = crate::tool::ToolRegistry::with_defaults();
+        for tool in [
+            "math_eval",
+            "unit_convert",
+            "todoread",
+            "present",
+            "review",
+            "skill_proposal",
+        ] {
+            let category = registry
+                .get(tool)
+                .map(|registered| registered.category())
+                .unwrap_or_else(|| tool_category_for_name(tool));
+            let result = checker
+                .check_with_category(tool, category, None, None)
+                .await;
+            assert!(
+                matches!(result, PermissionResult::Allow),
+                "declared permission-free {tool} must not prompt, got {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stored_deny_beats_declared_permission_free_allow() {
+        let checker = PermissionChecker::new(None, None);
+        assert!(checker.always_deny("math_eval", None, Some("deny-s")).await);
+        let result = checker
+            .check_with_category("math_eval", ToolCategory::ReadOnly, None, Some("deny-s"))
+            .await;
+        assert!(matches!(result, PermissionResult::Deny));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sandbox_scoped_reads_allow_inside_and_ask_outside_roots() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let inside_file = workspace.path().join("inside.txt");
+        let outside_file = outside.path().join("outside.txt");
+        std::fs::write(&inside_file, "x").unwrap();
+        std::fs::write(&outside_file, "x").unwrap();
+        let checker = PermissionChecker::new(None, None);
+
+        let inside = checker
+            .check_sandbox_scoped(
+                "read",
+                ToolCategory::ReadOnly,
+                Some(inside_file.to_str().unwrap()),
+                Some("sandbox-read"),
+                &[workspace.path()],
+            )
+            .await;
+        assert!(matches!(inside, PermissionResult::Allow));
+
+        let outside_result = checker
+            .check_sandbox_scoped(
+                "read",
+                ToolCategory::ReadOnly,
+                Some(outside_file.to_str().unwrap()),
+                Some("sandbox-read"),
+                &[workspace.path()],
+            )
+            .await;
+        assert!(
+            matches!(outside_result, PermissionResult::Ask(_)),
+            "a read outside the allowed roots must escalate to approval: {outside_result:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stored_deny_beats_sandbox_scoped_allow() {
+        let workspace = tempfile::tempdir().unwrap();
+        let file = workspace.path().join("secret.txt");
+        std::fs::write(&file, "x").unwrap();
+        let checker = PermissionChecker::new(None, None);
+        let target = file.to_str().unwrap();
+        assert!(
+            checker
+                .always_deny("read", Some(target), Some("deny-read"))
+                .await
+        );
+        let result = checker
+            .check_sandbox_scoped(
+                "read",
+                ToolCategory::ReadOnly,
+                Some(target),
+                Some("deny-read"),
+                &[workspace.path()],
+            )
+            .await;
+        assert!(matches!(result, PermissionResult::Deny));
+    }
+
+    #[tokio::test]
+    async fn workspace_write_requires_a_profile_that_permits_writes() {
+        let workspace = tempfile::tempdir().unwrap();
+        let target = workspace.path().join("artifact.txt");
+        std::fs::write(&target, "x").unwrap();
+        let checker = PermissionChecker::new(None, None);
+        let path = target.to_str().unwrap();
+
+        let workspace_write = checker
+            .check_sandbox_scoped_mutation(
+                "write",
+                path,
+                &[workspace.path()],
+                Some("sandbox-write"),
+                codegg_core::approval::SandboxProfile::WorkspaceWrite,
+            )
+            .await;
+        assert!(matches!(workspace_write, PermissionResult::Allow));
+
+        let read_only = checker
+            .check_sandbox_scoped_mutation(
+                "write",
+                path,
+                &[workspace.path()],
+                Some("sandbox-write"),
+                codegg_core::approval::SandboxProfile::ReadOnly,
+            )
+            .await;
+        assert!(
+            matches!(read_only, PermissionResult::Ask(_)),
+            "a ReadOnly sandbox profile must keep a workspace mutation on the approval path: {read_only:?}"
+        );
+
+        let outside = tempfile::tempdir().unwrap();
+        let outside_target = outside.path().join("artifact.txt");
+        std::fs::write(&outside_target, "x").unwrap();
+        let outside_write = checker
+            .check_sandbox_scoped_mutation(
+                "write",
+                outside_target.to_str().unwrap(),
+                &[workspace.path()],
+                Some("sandbox-write"),
+                codegg_core::approval::SandboxProfile::FullHost,
+            )
+            .await;
+        assert!(
+            matches!(outside_write, PermissionResult::Ask(_)),
+            "a write outside the allowed roots must escalate even under FullHost: {outside_write:?}"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2895,10 +3175,6 @@ mod tests {
         }
     }
 
-    /// M005: the redirect offer exists so the model can be answered before the
-    /// human is asked. It is issued once per (session, tool, target): the
-    /// second identical attempt is the model insisting, and it reaches the
-    /// human.
     #[tokio::test]
     async fn temp_root_redirect_offer_answers_the_model_before_the_human() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2927,8 +3203,6 @@ mod tests {
             "the offer must name the caller's own private scratch root: {offer}"
         );
 
-        // The same path in the same session is not offered twice: the model
-        // insisting reaches the human.
         assert!(checker
             .temp_root_redirect_offer(
                 "write",
@@ -2940,7 +3214,6 @@ mod tests {
             .await
             .is_none());
 
-        // Another session is offered again: the offer is per session.
         assert!(checker
             .temp_root_redirect_offer(
                 "write",
@@ -2953,8 +3226,6 @@ mod tests {
             .is_some());
     }
 
-    /// M005: the offer replaces the *implicit default* `Ask` only. An
-    /// operator decision keeps its authority and the human is asked directly.
     #[tokio::test]
     async fn temp_root_redirect_offer_requires_the_implicit_default() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2964,7 +3235,6 @@ mod tests {
         let _ = std::fs::remove_file(&target);
         let target_text = target.to_str().unwrap().to_string();
 
-        // An operator tool rule for `write` is an explicit decision.
         let tool_rule_config = crate::config::schema::Config {
             permission: Some(crate::config::schema::PermissionConfig {
                 tools: Some(HashMap::from([("write".to_string(), "ask".to_string())])),
@@ -2983,7 +3253,6 @@ mod tests {
             .await
             .is_none());
 
-        // An operator path rule that matches the target is an explicit decision.
         let canonical_target =
             crate::tool::util::canonicalize_with_missing_tail(&target).expect("canonical target");
         let pattern = format!("{}/*", canonical_target.parent().unwrap().to_string_lossy());
@@ -3006,7 +3275,6 @@ mod tests {
             .await
             .is_none());
 
-        // A stored decision is an explicit decision.
         let store_path = tempfile::tempdir().unwrap().path().join("permissions.json");
         let mut store = PermissionStore::new(Some(store_path.clone()));
         store.add_decision(
@@ -3027,16 +3295,12 @@ mod tests {
             .is_none());
     }
 
-    /// M005: the offer covers exactly one shape — a structured write of a
-    /// recognized host temp root that is outside every authorized root.
     #[tokio::test]
     async fn temp_root_redirect_offer_only_covers_an_unauthorized_temp_root() {
         let scratch = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let checker = PermissionChecker::new(None, None);
 
-        // Inside an authorized root: the call is already allowed, so there is
-        // nothing to offer.
         let inside = workspace.path().join("artifact.txt");
         assert!(checker
             .temp_root_redirect_offer(
@@ -3049,7 +3313,6 @@ mod tests {
             .await
             .is_none());
 
-        // Inside the private scratch root: same.
         let in_scratch = scratch.path().join("artifact.txt");
         assert!(checker
             .temp_root_redirect_offer(
@@ -3062,7 +3325,6 @@ mod tests {
             .await
             .is_none());
 
-        // Not a known host temp root: the human decides.
         let not_temp =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("codegg-m005-probe.txt");
         assert!(checker
@@ -3083,7 +3345,6 @@ mod tests {
         let _ = std::fs::remove_file(&target);
         let target_text = target.to_str().unwrap().to_string();
 
-        // The suggestion is not actionable without a private scratch root.
         assert!(checker
             .temp_root_redirect_offer(
                 "write",
@@ -3095,9 +3356,6 @@ mod tests {
             .await
             .is_none());
 
-        // Only the structured `write` tool is offered: the edit family cannot
-        // write into a scratch root, so a scratch suggestion there would be a
-        // broken promise.
         assert!(checker
             .temp_root_redirect_offer(
                 "edit",
@@ -3222,7 +3480,6 @@ mod tests {
 
     #[test]
     fn tool_category_lookup_is_complete() {
-        // Make sure every name registered in with_defaults has a category.
         for tool in &[
             "read",
             "edit",
@@ -3264,7 +3521,6 @@ mod tests {
             "tool_search",
         ] {
             let cat = tool_category_for_name(tool);
-            // The category is one of the four variants.
             assert!(
                 matches!(
                     cat,
@@ -3280,10 +3536,39 @@ mod tests {
         }
     }
     #[test]
+    fn declared_tool_categories_match_the_permission_name_map() {
+        let registry = crate::tool::ToolRegistry::with_defaults();
+        let mut mismatches = Vec::new();
+        for tool in registry.list() {
+            let declared = tool.category();
+            let mapped = tool_category_for_name(tool.name());
+            if declared != mapped {
+                mismatches.push(format!(
+                    "{}: declared {:?}, map {:?}",
+                    tool.name(),
+                    declared,
+                    mapped
+                ));
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "tool category drift between declarations and name map:\n{}",
+            mismatches.join("\n")
+        );
+    }
+
+    #[test]
+    fn todo_read_is_read_only_and_write_remains_safe_mutating() {
+        assert_eq!(tool_category_for_name("todoread"), ToolCategory::ReadOnly);
+        assert_eq!(
+            tool_category_for_name("todowrite"),
+            ToolCategory::SafeMutating
+        );
+    }
+
+    #[test]
     fn codesearch_alias_matches_canonical_category() {
-        // M001 compatibility parity: retained `codesearch` must map to the
-        // same effective category as canonical `repo_search`, and the other
-        // read-only evidence tools must agree.
         let alias = tool_category_for_name("codesearch");
         assert_eq!(alias, ToolCategory::ReadOnly);
         for tool in &[
@@ -3326,7 +3611,6 @@ mod tests {
     fn builtin_mode_debug_allows_bash() {
         let mode = modes::BuiltinModes::debug();
         let rules = mode.to_ruleset();
-        // debug mode does not block bash
         let bash_rule = rules.tool_rules.iter().find(|r| r.tool == "bash");
         assert!(bash_rule.is_none() || bash_rule.unwrap().level != PermissionLevel::Deny);
     }
@@ -3339,7 +3623,6 @@ mod tests {
             .tool_rules
             .iter()
             .any(|r| r.tool == "write" && r.level == PermissionLevel::Allow));
-        // docs mode does not allow bash
         assert!(rules
             .tool_rules
             .iter()
@@ -3348,8 +3631,6 @@ mod tests {
 
     #[test]
     fn builtin_modes_all_allow_todo_tools() {
-        // The point of plan-mode-aware design is that todos are always
-        // available, even in restrictive modes.
         for mode_fn in [
             modes::BuiltinModes::review,
             modes::BuiltinModes::debug,
@@ -3399,8 +3680,6 @@ mod tests {
             decision_scope_for_shell_command("GIT status"),
             Some("cmd:git".to_string())
         );
-        // Ambiguous input gets an exact-invocation scope, never a broad or
-        // fabricated first-token family.
         assert!(decision_scope_for_shell_command("!!!")
             .unwrap()
             .starts_with("cmd:exact:"));
@@ -3461,8 +3740,6 @@ mod tests {
             decision_scopes_for_shell_command("ls -la && git status"),
             vec!["cmd:git".to_string(), "cmd:ls".to_string()]
         );
-        // A pipeline of ordinary utilities is the common case that used to
-        // collapse into one exact string.
         let piped = decision_scopes_for_shell_command("grep -rn foo src/ | head -20 | wc -l");
         assert_eq!(
             piped,
@@ -3472,12 +3749,10 @@ mod tests {
                 "cmd:wc".to_string()
             ]
         );
-        // A simple command is unchanged: exactly one family scope.
         assert_eq!(
             decision_scopes_for_shell_command("cargo test --all"),
             vec!["cmd:cargo".to_string()]
         );
-        // Duplicates collapse so one approval persists one rule.
         assert_eq!(
             decision_scopes_for_shell_command("git status; git status"),
             vec!["cmd:git".to_string()]
@@ -3548,15 +3823,12 @@ mod tests {
                     .await
             );
         }
-        // The original compound command is now allowed...
         assert!(matches!(
             checker
                 .check_with_args("bash", None, Some("grep -rn foo src/ | head -20"), None)
                 .await,
             PermissionResult::Allow
         ));
-        // ...and so is a differently-worded pipeline of the same families,
-        // which is what "Allow always" is supposed to mean.
         assert!(matches!(
             checker
                 .check_with_args("bash", None, Some("grep -c foo src/ | head -3"), None)
@@ -3644,7 +3916,6 @@ mod tests {
                 .await,
             PermissionResult::Deny
         ));
-        // `commit` is unaffected by the `push` denial.
         assert!(!matches!(
             checker
                 .check_with_args("git", None, Some("commit -m x"), None)
@@ -3653,10 +3924,93 @@ mod tests {
         ));
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn delegated_git_read_verbs_are_allowed_without_a_decision() {
+        let checker = PermissionChecker::new(None, None).with_child_git_read_preapproval();
+        let invocations = [
+            ("status", vec![]),
+            ("diff", vec![]),
+            ("log", vec![]),
+            ("show", vec![]),
+            ("blame", vec![]),
+            ("rev-parse", vec!["--show-toplevel".to_string()]),
+            ("branch", vec!["--show-current".to_string()]),
+            ("for-each-ref", vec![]),
+        ];
+        for (subcommand, args) in invocations {
+            assert!(
+                matches!(
+                    checker
+                        .check_git_invocation(None, subcommand, &args, None)
+                        .await,
+                    PermissionResult::Allow
+                ),
+                "delegated read-only git {subcommand} should not require a decision"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn delegated_git_mutation_is_refused_with_a_capability_remedy() {
+        let checker = PermissionChecker::new(None, None).with_child_git_read_preapproval();
+        let args = vec!["-D".to_string(), "topic".to_string()];
+        assert!(matches!(
+            checker
+                .check_git_invocation(None, "branch", &args, None)
+                .await,
+            PermissionResult::DenyWithReason(ref reason)
+                if reason.contains("missing child Git mutation capability")
+                    && reason.contains("ask the parent")
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn delegated_git_read_does_not_override_an_explicit_ask_rule() {
+        let checker = PermissionChecker::new(None, None)
+            .with_agent_rules(PermissionRuleset {
+                default: PermissionLevel::Ask,
+                tool_rules: vec![ToolRule {
+                    tool: "git".to_string(),
+                    level: PermissionLevel::Ask,
+                    paths: None,
+                    bash_patterns: Some(vec!["branch".to_string()]),
+                }],
+                path_rules: Vec::new(),
+            })
+            .with_child_git_read_preapproval();
+        let args = vec!["--show-current".to_string()];
+        assert!(matches!(
+            checker
+                .check_git_invocation(None, "branch", &args, None)
+                .await,
+            PermissionResult::DenyWithReason(ref reason)
+                if reason.contains("missing parent approval capability")
+                    && reason.contains("revise the explicit Git rule")
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn delegated_git_read_does_not_override_explicit_default_ask() {
+        let mut config = Config::default();
+        config.permission = Some(crate::config::schema::PermissionConfig {
+            default: Some("ask".to_string()),
+            ..Default::default()
+        });
+        let checker = PermissionChecker::new(Some(&config), None).with_child_git_read_preapproval();
+        let args = vec!["--show-current".to_string()];
+        assert!(matches!(
+            checker
+                .check_git_invocation(None, "branch", &args, None)
+                .await,
+            PermissionResult::DenyWithReason(ref reason)
+                if reason.contains("missing parent approval capability")
+        ));
+    }
+
     #[test]
     fn legacy_signed_broad_decisions_verify_under_new_scheme() {
         let key = [7u8; 32];
-        // Simulate a pre-M007 signed row: legacy signature, no scope.
+        // Simulate a row signed before capability scopes: legacy signature, no scope.
         let legacy_sig = compute_legacy_signature("bash", None, &PermissionLevel::Allow, 42, &key);
         let legacy = PersistentDecision {
             tool: "bash".to_string(),
@@ -3715,5 +4069,13 @@ mod tests {
         });
         let decoded: PersistentDecision = serde_json::from_value(legacy).unwrap();
         assert_eq!(decoded.scope, None);
+    }
+
+    #[test]
+    fn doom_loop_keys_distinguish_separator_ambiguity() {
+        let mut detector = DoomLoopDetector::new(10, 2);
+        detector.record_tool_call("bash", &serde_json::json!({"x": 1, "y": 2}));
+        detector.record_tool_call("bash", &serde_json::json!({"x:1,y": 2}));
+        assert!(!detector.is_doom_loop());
     }
 }

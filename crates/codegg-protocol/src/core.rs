@@ -6,31 +6,40 @@ use crate::dto::{
     JobRecordDto, JobSubmitDto, JobSummaryDto, ManagedWorktreeDto, NodeTelemetryDto,
     ProjectDeleteRequestDto, ProjectDetailsDto, ProjectHealthDto, ProjectRegisterRequestDto,
     ProjectSummaryDto, ProjectUpdateRequestDto, ProjectWorkspaceSummaryDto, RecoveryReportDto,
-    RunQueryDto, RunRecordDto, RunSummaryDto, ScheduleCreateDto, ScheduleRecordDto,
-    ScheduleSummaryDto, SessionBindingDto, WorkspaceServiceHealthDto,
+    RemoteHostAddRequestDto, RemoteHostSummaryDto, RunQueryDto, RunRecordDto, RunSummaryDto,
+    ScheduleCreateDto, ScheduleRecordDto, ScheduleSummaryDto, SessionBindingDto,
+    WorkspaceRegisterRemoteRequestDto, WorkspaceServiceHealthDto,
 };
 use crate::provider::{
     ConnectionDetailDto, ConnectionProvisioningStatusDto, ConnectionRefreshStatusDto,
     ConnectionRotateChange, ConnectionRotateStatusDto, CreateEggpoolConnectionRequest,
     CreateEggpoolConnectionResult, CreateProviderConnectionRequest, CreateProviderConnectionResult,
-    ProviderConnectionSummaryDto, ProviderModelDto, ProviderSetupEntryDto, PurgeOutcome,
-    SecretInput, SecretInputRef, SessionLifecycleProjection, SessionSelectionDto,
-    UpdateSessionSelectionRequest,
+    ProviderConnectionImportReportDto, ProviderConnectionScope, ProviderConnectionSummaryDto,
+    ProviderModelDto, ProviderOAuthFlowDto, ProviderSetupEntryDto, PurgeOutcome, SecretInput,
+    SecretInputRef, SessionLifecycleProjection, SessionSelectionDto, UpdateSessionSelectionRequest,
 };
+use crate::workspace_files;
 
-/// Core protocol version.
-///
-/// Bumped to 2 in Phase 15: `CoreEvent::PluginUiEffect` now carries a
-/// typed [`crate::ui::UiEffectEnvelope`] (with explicit source) rather
-/// than flat fields, making plugin UI transport frontend-neutral and
-/// uniformly validated across the bus, event log, and remote replay
-/// path. Old clients that ignore unknown variants remain
-/// forward-compatible.
+/// Core protocol version. Plugin UI effects use a typed envelope with explicit source for consistent validation across bus and replay transports.
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const ASSET_REFRESH_CAPABILITY: &str = "runtime_assets.refresh.v1";
 pub const PROJECT_CATALOG_CAPABILITY: &str = "project_catalog.v1";
 pub const PROJECT_INIT_CAPABILITY: &str = "project_init.publish.v1";
 pub const MAX_PROJECT_INIT_DRAFT_BYTES: usize = 128 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MediaPartDto {
+    pub media_type: String,
+    pub handle: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +89,122 @@ pub struct RequestEnvelope<T> {
     /// submission identity. A retry after an uncertain response must reuse it.
     pub request_id: String,
     pub payload: T,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetDto {
+    pub id: String,
+    pub description: String,
+    pub command: String,
+    pub tag: Vec<String>,
+    pub output: String,
+    pub folders: Vec<String>,
+    pub favorite: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub device_id: String,
+    pub deleted: bool,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetUpsertDto {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub description: String,
+    pub command: String,
+    pub tag: Vec<String>,
+    pub output: String,
+    pub folders: Vec<String>,
+    pub favorite: bool,
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetDeleteDto {
+    pub id: String,
+    pub expected_revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetImportDto {
+    pub path: String,
+    pub origin_library: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetExportDto {
+    pub path: String,
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetImportRefusalDto {
+    pub name: String,
+    pub field: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetImportReportDto {
+    pub path: String,
+    pub imported: u32,
+    pub skipped: u32,
+    pub refused: u32,
+    pub refusals: Vec<SnippetImportRefusalDto>,
+    pub omitted_refusals: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetExportReportDto {
+    pub path: String,
+    pub records: u32,
+    pub folders: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SnippetErrorDto {
+    DescriptionBound {
+        max_bytes: usize,
+    },
+    CommandBound {
+        max_bytes: usize,
+    },
+    TagCountBound {
+        max_tags: usize,
+    },
+    TagBound {
+        max_bytes: usize,
+    },
+    RecordCountBound {
+        max_records: usize,
+    },
+    TotalCommandBytesBound {
+        max_bytes: usize,
+    },
+    RevisionConflict {
+        id: String,
+        expected: Option<u64>,
+        current: Option<u64>,
+    },
+    CreateWithRevision,
+    RevisionOutOfRange,
+    RevisionExhausted,
+    NotFound {
+        id: String,
+    },
+    AlreadyDeleted {
+        id: String,
+    },
+    AmbiguousDescription {
+        description: String,
+        ids: Vec<String>,
+    },
+    Unavailable {
+        message: String,
+    },
 }
 
 /// Bounded project/workspace runtime-asset refresh protocol surface. Asset
@@ -170,7 +295,7 @@ fn default_manual_refresh_reason() -> AssetRefreshReasonDto {
     AssetRefreshReasonDto::Manual
 }
 
-/// M004 append-only audit foundation: bounded query/page/export DTOs.
+/// Append-only audit foundation: bounded query/page/export DTOs.
 ///
 /// Structural metadata only; content bodies are referenced by digest/handle
 /// and expire independently under a separate retention policy. Unknown
@@ -257,7 +382,7 @@ pub struct AuditCapabilitiesDto {
     pub max_body_bytes: u32,
 }
 
-/// Presence and Observation M001: project-scoped ephemeral presence leases.
+/// Project-scoped ephemeral presence leases.
 ///
 /// Presence is a liveness projection only. It never authorizes an
 /// operation, never becomes durable history, and never carries secrets,
@@ -365,7 +490,7 @@ pub struct PresenceCapabilitiesDto {
     pub max_contributions: usize,
 }
 
-/// Project Collaboration M001: project-scoped channel/message protocol.
+/// Project-scoped channel/message protocol.
 ///
 /// Chat is project communication, not general chat. Channels and messages
 /// are daemon-owned durable state scoped to one project; every operation
@@ -449,15 +574,15 @@ pub struct ChatCapabilitiesDto {
     pub max_references: usize,
     pub composing_ttl_secs: u64,
     pub retention_max_messages: usize,
-    /// M003: true when the daemon supports separately authorized
+    /// True when the daemon supports separately authorized
     /// structured chat actions (`chat_action_*`). Older daemons omit
     /// this field (decodes as false); older clients ignore it.
     #[serde(default)]
     pub actions_supported: bool,
-    /// M003: maximum title bytes accepted for a chat action.
+    /// Maximum title bytes accepted for a chat action.
     #[serde(default)]
     pub max_action_title_bytes: usize,
-    /// M003: maximum prompt bytes accepted for agent-task actions.
+    /// Maximum prompt bytes accepted for agent-task actions.
     #[serde(default)]
     pub max_action_prompt_bytes: usize,
     /// True when the daemon serves `ChatHistoryOlder` (backward paging).
@@ -478,7 +603,7 @@ pub struct ChatComposingDto {
     pub expires_at_ms: i64,
 }
 
-// ── Team Collaboration Corrective M002: Project/Channel Chat Access Policy ──
+// ── Project/Channel Chat Access Policy ──
 //
 // Role defaults stay the compatibility baseline (Contributor+ allowed,
 // Viewer denied). A daemon-owned revisioned overlay adds project principal
@@ -565,7 +690,7 @@ pub struct ChatChannelPolicyDto {
     pub overrides: Vec<ChatPolicyOverrideDto>,
 }
 
-// ── Team Collaboration Corrective M003: Membership and Device-Token Admin ──
+// ── Membership and Device-Token Admin ──
 //
 // Canonical team administration over the existing `TeamStore` /
 // `PersonalTokenStore` primitives. Membership operations are
@@ -636,7 +761,7 @@ pub struct TeamTokenDto {
     pub revoked_at_ms: Option<i64>,
 }
 
-// ── Team Collaboration Corrective M004: Shared-Session Controller Lease ──
+// ── Shared-Session Controller Lease ──
 //
 // Turn-scoped controller lease from ADR-0007. An idle session has no
 // controller; successful `TurnSubmit` atomically establishes a lease
@@ -688,9 +813,9 @@ pub struct SessionControlRequestDto {
     pub created_at_ms: i64,
 }
 
-// ── Project Collaboration M003: Separately Authorized Structured Chat Actions ──
+// ── Separately Authorized Structured Chat Actions ──
 //
-// Free text never executes: bodies stay inert bounded text (M001). A
+// Free text never executes: bodies stay inert bounded text. A
 // structured action is a distinct explicit protocol operation naming a
 // message/channel plus a typed payload and an idempotency key. The
 // daemon resolves the actor from transport authority, checks
@@ -790,7 +915,7 @@ pub struct ChatActionDto {
     pub updated_at_ms: i64,
 }
 
-// ── Execution Reliability M003: Approval / Sandbox / Effective Policy ──
+// ── Approval / Sandbox / Effective Policy ──
 //
 // Frontend-neutral approval state. Authority stays daemon-owned: the
 // principal is derived server-side from transport authority, never from a
@@ -884,42 +1009,53 @@ pub struct RuntimePreferenceDto {
     pub principal_id: String,
     pub approval_mode: ApprovalModeDto,
     pub sandbox_profile: SandboxProfileDto,
-    /// M005: principal opt-in for offline child networking. Missing on older
+    /// Principal opt-in for offline child networking. Missing on older
     /// payloads means the legacy unrestricted behavior.
     #[serde(default)]
     pub network_intent: NetworkIntentDto,
     pub revision: u64,
     pub updated_at_ms: i64,
-    /// M007: last-used provider connection identity from the durable
-    /// M004 preference, shown as daemon state (not a TUI manifest hint).
-    /// `None` decodes from pre-M007 payloads and means "no preference".
+    /// Last-used provider connection identity from the durable
+    /// Preference, shown as daemon state (not a TUI manifest hint).
+    /// `None` decodes from older payloads and means "no preference".
     #[serde(default)]
     pub last_provider_connection_id: Option<String>,
-    /// M007: last-used model identity from the durable M004 preference.
-    /// `None` decodes from pre-M007 payloads and means "no preference".
+    /// Last-used model identity from the durable preference.
+    /// `None` decodes from older payloads and means "no preference".
     #[serde(default)]
     pub last_model_id: Option<String>,
-    /// Project Work Orders M003: last Task-composer provider connection
+    /// Last Task-composer provider connection
     /// identity from the separately-scoped daemon preference. `None`
-    /// decodes from pre-M003 payloads and means "no Task preference".
+    /// decodes from older payloads and means "no Task preference".
     /// Convenience default only; WorkOrder creation snapshots it and an
     /// already-created WorkOrder never silently changes model.
     #[serde(default)]
     pub last_task_provider_connection_id: Option<String>,
-    /// Project Work Orders M003: last Task-composer model identity from
+    /// Last Task-composer model identity from
     /// the separately-scoped daemon preference. `None` decodes from
-    /// pre-M003 payloads and means "no Task preference".
+    /// older payloads and means "no Task preference".
     #[serde(default)]
     pub last_task_model_id: Option<String>,
-    /// Provider reasoning control M002: the daemon-owned, principal-scoped
+    /// The daemon-owned, principal-scoped
     /// extended-thinking selection.
     ///
-    /// `None` decodes from pre-M002 payloads and means "no explicit
+    /// `None` decodes from older payloads and means "no explicit
     /// selection": the turn then inherits the agent / model-profile
     /// default. The label inside an `Effort` selection is an **open,
     /// provider-scoped** string carried verbatim.
     #[serde(default)]
     pub reasoning_selection: Option<ReasoningOverride>,
+}
+
+/// One global favorite model choice, keyed by connection, catalog model id
+/// and reasoning selection. Secret-free: identity and option only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelFavoriteDto {
+    #[serde(default)]
+    pub connection_id: Option<String>,
+    pub model_id: String,
+    #[serde(default)]
+    pub reasoning: Option<ReasoningOverride>,
 }
 
 /// Capability negotiation for the provider-reasoning control surface.
@@ -988,7 +1124,7 @@ pub const MAX_REASONING_LABEL_BYTES: usize = 64;
 /// storing one would persist a value that can never be honoured.
 pub const MAX_REASONING_BUDGET_TOKENS: usize = 1_000_000;
 
-/// Obtained filesystem enforcement projection (M005).
+/// Obtained filesystem enforcement projection.
 ///
 /// Mirrors `codegg-core::approval::FilesystemEnforcement` without taking a
 /// core dependency: `FullHost` is explicit no-containment, `Unavailable`
@@ -1003,7 +1139,7 @@ pub enum FilesystemEnforcementDto {
     FullHost,
 }
 
-/// Obtained network containment projection (M005).
+/// Obtained network containment projection.
 ///
 /// CodeGG has no OS network-isolation backend: normal shell execution
 /// reports `Unrestricted` even when filesystem containment is enforced.
@@ -1017,7 +1153,7 @@ pub enum NetworkEnforcementDto {
     Unavailable { reason: String },
 }
 
-/// Requested profile plus obtained enforcement projection (M005).
+/// Requested profile plus obtained enforcement projection.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SandboxEnforcementDto {
     pub requested: SandboxProfileDto,
@@ -1035,7 +1171,7 @@ impl SandboxEnforcementDto {
         value.replace('\0', "")
     }
 
-    /// Truthful host enforcement for a requested profile (M005).
+    /// Truthful host enforcement for a requested profile.
     ///
     /// - `FullHost` → no containment, network unrestricted.
     /// - Constrained + `host_supports_landlock` → filesystem enforced
@@ -1151,7 +1287,7 @@ impl SandboxEnforcementDto {
 pub struct ExecutionPolicySnapshotDto {
     pub approval_mode: ApprovalModeDto,
     pub sandbox_profile: SandboxProfileDto,
-    /// M005: immutable network requirement captured with this policy.
+    /// Immutable network requirement captured with this policy.
     /// Older payloads remain legacy unrestricted.
     #[serde(default)]
     pub network_intent: NetworkIntentDto,
@@ -1166,24 +1302,24 @@ pub struct ExecutionPolicySnapshotDto {
     #[serde(default)]
     pub reviewer_config_id: Option<String>,
     pub captured_at_ms: i64,
-    /// M005: obtained enforcement for the requested profile on the
-    /// current host. `None` decodes from pre-M005 payloads (older
+    /// Obtained enforcement for the requested profile on the
+    /// current host. `None` decodes from older payloads (older
     /// daemons); new daemons always populate it.
     #[serde(default)]
     pub sandbox_enforcement: Option<SandboxEnforcementDto>,
-    /// M007: `true` when an `Automatic` escalation can actually reach the
+    /// `True` when an `Automatic` escalation can actually reach the
     /// bounded reviewer (a reviewer model is configured). `false` decodes
-    /// from pre-M007 payloads; frontends must render `Automatic` as
+    /// from older payloads; frontends must render `Automatic` as
     /// degraded/deferring rather than silent Yolo when this is `false`.
     #[serde(default)]
     pub reviewer_available: bool,
-    /// M007: bounded human-readable reason for reviewer unavailability
-    /// (empty when available). Pre-M007 payloads decode to empty.
+    /// Bounded human-readable reason for reviewer unavailability
+    /// (empty when available). older payloads decode to empty.
     #[serde(default)]
     pub reviewer_detail: String,
 }
 
-// ── M007-D: the daemon-owned command catalog ────────────────────────────
+// ── The daemon-owned command catalog ────────────────────────────────────
 
 /// Which authority owns a command form's effect.
 ///
@@ -1374,11 +1510,9 @@ pub struct EventEnvelope<T> {
 
 /// The language-server publication state of a document snapshot.
 ///
-/// ADR-0065: an interactive `DocumentOpen` returns after document
-/// authority, before language-server publication completes. `lsp_degraded`
-/// alone could not carry that distinction — `false` used to mean "the sync
-/// this response waited for succeeded", which every caller could misread as
-/// "the server has the file and is healthy".
+/// ADR-0065: interactive `DocumentOpen` returns after document authority,
+/// before language-server publication completes. `lsp_degraded` alone does
+/// not distinguish a completed sync from pending publication.
 ///
 /// `lsp_degraded` is derived from this state: it is true for
 /// [`DocumentLspSync::Degraded`] and [`DocumentLspSync::Unavailable`] only.
@@ -1418,21 +1552,65 @@ impl DocumentLspSync {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerDto {
+    pub name: String,
+    pub origin: McpServerOriginDto,
+    pub status: McpServerStatusDto,
+    pub tool_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum McpServerOriginDto {
+    Configured,
+    Plugin {
+        plugin_id: String,
+        plugin_version: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "message", rename_all = "snake_case")]
+pub enum McpServerStatusDto {
+    Disabled,
+    Disconnected,
+    Connecting,
+    Connected,
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpServerListDto {
+    #[serde(default)]
+    pub servers: Vec<McpServerDto>,
+    #[serde(default)]
+    pub total_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectAgentTrustState {
+    Unanswered,
+    Allowed,
+    Denied,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 // Snapshot variants carry bounded session/message payloads by design;
-// the M004 controller projection adds only two small `Option` fields.
+// the controller projection adds only two small `Option` fields.
 #[allow(clippy::large_enum_variant)]
 pub enum CoreResponse {
     Ack,
-    /// C002 (ADR-0060): the daemon's answer to a compaction request. It
+    /// The daemon's answer to a compaction request. It
     /// names the session, and whether that session had a live turn when the
     /// request was accepted.
     SessionCompact {
         session_id: String,
         turn_active: bool,
     },
-    /// M006: the result of a session launch.
+    /// The result of a session launch.
     ///
     /// The launch returns the **concrete** identities it produced — the
     /// session, the workspace and the checkout — rather than an `Ack`
@@ -1508,11 +1686,17 @@ pub enum CoreResponse {
         conflicted: bool,
         writer: bool,
     },
-    /// C005 (ADR-0022 §3): daemon-owned workspace directory listing.
+    /// Daemon-owned workspace directory listing.
     /// Advisory metadata only; opening an entry still routes through
     /// `DocumentOpen`, which independently reauthorizes.
     WorkspaceDirectoryList {
         result: document::WorkspaceDirectoryListResultDto,
+    },
+    /// Result of one daemon-executed workspace file mutation, undo or redo.
+    /// Every path is workspace-relative; the daemon never returns an
+    /// absolute filesystem path.
+    WorkspaceFileMutationResult {
+        result: workspace_files::WorkspaceFileMutationResultDto,
     },
     AssetRefresh {
         report: AssetRefreshReportDto,
@@ -1537,6 +1721,13 @@ pub enum CoreResponse {
     },
     ProviderConnectionCreated {
         result: CreateProviderConnectionResult,
+    },
+    /// Secret-free snapshot of a daemon-owned provider OAuth sign-in flow.
+    ProviderOAuthFlow {
+        flow: ProviderOAuthFlowDto,
+    },
+    ProviderConnectionImported {
+        report: ProviderConnectionImportReportDto,
     },
     ProviderSetupList {
         providers: Vec<ProviderSetupEntryDto>,
@@ -1580,17 +1771,19 @@ pub enum CoreResponse {
     SessionLifecycle {
         projection: SessionLifecycleProjection,
     },
-    /// Provider Connections Milestone 3: redacted list of selectable
+    /// redacted list of selectable
     /// connections plus their model catalogs for the current session.
     SessionSelection {
         session_id: String,
         selection: SessionSelectionDto,
     },
-    /// Provider Connections Milestone 3: confirmation of a successful
+    /// confirmation of a successful
     /// session selection update.
     SessionSelectionUpdated {
         session_id: String,
         selection: SessionSelectionDto,
+        #[serde(default)]
+        preference: Option<RuntimePreferenceDto>,
     },
     Json {
         data: serde_json::Value,
@@ -1609,15 +1802,14 @@ pub enum CoreResponse {
     HumanShellPromotions {
         promotions: Vec<HumanShellPromotionDto>,
     },
-    /// M002a: the live queue projection for one session, in daemon-owned
-    /// ordinal order. Every field defaults so an absent projection from an
-    /// older daemon reads as an empty queue.
+    /// The live queue projection for one session, in daemon-owned ordinal
+    /// order. Defaults make an absent projection from an older daemon an empty queue.
     UserPromptQueue {
         session_id: String,
         #[serde(default)]
         entries: Vec<UserPromptQueueEntryDto>,
     },
-    /// M002b (ADR-0037): the durable queue-owner binding for one session.
+    /// The durable queue-owner binding for one session.
     ///
     /// `revision` is the transfer fence, not a turn counter: it increments only
     /// on an ownership change, so a client can detect a concurrent transfer and
@@ -1627,7 +1819,7 @@ pub enum CoreResponse {
         owner_principal: String,
         revision: u64,
     },
-    /// M006 (ADR-0036): what happened to a send-now request.
+    /// What happened to a send-now request.
     ///
     /// Carries the post-write projection on every outcome, including a refusal,
     /// for the same reason the delete/reorder responses do: the box applies this
@@ -1649,22 +1841,31 @@ pub enum CoreResponse {
     SessionList {
         sessions: Vec<crate::dto::Session>,
     },
-    /// Phase 2: registered workspaces returned from `WorkspaceList`.
+    /// registered workspaces returned from `WorkspaceList`.
     /// Clients that don't yet advertise the workspace capability simply
     /// ignore this variant (or destructure it for future-proofing).
     WorkspaceList {
         workspaces: Vec<crate::dto::WorkspaceSnapshot>,
     },
-    /// Phase 2: snapshot of a single registered workspace.
+    /// snapshot of a single registered workspace.
     WorkspaceSnapshot {
         workspace: crate::dto::WorkspaceSnapshot,
     },
-    /// Phase 3: workspace service health snapshots for every active
+    /// A host-canonicalized remote directory was registered as a workspace
+    /// and bound to its logical project.
+    WorkspaceRegisteredRemote {
+        workspace: crate::dto::WorkspaceSnapshot,
+        project: ProjectSummaryDto,
+    },
+    ProjectAgentTrust {
+        state: ProjectAgentTrustState,
+    },
+    /// workspace service health snapshots for every active
     /// bundle.
     WorkspaceServicesSnapshot {
         services: Vec<WorkspaceServiceHealthDto>,
     },
-    /// Phase 3: reload result for a workspace configuration.
+    /// reload result for a workspace configuration.
     WorkspaceConfigReload {
         workspace_id: String,
         previous_revision: u64,
@@ -1683,12 +1884,44 @@ pub enum CoreResponse {
     ManagedWorktreeArchived {
         worktree: ManagedWorktreeDto,
     },
-    /// Project Catalog M004: bounded project catalog list.
+    /// Bounded repositories-panel projection (ADR-0103).
+    ReposPanelSnapshot {
+        snapshot: crate::dto::ReposPanelSnapshotDto,
+    },
+    /// Bounded local directory listing for the repository picker.
+    ReposDirectoryList {
+        listing: crate::dto::ReposDirectoryListDto,
+    },
+    /// One directory created by the repository picker.
+    ReposDirectoryCreated {
+        entry: crate::dto::ReposDirectoryEntryDto,
+    },
+    /// Daemon-resolved new-session options for one repository.
+    ReposNewSessionOptions {
+        options: crate::dto::ReposNewSessionOptionsDto,
+    },
+    /// Bounded list of durable remote hosts with live status.
+    RemoteHostList {
+        hosts: Vec<RemoteHostSummaryDto>,
+    },
+    /// One remote host was added or revived.
+    RemoteHostAdded {
+        host: RemoteHostSummaryDto,
+    },
+    /// One remote host was tombstoned.
+    RemoteHostDeleted {
+        host_id: String,
+    },
+    /// An immediate connect attempt for one remote host was requested.
+    RemoteHostConnectRequested {
+        host_id: String,
+    },
+    /// Bounded project catalog list.
     ProjectList {
         projects: Vec<ProjectSummaryDto>,
         truncated: bool,
     },
-    /// Project Catalog M004: one project and bounded relation summaries.
+    /// One project and bounded relation summaries.
     ProjectGet {
         project: ProjectDetailsDto,
     },
@@ -1719,7 +1952,7 @@ pub enum CoreResponse {
         max_list_items: usize,
         max_workspaces_per_project: usize,
     },
-    /// Project Work Orders M004: bounded global Workspace dashboard.
+    /// Bounded global Workspace dashboard.
     /// One aggregate row per authorized project; the TUI must use this
     /// instead of per-project `WorkOrderList`/`SessionList` fan-out.
     WorkspaceDashboard {
@@ -1728,17 +1961,17 @@ pub enum CoreResponse {
         next_cursor: Option<String>,
         truncated: bool,
     },
-    /// Phase 3: run summaries returned from `RunList`.
+    /// run summaries returned from `RunList`.
     RunList {
         workspace_id: String,
         runs: Vec<RunSummaryDto>,
     },
-    /// Phase 3: full run record returned from `RunGet`.
+    /// full run record returned from `RunGet`.
     RunGet {
         workspace_id: String,
         run: Option<RunRecordDto>,
     },
-    /// Phase 3: artifact chunk returned from `RunArtifactRead`.
+    /// artifact chunk returned from `RunArtifactRead`.
     RunArtifactChunk {
         workspace_id: String,
         artifact_id: String,
@@ -1746,7 +1979,7 @@ pub enum CoreResponse {
         byte_offset: usize,
         total_bytes: u64,
     },
-    /// M002: one bounded page of a delegated run's recorded transcript.
+    /// One bounded page of a delegated run's recorded transcript.
     ///
     /// The page carries redacted bodies only, the authoritative cursor to
     /// pass back, and the store's own record of whether the run's recording
@@ -1802,7 +2035,6 @@ pub enum CoreResponse {
         snapshot: serde_json::Value,
     },
     /// Sanitized host telemetry for the requested Eggwork nodes
-    /// (Eggwork M002).
     ///
     /// One snapshot per requested node, in the daemon's node order. A node
     /// that could not be read still appears, with a bounded diagnostic.
@@ -1822,7 +2054,7 @@ pub enum CoreResponse {
         current_seq: u64,
         session_id: Option<String>,
     },
-    // ── Phase 4: Durable Jobs and Schedules ──────────────────────────
+    // ── Durable Jobs and Schedules ──────────────────────────
     /// Full job record returned from `JobGet`.
     JobGet {
         job: Option<JobRecordDto>,
@@ -1974,7 +2206,7 @@ pub enum CoreResponse {
     ToolProgramCallPage {
         page: Option<crate::projection::dto::ToolProgramCallPage>,
     },
-    /// M016: Report from a recovery-only notification reinjection
+    /// Report from a recovery-only notification reinjection
     /// request. Echoes the per-session reconcile outcome so a
     /// recovery-fixture test can assert delivery convergence.
     ToolProgramNotificationReinjectReport {
@@ -1986,7 +2218,7 @@ pub enum CoreResponse {
         skipped: usize,
         errors: Vec<String>,
     },
-    /// M017: Durable state inspection for integration tests.
+    /// Durable state inspection for integration tests.
     ToolProgramRecoveryDebugInspectReport {
         event_count: usize,
         event_ids: Vec<String>,
@@ -1996,7 +2228,7 @@ pub enum CoreResponse {
         claim_owner: Option<String>,
         claim_lease_until: Option<i64>,
     },
-    // ── Runtime Safety M012: Checked Undo/Reapply ───────────────────────
+    // ── Checked Undo/Reapply ────────────────────────────────────────────
     EditCheckpointList {
         checkpoints: Vec<crate::dto::EditCheckpointSummaryDto>,
     },
@@ -2012,19 +2244,19 @@ pub enum CoreResponse {
     LspPreviewApplyResult {
         result: crate::lsp::LspPreviewApplyResultDto,
     },
-    /// M006-B: result of one bounded LSP read (`via_session`, `file.read`).
+    /// Result of one bounded LSP read (`via_session`, `file.read`).
     /// `status` is authoritative and must be checked before `payload`; a
     /// `NotReady` result never carries one.
     LspReadResult {
         result: crate::lsp::LspReadResultDto,
     },
-    /// M003: result of one bounded inert LSP completion read (`via_session`,
+    /// Result of one bounded inert LSP completion read (`via_session`,
     /// `file.read`). `status` is authoritative and must be checked before
     /// `candidates`; every non-`Ready` result carries none.
     LspCompletionResult {
         result: crate::lsp::LspCompletionResultDto,
     },
-    /// M006-B: the authoritative current diagnostics of a project
+    /// The authoritative current diagnostics of a project
     /// (`direct_project`, `file.read`). This is the resync authority that the
     /// project-scoped push stream is reconciled against.
     LspDiagnosticsGetResult {
@@ -2036,14 +2268,17 @@ pub enum CoreResponse {
     LspControlResult {
         result: crate::lsp::LspControlResultDto,
     },
-    /// M007-G (ADR-0057): the outcome of one mutating plugin form.
+    Debug {
+        result: crate::debug::DebugResultDto,
+    },
+    /// The outcome of one mutating plugin form.
     PluginManageResult {
         result: crate::plugin_catalogue::PluginManageResultDto,
     },
     LspWorkflowResult {
         result: crate::lsp::LspWorkflowResultDto,
     },
-    // ── Identity/Audit M004: Append-Only Audit Foundation ───────────────
+    // ── Append-Only Audit Foundation ────────────────────────────────────
     /// Bounded structural audit page ordered by coordinator sequence.
     AuditPage {
         events: Vec<AuditEventDto>,
@@ -2062,7 +2297,7 @@ pub enum CoreResponse {
     AuditCapabilities {
         capabilities: AuditCapabilitiesDto,
     },
-    // ── Interactive Process Sessions M002: Bounded Attach/Resume ────
+    // ── Bounded Attach/Resume ────
     /// Attach/resume capability negotiation response.
     InteractiveProcessCapabilitiesResponse {
         supported: bool,
@@ -2161,7 +2396,7 @@ pub enum CoreResponse {
     SecurityReviewRun {
         run: crate::security_review::SecurityReviewRunDto,
     },
-    // ── Presence and Observation M001: Project-Scoped Presence Leases ──
+    // ── Project-Scoped Presence Leases ──
     /// Acknowledgement of a heartbeat with the server-computed expiry.
     PresenceHeartbeatAck {
         project_id: String,
@@ -2175,7 +2410,7 @@ pub enum CoreResponse {
     PresenceCapabilities {
         capabilities: PresenceCapabilitiesDto,
     },
-    // ── Project Collaboration M001: Project Channel/Message Protocol ──
+    // ── Project Channel/Message Protocol ──
     /// Chat capability negotiation response.
     ChatCapabilities {
         capabilities: ChatCapabilitiesDto,
@@ -2241,7 +2476,7 @@ pub enum CoreResponse {
         resync_required: bool,
         retention_floor_seq: u64,
     },
-    // ── Project Collaboration M003: Separately Authorized Structured Chat Actions ──
+    // ── Separately Authorized Structured Chat Actions ──
     /// One durable structured chat action. `duplicate` is true when a
     /// retry converged on an already-stored idempotency key (no second
     /// job is created).
@@ -2256,7 +2491,7 @@ pub enum CoreResponse {
         channel_id: String,
         actions: Vec<ChatActionDto>,
     },
-    // ── Team Collaboration Corrective M002: Chat Access Policy Views ──
+    // ── Chat Access Policy Views ──
     /// Project policy plus one channel policy (when requested).
     ChatPolicy {
         project: ChatProjectPolicyDto,
@@ -2268,7 +2503,7 @@ pub enum CoreResponse {
         project: ChatProjectPolicyDto,
         channels: Vec<ChatChannelPolicyDto>,
     },
-    // ── Team Collaboration Corrective M003: Membership/Device-Token Views ──
+    // ── Membership/Device-Token Views ──
     /// Team administration capability negotiation response.
     TeamCapabilities {
         capabilities: TeamCapabilitiesDto,
@@ -2308,7 +2543,7 @@ pub enum CoreResponse {
         token: TeamTokenDto,
         plaintext: String,
     },
-    // ── Team Collaboration Corrective M004: Controller Lease Views ──
+    // ── Controller Lease Views ──
     /// Current controller lease plus bounded inert requests (no secrets).
     SessionControl {
         #[serde(default)]
@@ -2323,28 +2558,59 @@ pub enum CoreResponse {
         #[serde(default)]
         controller: Option<SessionControllerDto>,
     },
-    // ── Execution Reliability M003: Approval / Sandbox / Effective Policy ──
+    // ── Approval / Sandbox / Effective Policy ──
     /// Daemon-owned principal preference (approval + sandbox + revision).
     /// The principal comes from transport authority.
     ApprovalPreference {
         preference: RuntimePreferenceDto,
     },
-    /// Provider reasoning control M002: the caller's durable,
+    /// The caller's durable,
     /// principal-scoped extended-thinking selection, projected with the
     /// rest of the runtime preference.
     ReasoningPreference {
         preference: RuntimePreferenceDto,
     },
-    // M004: the result of a model selection that also carried a thinking
+    McpServers {
+        #[serde(default)]
+        snapshot: McpServerListDto,
+    },
+    SnippetList {
+        snippets: Vec<SnippetDto>,
+    },
+    SnippetUpsert {
+        snippet: SnippetDto,
+    },
+    SnippetDelete {
+        snippet: SnippetDto,
+    },
+    SnippetFailure {
+        error: SnippetErrorDto,
+    },
+    SnippetImport {
+        report: SnippetImportReportDto,
+    },
+    SnippetExport {
+        report: SnippetExportReportDto,
+    },
+    SnippetLibraryFailure {
+        code: String,
+        message: String,
+    },
+    // The result of a model selection that also carried a thinking
     // level. The preference is the authoritative row after the single
     // write, so the client adopts the revision instead of guessing it.
     ModelPreference {
         preference: RuntimePreferenceDto,
     },
-    /// Provider reasoning control M002: the daemon's reasoning capability
+    /// The daemon's reasoning capability
     /// advertisement.
     ReasoningCapabilities {
         capabilities: ReasoningCapabilitiesDto,
+    },
+    /// The caller's global favorite models and their compare-and-set revision.
+    ModelFavorites {
+        favorites: Vec<ModelFavoriteDto>,
+        revision: u64,
     },
     /// Effective execution-policy snapshot for the caller's session
     /// context. Immutable once captured for a turn; mode changes apply
@@ -2352,7 +2618,7 @@ pub enum CoreResponse {
     ExecutionPolicy {
         snapshot: ExecutionPolicySnapshotDto,
     },
-    // ── Project Work Orders M001: Domain, Storage, and Protocol ──────
+    // ── Domain, Storage, and Protocol ────────────────────────────────
     /// Work-order capability negotiation response.
     WorkOrderCapabilities {
         capabilities: crate::work_order::WorkOrderCapabilitiesDto,
@@ -2400,7 +2666,7 @@ pub enum CoreResponse {
     WorkOrderSummary {
         summary: crate::work_order::WorkOrderSummaryDto,
     },
-    // ── Project Work Orders M005: trigger management responses ───────
+    // ── Trigger management responses ─────────────────────────────────
     /// One task trigger. `secret` carries the one-time bearer only on a
     /// fresh creation; converged retries and all other paths set it to
     /// `None`. `duplicate` marks idempotent convergence.
@@ -2416,21 +2682,21 @@ pub enum CoreResponse {
         triggers: Vec<crate::work_order::TaskTriggerMetadataDto>,
         truncated: bool,
     },
-    /// The daemon's scratch usage report (M006).
+    /// The daemon's scratch usage report.
     ///
     /// Carries counts, sizes, ages, and opaque digests only: never an
     /// absolute path, never file content, never a session identity.
     ScratchUsage {
         report: crate::scratch::ScratchUsageReportDto,
     },
-    /// The result of one scratch reclaim (M007).
+    /// The result of one scratch reclaim.
     ///
     /// Carries the digest, counts, and the verdict only: never an absolute
     /// path, never file content, never a session identity.
     ScratchReclaim {
         result: crate::scratch::ScratchReclaimResultDto,
     },
-    /// The result of one read-only git read (Phase 3).
+    /// The result of one read-only git read.
     ///
     /// Carries repository facts only: branch and dirtiness, a bounded
     /// count-and-name diff summary, or a bounded branch list. Never patch
@@ -2438,35 +2704,51 @@ pub enum CoreResponse {
     GitRead {
         result: crate::git::GitReadResultDto,
     },
-    /// The result of one daemon-executed revert (M007-H).
+    /// The result of one daemon-executed revert.
     ///
     /// Names the paths the revert restored and the paths it found already
     /// matching `HEAD`. It never carries file contents.
     GitRevert {
         result: crate::git::GitRevertResultDto,
     },
-    /// The result of one daemon-executed diff read (M007-I, work package A).
+    /// The result of one daemon-executed diff read.
     ///
     /// Carries the diff's own bytes, so the frontend renders the answer the
     /// daemon produced instead of reading the working tree itself.
     GitDiff {
         result: crate::git::GitDiffResultDto,
     },
-    /// The skill catalogue discovered for one project (Phase 3).
+    /// Result of one human stage/unstage request.
+    GitStage {
+        result: crate::git::GitStageResultDto,
+    },
+    /// Result of one human commit request.
+    GitCommit {
+        result: crate::git::GitCommitResultDto,
+    },
+    /// Result of one human push request.
+    GitPush {
+        result: crate::git::GitPushResultDto,
+    },
+    /// Result of one commit-message generation request.
+    GitCommitMessageGenerated {
+        outcome: crate::git::GitCommitMessageOutcome,
+    },
+    /// The skill catalogue discovered for one project.
     ///
     /// Carries skill metadata only: name, description, namespace, digest,
     /// and resource count. Never a skill body, never a filesystem path.
     SkillCatalogueList {
         result: crate::skill::SkillCatalogueDto,
     },
-    /// M007-I (work package B): the daemon's answer to a promotion request.
+    /// The daemon's answer to a promotion request.
     ///
     /// The daemon owns the durable promotion record, so the frontend reads
     /// the workflow's state from the daemon and never holds its own copy.
     SkillPromotion {
         result: crate::skill::SkillPromotionResultDto,
     },
-    /// M007-D: the daemon's command catalog.
+    /// The daemon's command catalog.
     ///
     /// The daemon owns the catalog (ADR-0052), so the desktop and the TUI
     /// read the same list. The response is bounded, and an over-bound
@@ -2474,7 +2756,7 @@ pub enum CoreResponse {
     CommandCatalog {
         catalog: CommandCatalogDto,
     },
-    /// M007-D: the result of one daemon-effect command execution.
+    /// The result of one daemon-effect command execution.
     ///
     /// The execution was authorized in the daemon under `command.execute`
     /// and audited as a canonical `Run`; `run_id` names that run.
@@ -2498,10 +2780,10 @@ pub struct HumanShellPromotionDto {
     pub consumed_turn_id: Option<String>,
 }
 
-/// M002a (ADR-0035): one queued user prompt entry.
+/// One queued user prompt entry.
 ///
 /// Carries the entry text because the user must eventually see and edit what
-/// they wrote; M005 owns editing. Every field defaults so a projection written
+/// they wrote; the edit path owns editing. Every field defaults so a projection written
 /// by a newer daemon stays readable by an older client and an absent queue
 /// reads as empty.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2520,7 +2802,7 @@ pub struct UserPromptQueueEntryDto {
     pub created_at_ms: i64,
     #[serde(default)]
     pub expires_at_ms: i64,
-    /// M007 (ADR-0039): when this entry becomes eligible, or `None` for an
+    /// When this entry becomes eligible, or `None` for an
     /// entry that was always immediate.
     ///
     /// `#[serde(default)]` is what makes the compatibility work in both
@@ -2531,7 +2813,7 @@ pub struct UserPromptQueueEntryDto {
     pub run_at_ms: Option<i64>,
 }
 
-/// M006 (ADR-0036): the outcome of handing a queued prompt to the running turn.
+/// The outcome of handing a queued prompt to the running turn.
 ///
 /// **Why three outcomes rather than an ack and an error.** The steer happens
 /// *before* the settlement, so "the turn refused it" and "the turn took it but
@@ -2604,7 +2886,7 @@ pub struct ClientSnapshot {
     pub attached_sessions: Vec<String>,
 }
 
-/// M006: what a session launch is for.
+/// What a session launch is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionLaunchIntentDto {
@@ -2614,7 +2896,7 @@ pub enum SessionLaunchIntentDto {
     Fork,
 }
 
-/// M006: where a launched session runs.
+/// Where a launched session runs.
 ///
 /// Only **managed** checkouts are addressable. An external checkout has
 /// no durable identity in the daemon, so there is nothing to bind a
@@ -2633,6 +2915,30 @@ pub enum SessionLaunchPlacementDto {
     },
     /// Use an already-authorized managed checkout.
     ExistingManagedWorktree { worktree_id: String },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionOrigin {
+    #[default]
+    Explicit,
+    Action,
+}
+
+impl SessionOrigin {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::Action => "action",
+        }
+    }
+
+    pub fn from_stored(value: &str) -> Self {
+        match value {
+            "action" => Self::Action,
+            _ => Self::Explicit,
+        }
+    }
 }
 
 // Request variants carry bounded request payloads by design: `JobSubmit`
@@ -2675,9 +2981,8 @@ pub enum CoreRequest {
     },
     /// Delete one workspace file.
     ///
-    /// Used to drop a user-authored agent config, including the override
-    /// file that suppresses a built-in agent. Applies the same containment
-    /// rules as `DocumentCreate`; a missing target is reported as success.
+    /// Deletes workspace files, including user-authored agent overrides.
+    /// Uses `DocumentCreate` containment rules; missing targets succeed.
     DocumentDelete {
         project_id: String,
         workspace_id: String,
@@ -2685,6 +2990,24 @@ pub enum CoreRequest {
         /// See [`CoreRequest::DocumentOpen::scope`].
         #[serde(default)]
         scope: document::DocumentScope,
+    },
+    /// One daemon-owned workspace file mutation (create file/directory,
+    /// rename, duplicate, copy, trash, permanent delete, ignore append).
+    ///
+    /// The daemon resolves the canonical workspace root from its durable
+    /// project/workspace binding, enforces containment and executes the
+    /// mutation under the checkout writer fence. Paths are relative and the
+    /// daemon answers with a typed, path-redacted outcome.
+    WorkspaceFileMutation {
+        request: workspace_files::WorkspaceFileMutationRequestDto,
+    },
+    /// Undo the latest journaled workspace file mutation for one workspace.
+    WorkspaceFileUndo {
+        request: workspace_files::WorkspaceFileUndoRequestDto,
+    },
+    /// Redo the latest undone workspace file mutation for one workspace.
+    WorkspaceFileRedo {
+        request: workspace_files::WorkspaceFileRedoRequestDto,
     },
     DocumentSnapshotGet {
         project_id: String,
@@ -2737,7 +3060,7 @@ pub enum CoreRequest {
         #[serde(default)]
         reasoning: Option<ReasoningOverride>,
     },
-    /// C005 (ADR-0022 §3): one bounded daemon-owned workspace directory
+    /// One bounded daemon-owned workspace directory
     /// listing — inert metadata only (`direct_project` + `file.read`).
     ///
     /// The daemon resolves the session's project/workspace and permitted
@@ -2747,7 +3070,7 @@ pub enum CoreRequest {
     WorkspaceDirectoryList {
         request: document::WorkspaceDirectoryListRequestDto,
     },
-    /// Phase 3: one read-only git read — status, diff summary, or branch
+    /// one read-only git read — status, diff summary, or branch
     /// list (`direct_project` + `git.read`).
     ///
     /// The daemon resolves the repository root from its own durable project
@@ -2757,7 +3080,7 @@ pub enum CoreRequest {
     GitRead {
         request: crate::git::GitReadRequestDto,
     },
-    /// M007-H (work package C): the daemon-executed `/revert`.
+    /// The daemon-executed `/revert`.
     ///
     /// The daemon owns the write: it resolves the checkout from its own
     /// durable binding, contains every path inside it, takes the checkout's
@@ -2766,7 +3089,7 @@ pub enum CoreRequest {
     GitRevert {
         request: crate::git::GitRevertRequestDto,
     },
-    /// M007-I (work package A): the daemon-executed diff read.
+    /// The daemon-executed diff read.
     ///
     /// The daemon owns the read: it resolves the checkout from its own
     /// durable binding, reads the bytes through the read-only git fact
@@ -2775,7 +3098,23 @@ pub enum CoreRequest {
     GitDiff {
         request: crate::git::GitDiffRequestDto,
     },
-    /// Phase 3: the skill catalogue for one project (`direct_project` +
+    /// Stage or unstage validated paths in the daemon-bound checkout.
+    GitStage {
+        request: crate::git::GitStageRequestDto,
+    },
+    /// Commit staged changes or a validated path selection.
+    GitCommit {
+        request: crate::git::GitCommitRequestDto,
+    },
+    /// Push the current branch to a remote under the human-attested policy.
+    GitPush {
+        request: crate::git::GitPushRequestDto,
+    },
+    /// Generate a commit message from the staged diff without creating a turn.
+    GitCommitMessageGenerate {
+        request: crate::git::GitCommitMessageGenerateRequestDto,
+    },
+    /// the skill catalogue for one project (`direct_project` +
     /// `project.read`).
     ///
     /// The daemon builds the catalogue with the canonical skill registry, so
@@ -2784,7 +3123,7 @@ pub enum CoreRequest {
     SkillCatalogueList {
         request: crate::skill::SkillCatalogueRequestDto,
     },
-    /// M007-I (work packages D and E): the ask, as **one** request.
+    /// The ask, as **one** request.
     ///
     /// The daemon stages the evidence and admits the turn together. The
     /// frontend names the run and the question; the daemon reads its own
@@ -2797,14 +3136,14 @@ pub enum CoreRequest {
         plan_mode: bool,
         human_shell_promotions: Vec<crate::human_shell::HumanShellPromotionStageDto>,
     },
-    /// C002 (ADR-0060): ask the daemon to compact this session's context.
+    /// Ask the daemon to compact this session's context.
     ///
     /// The daemon performs the compaction and does not refuse. The request
     /// names the session it compacts and nothing else.
     SessionCompact {
         session_id: String,
     },
-    /// M007-I (work package B): one request against the daemon's promotion
+    /// One request against the daemon's promotion
     /// workflow.
     ///
     /// The daemon owns the durable promotion record, so every step of the
@@ -2814,7 +3153,7 @@ pub enum CoreRequest {
     SkillPromotion {
         request: crate::skill::SkillPromotionRequestDto,
     },
-    /// M007-D: read the daemon's command catalog.
+    /// Read the daemon's command catalog.
     ///
     /// The catalog is the single definition of what commands exist; no
     /// frontend compiles a second list. The response is bounded, and the
@@ -2822,7 +3161,7 @@ pub enum CoreRequest {
     CommandCatalog {
         scope: CommandCatalogScopeDto,
     },
-    /// M007-D: execute one daemon-effect command form.
+    /// Execute one daemon-effect command form.
     ///
     /// The daemon authorizes the request under `command.execute` — the
     /// capability the catalog entry names — and audits it as a canonical
@@ -2860,9 +3199,35 @@ pub enum CoreRequest {
     ProviderConnectionCreate {
         request: CreateProviderConnectionRequest,
     },
+    /// Import the provider connections that predate the configuration file
+    /// into it, once, with a receipt. The daemon owns the rows and the file,
+    /// so the request carries nothing but the dry-run flag.
+    ProviderConnectionImport {
+        dry_run: bool,
+    },
     /// Secret-free daemon-owned provider setup catalog for selection
     /// surfaces. Carries no secrets and is safe for remote transport.
     ProviderSetupList,
+    /// Start a daemon-owned OAuth sign-in flow (x.ai device or ChatGPT
+    /// loopback) that provisions a durable connection on completion. Carries
+    /// no secret; the optional flow_id is an opaque client-chosen handle used
+    /// only to correlate status/cancel and must be unique.
+    ProviderOAuthBegin {
+        provider_id: String,
+        #[serde(default)]
+        display_name: Option<String>,
+        scope: ProviderConnectionScope,
+        #[serde(default)]
+        flow_id: Option<String>,
+    },
+    /// Read the current non-secret snapshot of one OAuth flow.
+    ProviderOAuthStatus {
+        flow_id: String,
+    },
+    /// Cancel one pending OAuth flow and discard transient sign-in state.
+    ProviderOAuthCancel {
+        flow_id: String,
+    },
     EggpoolConnectionCancel {
         operation_id: String,
     },
@@ -2952,6 +3317,8 @@ pub enum CoreRequest {
         /// Optional canonical workspace for identity-aware clients.
         #[serde(default)]
         workspace_id: Option<String>,
+        #[serde(default)]
+        origin: SessionOrigin,
     },
     SessionAttach {
         session_id: String,
@@ -2965,7 +3332,7 @@ pub enum CoreRequest {
     SessionMessageCounts {
         session_ids: Vec<String>,
     },
-    /// M002: read one bounded page of a delegated run's recorded transcript.
+    /// Read one bounded page of a delegated run's recorded transcript.
     ///
     /// The read is **session-scoped**: `session_id` names the session the
     /// caller claims, and the daemon re-resolves the run's *own* owning
@@ -2988,7 +3355,7 @@ pub enum CoreRequest {
     SessionFork {
         session_id: String,
     },
-    /// M006: launch a session into an isolated checkout.
+    /// Launch a session into an isolated checkout.
     ///
     /// Distinct from [`CoreRequest::SessionFork`]: a fork *copies
     /// history*, a launch *places* a session. Overloading `SessionFork`
@@ -3060,12 +3427,11 @@ pub enum CoreRequest {
         /// the agent/model-profile default" — the pre-existing behavior.
         #[serde(default)]
         reasoning: Option<ReasoningOverride>,
-        /// Previously staged human-shell projections to include in this
-        /// accepted turn. Empty for ordinary turns.
+        /// Staged human-shell projections to include in this accepted turn. Empty for ordinary turns.
         #[serde(default)]
         human_shell_promotion_ids: Vec<String>,
     },
-    /// M004 desktop session slice: minimal prompt submission. The
+    /// Desktop session slice: minimal prompt submission. The
     /// daemon resolves model/agents/messages from durable session
     /// selection and daemon-owned agent configuration, then submits
     /// through the same `TurnSubmit` runtime path. Narrow clients
@@ -3076,10 +3442,14 @@ pub enum CoreRequest {
         session_id: String,
         text: String,
         plan_mode: bool,
-        /// Previously staged human-shell projections to include atomically
-        /// with this session-composed prompt.
+        /// Staged human-shell projections to include atomically with this prompt.
         #[serde(default)]
         human_shell_promotion_ids: Vec<String>,
+    },
+    SessionRetry {
+        session_id: String,
+        #[serde(default)]
+        expected_turn_id: Option<String>,
     },
     HumanShellPromotionStage {
         session_id: String,
@@ -3090,13 +3460,11 @@ pub enum CoreRequest {
     HumanShellPromotionsGet {
         session_id: String,
     },
-    /// M002a (ADR-0035): read the durable user prompt queue projection for one
-    /// session. Read-only by construction — no queue-mutation variant exists in
-    /// this milestone (M002b owns add/edit/delete/reorder, gated on ADR-0037).
+    /// Read the durable user prompt queue projection for one session.
     UserPromptQueueList {
         session_id: String,
     },
-    /// M002b (ADR-0037): append one entry to the durable queue.
+    /// Append one entry to the durable queue.
     ///
     /// `entry_id` is client-supplied and is the at-most-once key: a duplicate
     /// retry with the same id converges on the existing entry rather than
@@ -3110,32 +3478,32 @@ pub enum CoreRequest {
         session_id: String,
         entry_id: String,
         text: String,
-        /// M007 (ADR-0039): optional due time in epoch milliseconds.
+        /// Optional due time in epoch milliseconds.
         ///
-        /// `None` — and any pre-M007 client that simply omits it — is an
+        /// `None` — and any older client that simply omits it — is an
         /// ordinary immediate entry. A due time at or beyond the entry's expiry
         /// is refused with `user_prompt_queue_due_time_after_expiry` rather
         /// than clamped to it.
         #[serde(default)]
         run_at_ms: Option<i64>,
     },
-    /// M002b: replace one entry's text. Identity and position are unchanged; an
+    /// Replace one entry's text without changing identity or position; an
     /// over-bound edit is refused, never truncated, and an expired entry is
     /// never resurrected.
     UserPromptQueueEdit {
         session_id: String,
         entry_id: String,
         text: String,
-        /// M007 (ADR-0039): replace the due time in the same transaction.
+        /// Replace the due time in the same transaction.
         #[serde(default)]
         run_at_ms: Option<i64>,
     },
-    /// M002b: remove one entry; the rest renumber densely.
+    /// Remove one entry; the rest renumber densely.
     UserPromptQueueDelete {
         session_id: String,
         entry_id: String,
     },
-    /// M002b: write the complete desired order of the live entries.
+    /// Write the complete desired order of the live entries.
     ///
     /// `entry_ids` is a permutation of the live set, not a patch and not a move;
     /// anything else is refused. Reorder is its own operation rather than an
@@ -3144,7 +3512,7 @@ pub enum CoreRequest {
         session_id: String,
         entry_ids: Vec<String>,
     },
-    /// M002b (ADR-0037): explicitly claim ownership of this session's queue.
+    /// Explicitly claim ownership of this session's queue.
     ///
     /// The only operation that repairs an **unowned** queue, which otherwise has
     /// no authorized mutator at all. It never seizes a queue that already has a
@@ -3152,15 +3520,14 @@ pub enum CoreRequest {
     UserPromptQueueAdopt {
         session_id: String,
     },
-    /// M002b (ADR-0037): move ownership to a recipient under a CAS revision
-    /// fence. Mirrors `SessionControlTransfer`, including its capability
-    /// requirement, so two concurrent transfers converge on one winner.
+    /// Move ownership to a recipient under a CAS revision fence, mirroring
+    /// `SessionControlTransfer`'s capability requirement so concurrent transfers converge.
     UserPromptQueueTransfer {
         session_id: String,
         recipient_principal: String,
         expected_revision: u64,
     },
-    /// M006 (ADR-0036): hand one queued prompt to the turn that is **already
+    /// Hand one queued prompt to the turn that is **already
     /// running**, instead of waiting for that turn to finish.
     ///
     /// Deliberately carries no `turn_id`. The daemon resolves the active turn
@@ -3192,37 +3559,34 @@ pub enum CoreRequest {
     ModelSelect {
         session_id: String,
         model: String,
-        // M004: the thinking level selected in the same gesture as the
+        // The thinking level selected in the same gesture as the
         // model. Additive and defaulted: an older client omits it, and the
         // daemon then leaves the stored reasoning selection untouched.
         #[serde(default)]
         reasoning: Option<ReasoningOverride>,
-        // M004: the runtime_preferences revision the client last saw. Both
-        // dimensions are written under this one compare-and-set, so a model
-        // choice can no longer invalidate the client's own cached revision
-        // for the reasoning dimension. None skips the check.
+        // Both dimensions share one compare-and-set, so a model choice cannot stale the client's reasoning revision. None skips the check.
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    /// Provider Connections Milestone 3: read the session's current
+    /// read the session's current
     /// connection/model selection. Resolves the legacy `provider/model`
     /// string on demand and returns a typed diagnostic when no
     /// connection matches.
     SessionSelectionGet {
         session_id: String,
     },
-    /// Provider Connections Milestone 3: list connections available to
+    /// list connections available to
     /// the current session for selection. Always redacted; never carries
     /// credentials.
     SessionSelectionList {
         session_id: String,
     },
-    /// Provider Connections Milestone 3: write a new connection + model
+    /// write a new connection + model
     /// selection for a session with optimistic revision checks.
     SessionSelectionUpdate {
         request: Box<UpdateSessionSelectionRequest>,
     },
-    /// Provider Connections Milestone 3: list the bounded model catalog
+    /// list the bounded model catalog
     /// for a single connection, scoped to the session's authoritative
     /// context. The catalog revision is returned so stale revisions are
     /// detected.
@@ -3278,11 +3642,11 @@ pub enum CoreRequest {
     WorktreeList {
         project_dir: String,
     },
-    /// M003: inspect one durable CodeGG-managed worktree.
+    /// Inspect one durable CodeGG-managed worktree.
     ManagedWorktreeGet {
         worktree_id: String,
     },
-    /// M003: list bounded durable managed worktree records.
+    /// List bounded durable managed worktree records.
     ManagedWorktreeList {
         #[serde(default)]
         workspace_id: Option<String>,
@@ -3293,7 +3657,7 @@ pub enum CoreRequest {
         #[serde(default)]
         include_removed: bool,
     },
-    /// M003: request safe cleanup. The caller must supply the observed lease
+    /// Request safe cleanup. The caller must supply the observed lease
     /// generation so stale cleanup cannot target a re-leased worktree.
     ManagedWorktreeCleanup {
         worktree_id: String,
@@ -3303,36 +3667,120 @@ pub enum CoreRequest {
         worktree_id: String,
         lease_generation: u64,
     },
-    /// Phase 2: register or look up the workspace rooted at `root`.
+    /// register or look up the workspace rooted at `root`.
     /// Returns the same workspace id on every call (idempotent).
     WorkspaceRegister {
         root: String,
     },
-    /// Phase 2: list registered workspaces (archived ones opt-in).
+    /// Register or look up one host-canonicalized remote directory as a
+    /// target-qualified workspace and bind its logical project. Local-owner
+    /// only: the host must be active and connected and the root is validated
+    /// as remote text, never through a local path resolver.
+    WorkspaceRegisterRemote {
+        request: WorkspaceRegisterRemoteRequestDto,
+    },
+    /// list registered workspaces (archived ones opt-in).
     WorkspaceList {
         include_archived: bool,
     },
-    /// Phase 2: archive a workspace. Subsequent turn submissions for its
+    /// archive a workspace. Subsequent turn submissions for its
     /// sessions are rejected until the workspace is rebound or restored.
     WorkspaceArchive {
         workspace_id: String,
     },
-    /// Phase 2: snapshot a single workspace by id.
+    /// snapshot a single workspace by id.
     WorkspaceSnapshotRequest {
         workspace_id: String,
     },
-    /// Phase 3: snapshot of every active workspace service bundle.
+    ProjectAgentTrustRead {
+        workspace_id: String,
+    },
+    ProjectAgentTrustRecord {
+        workspace_id: String,
+        allowed: bool,
+    },
+    /// snapshot of every active workspace service bundle.
     /// Used by remote/socket TUIs to render health indicators and by
     /// the `WorkspaceServiceRegistry::evict_idle` task to surface
     /// decisions over the protocol.
     WorkspaceServicesSnapshot,
-    /// Phase 3: reload a workspace's configuration snapshot, bumping
-    /// the revision seen by future leases. Existing leases continue
-    /// to see their previously-held snapshot.
+    /// Reload a workspace configuration snapshot. Existing leases retain their snapshot.
     WorkspaceConfigReload {
         workspace_id: String,
     },
-    /// Project Catalog M004: list durable logical projects.
+    /// Bounded repositories-panel projection: pinned sessions, active
+    /// repositories and their sessions, and live activity (ADR-0103).
+    ReposPanelQuery,
+    /// Pin or unpin one session in the ordered stack. Returns the fresh
+    /// panel snapshot.
+    ReposPinToggle {
+        session_id: String,
+    },
+    /// Remove one repository from the panel. Archives the project and its
+    /// active sessions without deleting files, workspaces or worktrees.
+    /// Returns the fresh panel snapshot.
+    ReposProjectRemove {
+        project_id: String,
+    },
+    /// Bounded daemon-mediated directory listing rooted at the daemon
+    /// user's home when `path` is absent. With `host_id` the listing runs on
+    /// that remote node; absent keeps the local filesystem.
+    ReposDirectoryList {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        host_id: Option<String>,
+    },
+    /// Create one directory under an explicit parent for the repository
+    /// picker. `name` must be a single path component. With `host_id` the
+    /// directory is created on that remote node.
+    ReposDirectoryCreate {
+        parent: String,
+        name: String,
+        #[serde(default)]
+        host_id: Option<String>,
+    },
+    /// Daemon-resolved new-session option lists for one repository
+    /// (ADR-0103 D7).
+    ReposNewSessionOptions {
+        project_id: String,
+    },
+    /// Start a session from the new-session box's resolved repository /
+    /// worktree / branch selection (ADR-0103 D7).
+    ReposNewSessionStart {
+        project_id: String,
+        /// `local`, `new`, or `existing`.
+        worktree_kind: String,
+        #[serde(default)]
+        worktree_id: Option<String>,
+        /// Base branch for `new`; absent falls back to the repository default.
+        #[serde(default)]
+        base_branch: Option<String>,
+        /// Target branch for `new`; absent or blank asks the daemon to
+        /// generate one.
+        #[serde(default)]
+        target_branch: Option<String>,
+        /// Optional caller idempotency key for the new-worktree launch.
+        #[serde(default)]
+        idempotency_key: Option<String>,
+    },
+    /// List durable remote SSH hosts with live connection status.
+    RemoteHostList,
+    /// Add or revive one remote SSH host. The optional password is
+    /// write-only and is never echoed.
+    RemoteHostAdd {
+        request: RemoteHostAddRequestDto,
+    },
+    /// Tombstone one remote SSH host, stop its connection and remove its
+    /// stored password. Bound remote workspaces and sessions are preserved.
+    RemoteHostDelete {
+        host_id: String,
+    },
+    /// Request an immediate connection attempt for one remote SSH host.
+    RemoteHostConnect {
+        host_id: String,
+    },
+    /// List durable logical projects.
     ProjectList {
         #[serde(default)]
         include_archived: bool,
@@ -3362,7 +3810,7 @@ pub enum CoreRequest {
         workspace_id: String,
     },
     ProjectCatalogCapabilities,
-    /// Project Work Orders M004: bounded global Workspace dashboard.
+    /// Bounded global Workspace dashboard.
     /// Enumeration-style: returns only projects visible to the bound
     /// principal (`project.read`). Per-row counts additionally require
     /// `session.read`; rows without it carry `counts_visible == false`
@@ -3377,18 +3825,18 @@ pub enum CoreRequest {
         #[serde(default)]
         include_archived: bool,
     },
-    /// Phase 3: list runs visible from the workspace's RunStore. The
+    /// list runs visible from the workspace's RunStore. The
     /// run query parameters mirror `RunStore::list_runs`.
     RunList {
         workspace_id: String,
         query: RunQueryDto,
     },
-    /// Phase 3: read a single run record.
+    /// read a single run record.
     RunGet {
         workspace_id: String,
         run_id: String,
     },
-    /// Phase 3: read a range of an artifact's bytes from the
+    /// read a range of an artifact's bytes from the
     /// workspace's RunStore. The response is a binary chunk carried
     /// inside a JSON envelope for transport simplicity.
     RunArtifactRead {
@@ -3439,7 +3887,7 @@ pub enum CoreRequest {
         session_id: String,
     },
     /// Bind an existing, repository-local Eggplan Plan to this session's
-    /// CodeGG runtime mirror (Eggplan M003).
+    /// CodeGG runtime mirror.
     ///
     /// Host/user-authorized only: it is never a model-selected planning tool,
     /// and it accepts no state-root path, URL, provider policy, or parent
@@ -3454,7 +3902,7 @@ pub enum CoreRequest {
         session_id: String,
     },
     /// Author a one-shot WorkOrder binding request for a repository-local
-    /// Eggplan Plan (Eggplan M003). The model-facing WorkOrder tool cannot
+    /// Eggplan Plan. The model-facing WorkOrder tool cannot
     /// substitute repository paths or provider policy; this operation takes
     /// only a plan identity.
     WorkOrderBindRepository {
@@ -3502,14 +3950,14 @@ pub enum CoreRequest {
     /// Ask the daemon to stop any currently-active TTS playback
     /// (delegates to the `AudioArbiter` interrupt channel).
     NotificationStop,
-    // ── Phase 4: Durable Jobs and Schedules ──────────────────────────
+    // ── Durable Jobs and Schedules ──────────────────────────
     /// Submit a new durable job.
     JobSubmit {
         spec: JobSubmitDto,
     },
     /// Request the current bounded scheduler snapshot.
     SchedulerSnapshot,
-    /// Read the host telemetry of the named Eggwork nodes (Eggwork M002).
+    /// Read the host telemetry of the named Eggwork nodes.
     ///
     /// A read-only operator request: it observes a remote node's host and
     /// never creates, mutates or releases a job. `node_id` selects one
@@ -3581,7 +4029,7 @@ pub enum CoreRequest {
     },
     /// Trigger a recovery pass and return the report.
     JobRecoveryReport,
-    // ── C005 (ADR-0031): authenticated idle-continuation grants ──
+    // ── Authenticated idle-continuation grants ──
     /// Approve exactly one bounded idle continuation for a background
     /// wait. Identity (principal/session/workspace/model/connection) is
     /// resolved server-side from the transport authority and the owning
@@ -3677,7 +4125,7 @@ pub enum CoreRequest {
         #[serde(default)]
         offset: u32,
     },
-    /// M016: Recovery-only request that drives Tool Program notification
+    /// Recovery-only request that drives Tool Program notification
     /// reconciliation for a session. Only accepted by processes running
     /// in recovery-fixture mode (`CODEGG_TEST_RECOVERY_FIXTURE=1`); the
     /// daemon ignores the request otherwise. Used by cross-process
@@ -3686,7 +4134,7 @@ pub enum CoreRequest {
     ToolProgramNotificationReinject {
         session_id: String,
     },
-    /// M017: Debug-only request that inspects durable notification and
+    /// Debug-only request that inspects durable notification and
     /// event state for a session. Only accepted by processes running in
     /// recovery-fixture mode. Used by integration tests to assert
     /// durable state directly rather than relying on report counters.
@@ -3694,7 +4142,7 @@ pub enum CoreRequest {
         session_id: String,
         notification_id: String,
     },
-    // ── Runtime Safety M012: Checked Undo/Reapply ───────────────────────
+    // ── Checked Undo/Reapply ────────────────────────────────────────────
     EditCheckpointList {
         workspace_id: String,
         session_id: String,
@@ -3732,26 +4180,26 @@ pub enum CoreRequest {
     LspPreviewRead {
         request: crate::lsp::LspPreviewReadDto,
     },
-    /// M006-B: one bounded LSP read — hover, definition, references, document
+    /// One bounded LSP read — hover, definition, references, document
     /// symbols, workspace symbols, or semantic tokens
     /// (`via_session` + `file.read`).
     ///
-    /// Warm-only by contract (ADR-0012 §3): a read against a server the
+    /// Warm-only by contract (ADR-0012): a read against a server the
     /// daemon has not started returns `NotReady` and never launches one.
     LspReadGet {
         request: crate::lsp::LspReadRequestDto,
     },
-    /// M003: one bounded inert LSP completion read — typed candidates with
+    /// One bounded inert LSP completion read — typed candidates with
     /// explicit supported/unsupported edit metadata bound to the synchronized
     /// document snapshot (`via_session` + `file.read`).
     ///
-    /// Warm-only by contract (ADR-0021 §2): a read against a server the
+    /// Warm-only by contract (ADR-0021): a read against a server the
     /// daemon has not started returns `NotReady` and never launches one. No
-    /// edit is applied; M004 owns user interaction and controller mutation.
+    /// edit is applied; the frontend owns user interaction and controller mutation.
     LspCompletionGet {
         request: crate::lsp::LspCompletionRequestDto,
     },
-    /// M006-B: fetch the authoritative current diagnostics for a project
+    /// Fetch the authoritative current diagnostics for a project
     /// (`direct_project` + `file.read`).
     LspDiagnosticsGet {
         request: crate::lsp::LspDiagnosticsGetRequestDto,
@@ -3762,7 +4210,13 @@ pub enum CoreRequest {
     LspControl {
         request: crate::lsp::LspControlRequestDto,
     },
-    /// M007-G (ADR-0057): the four mutating plugin forms.
+    DebugRead {
+        request: crate::debug::DebugRequestDto,
+    },
+    DebugControl {
+        request: crate::debug::DebugRequestDto,
+    },
+    /// The four mutating plugin forms.
     ///
     /// `enable`, `disable`, `remove`, and `install` change a plugin's
     /// activation state or the plugin directory, so the daemon owns them
@@ -3773,7 +4227,7 @@ pub enum CoreRequest {
     LspWorkflowExecute {
         request: crate::lsp::LspWorkflowRequestDto,
     },
-    /// M006-B: subscribe to a project's LSP diagnostics stream
+    /// Subscribe to a project's LSP diagnostics stream
     /// (`direct_project` + `file.read`).
     ///
     /// A dedicated request because the generic `ProjectionSubscribe` is gated
@@ -3783,19 +4237,19 @@ pub enum CoreRequest {
     LspDiagnosticsSubscribe {
         request: crate::lsp::LspDiagnosticsSubscribeRequestDto,
     },
-    /// M004: bounded structural audit query (project-scoped, `audit.read`).
+    /// Bounded structural audit query (project-scoped, `audit.read`).
     /// Unknown action/principal filters degrade to empty pages, never to
     /// an error that leaks existence.
     AuditQuery {
         query: AuditQueryRequestDto,
     },
-    /// M004: bounded structural audit export with an integrity digest.
+    /// Bounded structural audit export with an integrity digest.
     AuditExport {
         request: AuditExportRequestDto,
     },
-    /// M004: capability negotiation for audit bounds.
+    /// Capability negotiation for audit bounds.
     AuditCapabilities,
-    // ── Interactive Process Sessions M002: Bounded Attach/Resume ────
+    // ── Bounded Attach/Resume ────
     /// Query daemon attach/resume capabilities and limits. Unknown
     /// capability strings degrade to `supported: false`, never to an
     /// error that blocks unrelated traffic.
@@ -3874,7 +4328,7 @@ pub enum CoreRequest {
     HumanShellRunList {
         request: crate::human_shell::HumanShellRunListDto,
     },
-    // ── Presence and Observation M001: Project-Scoped Presence Leases ──
+    // ── Project-Scoped Presence Leases ──
     /// Capability negotiation for the presence surface. Unknown
     /// capability strings degrade to `supported: false`, never to an
     /// error that blocks unrelated traffic.
@@ -3894,7 +4348,7 @@ pub enum CoreRequest {
     PresenceSnapshotGet {
         project_id: String,
     },
-    // ── Project Collaboration M001: Project Channel/Message Protocol ──
+    // ── Project Channel/Message Protocol ──
     //
     // Every chat operation below is project-scoped and requires
     // `project.chat` on the owning project. Channel-scoped requests
@@ -4005,10 +4459,10 @@ pub enum CoreRequest {
         #[serde(default)]
         limit: Option<u32>,
     },
-    // ── Project Collaboration M003: Separately Authorized Structured Chat Actions ──
+    // ── Separately Authorized Structured Chat Actions ──
     //
     // Every action operation below is project-scoped and requires
-    // `project.chat` on the owning project (same gate as M001 chat).
+    // `project.chat` on the owning project.
     // The daemon additionally checks the ordinary semantic capability
     // for the action kind before creating anything: `agent.delegate` for
     // agent_task/review_request, `job.submit` for job_submit, `session.read`
@@ -4040,7 +4494,7 @@ pub enum CoreRequest {
         #[serde(default)]
         limit: Option<u32>,
     },
-    // ── Team Collaboration Corrective M002: Chat Access Policy Admin ──
+    // ── Chat Access Policy Admin ──
     //
     // Owner-only (`member.manage`) inspection/mutation of the revisioned
     // chat access overlay from ADR-0006. Project operations carry a direct
@@ -4086,7 +4540,7 @@ pub enum CoreRequest {
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    // ── Team Collaboration Corrective M003: Membership/Device-Token Admin ──
+    // ── Membership/Device-Token Admin ──
     //
     // Membership operations carry a direct `project_id` and require
     // `member.manage` on that project (Owner-only in the current role
@@ -4177,7 +4631,7 @@ pub enum CoreRequest {
     TeamTokenRevoke {
         token_id: String,
     },
-    // ── Team Collaboration Corrective M004: Shared-Session Controller Lease ──
+    // ── Shared-Session Controller Lease ──
     //
     // Turn-scoped controller lease from ADR-0007. `SessionControlGet`
     // inspects the current lease plus bounded inert requests.
@@ -4217,13 +4671,27 @@ pub enum CoreRequest {
         expected_revision: u64,
         reason: String,
     },
-    // ── Execution Reliability M003: Approval / Sandbox / Effective Policy ──
+    // ── Approval / Sandbox / Effective Policy ──
     //
     // Principal-scoped, daemon-owned. Payloads carry no identity field;
     // the daemon derives the principal from transport authority. Setting
     // Yolo/Automatic requires normal authenticated authority; the mode
     // change cannot exceed project/admin policy and never overrides an
     // explicit deny. Older clients ignore these variants.
+    McpServersGet,
+    SnippetList,
+    SnippetUpsert {
+        request: SnippetUpsertDto,
+    },
+    SnippetDelete {
+        request: SnippetDeleteDto,
+    },
+    SnippetImport {
+        request: SnippetImportDto,
+    },
+    SnippetExport {
+        request: SnippetExportDto,
+    },
     /// Read the caller's durable approval/sandbox preference.
     ApprovalPreferenceGet,
     /// Persist the caller's approval mode. CAS via `expected_revision`:
@@ -4246,7 +4714,7 @@ pub enum CoreRequest {
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    /// M007: atomically persist the caller's approval mode and/or sandbox
+    /// Atomically persist the caller's approval mode and/or sandbox
     /// profile in a single revision bump. Each dimension is optional
     /// (`None` leaves it unchanged; at least one must be `Some`).
     /// Validation runs before any write: an unknown mode/profile name
@@ -4261,7 +4729,7 @@ pub enum CoreRequest {
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    /// Project Work Orders M003: persist the caller's Task-composer
+    /// Persist the caller's Task-composer
     /// last-used connection/model identity in its own daemon-owned scope.
     /// Each dimension is optional (`None` clears that dimension to "no
     /// Task preference"); the ordinary session preference
@@ -4276,13 +4744,13 @@ pub enum CoreRequest {
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    /// Provider reasoning control M002: read the caller's durable,
+    /// Read the caller's durable,
     /// principal-scoped extended-thinking selection.
     ///
     /// The principal is derived from transport authority, never from the
     /// request body.
     ReasoningPreferenceGet,
-    /// Provider reasoning control M002: persist the caller's durable,
+    /// Persist the caller's durable,
     /// principal-scoped extended-thinking selection.
     ///
     /// `selection: None` clears the selection, which puts the turn back
@@ -4297,13 +4765,23 @@ pub enum CoreRequest {
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    /// Provider reasoning control M002: read the daemon's reasoning
+    /// Read the daemon's reasoning
     /// capability advertisement.
     ///
     /// A client consults this before sending a non-enumerated label; a
     /// daemon that has not advertised the open vocabulary refuses such a
     /// label with a typed error.
     ReasoningCapabilities,
+    /// Read the caller's global favorite models. The principal is derived
+    /// from transport authority, never from the request body.
+    ModelFavoritesGet,
+    /// Replace the caller's global favorite models. CAS via
+    /// `expected_revision`: stale writes fail with `preference_conflict`.
+    ModelFavoritesSet {
+        favorites: Vec<ModelFavoriteDto>,
+        #[serde(default)]
+        expected_revision: Option<u64>,
+    },
     /// Read the effective execution-policy snapshot (persisted preference
     /// resolved against built-in defaults). Immutable once captured for a
     /// turn; concurrent mode changes apply on the next boundary.
@@ -4311,13 +4789,13 @@ pub enum CoreRequest {
         #[serde(default)]
         session_id: Option<String>,
     },
-    // ── Project Work Orders M001: Domain, Storage, and Protocol ──────
+    // ── Domain, Storage, and Protocol ────────────────────────────────
     //
     // Durable project-level task intent. Waiting work orders are not
     // sessions, jobs, schedules, agent tasks, or work plans: they
-    // describe when a normal session may be born. M001 persists,
+    // describe when a normal session may be born. The store persists,
     // validates, and projects waiting work; no work order executes yet
-    // (release evaluation and materialization arrive in M002).
+    // (release evaluation and materialization are a later step).
     //
     // Every operation is project-scoped from its first version.
     // `project_id` requests carry the scope directly; ID-only requests
@@ -4358,7 +4836,7 @@ pub enum CoreRequest {
     WorkOrderCancel {
         work_order_id: String,
     },
-    /// Pause one active work order (edits still allowed, M002 release held).
+    /// Pause one active work order.
     WorkOrderPause {
         work_order_id: String,
     },
@@ -4403,7 +4881,7 @@ pub enum CoreRequest {
     WorkOrderSummary {
         project_id: String,
     },
-    // ── Project Work Orders M005: external task triggers ─────────────
+    // ── External task triggers ───────────────────────────────────────
     //
     // Narrow capability management over the ordinary authenticated
     // project protocol. Creation requires modify/schedule authority;
@@ -4428,13 +4906,13 @@ pub enum CoreRequest {
     WorkOrderTriggerRevoke {
         trigger_id: String,
     },
-    /// Measure the daemon-owned scratch tree (M006).
+    /// Measure the daemon-owned scratch tree.
     ///
     /// The request names nothing: the daemon reports the trees it owns.
     ScratchUsage {
         request: crate::scratch::ScratchUsageRequestDto,
     },
-    /// Dispose of one scratch tree (M007).
+    /// Dispose of one scratch tree.
     ///
     /// The request names a tree by its opaque digest, never by a path. A dry
     /// run is the default: the operator sees the verdict before anything is
@@ -4516,14 +4994,14 @@ pub const MAX_EDITOR_INLINE_INSTRUCTION_BYTES: usize = 4_096;
 
 pub const MAX_EDITOR_INLINE_CONTEXT_BYTES: u32 = 16_384;
 
-/// The known reasoning-effort labels, in the fallback escalation order.
+/// The known reasoning-effort labels, in their historical escalation order.
 ///
-/// This is a **convenience set**, not a model's option set. It is the
-/// order the frontend's `/reasoning` cycle falls back to when no
-/// per-model capability record is available, and the only labels this
-/// crate recognises by name. A label outside this set is legitimate: it
-/// is preserved verbatim end to end and is never translated into one
-/// of these.
+/// This is a **recognized-vocabulary convenience set**, not a model's
+/// option set and not a source for the model picker's effort offers. It is
+/// the order [`ReasoningMode::cycle`] advances in and the only labels this
+/// crate recognizes by name; it authorizes no surface to offer one without a
+/// capability record. A label outside this set is legitimate: it is
+/// preserved verbatim end to end and is never translated into one of these.
 pub const KNOWN_REASONING_EFFORT_LABELS: [&str; 4] = ["minimal", "low", "medium", "high"];
 
 /// Whether `label` is one of the known convenience labels.
@@ -4650,10 +5128,13 @@ impl CoreRequest {
                 | Self::ProviderConnectionCreate { .. }
                 | Self::ConnectionRotateSecretStage { .. }
                 | Self::ConnectionRotateBegin { .. }
-                // M003: the create *response* carries the one-time
+                // The create *response* carries the one-time
                 // `cggt_...` plaintext, so issuance stays on the
                 // secret-safe local surface (no remote secret delivery).
                 | Self::TeamTokenCreate { .. }
+                // The optional host password is write-only; it never
+                // leaves the local socket.
+                | Self::RemoteHostAdd { .. }
         )
     }
 
@@ -4667,10 +5148,19 @@ impl CoreRequest {
     pub fn is_local_only(&self) -> bool {
         matches!(
             self,
-            // M006: the scratch census measures the local owner's disposable
-            // cache. M007: the operator disposition removes one of those
+            // The scratch census measures the local owner's disposable
+            // cache. The operator disposition removes one of those
             // trees, and it is just as local.
             Self::ScratchUsage { .. } | Self::ScratchReclaim { .. }
+            // The import rewrites the owner's global configuration file.
+            | Self::ProviderConnectionImport { .. }
+            // Remote host SSH/trust/credential operations belong to the
+            // machine's local owner only.
+            | Self::RemoteHostList
+            | Self::RemoteHostAdd { .. }
+            | Self::RemoteHostDelete { .. }
+            | Self::RemoteHostConnect { .. }
+            | Self::WorkspaceRegisterRemote { .. }
         )
     }
 }
@@ -4781,11 +5271,21 @@ pub struct TurnUsage {
     pub availability: UsageAvailability,
 }
 
+/// Closed class of a content-free cross-session attention notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionClass {
+    AgentQuestion,
+    AgentStopped,
+    AgentFailed,
+    SubagentStopped,
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreEvent {
-    /// M003 (ADR-0038): the daemon's live prompt-queue projection for one
+    /// The daemon's live prompt-queue projection for one
     /// session, pushed because the daemon itself changed it.
     ///
     /// Distinct from the same-named [`CoreResponse`] variant on purpose. The
@@ -4847,6 +5347,24 @@ pub enum CoreEvent {
         project_id: String,
         workspace_id: String,
         health: ProjectHealthDto,
+    },
+    /// Live connection status of one remote SSH host. Carries only the
+    /// stable status token and typed failure code, never raw stderr or
+    /// credentials; it is not persisted.
+    RemoteHostStatusChanged {
+        host_id: String,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_detail: Option<String>,
+        /// Unauthenticated SHA256 host-key fingerprints for an
+        /// `unknown_host_key` failure; empty otherwise.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unauthenticated_fingerprints: Vec<String>,
+    },
+    /// One remote host was removed (tombstoned). Bound workspaces and
+    /// sessions are preserved.
+    RemoteHostRemoved {
+        host_id: String,
     },
     SnapshotModels {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -5022,13 +5540,13 @@ pub enum CoreEvent {
     },
     /// The session's plugin catalogue changed.
     ///
-    /// M007-G (ADR-0057): the daemon's plugin registry is the single
+    /// The daemon's plugin registry is the single
     /// authority for the catalogue, and publishes the summary here.
     PluginCatalogueUpdated {
         session_id: String,
         entries: Vec<crate::projection::dto::PluginCatalogueEntryProjection>,
     },
-    /// The session's work plan changed. M007-H (D3): the daemon owns the
+    /// The session's work plan changed. The daemon owns the
     /// plan — it is the daemon's durable work-plan state — so the daemon
     /// publishes the plan and every frontend reads the published answer.
     WorkPlanUpdated {
@@ -5038,6 +5556,8 @@ pub enum CoreEvent {
     FileChanged {
         path: String,
         action: String,
+        #[serde(default)]
+        workspace_id: Option<String>,
     },
     SubagentStarted {
         session_id: String,
@@ -5124,7 +5644,7 @@ pub enum CoreEvent {
         control_status: String,
         cancellation_requested: bool,
     },
-    /// M002: a delegated run's recorded transcript advanced.
+    /// A delegated run's recorded transcript advanced.
     ///
     /// This is a **body-free advisory**. It carries the run id, the
     /// committed high-water ordinal, and whether the run's own recording
@@ -5149,7 +5669,7 @@ pub enum CoreEvent {
         session_id: String,
         worktree: crate::projection::dto::WorktreeSummaryProjection,
     },
-    /// M006-B: a project's diagnostics for one file changed.
+    /// A project's diagnostics for one file changed.
     ///
     /// Carries the **complete** current set for that file, never a delta, plus
     /// the monotonic `sequence` a client compares against the authoritative
@@ -5253,15 +5773,11 @@ pub enum CoreEvent {
     /// A plugin produced a UI effect (dialog, toast, panel, status item,
     /// etc.) through a lifecycle hook or session-scoped command.
     ///
-    /// Phase 15: the effect is carried inside a typed
-    /// [`crate::ui::UiEffectEnvelope`] so the origin (Plugin/Core/Tui),
-    /// session, and invocation are all encoded uniformly. This makes
-    /// ownership checks and capability gating deterministic across the
-    /// bus, event log, and remote replay path.
+    /// The typed [`crate::ui::UiEffectEnvelope`] carries origin, session, and invocation for consistent ownership checks across bus and replay transports.
     PluginUiEffect {
         envelope: crate::ui::UiEffectEnvelope,
     },
-    // ── Phase 4: Durable Jobs and Schedules ──────────────────────────
+    // ── Durable Jobs and Schedules ──────────────────────────
     /// A new durable job was created.
     JobCreated {
         job_id: String,
@@ -5291,9 +5807,9 @@ pub enum CoreEvent {
     },
     /// An attempt started executing.
     ///
-    /// M007: the scope fields carry the facts the job projection needs
+    /// The scope fields carry the facts the job projection needs
     /// to keep a job's kind and workspace across its lifecycle. They are
-    /// additive and defaulted, so an event published before M007 still
+    /// additive and defaulted, so an older event still
     /// decodes, and a newer event still decodes against an older reader
     /// that ignores unknown fields.
     JobStarted {
@@ -5319,7 +5835,7 @@ pub enum CoreEvent {
     },
     /// A job attempt completed successfully.
     ///
-    /// M007: see [`CoreEvent::JobStarted`] for the scope fields.
+    /// See [`CoreEvent::JobStarted`] for the scope fields.
     JobCompleted {
         job_id: String,
         attempt_id: String,
@@ -5332,7 +5848,7 @@ pub enum CoreEvent {
     },
     /// A job attempt failed.
     ///
-    /// M007: see [`CoreEvent::JobStarted`] for the scope fields.
+    /// See [`CoreEvent::JobStarted`] for the scope fields.
     JobFailed {
         job_id: String,
         attempt_id: String,
@@ -5462,7 +5978,7 @@ pub enum CoreEvent {
     PresenceUpdated {
         project_id: String,
     },
-    // ── Project Collaboration M001: Project Channel/Message Protocol ──
+    // ── Project Channel/Message Protocol ──
     //
     // Structural liveness hints only. Committed events carry the full
     // message because the recipient already holds `project.chat` on the
@@ -5495,7 +6011,7 @@ pub enum CoreEvent {
         project_id: String,
         channel_id: String,
     },
-    // ── Project Collaboration M003: Structured Chat Action Liveness ──
+    // ── Structured Chat Action Liveness ──
     //
     // Structural hint only. Carries the full action because the
     // recipient already holds `project.chat` on the owning project;
@@ -5509,7 +6025,7 @@ pub enum CoreEvent {
         message_id: String,
         action: ChatActionDto,
     },
-    // ── Team Collaboration Corrective M002: Chat Policy Liveness ──
+    // ── Chat Policy Liveness ──
     //
     // Structural hint only. Carries project/channel ids and the new
     // revision; receivers re-fetch through the authorized policy
@@ -5522,7 +6038,7 @@ pub enum CoreEvent {
         channel_id: Option<String>,
         revision: u64,
     },
-    // ── Team Collaboration Corrective M003: Membership/Device-Token Liveness ──
+    // ── Membership/Device-Token Liveness ──
     //
     // Structural hints only. Carry project/principal/token ids and the
     // new revision; receivers re-fetch through the authorized get/list
@@ -5545,7 +6061,7 @@ pub enum CoreEvent {
         token_id: String,
         revoked: bool,
     },
-    // ── Project Work Orders M001: structural liveness hints ──────────
+    // ── Structural liveness hints ────────────────────────────────────
     //
     // Structural hints only: receivers re-fetch through the authorized
     // get/list path on doubt. `change` names the mutation
@@ -5565,7 +6081,7 @@ pub enum CoreEvent {
         lane_id: String,
         revision: u64,
     },
-    /// A work-order occurrence changed materialization state (M002).
+    /// A work-order occurrence changed materialization state.
     ///
     /// Structural hint only: receivers re-fetch through the authorized
     /// occurrence get/list path on doubt. `change` names the transition
@@ -5580,7 +6096,7 @@ pub enum CoreEvent {
         change: String,
         state: String,
     },
-    /// A task trigger was created, revoked, or fired (M005).
+    /// A task trigger was created, revoked, or fired.
     ///
     /// Structural hint only: receivers re-fetch trigger metadata
     /// through the authorized get/list path on doubt. `change` names
@@ -5595,7 +6111,7 @@ pub enum CoreEvent {
     },
     /// A background job or CI watch reached a durable terminal state.
     ///
-    /// C004 production idle-delivery: published by the daemon-owned
+    /// Production idle-delivery: published by the daemon-owned
     /// completion fanout immediately after the durable
     /// `JobNotificationService` notice commits, without waiting for the
     /// next agent turn. Structural hint only: receivers re-fetch the
@@ -5611,6 +6127,16 @@ pub enum CoreEvent {
         status: String,
         summary: String,
     },
+    /// A content-free attention signal for another frontend.
+    ///
+    /// Delivery is live-only and carries identity, class and a bounded
+    /// origin label — never message, transcript, tool or error content.
+    AttentionNotification {
+        session_id: String,
+        project_id: String,
+        class: AttentionClass,
+        label: String,
+    },
 }
 
 #[cfg(test)]
@@ -5618,13 +6144,63 @@ mod tests {
     use super::*;
     use crate::provider::{
         CreateProviderConnectionRequest, EggpoolConnectionScope, EggpoolTlsPolicy,
-        ProviderConnectionScope, ProviderCredentialKind, ProviderSetupEntryDto, ProviderTlsPolicy,
+        ProviderConnectionImportSkipDto, ProviderConnectionScope, ProviderCredentialKind,
+        ProviderSetupEntryDto, ProviderTlsPolicy,
     };
     use crate::ui::UiEffect;
 
     #[test]
     fn protocol_version_is_set() {
         assert_eq!(PROTOCOL_VERSION, 2);
+    }
+
+    #[test]
+    fn attention_class_serializes_to_the_closed_four_names() {
+        for (class, expected) in [
+            (AttentionClass::AgentQuestion, "agent_question"),
+            (AttentionClass::AgentStopped, "agent_stopped"),
+            (AttentionClass::AgentFailed, "agent_failed"),
+            (AttentionClass::SubagentStopped, "subagent_stopped"),
+        ] {
+            let encoded = serde_json::to_value(class).expect("class encodes");
+            assert_eq!(encoded, serde_json::Value::String(expected.to_string()));
+        }
+    }
+
+    #[test]
+    fn attention_notification_round_trips_with_only_identity_class_and_label() {
+        let event = CoreEvent::AttentionNotification {
+            session_id: "session-beta".to_owned(),
+            project_id: "project-beta".to_owned(),
+            class: AttentionClass::AgentQuestion,
+            label: "Beta Project / Beta Session".to_owned(),
+        };
+        let encoded = serde_json::to_value(&event).expect("event encodes");
+        let object = encoded.as_object().expect("encoded event is an object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["class", "label", "project_id", "session_id", "type"]);
+        assert_eq!(encoded["type"], "attention_notification");
+        assert_eq!(encoded["session_id"], "session-beta");
+        assert_eq!(encoded["project_id"], "project-beta");
+        assert_eq!(encoded["class"], "agent_question");
+        assert_eq!(encoded["label"], "Beta Project / Beta Session");
+
+        let decoded: CoreEvent = serde_json::from_value(encoded).expect("event decodes");
+        match decoded {
+            CoreEvent::AttentionNotification {
+                session_id,
+                project_id,
+                class,
+                label,
+            } => {
+                assert_eq!(session_id, "session-beta");
+                assert_eq!(project_id, "project-beta");
+                assert_eq!(class, AttentionClass::AgentQuestion);
+                assert_eq!(label, "Beta Project / Beta Session");
+            }
+            other => panic!("expected AttentionNotification, got {other:?}"),
+        }
     }
 
     #[test]
@@ -5940,7 +6516,7 @@ mod tests {
                 endpoint: None,
                 port: None,
                 tls_policy: None,
-                credential: secret(),
+                credential: Some(secret()),
                 credential_kind: ProviderCredentialKind::ApiKey,
                 display_name: None,
                 scope: scope(),
@@ -5978,7 +6554,7 @@ mod tests {
         // Secret-free neighbors must stay admissible remotely.
         assert!(!CoreRequest::ProviderConnectionList.is_secret_bearing());
         assert!(!CoreRequest::ProviderSetupList.is_secret_bearing());
-        // M003: device-token issuance is local-only (the response bears
+        // Device-token issuance is local-only (the response bears
         // the one-time plaintext); metadata reads stay remote-safe.
         assert!(CoreRequest::TeamTokenCreate {
             principal_id: "p".to_string(),
@@ -5999,13 +6575,185 @@ mod tests {
     }
 
     #[test]
+    fn repos_directory_requests_default_host_id_and_round_trip_remote() {
+        let local: CoreRequest = serde_json::from_value(serde_json::json!({
+            "type": "repos_directory_list"
+        }))
+        .expect("local listing request decodes");
+        match &local {
+            CoreRequest::ReposDirectoryList { path, host_id } => {
+                assert!(path.is_none());
+                assert!(host_id.is_none());
+            }
+            other => panic!("expected repos directory list, got {other:?}"),
+        }
+        let local_create: CoreRequest = serde_json::from_value(serde_json::json!({
+            "type": "repos_directory_create",
+            "parent": "/home/me",
+            "name": "new"
+        }))
+        .expect("local create request decodes");
+        match &local_create {
+            CoreRequest::ReposDirectoryCreate { host_id, .. } => assert!(host_id.is_none()),
+            other => panic!("expected repos directory create, got {other:?}"),
+        }
+        let remote = CoreRequest::ReposDirectoryCreate {
+            parent: "/srv/project".to_string(),
+            name: "new".to_string(),
+            host_id: Some("rh_123".to_string()),
+        };
+        let encoded = serde_json::to_value(&remote).expect("remote create encodes");
+        assert_eq!(encoded["type"], "repos_directory_create");
+        assert_eq!(encoded["host_id"], "rh_123");
+        let decoded: CoreRequest = serde_json::from_value(encoded).expect("remote create decodes");
+        match decoded {
+            CoreRequest::ReposDirectoryCreate { host_id, .. } => {
+                assert_eq!(host_id.as_deref(), Some("rh_123"));
+            }
+            other => panic!("expected repos directory create, got {other:?}"),
+        }
+        let legacy_listing: crate::dto::ReposDirectoryListDto = serde_json::from_value(
+            serde_json::json!({"path": "/home/me", "parent": null, "entries": [], "truncated": false}),
+        )
+        .expect("listing without host id decodes");
+        assert!(legacy_listing.host_id.is_none());
+    }
+
+    #[test]
+    fn remote_host_requests_round_trip_and_keep_passwords_write_only() {
+        let secret = "remote-host-secret-value";
+        let add = CoreRequest::RemoteHostAdd {
+            request: crate::dto::RemoteHostAddRequestDto {
+                display_name: "Build box".to_string(),
+                host: "builder.example.com".to_string(),
+                port: 2222,
+                user: Some("deploy".to_string()),
+                config_source: "codegg".to_string(),
+                identity_kind: Some("file".to_string()),
+                identity_path: Some("/keys/build".to_string()),
+                node_binary: None,
+                password: Some(SecretInput::new(secret).unwrap()),
+            },
+        };
+        assert!(add.is_secret_bearing());
+        assert!(add.is_local_only());
+        assert!(!format!("{add:?}").contains(secret));
+        let encoded = serde_json::to_value(&add).expect("the request encodes");
+        assert_eq!(encoded["type"], "remote_host_add");
+        assert_eq!(encoded["request"]["password"], secret);
+        let decoded: CoreRequest =
+            serde_json::from_value(encoded.clone()).expect("the request decodes");
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("the request re-encodes"),
+            encoded
+        );
+
+        for request in [
+            CoreRequest::RemoteHostList,
+            CoreRequest::RemoteHostDelete {
+                host_id: "rh_123".to_string(),
+            },
+            CoreRequest::RemoteHostConnect {
+                host_id: "rh_123".to_string(),
+            },
+        ] {
+            assert!(!request.is_secret_bearing());
+            assert!(request.is_local_only());
+            let encoded = serde_json::to_value(&request).expect("the request encodes");
+            let decoded: CoreRequest =
+                serde_json::from_value(encoded.clone()).expect("the request decodes");
+            assert_eq!(
+                serde_json::to_value(&decoded).expect("the request re-encodes"),
+                encoded
+            );
+        }
+
+        let summary = crate::dto::RemoteHostSummaryDto {
+            host_id: "rh_123".to_string(),
+            display_name: "Build box".to_string(),
+            host: "builder.example.com".to_string(),
+            port: 2222,
+            user: Some("deploy".to_string()),
+            config_source: "codegg".to_string(),
+            identity_kind: Some("file".to_string()),
+            identity_path: Some("/keys/build".to_string()),
+            node_binary: None,
+            has_password: true,
+            status: "connected".to_string(),
+            status_detail: None,
+            unauthenticated_fingerprints: Vec::new(),
+        };
+        let response = CoreResponse::RemoteHostAdded { host: summary };
+        let json = serde_json::to_string(&response).expect("the response encodes");
+        assert!(!json.contains(secret));
+        assert!(!json.contains("\"password\""));
+    }
+
+    #[test]
+    fn remote_host_status_events_are_live_only_raw_safe_events() {
+        let status = CoreEvent::RemoteHostStatusChanged {
+            host_id: "rh_123".to_string(),
+            status: "error".to_string(),
+            status_detail: Some("auth_failed".to_string()),
+            unauthenticated_fingerprints: Vec::new(),
+        };
+        let encoded = serde_json::to_value(&status).expect("the event encodes");
+        assert_eq!(encoded["type"], "remote_host_status_changed");
+        assert_eq!(encoded["status_detail"], "auth_failed");
+        let decoded: CoreEvent =
+            serde_json::from_value(encoded.clone()).expect("the event decodes");
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("the event re-encodes"),
+            encoded
+        );
+        let removed = CoreEvent::RemoteHostRemoved {
+            host_id: "rh_123".to_string(),
+        };
+        let encoded = serde_json::to_value(&removed).expect("the event encodes");
+        assert_eq!(encoded["type"], "remote_host_removed");
+        let decoded: CoreEvent =
+            serde_json::from_value(encoded.clone()).expect("the event decodes");
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("the event re-encodes"),
+            encoded
+        );
+    }
+
+    #[test]
+    fn workspace_register_remote_round_trips_and_is_local_only() {
+        let request = CoreRequest::WorkspaceRegisterRemote {
+            request: crate::dto::WorkspaceRegisterRemoteRequestDto {
+                host_id: "rh_123".to_string(),
+                root: "/srv/project".to_string(),
+            },
+        };
+        assert!(!request.is_secret_bearing());
+        assert!(request.is_local_only());
+        let encoded = serde_json::to_value(&request).expect("the request encodes");
+        assert_eq!(encoded["type"], "workspace_register_remote");
+        let decoded: CoreRequest =
+            serde_json::from_value(encoded.clone()).expect("the request decodes");
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("the request re-encodes"),
+            encoded
+        );
+
+        let legacy = r#"{"workspace_id":"w1","canonical_root":"/tmp/w","display_name":"w","created_at":1,"last_opened_at":1,"active_sessions":0}"#;
+        let snapshot: crate::dto::WorkspaceSnapshot =
+            serde_json::from_str(legacy).expect("legacy snapshot decodes");
+        assert_eq!(snapshot.target_kind, "local");
+        assert!(snapshot.remote_host_id.is_none());
+        assert!(snapshot.remote_root.is_none());
+    }
+
+    #[test]
     fn generic_create_request_is_secret_free_in_debug_and_snapshot() {
         let request = CreateProviderConnectionRequest {
             provider_id: "openai".to_string(),
             endpoint: None,
             port: None,
             tls_policy: Some(ProviderTlsPolicy::Required),
-            credential: SecretInput::new("super-secret-credential").unwrap(),
+            credential: Some(SecretInput::new("super-secret-credential").unwrap()),
             credential_kind: ProviderCredentialKind::ApiKey,
             display_name: Some("Work".to_string()),
             scope: ProviderConnectionScope::Personal {
@@ -6024,6 +6772,45 @@ mod tests {
     }
 
     #[test]
+    fn the_connection_import_request_round_trips_without_secrets() {
+        let request = CoreRequest::ProviderConnectionImport { dry_run: true };
+        let encoded = serde_json::to_value(&request).expect("the request encodes");
+        assert_eq!(encoded["type"], "provider_connection_import");
+        let decoded: CoreRequest = serde_json::from_value(encoded).expect("the request decodes");
+        match decoded {
+            CoreRequest::ProviderConnectionImport { dry_run } => assert!(dry_run),
+            other => panic!("expected ProviderConnectionImport, got {other:?}"),
+        }
+        // The import carries no credential, and it rewrites the owner's
+        // global configuration file, so it never leaves the local socket.
+        assert!(!CoreRequest::ProviderConnectionImport { dry_run: false }.is_secret_bearing());
+        assert!(CoreRequest::ProviderConnectionImport { dry_run: false }.is_local_only());
+
+        let response = CoreResponse::ProviderConnectionImported {
+            report: ProviderConnectionImportReportDto {
+                run_id: "run-1".to_string(),
+                dry_run: false,
+                file: "/tmp/codegg/codegg.yaml".to_string(),
+                declarations_written: vec!["legacy-connection".to_string()],
+                adopted: Vec::new(),
+                skipped: vec![ProviderConnectionImportSkipDto {
+                    id: "retired-connection".to_string(),
+                    reason: "the connection is retired".to_string(),
+                }],
+            },
+        };
+        let json = serde_json::to_string(&response).expect("the response encodes");
+        assert!(json.contains("provider_connection_imported"));
+        let round_tripped: CoreResponse =
+            serde_json::from_str(&json).expect("the response decodes");
+        assert_eq!(
+            serde_json::to_value(&round_tripped).expect("the response re-encodes"),
+            serde_json::to_value(&response).expect("the response encodes"),
+            "the import report must round-trip without loss"
+        );
+    }
+
+    #[test]
     fn provider_setup_list_round_trips_without_secrets() {
         let response = CoreResponse::ProviderSetupList {
             providers: vec![ProviderSetupEntryDto {
@@ -6032,10 +6819,12 @@ mod tests {
                 description: "OpenAI API".to_string(),
                 connectable: true,
                 credential_kinds: vec!["api_key".to_string()],
+                auth_flow: "credential".to_string(),
                 endpoint_policy: "optional_override".to_string(),
                 default_endpoint: Some("https://api.openai.com/v1".to_string()),
                 requires_endpoint: false,
                 env_var: Some("OPENAI_API_KEY".to_string()),
+                credential_required: true,
             }],
         };
         let json = serde_json::to_string(&response).unwrap();
@@ -6050,6 +6839,237 @@ mod tests {
     }
 
     #[test]
+    fn mcp_server_read_request_and_response_round_trip() {
+        let request = CoreRequest::McpServersGet;
+        let request_json = serde_json::to_value(&request).expect("request serializes");
+        assert_eq!(request_json["type"], "mcp_servers_get");
+        let decoded_request: CoreRequest =
+            serde_json::from_value(request_json).expect("request decodes");
+        assert!(matches!(decoded_request, CoreRequest::McpServersGet));
+
+        let response = CoreResponse::McpServers {
+            snapshot: McpServerListDto {
+                servers: vec![
+                    McpServerDto {
+                        name: "plugged".into(),
+                        origin: McpServerOriginDto::Plugin {
+                            plugin_id: "sample".into(),
+                            plugin_version: "1.2.3".into(),
+                        },
+                        status: McpServerStatusDto::Error("timeout".into()),
+                        tool_count: 3,
+                    },
+                    McpServerDto {
+                        name: "disabled".into(),
+                        origin: McpServerOriginDto::Configured,
+                        status: McpServerStatusDto::Disabled,
+                        tool_count: 0,
+                    },
+                ],
+                total_count: 2,
+            },
+        };
+        let response_json = serde_json::to_value(&response).expect("response serializes");
+        assert_eq!(response_json["type"], "mcp_servers");
+        assert_eq!(
+            response_json["snapshot"]["servers"][0]["status"]["message"],
+            "timeout"
+        );
+        assert_eq!(
+            response_json["snapshot"]["servers"][1]["status"]["state"],
+            "disabled"
+        );
+        let decoded_response: CoreResponse =
+            serde_json::from_value(response_json).expect("response decodes");
+        let CoreResponse::McpServers { snapshot } = response else {
+            panic!("expected MCP server response, got {response:?}");
+        };
+        let CoreResponse::McpServers {
+            snapshot: decoded_snapshot,
+        } = decoded_response
+        else {
+            panic!("expected MCP server response, got {decoded_response:?}");
+        };
+        assert_eq!(decoded_snapshot.total_count, 2);
+        assert_eq!(decoded_snapshot, snapshot);
+    }
+
+    #[test]
+    fn snippet_wire_round_trips_all_fields_and_typed_refusals() {
+        let snippet = SnippetDto {
+            id: "legacy-0123456789abcdef".to_string(),
+            description: "daily".to_string(),
+            command: "echo <name=default>\n".to_string(),
+            tag: vec!["build".to_string(), "local".to_string()],
+            output: "unused-as-data".to_string(),
+            folders: vec!["dev".to_string()],
+            favorite: true,
+            created_at: 1_700_000_000,
+            updated_at: 1_700_000_123,
+            device_id: "device-a".to_string(),
+            deleted: false,
+            revision: 9,
+        };
+        let encoded_snippet = serde_json::to_value(&snippet).expect("snippet serializes");
+        let decoded_snippet: SnippetDto =
+            serde_json::from_value(encoded_snippet).expect("snippet decodes");
+        assert_eq!(decoded_snippet, snippet);
+
+        let create = CoreRequest::SnippetUpsert {
+            request: SnippetUpsertDto {
+                id: None,
+                description: "daily".to_string(),
+                command: "echo <name=default>\n".to_string(),
+                tag: vec!["build".to_string()],
+                output: String::new(),
+                folders: Vec::new(),
+                favorite: false,
+                expected_revision: None,
+            },
+        };
+        let envelope = RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: "snippet-create-1".to_string(),
+            payload: create,
+        };
+        let encoded_envelope = serde_json::to_value(&envelope).expect("create serializes");
+        assert_eq!(encoded_envelope["request_id"], "snippet-create-1");
+        assert_eq!(encoded_envelope["payload"]["type"], "snippet_upsert");
+        assert!(encoded_envelope["payload"]["request"]["id"].is_null());
+        let decoded_envelope: RequestEnvelope<CoreRequest> =
+            serde_json::from_value(encoded_envelope).expect("create decodes");
+        assert!(matches!(
+            decoded_envelope.payload,
+            CoreRequest::SnippetUpsert { request } if request.id.is_none() && request.expected_revision.is_none()
+        ));
+
+        let response = CoreResponse::SnippetList {
+            snippets: vec![snippet.clone()],
+        };
+        let encoded_response = serde_json::to_value(response).expect("list response serializes");
+        assert_eq!(encoded_response["type"], "snippet_list");
+        let decoded_response: CoreResponse =
+            serde_json::from_value(encoded_response).expect("list response decodes");
+        match decoded_response {
+            CoreResponse::SnippetList { snippets } => assert_eq!(snippets, vec![snippet]),
+            other => panic!("expected snippet list response, got {other:?}"),
+        }
+
+        let conflict = SnippetErrorDto::RevisionConflict {
+            id: "s-1".to_string(),
+            expected: Some(2),
+            current: Some(3),
+        };
+        let absent = SnippetErrorDto::NotFound {
+            id: "missing".to_string(),
+        };
+        let tombstoned = SnippetErrorDto::AlreadyDeleted {
+            id: "deleted".to_string(),
+        };
+        let conflict_json = serde_json::to_value(conflict).expect("conflict serializes");
+        let absent_json = serde_json::to_value(absent).expect("not-found serializes");
+        let deleted_json = serde_json::to_value(tombstoned).expect("tombstone serializes");
+        assert_eq!(conflict_json["kind"], "revision_conflict");
+        assert_eq!(absent_json["kind"], "not_found");
+        assert_eq!(deleted_json["kind"], "already_deleted");
+    }
+
+    #[test]
+    fn snippet_library_wire_round_trips_import_and_export() {
+        let import = CoreRequest::SnippetImport {
+            request: SnippetImportDto {
+                path: "/tmp/library.toml".to_string(),
+                origin_library: "snp".to_string(),
+            },
+        };
+        let encoded_import = serde_json::to_value(&import).expect("import serializes");
+        assert_eq!(encoded_import["type"], "snippet_import");
+        assert_eq!(encoded_import["request"]["path"], "/tmp/library.toml");
+        assert_eq!(encoded_import["request"]["origin_library"], "snp");
+        let decoded_import: CoreRequest =
+            serde_json::from_value(encoded_import).expect("import decodes");
+        match decoded_import {
+            CoreRequest::SnippetImport { request } => {
+                assert_eq!(request.path, "/tmp/library.toml");
+                assert_eq!(request.origin_library, "snp");
+            }
+            other => panic!("expected an import request, got {other:?}"),
+        }
+
+        let export = CoreRequest::SnippetExport {
+            request: SnippetExportDto {
+                path: "/tmp/export.toml".to_string(),
+                overwrite: true,
+            },
+        };
+        let encoded_export = serde_json::to_value(&export).expect("export serializes");
+        assert_eq!(encoded_export["type"], "snippet_export");
+        assert_eq!(encoded_export["request"]["overwrite"], true);
+        let decoded_export: CoreRequest =
+            serde_json::from_value(encoded_export).expect("export decodes");
+        match decoded_export {
+            CoreRequest::SnippetExport { request } => {
+                assert_eq!(request.path, "/tmp/export.toml");
+                assert!(request.overwrite);
+            }
+            other => panic!("expected an export request, got {other:?}"),
+        }
+
+        let report = SnippetImportReportDto {
+            path: "/tmp/library.toml".to_string(),
+            imported: 2,
+            skipped: 1,
+            refused: 1,
+            refusals: vec![SnippetImportRefusalDto {
+                name: "huge".to_string(),
+                field: "command".to_string(),
+                message: "over the bound".to_string(),
+            }],
+            omitted_refusals: 0,
+        };
+        let response = CoreResponse::SnippetImport {
+            report: report.clone(),
+        };
+        let encoded_response = serde_json::to_value(&response).expect("report serializes");
+        assert_eq!(encoded_response["type"], "snippet_import");
+        let decoded_response: CoreResponse =
+            serde_json::from_value(encoded_response).expect("report decodes");
+        match decoded_response {
+            CoreResponse::SnippetImport { report: decoded } => assert_eq!(decoded, report),
+            other => panic!("expected a snippet import report, got {other:?}"),
+        }
+
+        let export_report = CoreResponse::SnippetExport {
+            report: SnippetExportReportDto {
+                path: "/tmp/export.toml".to_string(),
+                records: 3,
+                folders: 1,
+            },
+        };
+        let encoded_export_report =
+            serde_json::to_value(&export_report).expect("export report serializes");
+        assert_eq!(encoded_export_report["type"], "snippet_export");
+        assert_eq!(encoded_export_report["report"]["records"], 3);
+
+        let failure = CoreResponse::SnippetLibraryFailure {
+            code: "overwrite_refused".to_string(),
+            message: "already exists".to_string(),
+        };
+        let encoded_failure = serde_json::to_value(&failure).expect("failure serializes");
+        assert_eq!(encoded_failure["type"], "snippet_library_failure");
+        assert_eq!(encoded_failure["code"], "overwrite_refused");
+        let decoded_failure: CoreResponse =
+            serde_json::from_value(encoded_failure).expect("failure decodes");
+        match decoded_failure {
+            CoreResponse::SnippetLibraryFailure { code, message } => {
+                assert_eq!(code, "overwrite_refused");
+                assert_eq!(message, "already exists");
+            }
+            other => panic!("expected a library failure, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn request_envelope_serializes() {
         let req = RequestEnvelope {
             protocol_version: 1,
@@ -6059,6 +7079,7 @@ mod tests {
                 title: Some("Test".to_string()),
                 project_id: None,
                 workspace_id: None,
+                origin: SessionOrigin::Explicit,
             },
         };
         let json = serde_json::to_string(&req).unwrap();
@@ -6079,11 +7100,17 @@ mod tests {
                 title,
                 project_id,
                 workspace_id,
+                origin,
             } => {
                 assert_eq!(directory, "/tmp/legacy");
                 assert_eq!(title, None);
                 assert_eq!(project_id, None);
                 assert_eq!(workspace_id, None);
+                assert_eq!(
+                    origin,
+                    SessionOrigin::Explicit,
+                    "an absent origin keeps the meaning every old caller had"
+                );
             }
             other => panic!("expected legacy SessionCreate, got {other:?}"),
         }
@@ -6096,6 +7123,7 @@ mod tests {
             title: Some("Identity-aware".to_string()),
             project_id: Some("project-1".to_string()),
             workspace_id: Some("workspace-1".to_string()),
+            origin: SessionOrigin::Action,
         };
 
         let json = serde_json::to_string(&request).unwrap();
@@ -6111,7 +7139,7 @@ mod tests {
         assert_eq!(PROTOCOL_VERSION, 2);
     }
 
-    /// C002 (ADR-0060): the compaction request and its answer round-trip
+    /// The compaction request and its answer round-trip
     /// over the wire shape, and the wire shape is the one the daemon's
     /// effect table builds.
     #[test]
@@ -6834,8 +7862,26 @@ mod tests {
     }
 
     #[test]
+    fn media_part_metadata_round_trips_without_inline_payload_bytes() {
+        let part = MediaPartDto {
+            media_type: "image/png".to_owned(),
+            handle: "ctx://tool/s1/2/c3/media-0".to_owned(),
+            size_bytes: 86_016,
+            name: Some("diagram.png".to_owned()),
+            width: Some(1440),
+            height: Some(900),
+        };
+        let encoded = serde_json::to_value(&part).expect("media metadata serializes");
+        assert_eq!(encoded["handle"], part.handle);
+        assert!(encoded.get("bytes").is_none());
+        let decoded: MediaPartDto =
+            serde_json::from_value(encoded).expect("media metadata deserializes");
+        assert_eq!(decoded, part);
+    }
+
+    #[test]
     fn the_awaited_document_responses_carry_no_lsp_sync_state() {
-        // ADR-0065 §7: change, save, and reload were not made asynchronous,
+        // ADR-0065: change, save, and reload were not made asynchronous,
         // so their `lsp_degraded` keeps its awaited meaning and the witness
         // field must not appear on them.
         for response in [
@@ -6859,6 +7905,151 @@ mod tests {
                 "{response:?} must not carry lsp_sync: it would claim a \
                  publication deadline this response still awaits"
             );
+        }
+    }
+
+    #[test]
+    fn model_favorites_requests_round_trip_and_tolerate_an_older_payload() {
+        let favorites = vec![
+            ModelFavoriteDto {
+                connection_id: Some("conn-opencode".to_owned()),
+                model_id: "opencode_go/muse-spark".to_owned(),
+                reasoning: Some(ReasoningOverride::Effort {
+                    level: "high".to_owned(),
+                }),
+            },
+            ModelFavoriteDto {
+                connection_id: None,
+                model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+                reasoning: None,
+            },
+        ];
+        let set = CoreRequest::ModelFavoritesSet {
+            favorites: favorites.clone(),
+            expected_revision: Some(4),
+        };
+        let encoded = serde_json::to_value(&set).expect("the favorites write encodes");
+        assert_eq!(encoded["type"], "model_favorites_set");
+        assert_eq!(encoded["expected_revision"], 4);
+        let decoded: CoreRequest =
+            serde_json::from_value(encoded).expect("the favorites write decodes");
+        match decoded {
+            CoreRequest::ModelFavoritesSet {
+                favorites: decoded_favorites,
+                expected_revision,
+            } => {
+                assert_eq!(decoded_favorites, favorites);
+                assert_eq!(expected_revision, Some(4));
+            }
+            other => panic!("expected ModelFavoritesSet, got {other:?}"),
+        }
+
+        let get = CoreRequest::ModelFavoritesGet;
+        let encoded_get = serde_json::to_value(&get).expect("the favorites read encodes");
+        assert_eq!(encoded_get["type"], "model_favorites_get");
+        let decoded_get: CoreRequest =
+            serde_json::from_value(encoded_get).expect("the favorites read decodes");
+        assert!(
+            matches!(decoded_get, CoreRequest::ModelFavoritesGet),
+            "expected ModelFavoritesGet, got {decoded_get:?}"
+        );
+
+        let legacy: CoreRequest = serde_json::from_value(serde_json::json!({
+            "type": "model_favorites_set",
+            "favorites": [{ "model_id": "deepseek/deepseek-v4.1-flash" }],
+        }))
+        .expect("a payload predating optional fields still decodes");
+        match legacy {
+            CoreRequest::ModelFavoritesSet {
+                favorites: decoded_favorites,
+                expected_revision,
+            } => {
+                assert_eq!(
+                    decoded_favorites,
+                    vec![ModelFavoriteDto {
+                        connection_id: None,
+                        model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+                        reasoning: None,
+                    }]
+                );
+                assert_eq!(expected_revision, None);
+            }
+            other => panic!("expected ModelFavoritesSet, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn model_favorites_responses_round_trip_with_an_identity_only_field_set() {
+        let response = CoreResponse::ModelFavorites {
+            favorites: vec![ModelFavoriteDto {
+                connection_id: Some("conn-opencode".to_owned()),
+                model_id: "opencode_go/muse-spark".to_owned(),
+                reasoning: Some(ReasoningOverride::Budget { tokens: 4096 }),
+            }],
+            revision: 9,
+        };
+        let encoded = serde_json::to_value(&response).expect("the favorites response encodes");
+        assert_eq!(encoded["type"], "model_favorites");
+        assert_eq!(encoded["revision"], 9);
+        let top_level: std::collections::BTreeSet<&str> = encoded
+            .as_object()
+            .expect("the response is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            top_level,
+            ["type", "favorites", "revision"].into_iter().collect()
+        );
+        let favorite = &encoded["favorites"][0];
+        let favorite_keys: std::collections::BTreeSet<&str> = favorite
+            .as_object()
+            .expect("each favorite is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            favorite_keys,
+            ["connection_id", "model_id", "reasoning"]
+                .into_iter()
+                .collect()
+        );
+        let reasoning_keys: std::collections::BTreeSet<&str> = favorite["reasoning"]
+            .as_object()
+            .expect("the reasoning option is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            reasoning_keys,
+            ["mode", "tokens"].into_iter().collect(),
+            "the reasoning option carries only its mode and value, never credential fields"
+        );
+        let serialized = encoded.to_string().to_ascii_lowercase();
+        for forbidden in ["secret", "api_key", "apikey", "bearer", "password"] {
+            assert!(
+                !serialized.contains(forbidden),
+                "the favorites payload must stay secret-free; found {forbidden}"
+            );
+        }
+        let decoded: CoreResponse =
+            serde_json::from_value(encoded).expect("the favorites response decodes");
+        match decoded {
+            CoreResponse::ModelFavorites {
+                favorites: decoded_favorites,
+                revision,
+            } => {
+                assert_eq!(
+                    decoded_favorites,
+                    vec![ModelFavoriteDto {
+                        connection_id: Some("conn-opencode".to_owned()),
+                        model_id: "opencode_go/muse-spark".to_owned(),
+                        reasoning: Some(ReasoningOverride::Budget { tokens: 4096 }),
+                    }]
+                );
+                assert_eq!(revision, 9);
+            }
+            other => panic!("expected ModelFavorites, got {other:?}"),
         }
     }
 }

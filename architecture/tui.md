@@ -88,6 +88,15 @@ failure exist **only** on this stream.
 | `PermissionPending` / `QuestionPending` | open the matching dialog |
 | `SessionUpdated` | apply the carried title directly; id-only events fall back to a bounded single-session metadata refresh |
 
+One applier serves both transports, and it is where workspace scope is
+enforced. `record_file_changed_in_workspace` refuses an event whose
+`workspace_id` does not equal the active tab's workspace before it records a
+`ChangedFile` row, republishes sidebar rows or arms the debounced Files-tree
+refresh. The in-process `AppEvent::FileChanged` entry
+(`record_file_changed`) passes `None`, because the global bus is process-local
+and carries no identity; a daemon-attached frontend therefore cannot add
+another workspace's path to its own changed files.
+
 Usage reaches the footer on `TurnCompleted`, not on
 `AppEvent::AgentFinished`: that bus event is intentionally not mapped across
 the daemon boundary (see `core::map_app_event_to_core_event`), so it is never
@@ -127,6 +136,8 @@ cannot break an older TUI. `TurnFailed` is the load-bearing arm: the TUI sets
 `SessionStatus::Working` optimistically at submit time, so without a terminal
 event a failed turn looks like an eternal "working" with no error anywhere.
 There is no polling fallback — `SessionMessagesLoad` is user-triggered.
+
+On session activation, `App::apply_session_activated` queues `TuiCommand::LoadSessionMessages`. The registered `start_load_session_messages` task sends `CoreRequest::SessionMessagesLoad`; `apply_session_messages_loaded` accepts the completion only for the current request and still-active session. Returned daemon rows populate the transcript: a nonempty result replaces the local view, while a core or DTO-conversion error is surfaced rather than treated as an empty success. A successful empty result does not fabricate rows or erase unsynced local rows. `client_driven_load_for_an_inactive_session_is_ignored` and `client_driven_load_records_the_caller_session_id_in_its_request` in `crates/codegg-tui/src/commands/sessions.rs` exercise the active-session and request envelope path; `session_messages_stale_result_ignored` in `crates/codegg-tui/src/lib.rs` covers stale request rejection at the apply seam.
 
 `remote_event_rx` (`handle_remote_event`, `RemoteTuiMessage`) is the separate
 **server/WS** path and is `None` in local socket mode.
@@ -170,6 +181,20 @@ use `session_state.project_dir` or process `current_dir()` to choose a
 project, and must never change process cwd. The launch directory is used only
 once by the CLI/bootstrap composition path to create the initial compatibility
 tab.
+
+Daemon-effect commands use the active tab's daemon-assigned project and
+workspace identities when no session is attached. With an attached session, its
+durable binding and session ID take precedence; a mismatch with the active tab
+is logged. The daemon validates this scope by lookup and refuses unbound or
+unresolvable bindings with a reason rather than registering a path or falling
+back to process cwd.
+
+**Presentation vocabulary follows the same identity boundary.** `project` names the
+logical catalog entity; `workspace` names one concrete checkout and its root or
+binding. Rendered copy must not use one as a synonym for the other. If an action
+can target either, name both or use a neutral phrase such as `prompt target`.
+This rule does not rename durable IDs, protocol/config keys, command tokens, or
+containment terminology.
 
 The local project picker flow (`WorkspaceRegister` -> `ProjectRegister`)
 runs under the implicit/proven LocalOwner principal and continues to work
@@ -366,7 +391,8 @@ only. `cancelled_count` increments on `cancel_kind`/`cancel`.
 every iteration including idle.
 
 **Shutdown**: `App::prepare_shutdown()` cancels all registered tasks and
-kills shell handles.
+kills shell handles. It issues no core request, so graceful frontend exit does
+not cancel a daemon-owned turn; `prepare_shutdown_does_not_issue_core_requests_for_a_running_turn` in `crates/codegg-tui/src/lib.rs` protects that boundary.
 
 Human-shell promotion UI state is only a projection of the authoritative
 session owner. The TUI waits for the stage acknowledgement before presenting
@@ -420,7 +446,7 @@ holds `root`, `branch`, `dirty`, `staged_count`, `unstaged_count`,
    `apply_refresh_error(...)`. Both return `false` for stale generations.
 
 **Triggers**: `SelectSession`, `App::set_session`, session reload, and
-`ensure_tui_cmd_channel` when a session was already bound.
+`ensure_tui_cmd_channel`.
 
 **The channel must exist before the first trigger.** `set_session` ends with
 `start_refresh_git_sidebar`, and `spawn_registered_tui_task` returns `None`
@@ -428,8 +454,21 @@ when `tui_cmd_tx` is `None` — the probe is dropped with no diagnostic. `main`
 used to call `set_session` first and `ensure_tui_cmd_channel` afterwards, so
 the startup probe never ran, `branch` stayed `None` for the life of the
 process, and the sidebar read "not a git repo" inside a real repository.
-`ensure_tui_cmd_channel` now re-issues the probe when it finds a session
-already bound, making the ordering mistake self-correcting.
+`ensure_tui_cmd_channel` now re-issues the probe, making the ordering mistake
+self-correcting.
+
+**A sessionless launch probes too.** The trigger is unconditional:
+`App::active_workspace_root` resolves the active tab's root, so a launch that
+has not created a chat session still gets a git status. The probe is
+*deferred*, never dropped, when the channel is created outside a Tokio
+runtime. `App::arm_startup_work` records `pending_startup_work` instead of
+spawning, and `run_event_loop` calls `App::reissue_pending_startup_work` from
+inside the runtime. A refused spawn would be lost for good, because
+`ensure_tui_cmd_channel` returns early once the channel exists.
+
+**The command channel is shared.** The git probe, the sidebar snippet list and
+the frontend's own commands all post on `tui_cmd_tx`, so a receiver looks for
+the command it is waiting for instead of assuming it is the first one.
 
 **Three distinct sidebar states, not two.** The widget renders
 `checking git…` while `loading`, the actual probe failure when `error` is
@@ -501,10 +540,27 @@ projection subscription path. The TUI owns no observation truth.
   `on_permission_confirm`, and `submit_question_answers`. The header
   renders `👁 OBSERVING <session> (read-only) · <state>` (locator +
   coarse status only, never content).
+- **Snapshot, replay, and binding**: `apply_observe_subscribed` and
+  `apply_observe_resumed` validate the subscription, project/session,
+  descriptor, cursor, and snapshot as one binding. Replay installs its
+  authoritative snapshot before folding events. A cursor resume is used only
+  while the local observer subscription, descriptor, cursor, and snapshot are
+  still bound; otherwise `resume_observe` issues a fresh session subscribe
+  with no cursor and waits for its authorized snapshot.
+- **Live and resync**: `App::apply_core_event` routes only the bound
+  observer subscription/stream to observer state. Bounded pre-install events
+  drain after the snapshot/replay is installed; accepted events advance and
+  acknowledge the observer cursor, while a sequence gap requests resync.
+- **Cleanup and rendering**: stop and authorization loss evict only
+  observer-owned projection state and unsubscribe best-effort; primary
+  session state is preserved. The observer viewport outranks change review
+  and subagent tabs and replaces Workspace content while active. Its bounded
+  header contains only the session locator and coarse lifecycle state, never
+  route context or observed content.
 - **Reconnect**: `App::on_projection_reconnect` bumps the observer epoch
-  and resumes from the authoritative cursor; revocation denies as
-  `project_not_found` daemon-side. Full matrix in
-  `architecture/presence.md`.
+  and resumes from a still-bound cursor or falls back to a fresh authorized
+  subscribe. Revocation denies as `project_not_found` daemon-side. Full
+  matrix in `architecture/presence.md`.
 
 ### Project Chat (Project Collaboration M002)
 
@@ -692,6 +748,18 @@ ones: a turn parked on a permission prompt, and a provider backing off between
 retries. Both read as a silent screen. A closed set also means the renderer
 cannot be handed a phase it does not know how to draw.
 
+**Thinking phrases ride the same cadence.** While the phase is `Thinking` or
+`Writing`, `ActivityIndicator::line_at` takes its label from the bounded
+`spinner::THINKING_PHRASES` pool through the pure `thinking_phrase(elapsed,
+seed)` — `SPINNER_FRAME_INTERVAL` ticks divided by `PHRASE_HOLD_FRAMES` (30
+frames, three seconds), so the phrase rotates on the one 100 ms clock and a
+test can pin any instant. `MessagesWidget` seeds each activity from a monotonic
+`activity_seq`: a new phase advances the seed (changing the phrase at once) and
+`end_activity` resets it. Approval wait, retrying, tool and queued phases keep
+their exact `ActivityPhase` labels; a phrase never replaces a fact the user acts
+on. The renderer reserves the activity row before sizing the message window so
+a full transcript cannot clip the spinner off the tail.
+
 Every phase describes the **main agent's own stream**, and each is announced by
 an event that has to be wired to it. A main agent **blocked on delegated work is
 deliberately not a phase here**: it emits nothing while it waits, so an
@@ -733,8 +801,20 @@ The task state moved to the **tasks overlay** (`Ctrl+T`), which already unifies
 todos, in-flight subagents, and live jobs and is *on demand*. The situational
 facts that were on the strip's row 0 — a latched turn failure, an armed exit
 confirmation — moved to the **row above the composer**
-(`App::situational_hints`), which is the main buffer's one *situational*
-surface. Nothing is reserved between the transcript and the composer any more,
+(`App::situational_facts`), which is the main buffer's one *situational*
+surface.
+
+**One fact per part, and the failure owns the tail.** `fit_parts` renders an
+empty row when its **first** part exceeds the budget, so a row built as one
+joined string was erased whole by a long latched failure — the blocked-project
+statement vanished from the row even though it was still true. Each fact is now
+a part of its own and is bounded with `wrap::ellipsize_to_width` first, so a
+narrow row shortens a fact instead of emptying the row. The latched failure is
+pushed **after** the keys: it is the one fact with another home (the composer's
+own `✗` glyph and the status strip), so it is what a full row drops, and the
+key hints stay above it. Regression test
+`app::turn_submit::tests::a_long_failure_cannot_erase_the_blocked_project`;
+receipt `trust2-20261211T034627` (16/16). Nothing is reserved between the transcript and the composer any more,
 so the transcript cannot reflow when the turn state changes: there is no row
 that appears or vanishes.
 
@@ -768,6 +848,22 @@ Three properties are load-bearing:
 - The transient toast after `/reasoning` is **preserved** — it confirms the
   action — but it is no longer the only place the selection is visible.
 
+**The element became selectable, and that is not the same as becoming
+conditional (M007).** `/statusline` lets the owner choose which elements the
+footer row carries, and `reasoning` is one of them: it is on by default, and
+the owner can turn it off. The invariant survives because *who* hid it is the
+question that decides. A segment disappears when the **owner's saved
+selection** omits it — a persisted choice the owner made — and never because
+the daemon resolved a *different* value. So there is still no branch on the
+reasoning state anywhere: `build_status_summary` produces the fact
+unconditionally, `components/status_segments.rs` holds the reasoning id as one
+row of a data table, and the only thing that can hide the segment is the
+selection. `scripts/check_tui_reasoning_surface.py` was **extended** for that
+reason — the same conditional regex now runs over the segment registry as well
+as over the producer, so a branch on the reasoning *value* inside the registry
+fails the guard. Hiding a segment is a preference over the footer; it is not a
+condition on the state.
+
 **The indicator moved once.** The branch that introduced it put the chip in the
 working strip's reserved row 0. `main` later deleted the working strip as part
 of its buffer-chrome roadmap — the strip's height was subtracted from the
@@ -786,6 +882,20 @@ write puts the daemon's last known value back and surfaces the typed refusal
 (`preference_conflict`, `invalid_reasoning_selection`,
 `reasoning_vocabulary_unsupported`, `reasoning_capability_unsupported`) instead
 of swallowing it.
+
+**One revision backs every runtime preference (M011).** `RuntimePreferenceStore`
+keeps approval mode, sandbox profile, network intent, last model, task model and
+reasoning selection in one row, so any successful preference read or write
+advances the same revision and invalidates every other axis's cached
+compare-and-set value. The TUI therefore adopts each daemon-returned revision
+across the reasoning, policy and task-model caches through
+`App::adopt_runtime_preference_revision` (monotonic, so a late completion never
+moves a cache backwards). Without that, `/reasoning` followed by `/approval` —
+or the reverse — fails with `preference_conflict` before the daemon has any
+genuine concurrent writer. A session selection write bumps that row too:
+`SessionSelectionUpdated` returns the preference row the daemon wrote and the
+selection-load completion adopts its revision before refreshing the dialog, so
+committing a connection/model choice cannot leave the policy cache stale.
 
 Because the selection is daemon state, the turn carries **no** explicit
 override: `TurnSubmit.reasoning` is `None`, so the daemon's persisted
@@ -1013,6 +1123,14 @@ wraps onto three visual rows is three rows on screen; a count taken from the
 number of logical lines would let the view stop short of the real end and
 would claim a line count the screen never showed.
 
+**The subagent view shares the transcript's scrollbar.** When wrapped content
+exceeds the viewport the renderer reserves the same one-column gutter
+(`viewport_with_scrollbar`), re-measures at the narrowed width, and paints the
+same `render_vertical_scrollbar` primitive from `subagent_scrollbar_geometry`;
+content that fits keeps the full width and paints no bar, and the thumb position
+clamps to the scroll extent. The transcript still owns `frame_plan.scrollbar`
+for click routing, so the subagent gutter does not claim clicks.
+
 **The scroll position is anchored.** A view pinned to the bottom follows
 newly recorded rows; a view the reader scrolled **up** from stays exactly
 where they left it, because a new row must not yank the view away from what
@@ -1061,13 +1179,16 @@ two-character persona reads as a rendering fault. The glyph is counted in the
 same arithmetic, because a marker that is painted but not measured is a marker
 that paints past the width the budget promised.
 
-**Subagent buffer** (`SubagentState::open`). Clicking a row replaces the
-transcript in the viewport rect rather than opening a modal, so `Esc` has one
-unambiguous meaning — return to the main buffer. The `Esc` arm sits below the
-modal short-circuit (so `Esc` still closes a dialog in front of it) and above
-every other handler (so nothing can swallow the key that dismisses it). The
-view holds its own captured row, so a run dropping out of the next snapshot
-does not yank the buffer out from under the reader.
+**Subagent buffer** (`SubagentState::open`). Clicking a row or opening the
+row from the sessions panel replaces the transcript in the viewport rect, and
+`open_subagent_tab` activates the center tab so the opened run is the one on
+screen. `Esc` returns to the main buffer without closing the tab or stopping
+its run; the tab stays open and reselectable, and only `Shift+X`
+(`CloseCenterTab`) removes it. The `Esc` arm sits below the modal
+short-circuit (so `Esc` still closes a dialog in front of it) and above every
+other handler (so nothing can swallow the key that returns to Main). The view
+holds its own captured row, so a run dropping out of the next snapshot does not
+yank the buffer out from under the reader.
 
 **The viewport rect has exactly one owner.** `render()` decides between three
 candidates and renders exactly one of them into the rect: the route's own view
@@ -1105,7 +1226,7 @@ when it is accurate. Group order is a property of `build_task_rows`, not of the
 order the sources happen to arrive in.
 
 Filtering here is by *liveness*, and it is deliberately different from the
-session panel's (§ "Keyboard sidebar and agent-tree inspection"). The overlay
+session panel's (§ "Keyboard sidebar and subagent inspection"). The overlay
 answers "what is this turn waiting on", so finished subagents and completed
 jobs are dropped; the panel is a persistent index, where a row disappearing
 while you read it would be worse than a stale one. `is_live_state` is the
@@ -1460,6 +1581,16 @@ Two properties the push depends on:
   prompt into the durable projection store behind a check the
   `UserPromptQueueList` descriptor never ran.
 
+### The `/snippet` box
+
+`/snippet` (`components/dialogs/snippet.rs`, `SnippetDialog`) is a FocusManager-owned box over a corpus the daemon owns. It holds `SnippetListState::{Reading, Ready, Unavailable}`; `Reading` and `Unavailable` never paint a count, and `Ready(vec![])` is the only state that renders `No snippets`. The `d` action mounts a visible delete confirmation: `y` emits the compare-and-set delete, while `Esc` clears the armed state and leaves the record. `Tab` and `BackTab` switch the editor between title and body. A daemon-reported over-bound body remains intact in the open editor and the refusal includes its byte limit.
+
+One `SnippetIntent` enum (`commands/snippet.rs`) carries every gesture, and one function (`insert_body`) is the only path from a stored body to the composer: it calls `PromptWidget::paste` and nothing else, so an insertion cannot submit, expand a placeholder, or start a run. `InsertTitle` and `EditTitle` use exact title resolution; duplicate titles are refused with the count and all ids.
+
+The Session panel's `snippets` section (`SectionId::SNIPPETS`, registered in `components/session_sections.rs`) paints one row per listed title with the count in its header. Keyboard and pointer activation resolve to `SidebarActivation::InsertSnippet(title)` and `SnippetIntent::InsertTitle`, using the same list and title-resolution route as `/snippet <title>`. Its `SidebarSnippetState::{Unknown, Loading, Loaded, Unavailable}` distinguishes an unrequested/in-flight list, a verified empty list, and a failed read; only `Loaded` may paint `No snippets`, while failure paints `snippets unavailable`.
+
+The slash completion source reuses the cached sidebar snippet list: `/snippet ` and `/snippet edit ` show title labels, prefix-filtered and bounded to `MAX_SNIPPET_COMPLETION_ROWS` (64). Accepting a row dispatches the corresponding insert/edit purpose; a typed exact title remains a fallback if it is absent from the displayed rows.
+
 ### The `/queue` box (M004)
 
 M003 made the projection exist. M004 is the first milestone a user can
@@ -1501,11 +1632,10 @@ the TUI does not have:
 
 Two wiring facts that are easy to get wrong:
 
-- `Dialog::Queue` has **no key arms** in `handle_dialog_key_legacy`, and must
-  not get any. That router is `#[cfg(any())]`-disabled and `FocusManager` is
-  the sole key authority, so such an arm would compile and do nothing.
-  `Dialog::Queue` is also absent from `App::dock_target`, so the box is a modal
-  and never docks even though it declares `docks_as_viewer()`.
+- `Dialog::Queue` owns its keys in its component, reached through `FocusManager`,
+  the sole key authority; there is no app-side dialog router. It is absent from
+  `App::dock_target`, so the box remains modal and never docks despite declaring
+  `docks_as_viewer()`.
 - `close_dialog`'s `Dialog::Queue` arm cancels `DialogState::queue_delete_request`,
   `queue_add_request`, `queue_edit_request`, `queue_reorder_request`, and (M006)
   `queue_send_request`, so a mutation still in flight when the box closes cannot
@@ -1792,10 +1922,12 @@ it. Its contract:
   into the concatenation of the input spans' contents.
 - **A terminal control sequence is one atomic, zero-width token.** It never
   ends a word, never consumes row width, and is never split across two rows.
-  The OSC-8 hyperlink form therefore keeps its opener and its closer whole
-  across a wrap, and the URL duplicated in the sequence's parameters consumes
-  **no** row width — a hyperlink's target is a parameter of the sequence, not
-  text.
+  An OSC-8 hyperlink would keep its opener and its closer whole across a wrap,
+  and the URL in the sequence's parameters would consume **no** row width — a
+  hyperlink's target is a parameter of the sequence, not text. Nothing the TUI
+  produces carries such a sequence today (see "The prose path carries no
+  OSC-8"), so this is the engine's contract for an out-of-band writer, not a
+  path the cell buffer takes.
 
 A `width` of zero returns the source as one unwrapped row, and an empty source
 returns one empty row, so the row count is never zero for a non-empty buffer.
@@ -1804,6 +1936,14 @@ The contract above is **unchanged by M006**, which changed only the wrap's
 internal cost: the rows, the byte offsets, the styles and the escape handling
 are the same, and an OSC-8 opener and closer still travel whole. What became
 linear is recorded under "The render path's caches (C006)".
+
+**The prose path carries no OSC-8.** A ratatui cell buffer holds one symbol
+per cell, so the zero-width `ESC` of an OSC-8 sequence cannot reach the
+terminal: its parameters are painted as literal text and the visible URL is
+duplicated. The assistant-prose link builder therefore emits the visible text
+under the theme's link style and no terminal hyperlink at all. The wrap
+engine still treats a control sequence atomically for any out-of-band writer
+that carries one; the cell-buffer path must not produce one.
 
 **Which paths use it.** The model-authored text — the assistant prose, the
 reasoning body and the streaming tail — reaches the renderer through the
@@ -1981,6 +2121,23 @@ Two exceptions to the one-row header, and both are deliberate:
   the summary (duration, exit code) is dropped so the name, the counter and
   the affordance survive. The affordance is never clipped.
 
+### Advisor consultation row (M002)
+
+`/advisor` is a daemon-catalog-owned status read. The daemon resolves `[advisor]`
+through the shared `crate::advisor::resolve` path with the selected session's provider
+context, bounded to five seconds. The status distinguishes off, resolved, and configured
+but unresolvable, and includes the deadline and the forwarding disclosure.
+Model changes remain configuration edits because the session selection is for the turn's
+provider/model, not an independent advisor selection.
+
+The consultation itself uses the ordinary tool-call disclosure. The call takes **no
+arguments** — the conversation is its input — so the row shows the tool's identity alone and
+never a target, and completed advice stays collapsed until expanded. While running, the row shows elapsed
+time measured locally from the observed `ToolStarted`; the existing render cadence
+refreshes it, and the matching `ToolCompleted` freezes the value. Neither event publishes
+the advisor model or elapsed duration, so the row does not claim a model. Its guidance
+points to `/stop`, which stops the turn; there is no per-consultation cancel action.
+
 ### A row resolves to its part, not to its message
 
 `crates/codegg-tui/src/components/messages/layout.rs` records the **part boundaries**
@@ -2002,12 +2159,17 @@ them, and its assistant branch `build_assistant_parts_lines` pushes a
 arm. `push_message` then translates the spans through the blank-collapse, so a
 part's recorded range is the range of what is **drawn**, not of what was
 emitted. `find_part_at_line` binary-searches `part_offsets` exactly as
-`find_message_at_line` does `message_offsets`, and the message-level
+`find_message_at_line` does `message_offsets`, then returns a part only when
+the target row falls within that candidate's recorded range; the message-level
 resolution is untouched.
 
-The resolution path is `MessagesWidget::part_at_viewport_line(line)` →
-`cache.find_part_at_line(scroll_position() + line)` →
-`Option<(msg_idx, RowPart)>`.
+Viewport lines first pass through `content_line_at_viewport_line`: rows reserved
+for search chrome have no content target, and content rows subtract
+`search_chrome_rows()` before adding `scroll_position()`. Rendering reserves the
+same search-chrome rows, so click coordinates stay aligned with the painted
+transcript. The resolution path is
+`MessagesWidget::part_at_viewport_line(line)` →
+`cache.find_part_at_line(content_line)` → `Option<(msg_idx, RowPart)>`.
 
 The **click handler** (`App::dispatch_click` → `on_click`, the viewport arm)
 resolves the **part** and toggles **that** part:
@@ -2043,16 +2205,21 @@ keybind editor.
 - `Ctrl+O` still opens the workspace dashboard in **both** maps. The new chord
   is additive; it does not take the dashboard's key.
 - The palette command is **`/expand-all`** (aliases `expand-disclosures` and
-  `collapse-all`), dispatched to the same handler, so the toast is identical.
-- The toast reads **"all details expanded"** or **"all details collapsed"**.
+  `collapse-all`), dispatched to the same handler.
+- **Neither press announces itself.** The transcript shows which way the
+  disclosure went, so the gesture is not a toast: it reported what the
+  operator had just done and could see. This supersedes the acceptance
+  criterion in
+  `plans/implementation/tui-main-buffer-text-rendering/004-row-precise-disclosure-and-expand-all.md`
+  (notification-surface M002, 2026-11-29).
 
 Expansion covers every tool call and every reasoning block. Model prose is
 untouched — it is never collapsed, so there is nothing to expand.
 
 **The key-authority guards were repaired, not extended.**
-`scripts/check_tui_composer_key_authority.py` now models **five** chords (the
-new one included) and polices the new chord-only action with its **existing**
-rules: bound in both maps, reachable by a chord and never by the bare claimed
+`scripts/check_tui_composer_key_authority.py` models **four** chords — five
+until `OpenDiff`'s `Ctrl+Alt+D` was retired — and policed the new chord-only
+action with its **existing** rules: bound in both maps, reachable by a chord and never by the bare claimed
 letter (`o` is the composer's), and documented under its modifier chord. Its
 brace matcher was repaired to be comment- and literal-aware — it previously
 stopped at a `}` inside a comment and so had never seen the second half of the
@@ -2061,10 +2228,134 @@ prose** (66 → 72 Normal-mode chords; "three" → "two" guard-block chords),
 corrected against the guard's own summary line. **No new static guard was
 added.**
 
-### Long Output → Info Dialog
+### Command output → Info Dialog
 
-`App::show_short_or_info(info_type, lines)` routes output to short toast
-(≤3 lines) or scrollable `InfoDialog`. Dialog reused if already open.
+`App::show_short_or_info(info_type, lines)` opens or refreshes the scrollable
+persistent `InfoDialog` through `App::open_info_dialog`; the short-toast branch
+was removed, so usage, reports, lists and short structured results all land in
+the dialog selected by `info_type`. An already-mounted `InfoDialog` is updated
+in place rather than stacked.
+
+### The notification surface
+
+`ToastManager` (`crates/codegg-tui/src/components/toast.rs`) is the only toast surface: four
+`ToastLevel` values (`Info`, `Success`, `Warning`, `Error`), at most ten live, three painted, and a
+50-record retained history that `tick` never shrinks.
+
+Live notifications are identified by message and emitting callsite. A repeated
+message from the same callsite replaces its live toast and restarts its display
+duration; each occurrence remains in the bounded notification history.
+`TuiLayout::plan_frame` publishes the banner as a floating overlay in
+`FramePlan::toast` — flush to the frame's right edge, starting at the
+transcript's first row — and `App::render` paints the manager only there. It
+takes no row from the composer and cannot move the transcript floor: the
+overlay is bounded by the transcript it covers, painted after the panels so it
+floats over a docked column, and before the dialog so a modal still wins.
+
+The box is opaque. `ToastManager::render` clears the area it owns and gives the
+toast's block the theme's background, so the column the toast floats over
+cannot bleed through the message: a toast is a box, and a box whose interior
+shows the surface behind it is not a box. The clear is what makes the box
+opaque — a background alone recolours the cells under the box and leaves their
+characters standing, so the panel's text reads through the message. The border
+keeps the level's colour and the body keeps the theme's foreground, so the
+text itself is unchanged.
+
+The box is sized before it paints, so the height estimate and the paint must be the
+same rows: `toast_height` counts with `crate::wrap::wrap_count` and the painter draws
+the rows `crate::wrap::wrap_to_strings` produced. A character count is not a row count
+— a message whose words break early is taller than its length suggests, and the
+mismatch clipped the last row, which is how a two-identifier notice lost its second
+identifier.
+
+What may become a toast is recorded, not remembered. `docs/toast-disposition.toml` carries one
+entry per `path` + `symbol` + constructor, and the vocabulary is closed to the policy classes: a
+live production site must carry `alert`; `test` records unit-test code asserting the notification
+surface; and `removed` is a zero-count tombstone whose `messages` record what went and whose `rule`
+names the surface that carries the information now. `scripts/check_toast_disposition.py` fails on
+an unrecorded site, a stale entry, a live production disposition outside `alert`, and a
+resurrected tombstone; its `--write --decisions FILE` writer is the only manifest writer. The
+decisions JSON has `new` reviewed alert sites and `transitions` for existing production sites,
+which may re-dispose to `alert` or retire to `removed` with non-empty `messages`; the writer
+refuses to mutate or resurrect a tombstone, retire a live site, or re-dispose a stale site to
+`alert`, and it refreshes recorded counts and message expressions from the tree. The four rules
+the dispositions encode: a toast announces something the operator may have missed; it is never the only place a message is seen; it never repeats text the destination surface
+renders; and it is never generated by a direct action.
+
+The additional rules are:
+
+5. A toast is not a log line. Information that records what the system did belongs in the log; a
+   toast must carry something the user should be aware of and act on.
+6. It never echoes back an action the user just performed.
+7. It never carries usage hints or key-mapping hints.
+8. It never reminds the user how to perform another action based on an action they just performed
+   (for example, a reminder to press Escape to return to normal mode).
+9. It never guides the user to use the software. If a toast carries only advice about what the user
+   should do next, it is not a valid toast.
+
+Toasts are for errors, warnings, agent and subagent stops and failures, an agent asking a question
+(useful when the user is looking at another surface), and comparable events the user should be aware
+of. This class list is closed: a site outside it is a log record, or belongs on a persistent
+surface that outlives the box.
+
+The constructor set is the alert vocabulary, and each constructor states its class where it is
+declared (`crates/codegg-tui/src/components/toast.rs`): `error` and `warning` are the alert class
+(a failure the operator may have to report; a condition they may have to act on), `success` is an
+asynchronous completion they may have navigated away from, `info` is a missable outcome that is
+neither — the refusal that explains why a key did nothing or a neutral completion — and `add` is
+the single funnel, for a call site that builds the `Toast` itself. These descriptions do not widen
+the closed class above: each site still has to fit that class, and an action hint or next step alone
+is not a toast. Every one of them carries the I2 obligation: the same information must also reach a
+surface that outlives the box.
+
+Every live production site is recorded `alert` regardless of which constructor it calls: the
+constructor states the level, and the manifest is what keeps an echo impossible to ship quietly —
+the site's rule is written down and reviewed, and a non-`alert` production disposition fails the
+guard.
+
+Prompt-state affordances live on the surface that owns the state, not in a toast. Arming a shell
+question renders `ASK #{id}` on the composer, the placeholder
+`Ask about shell run {id}… (Enter sends · Esc cancels)`, and the hint
+`Enter ask about shell run {id} · Esc cancel`; an armed stop renders the key hint ending
+`again to stop agent` above the composer; the sessions list's armed empty cleanup renders
+`delete {count} empty session(s)? C again confirms`; and opening the Project view relies on its
+title rather than announcing its keys. Each move is pinned by a render test. A live alert names
+its condition: guidance, key and usage tails are removed, except value enumeration (`Use stdout,
+stderr, or combined`; `Use the task id so the address is exact`) and the documented `/doctor`
+diagnostic pointer.
+
+Cross-session attention is one recorded `alert` site:
+`apply_core_event` in `crates/codegg-tui/src/app/mod.rs` renders a warning
+toast `"{class phrase}: {label}"` and never switches sessions. The
+daemon-owned forwarder (`src/core/attention.rs`, started beside
+`start_event_bridge` with its `EventLog` subscription created before spawn)
+maps live `QuestionPending` to `agent_question`, `TurnFailed` to
+`agent_failed`, `TurnCompleted` with stop reason `error` to `agent_failed`
+and every other completion to `agent_stopped`, and
+`SubagentCompleted`/`SubagentFailed` to `subagent_stopped`; it ignores its
+own attention events and unclassified events. The additive
+`CoreEvent::AttentionNotification { session_id, project_id, class, label }`
+carries identity, class and a single-line control-free label bounded to 80
+characters (project display name or bounded project-id fallback, `/`, session
+title or bounded id fallback); it never carries error text, question text, tool
+arguments or output. Delivery is raw and live-only: `event_matches_raw_filter`
+admits the event to any non-empty connection subscription filter, while
+`event_matches_filter` and replay exclude it; it is neither persisted in
+SQLite nor mapped into the projection. The receiving frontend skips the event
+when its session id is the active session (the origin's own dialog/status path
+handles it once) and when `notifications.cross_session` is false; the gate
+defaults to true, is stored on `App::cross_session_notifications` and
+refreshed on every config reload, and is read when the event arrives, so
+nothing is queued or replayed when it is later enabled. A burst from one origin
+collapses to one live toast via the message+callsite dedupe while every
+occurrence remains in history.
+
+The retained history is one body with two views.
+ `/logs` shows the daemon log tail followed by the
+notifications; `/toast` shows the notifications alone. `App::open_logs_window` takes a
+`LogsView` (`All` or `Notifications`) and a one-shot `pending_logs_view` lets `/toast` open the
+docked Logs panel at the notification view without changing what the panel shows to anyone else.
+One builder formats the records, so the two views cannot disagree about a record's shape.
 
 ### Interactive Terminals (M003)
 
@@ -2074,6 +2365,15 @@ TUI owns no PTY/process state: `App::interactive_terminals`
 handles/output, and `crates/codegg-tui/src/commands/interactive_terminal.rs` issues
 every mutation as a daemon `CoreRequest::InteractiveProcess*` operation
 through the TUI `CoreClient`.
+
+Workspace routing is canonical: an attached session's workspace binding remains
+authoritative; without a session, a new terminal uses the active project tab's
+daemon-assigned workspace ID. The TUI refuses when neither supplies a canonical
+identity and never derives one from a path or process cwd. The existing
+`InteractiveProcessCreateRequest.workspace_id` carries that identity, which the
+daemon resolves against registered workspaces before creating the PTY. The PTY is
+workspace-owned, the daemon remains the execution owner, and no chat session is
+created to obtain it.
 
 **The transport boundary: interactive terminals are delivered on the
 socket-daemon frontend, and refused by name everywhere else.** Every
@@ -2346,13 +2646,9 @@ The rule that makes the table worth having is the **fallthrough rule**:
 > A claimed letter is consumed by the composer even when the composer's verb
 > is currently a no-op. It must not silently become an unrelated app action.
 
-The interactive terminal panel already solved the same problem on a
-non-document surface, and its dispatch comment records the failure mode
-verbatim — *"a focused panel is consulted before Normal-mode actions, so an
-unclaimed `d` would silently become `OpenDiff` and never delete anything."*
-The panel's answer is to claim `d` unconditionally, even with an empty
-selection. The composer takes the same answer, and takes it **before any verb
-exists**.
+The interactive terminal panel makes the same precedence explicit: it claims
+`d` even with an empty selection. The composer takes the same answer, and
+takes it **before any verb exists**.
 
 **Every verb is live now.** M004 (motion), M005 (selection and clipboard) and M006
 (undo, redo and the insert transitions) have all landed their behaviour, so the
@@ -2395,13 +2691,14 @@ Insert without the claim table's help.
 | `w` | word forward | always | **live** — M004 |
 | `x` | select line | always | **live** — M005 |
 
-Four letters are **not** in the table, and each absence is deliberate.
-`space` keeps opening the help menu — ADR-0042's amendment puts the Helix
-copy gesture in the box that chord opens, so the composer claims neither
-`space` nor `y`, and one gesture has one owner. `g` keeps `GoToTop`; if a
-later milestone claims it, that milestone owns the re-spelling. `h` and `l`
-are not re-spelled: the existing actions already move the composer caret,
-which is exactly Helix `h` and `l`.
+Four keys are **not** in the table, and each absence is deliberate. `space`
+toggles the contextual space menu (ADR-0100) and is not a composer verb; the
+composer's copy verb (`y copy selection`) is an entry inside that menu, and
+`?` opens help. ADR-0100 superseded the 2026-10-19 space-chord amendment, so
+the composer still claims neither `space` nor a bare `y`. `g` keeps
+`GoToTop`; if a later milestone claims it, that milestone owns the
+re-spelling. `h` and `l` are not re-spelled: the existing actions already
+move the composer caret, which is exactly Helix `h` and `l`.
 
 That last exclusion rests on a **premise about the binding maps**, and a
 premise is only as good as the check on it. `h` and `l` were bound in the
@@ -2455,20 +2752,23 @@ and silently do nothing on another. A lowercase claim is the bare key only:
 the shifted spelling of a lowercase letter is a *different* character, and it
 is not the composer's.
 
-**Four app-level chords moved, and the capabilities did not.** The composer
-claimed the letters `x`, `d`, `i` and `a`, so the actions that owned them moved to
-chords that are not letters:
+**The composer claims four app-level letters.** `x`, `d`, `i` and `a` are
+consumed by the composer when claimed. The app-level actions with an existing
+chord spelling are:
 
-| Action | Was | Is |
+| Action | Claimed spelling | App-level chord |
 |---|---|---|
 | stop / resume the turn | `x` | `Ctrl+Alt+X` |
-| open diff | `d` (vim map) | `Ctrl+Alt+D` |
 | focus prompt | `i` (vim map) | `Ctrl+Alt+E` |
 | focus sidebar | `a` (vim map) | `Ctrl+Alt+S` |
 
-The `a` re-spelling is the one that **deleted** a binding rather than moving
-one. `FocusSidebar` already answered to `Ctrl+Alt+S` in **both** maps, so the
-vim map's bare `a` was a second spelling of an action that already had one; the
+The default `Ctrl+Alt+D` spelling for `OpenDiff` is gone. `OpenDiff` remains
+in the serialized action vocabulary, but its app-level dispatch arm is inert;
+this section does not imply a replacement chord.
+
+The `a` claim removed a redundant binding rather than moving an action.
+`FocusSidebar` already answered to `Ctrl+Alt+S` in **both** maps, so the vim
+map's bare `a` was a second spelling of an action that already had one; the
 bare spelling was the composer's to take, and nothing was lost with it. ADR-0042
 part 4's conflict table does not mention `a` — a gap in an accepted ADR, which
 is recorded in the roadmap's D6 row rather than papered over by editing the
@@ -2510,12 +2810,18 @@ claim table and the two binding maps, and fails when a letter is claimed
 twice, when a claimed letter can still reach an app-level action, when a
 re-spelled chord is missing from a map, when a re-spelled action has no chord
 to reach it by or still answers to a claimed key, when a capital claim misses
-an encoding, and when a claimed key bound under `SHIFT` has no `is_normal_only`
-entry. The same rules now cover the actions that were **born** as a chord: the
+an encoding, when a claimed key bound under `SHIFT` has no `is_normal_only`
+entry, and when an action it has **retired** is bound again or its dead chord is
+still taught by the help. The same rules now cover the actions that were **born** as a chord: the
 expand-all gesture has no bare spelling at all, so its chord is its only route
 to the user, and it answers to the same three rules — bound in both maps,
 reachable by a chord that is not a claimed key (`o` is the composer's), and
-documented under that chord. It carries a `--self-test`
+documented under that chord. `OpenDiff` is the one **retired** action: the chord
+it was re-spelled onto, `Ctrl+Alt+D`, reached an inert dispatch arm, so
+`RETIRED_ACTIONS` requires the opposite of every chord rule — no binding in
+either map, and no help row naming the dead chord. An action is in exactly one
+of the two dicts, so a name cannot be both reachable and retired. It carries a
+`--self-test`
 that injects each
 violation class, and it is wired into `scripts/verify.sh quick` and CI.
 
@@ -2656,51 +2962,40 @@ satisfy the same rules, and the cheapest way to prove that is to run the same
 rules against it rather than to write a second set of tests that says the same
 thing in different words.
 
-**The hint row above the composer is derived from the claim table.**
-`composer_verb_entries` (`crates/codegg-tui/src/composer_claims.rs`) is a read-only view over
-`COMPOSER_CLAIMS`: the live claims, each with its key, its human label, and the
-condition it carries. Three surfaces read it, and none of them keeps a copy:
+**The composer's contextual space menu is derived from the claim table.**
+`composer_verb_entries` (`crates/codegg-tui/src/composer_claims.rs`) is a
+read-only view over `COMPOSER_CLAIMS`: the live claims, each with its key, its
+full label for help, its concise `menu_label`, and the condition it carries.
+Three surfaces read it, and none of them keeps a copy:
 
-- The **hint row** (`App::composer_hint_row`, `crates/codegg-tui/src/app/mod.rs`) names the
-  composer's **keys** — not their descriptions. The descriptions live in the
-  help, one keypress away, and a row that spelled out fourteen verbs would not
-  fit a terminal: measured at eighty columns the grouped form runs to
-  ninety-four characters and loses the line motions to the truncation. The keys
-  fit, and the row's job — "which letters are mine right now" — is answered by
-  the keys alone.
+- The **composer space menu** (`App::composer_space_entries`,
+  `crates/codegg-tui/src/app/space_menu_dispatch.rs`) shows each live verb's
+  concise `menu_label` with availability from `ClaimCondition::holds(fit)`,
+  plus `y copy selection` (available only while a selection exists), `? help`,
+  and the turn stop/start entry while a turn is active or stopped. The menu is
+  an overlay, so an entry never changes the frame's height.
 - The **help**'s composer section (`composer_help_entries`,
-  `crates/codegg-tui/src/input.rs`) is one row per live claim, with the verb's label as the
-  action and the claim's condition as the row's condition.
+  `crates/codegg-tui/src/input.rs`) is one row per live claim, with the verb's
+  full label as the action and the claim's condition as the row's condition.
 - The **guard** (below) reads the same table and the same labels.
 
-The row's **presence** is gated on the composer holding the keyboard, never on
-the mode: the row is present in Normal and in Insert alike, so `Esc` does not
-reflow the transcript, and only its *text* changes. That is the interactive
-terminal panel's shape (`crates/codegg-tui/src/panels/terminal.rs:416`): focus gates the
-row, the mode changes it.
+The composer has **no hint row**: `composer_hint_row`,
+`composer_hint_text_bounded`, `render_composer_hints` and
+`FrameClaims::hint_rows` were removed with ADR-0100, so no row is reserved or
+painted above the composer in any mode or route. Safety and turn facts moved
+to always-visible footer notices (`App::status_notices`,
+`components/status_segments.rs::StatusNotice`) and the composer menu's turn
+entries; the todo/pending strip remains.
 
-The row is **bounded**. A part is never split, because a row that ends in the
-middle of a key names a key that does not exist; parts are dropped whole, from
-the end, in the claim table's order. `fit_parts` measures in display columns
-rather than bytes, so the `·` separator is counted as one column.
-
-**The composer's verbs are documentation, and the copy gesture is not.** The
-composer's own rows appear in **both** help routes: a user who opens `/help`
-is exactly the user who needs to know what `w` does. The copy gesture is
-different — it is the second step of the `space` chord, and only the box the
-`space` chord opens *performs* it. The `/help` box is opened to type a query,
-and `y` there is a filter character, so listing the gesture there would teach
-one that does nothing.
-
-That is why the content builders take a **route**
-(`build_help_lines(vim_mode, active_mode, route)` and
-`searchable_help_rows(vim_mode, active_mode, route)`), and why `HelpRoute` now
-lives in `crates/codegg-tui/src/input.rs` beside the content it selects: the route selects
-content as well as behaviour. `HelpDialog::with_route` **rebuilds** the
-content, because relabelling the box without rebuilding it would leave the
-chord route teaching a gesture it does not have. The default route is
-`HelpRoute::Command` — the one that cannot copy — so a box opened without a
-route is inert rather than armed.
+**The composer's verbs are documentation, and the copy verb lives in the
+menu.** The composer's own rows appear in help: a user who opens `/help` or
+`?` is exactly the user who needs to know what `w` does. The copy verb
+(`y copy selection`) is performed by the composer's contextual space menu
+entry, available only while a selection exists; the help box is read-only and
+never copies. `HelpRoute` has the single `Command` variant after ADR-0100
+retired the chord route, and `help_entries_for_mode_and_route` /
+`build_help_lines` list the same route-independent rows for every open
+request.
 
 **Two guard rules police the help.** They are separate rules because they read
 different tables and catch different classes, and one rule doing both would be
@@ -2722,6 +3017,12 @@ a rule nobody could read:
   be documented under a **modifier chord**, and must **not** be documented
   under its old bare letter. The chord spelling is derived from the binding
   maps, so the guard and the help agree on what the chord is called.
+- **G12 — the retired actions.** The inverse of G4, G5 and G11 on purpose:
+  those exist so a capability cannot be lost, and this one exists so a dead
+  capability cannot be taught. Every action in `RETIRED_ACTIONS` must be bound
+  in **neither** map, and **no** help row may name its dead chord in its key
+  or its action text. The chord is written in that dict rather than read from
+  the maps, because a retired action has no binding left to read.
 
 **The three surfaces' known differences.** The sweep that closed the workstream
 found one divergence and three differences that are deliberate. They are
@@ -2768,8 +3069,9 @@ is a single row they fall through to transcript scroll unchanged. The condition
 is evaluated at the claim gate, before the binding map, so a single-row
 composer scrolls exactly as it did before M004.
 
-**The composer's selection is one range, and the copy gesture belongs to the
-help box.** M005 made `v`, `x`, `d` and `p` live.
+**The composer's selection is one range, and the copy verb is a space-menu
+entry.** M005 made `v`, `x`, `d` and `p` live; ADR-0100 moved copying out of
+the old help chord box into the composer's contextual space menu.
 
 There is **one** selection range, and it has three consumers: the delete verb
 removes it, the copy verb copies it, and the renderer paints it.
@@ -2780,24 +3082,17 @@ are clamped into the buffer and onto character boundaries. A selection that
 each consumer computed for itself would be three answers to one question, and
 "copy" and "delete" would stop meaning the same thing.
 
-The **copy gesture** is `space` and then `y` in the help box the chord
-opened, and that box is the only surface that owns it. The composer does not
-claim `y`; the help box does, and only in the box the chord opened.
+The **copy verb** is `y` in the composer's contextual space menu
+(`SpaceMenuEntry::new("y", "copy selection")`). The entry is available only
+when `ComposerText::selected_text()` is `Some`; choosing it closes the menu
+and emits `TuiMsg::CopyComposerSelection` from
+`App::handle_composer_space_menu_key`, which the app handles through the
+existing composer clipboard path. Bare `y` stays unclaimed in the composer's
+Normal map, and the help box never copies.
 
-The **route** decides, and the mode cannot. A `/help` box starts in Insert
-and `Esc` moves it to Normal, so a mode-only rule would make `y` copy in a
-box that must not copy; a `space`-opened box can be switched to Insert with
-`Enter`, where `y` must stay a filter character. So the route travels **with
-the open request** — `Dialog::Help(HelpRoute)` — and a call site cannot open
-the help box without saying which help box it is. The `HelpRoute::Command`
-default is the one that cannot copy, so a box opened without a route is inert
-rather than armed.
-
-The copy is a **`TuiMsg`**, not a dialog-side mutation. `open_dialog` pushes
-a *clone* of the dialog onto the focus manager, and the clone is what receives
-the keys; a clone cannot reach the app's composer. So the box returns
-`TuiMsg::CopyComposerSelection` and the app performs the copy — the same
-pattern `q` already uses to close a box.
+`OpenHelpDialog` opens `Dialog::Help(HelpRoute::Command)`. The box displays
+the help content; it performs no composer action. `?` in Normal mode opens it
+and closes any open space menu first.
 
 The clipboard is the **system** clipboard, and the report names the **size**
 of what was copied rather than its text: toasts are retained for `/logs`, and
@@ -2906,9 +3201,9 @@ evidence is that the panel's selection tests pass unmodified.
 **Selection and navigation are claimed by the panel before the global map.**
 `classify_nav_key` answers `j/k/h/l` and arrows, `Ctrl+u`/`Ctrl+d`, `e`/`b`,
 `v`, `x`, `d`, `space+y`, `C`, and `D`. `d` and `C` are deliberately in that table
-rather than left to the global bindings: a focused panel is consulted *before*
-Normal-mode actions, so an unclaimed `d` would fall through to `OpenDiff`. `d`
-is the **delete operator** and `C` took over the clear it used to be, because a
+rather than left to the global bindings: the focused panel owns its delete and
+clear actions while it is active. `d` is the **delete operator** and `C` took
+over the clear it used to be, because a
 key that means "clear the whole view" and a key that means "remove what I
 selected" cannot be the same key. A bare `d` with nothing selected is a no-op
 that is still *consumed*, for exactly the precedence reason above. `C` is bound
@@ -3276,7 +3571,7 @@ keeps its labelled empty state (`" no output — press i to type"`) and the box
 
 ### The Workspace whole view (M007-M011)
 
-`/workspace` is a **route-owned whole view**, not a viewport inside the session
+`/projects` is a **route-owned whole view**, not a viewport inside the session
 frame. While the route is active the ordinary transcript frame is not painted; the
 Workspace frame has a title row, a left main-panel region, the existing Chat panel on
 the right, a route footer, and the shared bottom composer. Entry docks Chat Right and
@@ -3294,7 +3589,8 @@ that owns the keyboard (ADR-0042).
 
 **Tree and reveal.** Project -> workspace -> managed worktree. A project's workspaces
 come from one bounded `ProjectGet`; a workspace's worktrees from one bounded
-`ManagedWorktreeList { workspace_id }`. Both are cached per identity. `Space`
+`ManagedWorktreeList { workspace_id }`, which the daemon answers with the checkouts of
+that workspace's project. Both are cached per identity. `Space`
 expands/collapses tree nodes; `Enter` on a project opens its tab, while `Enter` on
 a workspace or worktree reveals its worktrees and row-project membership in the main
 panel. Membership fetches and add-member requests carry that row's project ID; denied
@@ -3352,12 +3648,41 @@ and there is no project-scoped sandbox, approval or network policy row. A succes
 refreshes the inline member list; an owner-gated denial renders as a refusal, never as
 another project's rows.
 
-**Worktree navigation.** `/worktree [selector]` navigates directly to this route; it
-does not open a toast or dialog. The optional exact, case-insensitive selector matches a
-workspace ID/name or a worktree ID/branch. Resolution walks the bounded dashboard
-project page sequentially, loading `ProjectGet` and `ManagedWorktreeList` only as
-needed; the worktree-read search is capped at 512 workspace lists. A match expands the
-lineage and selects the target; a miss or read error stays as an in-panel notice.
+**The worktree manager.** `/worktree` is a worktree manager for the active project and
+**never** navigates to this route; `/projects` is how the route is reached. Bare
+`/worktree` opens its own box over one bounded `ManagedWorktreeList` — the same answer,
+and the same one-read rule, as the tree above. The request names a workspace, and the
+daemon answers with that workspace's **project's** checkouts: a managed worktree's record
+carries the workspace its launch started *from*, so a workspace filter would show the box
+only while the session stood on that one. `Enter` on a
+`ready` row launches onto it through `SessionLaunch { ExistingManagedWorktree }`, so the
+launch path's own admission stays the authority; `Esc` closes. `/worktree ` lists one
+row per worktree beside the form's own subcommands (ADR-0077's argument source), and
+`/worktree <name>` switches directly. A row the daemon does not call `ready` is listed
+and refused in words rather than launched onto; an unknown name is refused in the box
+when the box is open and as a toast when the refusal came from the prompt, so no
+refusal is recorded on a surface that is not on screen.
+
+**Removal takes two presses.** `d` arms the selected row and names it; `d` again sends
+`ManagedWorktreeCleanup` carrying the lease generation the row reported, and `Esc`
+cancels the arm without closing the box. A single keypress never destroys a checkout.
+The frontend refuses two cases before sending — the checkout this session is standing
+on (the row's path is the session's own checkout root, compared after canonicalizing
+both) and a row the daemon is not calling `ready` — and every other refusal is the
+daemon's own words, shown verbatim: stale generation, a live lease, unclean health, a path that is not a CodeGG checkout.
+A successful removal starts a fresh `ManagedWorktreeList` read instead of deleting the
+row locally, so the box shows the store's answer, and the confirmation is written
+*after* that read because `begin_load` clears the notice.
+
+**Creation is the same launch.** `/worktree new [<name>]` and the box's `n` reach one
+creation path: `SessionLaunch { NewManagedCheckout }`, with `target_branch: None`
+asking the daemon for its own `codegg/worktree/<id>` branch rather than standing up a
+second name generator in the frontend. There is no create-then-switch pair to leave
+half done — the launch is one request, and the daemon's own stage machine owns what
+happens if the checkout cannot be made. A second create while a launch is already in
+flight is refused on `session_mutation_request`'s evidence, not on a flag kept in the
+box: the box closes on a create, so a marker stored there would be destroyed at exactly
+the moment it had to hold.
 
 ### The session list: scoped, counted and grouped (M005, M012)
 
@@ -3473,7 +3798,7 @@ resolved to a registry entry: `Command::argument_from_typed_line`
 
 The extraction removes the spelling the **user typed** — the entry's
 canonical name *or one of its aliases*. An alias is a spelling of the same
-command, so `/agent` and `/agents` each lose their own token; stripping only
+command, so `/theme` and `/themes` each lose their own token; stripping only
 the canonical name would leave the alias in the argument, which is the same
 defect one step later.
 
@@ -3483,7 +3808,8 @@ arm of the built-in dispatcher (`App::dispatch_builtin_command`,
 `command_palette.query`: the palette's query is the *whole* typed line, and
 a handler that read it re-derived the argument by hand — which is how
 `/search` searched for the literal `"/search foo"` and `/task-del` deleted
-the task `"/task-del 5"`. The same rule holds for the arm's handler, which
+the task `"/task-del 5"` (a spelling M003 later retired; the contract it
+exemplifies is unchanged). The same rule holds for the arm's handler, which
 since M010 lives in one of the dispatcher's family modules under
 `crates/codegg-tui/src/commands/`: the dispatcher routes to it and passes the extracted
 argument, so a handler that read the query would be re-deriving what it was
@@ -3510,6 +3836,42 @@ first — the command palette (`App::handle_command_key`) and direct typed
 input (`App::handle_slash_command`) — so both hand the dispatcher the same
 argument.
 
+### The command surface is consolidated, and the two parents are usage arms
+
+M003 retired sixteen spellings and replaced ten identities with two parents.
+`/agent` (which selected an agent), `/tests`, `/thinking`, `/task`,
+`/task-del`, `/edit-undo`, `/edit-reapply`, `/edit-checkpoints` (with the
+aliases `/checkpoints` and `/history`), `/tool-backends` (with the aliases
+`/tools` and `/backends`) and `/tool-contracts` are gone from the catalog.
+The daemon's catalog carries **82** identities at version **20**, and
+`architecture/command.md` is the canonical count.
+
+**The two parents are usage arms, not effects.** `/edit` and `/tool` carry
+their own forms (`/edit undo`, `/edit reapply`, `/edit checkpoints`;
+`/tool backends`, `/tool contracts`), and the **bare** form prints its verbs
+instead of doing anything. A parent that performed an effect would have to
+pick one, and the pick would be invisible to the owner — so the bare form is
+a menu, and what it does is stated. The catalog's own test asserts that the
+parents authorize nothing themselves (`/tool`'s capability is `None`; each
+`/edit` verb carries its own per-form authorization).
+
+**A retired spelling is recorded, not merely deleted.**
+`docs/command-retirements.toml` carries one entry per retired **spelling**
+with the milestone that retired it, and `docs/command-hyphen-allowlist.toml`
+lost the five rows whose reason was *no parent command*. A retired
+**identity** is the catalog's business, and its test asserts that the ten are
+unreachable **by any name** (`the_ten_consolidated_identities_are_retired`),
+so a spelling that returns under a new alias fails the build rather than
+quietly restoring a command.
+
+`/thinking` is the one retirement whose effect reaches a renderer. It toggled
+`ui_state.show_thinking`, which gates the rendering of **expanded** reasoning
+bodies (`components/messages.rs:2381`, `:2395`), and every reasoning block
+starts collapsed. The command is gone; the display option is not, and it is
+now written as `true` at every construction site, so the gate is open and the
+blocks still expand when the owner expands them. What was retired is the
+**gesture**, not the rendering.
+
 ### The render path's caches (C006)
 
 The frame's *cadence* is not a cache's business: the dirty flag, the 16 ms
@@ -3535,6 +3897,7 @@ something finer keeps work it must not.
 | The Session panel's populated projection (M001) | the projection stream and its `event_seq`, the active project and session, and every session-derived value the population copies | a difference in any of those, compared against the rows the sidebar already holds; a session teardown |
 | The tasks overlay's rows (M001) | the frame's todo list and the active projection snapshot | the end of the frame |
 | The file tree's rows — the `Ctrl+T` pane's and the `/files` box's (M002) | the listing's revision and that surface's own filter | a change to either; the listing that replaces the previous one, and the project reset that drops the tree |
+| The files box's and docked `Files` panel's changed-row sets (M004) | `WorkspaceChangesState::revision` | any accepted workspace-change answer, reset or workspace-key change bumps the revision; `FilesDialog::adopt_changes` rebuilds both sets from the projection's changed paths on a revision change and skips an unchanged revision |
 | The project chat's rows — the docked panel's and the `/chat` box's (M003) | the reducer's `sequence` (the applied-snapshot revision, for `/chat`), the unread count the divider and badge are drawn from, the active channel, the wrap width, the cursor and the theme | a difference in any of those, compared against the rows already held; a channel switch, a project rebind and a session teardown, each of which drops the model outright |
 | The change review's parsed hunks (M003) | there is no key: the review state already owns the patch | nothing is cached. The render borrows `&patch.hunks` through `DiffViewer::render_hunks_in`, so a frame copies no hunks and there is no state to invalidate |
 
@@ -3676,6 +4039,26 @@ across the whole `App` (including a time predicate for the undo prompt), so
 a key that named every field would be as wide as the derivation. M001 leaves
 that derivation in place and records it as deferred.
 
+#### The transcript's tool-call identity
+
+The transcript holds **one tool call per tool-call id**.
+`crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call`
+returns without adding a message when the transcript already holds that id,
+and the update paths address the first match by id
+(`crates/codegg-tui/src/components/messages.rs::MessagesWidget::mark_tool_call_running`,
+`crates/codegg-tui/src/components/messages.rs::MessagesWidget::update_tool_call`),
+so a later result still fills the restored call.
+
+The reason is a wire rule rather than a style preference. The shared encoder
+(`eggpool-wire`'s `src/wire/adaptation.rs::validate_tools`) refuses a request
+whose tool-call id is already used, so two tool-call blocks carrying one id
+make the provider request unrepresentable and the turn fails before it reaches
+the provider. A restored session's next turn therefore depends on the restored
+transcript and the replayed event stream agreeing about which calls have
+already been made: the durable transcript carries the call, and the replay of
+the session's events carries it again. Adding it twice put one id in two
+tool-call blocks and refused every turn in the restored session.
+
 #### The transcript's retention
 
 The primary transcript is **unbounded**: every message the session received
@@ -3699,7 +4082,7 @@ a user-visible change is a different milestone than a cost one.
 A frame's regions are planned once, by `TuiLayout::plan_frame`
 (`crates/codegg-tui/src/layout.rs`), into a `FramePlan`: the pane, the header, the
 transcript, the tab bar, the composer's whole allocation, the input box, the
-hint line, the todo strip, the tasks overlay, the deliverable card, the
+todo strip, the tasks overlay, the deliverable card, the
 footer, the two border strips and the panel edges. `App::render` stores that
 plan and paints from it, and mouse hit-testing reads the same value, so a
 click cannot resolve against a rect the frame did not paint. Three regions
@@ -3711,7 +4094,7 @@ painted box and the clickable box are one value.
 **The carve-order rule is a property of `plan_frame`, and it is stated
 once.** A claim is carved where it is drawn, in the order it is drawn. The
 pane divides into header, transcript, composer and footer. Off the composer's
-top, in this order: the hint line, the todo strip, the tasks overlay, the
+top, in this order: the todo strip, the tasks overlay, the
 deliverable card — and the input box takes what is left, so the strips'
 vertical order *is* the order of the claims and a claim can never be honoured
 above a row that is drawn below it. The subagent tab bar is carved off the
@@ -3730,13 +4113,21 @@ for one row.
 
 `plan_frame` is **pure**. Its inputs are the frame, resolved with its panels
 into a `FrameOuter` (the pane, the border strips and the panel edges), the
-row claims (`FrameClaims`: the todo strip, the hint line, the tab bar, the
+row claims (`FrameClaims`: the todo strip, the tab bar, the
 overlay, the card and the composer's own height), and the layout's
 configuration. It takes no `&App`, paints nothing and performs no I/O, so
 equal inputs return equal plans. The composer's claim is the one input that
 is a function of width — its height is its wrapped row count — and the caller
 measures it at the pane's width, which `FrameOuter` publishes; the width is
 the plan's own output and cannot be read back out of the plan it feeds.
+
+Transient banners claim height through `FrameClaims::toast_rows`; `FramePlan::toast`
+publishes the floating rect — the frame's right edge, the transcript's first row
+— and the banner is the one claim that is not a strip, so it is paid for by the
+transcript it covers rather than by `composer_budget`. Every strip is still
+clamped against `MIN_TRANSCRIPT_HEIGHT`, and the overlay's height is clamped to
+the transcript's. `FrameOuter::toast_width` names the width (bounded by
+`MAX_TOAST_WIDTH`) that both the row count and the painted rect use.
 
 ## Key Types & APIs
 
@@ -3795,7 +4186,7 @@ core, and `interactive_terminals` owns the live PTY surfaces.
 
 ### State Domains (`crates/codegg-tui/src/app/state/`)
 
-33 state modules (34 `.rs` files including `mod.rs`):
+State modules in `crates/codegg-tui/src/app/state/` (the verified module count lives in `architecture/overview.md#verified-counts`):
 
 | Module | Purpose |
 |--------|---------|
@@ -3830,6 +4221,7 @@ core, and `interactive_terminals` owns the live PTY surfaces.
 | `ui.rs` | Theme, layout, routes, dialog, input mode, keybindings, TTS, diagnostics |
 | `view_switch.rs` | Active-view switch coordinator |
 | `work_orders.rs` | M003/C001 task + work-order state, `ComposerMode` |
+| `workspace_changes.rs` | M004 daemon-owned workspace change projection, request fence and strict ancestor directories |
 | `workspace_dashboard.rs` | M005 Workspace primary-view cache |
 
 ### Durable agent-run inspection (M006)
@@ -3946,10 +4338,102 @@ stack left the docked panel showing a frozen copy of the tree.
 | `l` / `→` | **peek into** that directory: a closed folder opens in place and the **cursor stays on the folder**; an open one is entered. On a **file** it opens the file — the key is never dead |
 | `h` / `←` | **close** the open directory the cursor is on, wherever it is; otherwise **up one level**: from inside a directory, to its parent row; from a top-level row, the scope slides up one level |
 | `i` | type a **filter** into the pane — the rows narrow as you type |
-| `r` | **refresh**: re-walk the current root |
-| `Esc` | leave insert mode, **keeping the filter**; in Normal mode, clear it |
+| `n` | **new file**: start an inline file input by the icon inside the selected directory (the selected file's parent, or the scope when nothing is selected) |
+| `d` | **new directory**: start an inline directory input at the same insertion point |
+| `r` | **rename** the selected row inline: the name field replaces the row by its icon |
+| `u` | **undo** the last daemon-journaled rename in this workspace |
+| `Shift+U` | **redo** the last undone rename in this workspace |
+| `Shift+D` | **duplicate** the selected row in its directory |
+| `Shift+C` | **copy name** to the clipboard and mark the selected row as the paste source |
+| `Shift+P` | **paste** the marked source into the selected directory |
+| `Delete` | **trash** the selected row: confirmed, recoverable, and undoable |
+| `Shift+Delete` | **delete permanently**: confirmed as not recoverable and never undoable |
+| `Ctrl+r` | **refresh**: re-walk the current root |
+| `Esc` | leave insert mode, **keeping the filter**; cancel an inline create or rename; in Normal mode, clear it |
 | `q` | close the **box** — in the side panel it does **nothing** |
 | `Shift+Q` | close the box; **leave** the side panel |
+
+The **inline name field** is one shared piece of state — `FileTreeState::inline_edit`
+with `InlineEditKind::{NewFile, NewDirectory, Rename}` — so the modal box and the
+docked panel draw and edit the same field. The tree pane renders it through
+`components::file_tree::inline_edit_line`, the box through
+`components::dialogs::files`; both draw it by the file/folder icon: a create field
+sits as the first child row of the selected directory (or the scope root), and a
+rename field replaces the row's name in place. While a field is open it owns
+**every** key before paging, the filter and the normal verbs: printable characters
+(space included) edit the name, `Backspace` deletes, `Enter` submits and `Esc`
+cancels. A blank `Enter` or `Esc` removes the field without issuing a request — a
+blank rename never deletes the row — and an unchanged rename cancels the same way.
+Local shape checks (`.`/`..`, `/` or backslash, control characters) warn and keep
+the field open; every other rule is the daemon's.
+
+**Submitting is a daemon request, never a local filesystem call.** `Enter` emits a
+`CoreRequest::WorkspaceFileMutation` with a fresh request id through
+`commands::file_tree::request_workspace_file_request`, fenced by
+`FileMutationFence` (serial, request id and workspace root); a stale or foreign
+completion is dropped. A completed result refreshes the listing through the one
+rebuild and selects the returned workspace-relative path; a refusal or transport
+error shows the daemon's message (and relative path, never an absolute daemon
+path) through the toast path and leaves the listing in place. With no attached
+core client the command warns instead of falling back; an older daemon answers
+`Unsupported` and that refusal is reported the same way. `u` and `Shift+U` always
+send `WorkspaceFileUndo` / `WorkspaceFileRedo` and mirror the daemon result's
+`undo_available` / `redo_available` rather than predicting them locally. The
+journal is daemon-owned and in-memory: at most `MAX_WORKSPACE_FILE_UNDO_DEPTH`
+(32) entries per `(project_id, workspace_id)`, cleared when the workspace is
+archived or the daemon restarts, and a successful mutation clears the redo branch.
+`scripts/check_tui_files_no_local_fs.py` proves the files-panel modules contain no
+local filesystem mutation call.
+
+**Duplicate, copy/paste, and delete are daemon mutations, never local calls.**
+`Shift+D` emits `WorkspaceFileOperationDto::Duplicate { from }`; `Shift+C` writes the
+selected row's basename to the system clipboard through the existing `arboard`
+path and records the selected workspace-relative path in
+`FileTreeState::paste_source` (presentation state only — a clipboard failure
+shows an informational toast and still marks the source). `Shift+P` resolves the
+target from the selection (a directory is itself, a file's parent, none means
+the current scope root) and emits `Copy { from, into_directory }`; with no
+marked source it is a no-op with no request, and a completed paste keeps the
+source so repeated pastes work. `Delete` and `Shift+Delete` open the shared
+`Dialog::Confirm` dialog through `push_dialog`: the pending payload
+(`DialogState::pending_workspace_file_delete`) names the kind, row, workspace
+and root, and `TuiMsg::ConfirmResult(Some(true))` re-validates the live
+selection and workspace before sending `MoveToTrash` or `DeletePermanent`.
+Cancel sends nothing; a changed selection or workspace cancels with a warning
+instead of acting on the new target. `Delete` is recoverable through the
+daemon journal (`u` / `Shift+U` restore/redo through the recorded trash
+identity while the daemon runs); `Shift+Delete` is confirmed as not
+recoverable and never enters undo/redo. Completions refresh the listing and
+select the returned workspace-relative path; completions report trash undo
+availability, permanent deletion and ignore-append targets, while undo/redo
+completions stay silent even when the journaled operation echoes
+`MoveToTrash`. `paste_source` lives only in memory and is cleared on a
+workspace-root change, project reset, or app restart. A completed trash or
+permanent delete clears a matching source or descendant; a completed rename
+remaps it, including descendants. Undo reverses a rename remap and preserves a
+restored trash source; redo applies the forward rename or clears a trashed
+source again. Refused and stale completions leave it unchanged. Reconciliation
+is textual presentation state only: the daemon still validates every `Shift+P`
+source, and a refusal reports the daemon's own message and relative path, never
+an absolute path. Duplicate and copy completions report through the refreshed
+selection.
+
+**The files panel's space menu publishes its own nested submenus.** The tree
+pane and the docked Files panel share `files_space_entries`,
+`files_submenu_entries` and `handle_files_space_menu_key`: root `p` (`path`)
+opens `f` (copy full path) / `r` (copy relative path), and root `g` (`git`)
+opens `i` (add to `.gitignore`) / `e` (add to `.git/info/exclude`). Entries
+that need a selected non-root row are disabled rather than hidden; full-path
+copy also requires a bound workspace root (`files_bound_workspace_root`), so an
+unbound surface disables only `f` and keeps `r`. `p`/`g` push onto
+`SpaceMenuState::submenu_path` (title `space p` / `space g`); a leaf runs and
+closes the menu, a disabled entry closes it without acting, `Esc` closes it
+before any other Escape handling, and retargeting to another panel recomputes
+the root entries and clears the submenu path. `AppendIgnore` resolves the
+repository's `info/exclude` from the daemon's binding; the client never sends a
+gitdir path. Clipboard writes are presentation only; the full path is composed
+from the bound display root plus the relative path. Path and name copies report
+their result or clipboard unavailability through informational status toasts.
 
 `h` closes the **open** directory the cursor is on, at every depth and in every
 scope, and that check comes first. A scoped pane's top-level row used to slide
@@ -4039,7 +4523,7 @@ and present the remainder as if it were the directory.
 Three rules keep this a navigator rather than a second document surface:
 
 1. **The box holds no file text and performs no reads.** The listing arrives
-   as daemon-origin metadata; `r` emits `TuiMsg::FilesRefresh` and the
+   as daemon-origin metadata; `Ctrl+r` emits `TuiMsg::FilesRefresh` and the
    command layer owns the async daemon round-trip. Rendering never touches
    the filesystem.
 2. **Opening a row is an intent, not an attachment.** `Enter` on a file emits
@@ -4066,18 +4550,16 @@ from `/files` are therefore `DocumentScope::Workspace`, and the editor's
 
 `TreeNode::depth` counts from **the walk's own root**, and
 `walk_directory(&root.join(prefix), prefix, ..)` gives a subtree walk a fresh
-count. So the top level of a listing scoped with `l` arrives at exactly the
-depth the workspace root's top level arrives at — the two are the same number,
-and both renderers used to draw it as the same thing. Entering a directory
-therefore made the listing look like the root again, which is the one thing
-re-rooting exists to stop doing.
+count. A scoped listing's top-level rows therefore have the same depth as
+workspace-root top-level rows. That is expected: the indent describes the
+listing **relative to its current scope**; the title breadcrumb carries the
+absolute path.
 
-`FileTreeState::display_depth` is the fix: `scope_depth() + row.depth`, clamped
-to `MAX_INDENT_DEPTH`. `scope_depth` is the component count of `root_prefix()`,
-so what the walk cannot know — how deep the pane itself is sitting — comes from
-the state that *did* know, and the walk is left alone. It is a read: it touches
-no expansion, no selection and no scroll, which is what keeps a presentation fix
-out of navigation.
+`FileTreeState::display_depth` clamps the relative `row.depth` to
+`MAX_INDENT_DEPTH`. It deliberately does not add the scope's workspace depth:
+doing so would make deeper scopes flatten against the indent cap. It is a read:
+it touches no expansion, no selection and no scroll, which keeps display
+arithmetic out of navigation.
 
 `FileTreeState::indent_for` pairs that depth with last-ness (`└─` over `├─`) in
 one place, because both renderers need them together. Last-ness reads the
@@ -4102,6 +4584,292 @@ is how the box and the pane came to draw different ladders for one tree.
 The box's title is a **breadcrumb** — `workspace › src › tui` — for the same
 reason. The flat `Files · crates/codegg-tui/src (n shown)` carried the same information and
 hid which component `h` steps back through, so stepping out looked arbitrary.
+
+### Workspace change awareness (M004, ADR-0102)
+
+Uncommitted changes are a **daemon read, painted by the TUI**. The TUI never
+runs `git`, never calls `egggit`, never reads `.git` and never computes a diff
+for this highlighting. The only source is `CoreRequest::GitRead` with
+`GitReadOperationDto::WorkspaceChanges` and `workspace_id: Some(id)` — the
+existing `DirectProject` + `GitRead` authorization, with additive request JSON
+(`workspace_id` is omitted when absent, so Status/Diff/Branches requests are
+unchanged). The daemon resolves the named workspace from the durable project
+binding and its git root, merges `egggit::status_v2::rich_repo_status`
+(staged/unstaged/untracked/conflicted) with
+`egggit::diff::changed_line_ranges`, converts repository paths into
+workspace-root-relative paths (excluding anything outside the workspace), and
+returns `GitReadResultDto::WorkspaceChanges(GitWorkspaceChangesDto)`: bounded
+`GitWorkspaceChangedFileDto` rows with `kind`, inclusive 1-based `line_ranges`,
+`line_ranges_total` and `line_ranges_truncated`, plus `total_files`, `truncated`
+and the weakest consistency class. Kind precedence is Deleted > Renamed/Copied
+> Modified > Added/untracked; untracked text files get a bounded prefix scan
+(64 KiB / 4096 lines, binary or over-bound → no ranges with
+`line_ranges_truncated = true`). Bounds are `MAX_GIT_READ_ROWS` file rows,
+`MAX_GIT_CHANGED_LINE_RANGES_PER_FILE` (256) and `MAX_GIT_CHANGED_LINE_RANGES`
+(4096); no patch text or absolute daemon path is returned. An absent, unknown
+or wrong-project workspace is a typed refusal (`git_read_workspace_required` /
+`git_read_not_found`), never a fallback to another workspace.
+
+**TUI state and fencing.** `app/state/workspace_changes.rs::WorkspaceChangesState`
+is keyed on `(project_id, workspace_id)` with a generation fence, an in-flight
+reservation, a monotonic `revision` and `files: BTreeMap<String,
+WorkspaceChangedFile>`. A successful `apply_response` replaces both `files`
+and the derived strict `directories` set **wholesale** — an empty answer clears
+every highlight — normalizes workspace-relative paths (absolute, `..` or
+malformed paths are dropped) and sorts/merges valid ranges. A failed apply
+keeps the previous projection and records `last_error` quietly; it never
+crashes the panel and never falls back to local git. A same-key request in
+flight coalesces, a key change or `reset()` clears both sets and bumps the
+generation, and a late answer for another generation or workspace is dropped.
+`reset()` runs on shutdown, state reset and bootstrap identity bind; both tab
+switches (`project_session::switch_active_tab`, `commands/project_picker::switch_active_tab`)
+reset the state.
+
+**One request path and its triggers.** `commands/workspace_changes.rs`
+(`refresh`/`refresh_at`) builds request id `workspace-changes-{generation}`,
+spawns a registered `TuiTaskKind::FileTree` task (`"workspace_changes"`) scoped
+to the active tab, and maps the completion into
+`TuiCommand::WorkspaceChangesLoaded` → `apply_loaded`; a spawn failure releases
+the reservation. With no project binding, command channel or core client it
+clears/keeps state quietly rather than probing locally. Every trigger shares
+that path: opening the files box (`open_file_picker`, which also adopts the
+changes), `TuiMsg::FilesRefresh` (`Ctrl+r` and the space refresh), showing the
+tree pane (`toggle_tree`), completing a workspace file mutation, tree focus
+entry and leaving it to the active editor (`set_focus`), focusing the docked
+`Files` panel (`focus_panel` / `focus_panel_at`), blurring a panel back to the
+editor view (`blur_panel`), opening an editor document and a successful Save
+completion (`apply_editor_opened`, `apply_editor_operation_finished`).
+
+The **bounded tick** reuses the existing idle-loop animation interval, with no
+second timer: `commands::workspace_changes::tick_interval` returns
+`Some(WORKSPACE_CHANGES_REFRESH_INTERVAL)` (1000 ms) only when the active tab
+has a bound `(project_id, workspace_id)` **and** a projection-bearing surface
+is open — a visible tree pane, an editor path, `Dialog::Files`, or a visible
+docked `SidePanelId::Files` on any placement — and `None` otherwise.
+`animation_interval` feeds the existing cadence; the event-loop tick calls
+`service_refresh`, whose `refresh_due` gate throttles to one request per
+interval and never overlaps an in-flight read. Explicit triggers bypass the
+throttle but still coalesce per in-flight workspace key.
+
+**Highlighting is foreground-only and one token.** `Theme.changed`
+(`theme.rs`) is the single colour: semantic themes project it from
+`diff.modified` (`theme_projection.rs`), and the legacy `ThemeData::to_theme`
+palettes derive it from their warning amber. File rows and strict ancestor
+directory rows use it for the name (and icon) foreground in both files-panel
+surfaces — `FileTreeView::with_changes` for the `Ctrl+T` pane and
+`FilesDialog::adopt_changes` for the modal `/files` box and the docked hosted
+`Files` panel, both fed through `App::refresh_file_tree_surfaces` keyed on the
+projection revision. A selected changed row keeps its `selection` background
+and BOLD weight with only the foreground changed; clean and unlisted rows keep
+their existing style. In the editor, `EditorWidget.changed_lines` (from
+`WorkspaceChangesState::ranges_for(path)`) recolours **only the numeric gutter
+cell** — the line number including its trailing padding space — of lines
+covered by a range, using `theme.changed`; the gutter marker cell, the
+current-line background/weight, the document text and clean or empty-projection
+rows render byte-identically to before, and the gutter width does not jitter.
+Unsaved buffer edits are never diffed locally: the gutter reflects the last
+daemon answer and refreshes on save; a commit or revert clears the highlight on
+the next successful refresh because each answer replaces wholesale. Truncation
+flags are reported honestly (`truncated`, `line_ranges_truncated`) and do not
+drop the entries the daemon included; an older daemon refusing the unknown
+operation degrades to no highlight with no local fallback.
+
+### Git panel and commit-message editor (GP002, ADR-0107)
+
+`Dialog::Git` hosts the Git box (`components/dialogs/git.rs::GitDialog`) and
+contributes `SidePanelId::Git` to the panel registry through the `dialog_map!`
+arm `Git: Dialog::Git => Dialog::Git => Some(SidePanelId::Git)`.
+`SidePanelId::Git` is a hosted full panel (title `GIT`, config key `git`, hint
+`changes · commit`). Every fact and mutation is daemon-owned: the panel never
+runs `git` or reads `.git`; `commands/git_panel.rs` issues
+`CoreRequest::GitRead`, `GitStage`, `GitCommit`, `GitPush` and
+`GitCommitMessageGenerate`, and applies their completion commands.
+
+**State and fencing.** `app/state/git_panel.rs::GitPanelState` is keyed on
+`(project_id, workspace_id)` with monotonic generations for Changes, History,
+staging, generation and notice. It retains no buffer text;
+`GitPanelDisplay` (`commands/git_panel.rs::compute_display`) is a bounded
+per-frame projection (500-row Changes ceiling, 200-row History ceiling, 4 KiB /
+6-row / 120-char commit preview, 240-char notice, 8 KiB pending commit
+candidate). `GIT_PANEL_REFRESH_INTERVAL` (1000 ms) drives the bounded tick
+while a Git box or docked panel is visible; `GIT_COMMIT_DEBOUNCE` (2000 ms)
+arms one generation-fenced request only after a refresh shows the staged set
+changed, never on the first baseline load. Stale completions are dropped by
+generation, and a sync-key change resets projections while counters stay
+monotonic.
+
+**Changes and History.** `GitDialog` lists collapsible Tracked/Untracked groups:
+`j/k`, `g/G` (and arrows/Home/End) move, `←`/`→` fold and unfold (`h` stays
+History), `Enter`/Space toggles the selected row or whole group through
+`GitStage`, `d` opens the selected file's diff or the all-changes browser,
+`c` opens the commit confirm overlay, `r` refreshes, `Tab` activates the pending generated message
+and opens the Preview overlay (`Enter` commits, `e` edits, `q` backs out), `n`
+blanks the message, `e`/`i` focuses the commit editor in Insert mode, `p` opens
+the push-choice overlay (Normal, SetUpstream, ForceWithLease, PullRequest;
+nothing is pushed until Enter), `m` opens `/models` in
+`ModelTarget::CommitMessage` mode, and `q`/Esc closes the overlay or box. The
+History view lists commits with `j/k`, toggles a local graph glyph column with
+`t`, returns to Changes with `c`, refreshes with `h` or `r`, and opens the
+commit diff with `Enter` or `d`.
+`GitPushChoice::PullRequest` dispatches the push and reports that PR automation
+is unavailable; it opens no PR.
+
+**Commit-message editor.** The message is a daemon-owned document under
+`DocumentScope::CommitMessage` at `COMMIT_MESSAGE_VIRTUAL_PATH`
+(`COMMIT_EDITMSG`), opened through the standard `DocumentController` path rather
+than a tab-local string. One `FileTab` (`FileTabId::new(COMMIT_EDITMSG,
+CommitMessage)`) is reused: closing it parks the `EditorState` with its daemon
+attachment and undo history in `GitPanelState::retained_commit_editor`, and
+`e`/`i`/`n` take it back without a second daemon open. `:w` shows the no-op
+notice `Commit message is not saved to disk; it stays with this tab` and starts
+no save; `:q`/`:wq` close the view into retained state without closing the
+daemon document. `apply_editor_opened` routes commit-scope completions to
+`git_panel::after_commit_document_opened`, including a completion that lands
+after the tab closed (found by generation through
+`App::editor_state_for_generation`). A generated candidate is applied only when
+Tab activates it, as one whole-document undoable `TextTransaction`
+(`replace_in_state`); `n` blanks the document the same way. The commit request
+reads the current buffer snapshot (or a queued activation when the document is
+not materialised yet) plus checked paths (`Some(paths)` when non-empty, else
+`None`); the daemon refuses an empty message with
+`git_commit_invalid_message`. The footer shows the actual model/reasoning labels
+via `GitPanelState::display_labels`; the panel's commit-model pick lives only in
+panel state and never mutates the session model or its durable selection.
+
+### Editable split diff and read-only diff browsers (GP003, ADR-0107)
+
+`commands/diff_viewer.rs::open_diff` routes the Git panel's `d` and History
+`Enter`/`d`: a working-tree file opens in `Route::Editor` with an editable
+split, while the aggregate change set, a commit and a commit file open as
+read-only browsers in the hosted `SidePanelId::Diff` panel. The daemon
+`GitDiff` request carries `path`/`commit`/`staged`; `apply_diff_finished`
+fences stale completions by request id (`DiffViewState::take_request`) and by
+the editor generation/path/scope for working files.
+
+**Editable split.** `app/state/diff_view.rs::EditableSplit` is App-owned and
+holds only the baseline (`old_content`) and the computed changed ranges —
+never live text. The right pane is the standard editor route:
+`render_editor_view` draws `components/diff.rs::render_baseline_pane` on the
+left, a separator and `EditorWidget` on the right over the same
+`DocumentSnapshot`. `EditableSplit::apply_result` records `old_changed` and
+`new_changed`, and `EditableSplit::refresh_changed` recomputes the live ranges
+from the baseline and the snapshot text, memoized by `DocumentRevision`.
+`DiffViewState::editable_split_active` requires the open document's path, scope
+and generation to match. Edits go through `handle_editor_key` and
+`DocumentController::apply_local`, and save through `save_editor`, so the file
+keeps dirty/conflict semantics. In Normal mode, Esc closes the split and
+returns to the Git panel (`GitDiffReturnToPanel`); in Insert mode, Esc remains
+the mode step. The split hides the file tree.
+
+**Read-only browsers.** `components/dialogs/diff.rs::DiffBrowserDialog` uses
+`DiffViewer::from_patch` per file for aggregate and commit diffs, shows binary
+notices, applies a single-file `DiffViewer` directly, and renders a
+`from_message` state for empty/error answers. Its Esc returns to the Git panel
+through `TuiMsg::GitDiffReturnToPanel`, clearing the hosted Diff content and
+focusing Git or reopening the Git box.
+
+### `/git` and `/panels` wiring (GP004, ADR-0107)
+
+`BuiltinSlashAction::Git` dispatches through
+`App::dispatch_frontend_action(FrontendAction::OpenGitPanel, argument)`;
+`frontend_action.rs::FrontendAction::OpenGitPanel` is a `NonMutating`
+`FrontendEffect` serving all eight `("git", …)` forms (`""`, `changes`,
+`history`, `diff`, `stage`, `unstage`, `commit`, `push`).
+`commands/git_panel.rs::dispatch_git` splits the form through
+`command_route::split_form("git", argument)`: bare and `changes`/`history` open
+`Dialog::Git` and choose `GitPanelView`, `diff` calls
+`commands/diff_viewer.rs::open_diff`, `stage`/`unstage` require a path and call
+`toggle_stage` from the Changes view, and `commit`/`push` open the panel with
+`GitPanelOverlay::CommitPreview` or `GitPanelOverlay::PushOptions`.
+`GitPanelOverlay` is an App-owned one-shot request in `GitPanelState`; the next
+frame's `App::refresh_git_surfaces` takes it and passes it to `GitDialog::adopt`,
+which opens the dialog's existing `Overlay::Confirm` or `Overlay::Push` box, so
+commit and push still wait for their normal confirmation. Missing paths and
+extra arguments leave the panel open with a usage notice and issue no daemon
+mutation. The panel is also in `SidePanelId::ALL`: `/panels` lists and selects
+`SidePanelId::Git`, and `commands/panels.rs::open_panel_box` opens `Dialog::Git`
+with `PanelFill::Filled` so selection docks the same box without a modal overlay.
+
+### Debug panel and `/debug` (DBG002, ADR-0108)
+
+`Dialog::Debug` hosts the Debug box (`components/dialogs/debug.rs::DebugDialog`)
+and contributes `SidePanelId::Debug` through the `dialog_map!` arm
+`Debug: Dialog::Debug => Dialog::Debug => Some(SidePanelId::Debug)`.
+`SidePanelId::Debug` is a hosted full panel in `SidePanelId::ALL` (label
+`Debug`, title `DEBUG`, config key `debug`, manager hint
+`sessions · breakpoints`). `/panels` lists and selects it, and
+`commands/panels.rs::open_panel_box` opens `Dialog::Debug` with
+`PanelFill::Filled` so selection docks the same box without a modal overlay.
+`App::refresh_debug_surfaces` (`app/render.rs`) adopts the cached
+`DebugPanelState` into the modal and hosted dialog on every frame; the render
+path performs no I/O.
+
+**Authority and fencing.** Every debuggee fact, breakpoint and session
+transition is daemon-owned. `app/state/debug_panel.rs::DebugPanelState` is keyed
+on `(project_id, workspace_id)` via `sync_scope`; `commands/debug_panel.rs::issue_operation`
+builds `DebugRequestDto { project_id, workspace_id, operation }` and chooses
+`CoreRequest::DebugControl` when `operation.is_control()` holds and
+`CoreRequest::DebugRead` otherwise. Responses arrive as
+`CoreResponse::Debug` → `TuiCommand::DebugLoaded` and are applied only when
+request id and scope generation are current (`begin_request`, `apply_loaded`,
+`request_failed`). The TUI never spawns an adapter and never synthesizes
+debuggee state. A failed request preserves the last snapshot and sets a bounded
+notice naming the error code (`format_debug_error`); a daemon-terminated session
+clears the active session and returns the panel to the launcher with the reason.
+`DEBUG_PANEL_REFRESH_INTERVAL` drives `tick_interval`/`service_refresh` while
+`surface_open` (modal, mounted dialog or visible hosted panel) and nothing is
+pending; focusing the panel calls `on_panel_focused`.
+
+**`/debug` wiring.** `BuiltinSlashAction::Debug` dispatches through
+`App::dispatch_frontend_action(FrontendAction::OpenDebugPanel, argument)`;
+`OpenDebugPanel` is a `NonMutating` `FrontendEffect` mapping all 18
+`("debug", form)` pairs (`""`, `launch`, `attach`, `sessions`, `continue`,
+`pause`, `next`, `step-in`, `step-out`, `stop`, `breakpoints`, `threads`,
+`stack`, `variables`, `watch`, `console`, `adapters`, `configs`).
+`commands/debug_panel.rs::dispatch_debug` splits the form through
+`command_route::split_form("debug", argument)`; every form opens the dialog
+first, an invalid form or argument leaves it open with a usage/refusal notice,
+and no form mutates state without a daemon request. `launch`/`attach` resolve
+the optional label from the daemon's `ConfigurationList` before requesting
+`SessionLaunch`/`SessionAttach`; `breakpoints [file] [line]` requests
+`BreakpointsGet` or, when the daemon cache is loaded, `SetBreakpoints`;
+`watch <expr>` and `console [command]` issue `Evaluate` or `ConsoleInput`.
+
+**Dialog keys and states.** `DebugDialog::adopt` copies only the bounded
+daemon-owned projections (breakpoints, sessions, configurations, active session,
+threads, frames, scopes, variables, console, watches, selected ids, notice) and
+preserves a launcher picker while no session is active. The launcher lists
+stored breakpoints, sessions and four actions: New Session opens the
+configuration picker (`ConfigurationList`), Edit debug.json opens
+`.codegg/debug.json` through the project-document path, Debugger Docs sets a
+notice naming `docs/debug.md`, and Debugger Extensions toggles the adapter list
+(`AdapterList`). The picker moves with `j`/`k`, launches with `Enter`
+(`DebugPanelLaunch`), backs out with `Esc`/`q`, and refreshes with `r`. With an
+active session, `c`/`p`/`n`/`i`/`o`/`s` request the matching
+`DebugControlActionDto` or stop; `w` and `:` open bounded watch and console
+prompts; `d` removes the highlighted watch; `Tab`/`BackTab` cycle
+Threads/Call Stack/Variables/Watches/Console; `j`/`k` move; `Enter` selects a
+thread or frame; `r` refreshes; `q` closes. `dialog_esc_disposition` is
+`PreserveInsert` while a picker or prompt is open and `CloseInNormal`
+otherwise; `handles_tab` is true; `keymap_hint_line` publishes the active verbs.
+The console renders a bounded tail (eight rows plus an earlier-line count) and
+scrolls one row per `k`/`j`; empty sections name what is missing.
+
+**Editor gutter and F9.** Normal-mode `F9` in `commands/editor.rs::handle_editor_key`
+sets and immediately drains `EditorPendingEffect::ToggleBreakpoint`, calling
+`commands/debug_panel.rs::toggle_editor_breakpoint`; Insert-mode `F9` keeps
+`request_editor_semantic_tokens`. The toggle refuses non-`DocumentScope::Workspace`
+documents, missing paths and missing lines with an editor notice; otherwise it
+toggles the cursor line against the cached daemon breakpoint set, first issuing
+`BreakpointsGet` with a pending set-breakpoint when the cache is stale, then
+`SetBreakpoints` with the resulting line set. `app/render.rs::render_editor_view`
+derives `EditorWidget::breakpoints` from `DebugPanelState::breakpoint_lines` and
+`EditorWidget::execution_line` only when the active daemon session is `Stopped`
+and its `source_path` equals the open document's path. Gutter precedence is
+execution `▶` (`theme.warning`) > breakpoint `●` (`theme.error`) > diagnostic
+marker; the execution row takes `theme.selection` unless it is the current line,
+the current line keeps `alternate_bg`, and changed line numbers keep
+`theme.changed`.
 
 ### Swappable side panel (`crates/codegg-tui/src/panels/`)
 
@@ -4297,8 +5065,8 @@ changing the frame to match a strip is not.
 
 #### Panels
 
-Five panels are **bespoke** — they own live projections or a controller and
-need their own key model:
+The **bespoke** panels (`SidePanelId::is_bespoke`) own live projections
+or a controller and need their own key model:
 
 | Panel | Title badge | Holds |
 |---|---|---|
@@ -4306,18 +5074,21 @@ need their own key model:
 | `Chat` | `[CHAT]` | interactive project chat |
 | `Terminal` | `[TERMINAL]` | the live PTY view |
 | `Help` | `[HELP]` | the keybinding reference |
-| `Agents` | `[AGENTS]` | the M006-F management rows |
 
-The other **27** are **hosted**: each is a `/` command that brings up a box,
-and the panel holds that box's component rather than a lookalike. They are one
-implementation (`panels/hosted.rs`), not 28:
+Every other registry entry is **hosted**: each is a `/` command that brings up
+a box, and the panel holds that box's component rather than a lookalike. They
+are one implementation (`panels/hosted.rs`):
 
 | Group | Panels |
 |---|---|
-| Lists | `Tree` `Sessions` `Tasks` `Plan` `Goal` `Collaborators` `Memory` `Research` |
+| Lists | `Workspace` `Tree` `Sessions` `Tasks` `Plan` `Goal` `Collaborators` `Memory` `Research` |
 | Reports | `Logs` `Context` `Cost` `Usage` `Stats` `Doctor` `ShellShow` `Security` |
-| Pickers | `Models` `Mcp` `Keybinds` `Themes` `Plugins` `Team` `Control` `TaskView` `Diff` `Review` |
-| Browsers | `Files` |
+| Pickers | `Models` `Agents` `Mcp` `Keybinds` `Themes` `Plugins` `Team` `Control` `TaskView` `Diff` `Review` |
+| Browsers | `Files` `Repos` |
+| Git | `Git` |
+
+Agent rows omit the description column when fewer than 20 columns remain for it,
+and cap that column at 60.
 
 Which panel is loaded is chosen by the **panel manager box**
 (`Shift+S` in Normal mode, or `/panels`) — a dialog, not an overlay drawn
@@ -4370,7 +5141,7 @@ against the same stale literal.
 
 #### One panel chrome
 
-Every panel edge — the five bespoke panels and the hosted fan-out — is painted
+Every panel edge — the bespoke panels and the hosted fan-out — is painted
 by `PanelChrome` (`crates/codegg-tui/src/panels/chrome.rs`). It is the one producer of four
 decisions: **whether** chrome is drawn, the border style, the title string and
 the title style. The policy is fixed here, not by each panel:
@@ -4469,6 +5240,32 @@ before the tool name at narrow widths) and drops the only paint of
 `ToolRisk`'s colour, while moving it into the body would add a content row. The
 file keeps its hand-built frame until the primitive grows a title adjunct.
 
+**The verbs moved onto the bottom edge (M002).** Every modal used to append
+its verbs as a **body line** — a row of text inside the box, under the content.
+The frame already had a bottom edge, and a footer drawn as a rule plus a row of
+text kept a shape the frame did not own, so the verbs sat one row above the
+border and the box's height was a function of how many of them there were.
+`Section::hint` puts them **on** the bottom border instead: the hint is padded
+and never marked, it names verbs, and the marker names the focused surface.
+The migration moved every modal's verbs onto that edge, and
+`scripts/check_dialog_frame_conformance.py` is what keeps them there.
+
+The guard reads the tree rather than a list, so a new modal that forgets the
+hint is a finding rather than a review question. It reports **45 modules** with
+**one recorded exception**, and the exception is a manifest entry
+(`docs/dialog-frame-exceptions.toml`) rather than a suppression inside the
+guard: the manifest may only shrink, and a stale entry — a module that stopped
+hand-rolling a frame, a renamed symbol, a symbol that gained or lost a frame —
+fails the guard as loudly as an unmigrated dialog. Its `--self-test` injects
+each violation into a temporary copy of the tree and proves the guard rejects
+it, so a green run is not vacuous.
+
+Two things did **not** move. `permission.rs` keeps its hand-built frame,
+because its title row carries a second, right-aligned badge that `Section` has
+no room for. And no dialog **width** moved: D7 is still open, so the `/models`
+box keeps the 60% of the frame it has always had. The `/worktree` picker's
+verbs did move — down one row, onto the border its own frame already owned.
+
 `crates/codegg-tui/tests/tui_render/invariants/docked.rs` is the harness-wide assertion: every
 fixture with `docks_as_viewer` true is rendered through `render_hosted` and must
 leave the host's border, title and `●` intact, and a wrapper that recreates the
@@ -4541,10 +5338,10 @@ this panel" was two meanings for one press, and `q` is now the program's quit
 key — gated behind a second press like `Ctrl+C`.
 
 The panel's own verbs never mention the exit — they say what the panel *does* —
-so `SidePanelHost::composer_hints` adds `⇧Q leave` to a **focused** panel's row.
-One place adds it, so no panel can forget it and none can advertise a
-different exit; it leads the row because the tail is the first thing a narrow
-column clips. The Terminal in INS is the exception: there `Shift+Q` is program
+so `SidePanelHost::composer_hints` adds `⇧Q leave` to a **focused** panel's
+hints. One place adds it, so no panel can forget it and none can advertise a
+different exit; it leads the hints so it stays visible in the menu box. The
+Terminal in INS is the exception: there `Shift+Q` is program
 input that reaches the shell, so that row keeps saying `Esc read` and the exit
 is offered again once the reader is back in NOR.
 
@@ -4588,14 +5385,18 @@ rules replace the original "consumes every key" contract:
    everything so falling text is never edited in one buffer while rendered in
    another.
 
-**Panels advertise their own keys.** `SidePanel::composer_hints` is the
-generalisation seam: a panel declares the verbs it owns, and they appear on
-the shared hint line above the composer. It takes a narrow `PanelHints`
-(`focused`, `placement`, `chat_project`, `input_mode`) rather than the full
-`PanelCtx`, so the composer row can ask for a string during render without
-taking `&mut` borrows of the sidebar and chat state. Adding the next panel — a
-multiplexer-style region that brings up a box where `/chat` used to — is still
-an enum variant, an entry in `SidePanelId::ALL`, and one `SidePanel` impl.
+**Panels advertise their own keys through the space menu.**
+`SidePanel::composer_hints` is the generalisation seam: a panel declares the
+verbs it owns, and `App::panel_hint_entries` turns those items into the
+panel's contextual space-menu entries when the menu is open on that panel.
+Items are separated by `HINT_SEPARATOR` and built through `HintLine`; the
+overlay sizes its own box, and no row is painted above the composer. It takes
+a narrow `PanelHints` (`focused`, `placement`, `chat_project`, `input_mode`)
+rather than the full `PanelCtx`, so the menu provider can ask for a string
+without taking `&mut` borrows of the sidebar and chat state. Adding the next
+panel — a multiplexer-style region that brings up a box where `/chat` used to
+— is still an enum variant, an entry in `SidePanelId::ALL`, and one
+`SidePanel` impl.
 
 **A hosted box's verbs come from the box, not from the host.** `HostPanel`
 holds a `Box<dyn Component>`, and a widget that knows its own keymap answers
@@ -4648,8 +5449,8 @@ border and a title of its own overrides `render_in_panel` instead: painted over
 the same rect, its chrome did not layer but *overwrite*, taking the title and
 the focus dot with it, so a focused panel and an unfocused one rendered
 identically. `/files` also drops its in-box keymap footer there, because the
-composer row carries those bytes and a column too narrow to hold a keymap gives
-its rows to the listing instead.
+panel's contextual space menu carries those keys and a column too narrow to
+hold a keymap gives its rows to the listing instead.
 
 Every dockable box has now adopted this: fifteen `render_in_panel` overrides
 (thirteen dialogs plus `Placeholder`) and fourteen `keymap_hint` overrides,
@@ -4662,8 +5463,9 @@ it is now correct for no dockable box at all.
 producer of a **hint row** — a painted row of `<key> <verb>` items. No hint row
 is composed from a hand-formatted string, a `format!`, an opaque row fragment,
 or a caller-supplied footer string; a caller with items hands the box the
-items, and the box renders them at its own width. A surface spells `(key,
-verb)` items and the builder decides the rest:
+items, and the box renders them at its own width. The composer has no hint
+row: its contextual keys use the shared `components/space_menu.rs` overlay. A
+surface spells `(key, verb)` items and the builder decides the rest:
 
 - the item form is `<Key> <verb>`, and the separator is ` · ` (space, U+00B7,
   space) — the dialect the panel row has used all along;
@@ -4687,9 +5489,9 @@ surface is for:
 
 - **tooltips** — a prose line attached to a cell (the sidebar's
   `tooltip_text`), with no item list and no exit key;
-- **status rows** — the composer's situational layer, the terminal's status
-  header, and the composer's composite row, whose priority order (situational
-  first) the builder's required-first ordering cannot express;
+- **status rows** — the terminal's status header and the footer's
+  always-visible notices, whose priority order the builder's required-first
+  ordering cannot express;
 - **value rows** — `focus: … (Esc leaves focus …)` in a diagnostics dump;
 - **dead strings** — a footer a box discards by its own rule
   (`InfoDialog::renders_caller_footer`), which is not rendered at all.
@@ -4817,10 +5619,12 @@ The recorded residue is **four rows**, each carrying a `reason` the guard
 requires and rejects the absence of:
 
 - `Model`/`Tab` and `WorkspaceDashboard`/`Tab` — `FocusManager::handle_key`
-  intercepts `Tab` before any dialog sees it (ADR-0042), so the dialog's own arm
+  intercepts `Tab` before any dialog sees it (ADR-0042) unless the mounted
+  component declares `Component::handles_tab()`, so the dialog's own arm
   is unreachable through production dispatch. A focus-ring rotation would not
   deliver either advertised verb, so this is the ownership contract, not a
-  missing widget feature.
+  missing widget feature. Multi-field forms (`Snippets`, the `SshDialog` add
+  form) own `Tab` through that hook.
 - `SecurityReview`/`H` — the verb copies a hunk to the **system clipboard**. A
   render measurement must not mutate the operator's pasteboard, and it has no
   injection point, so the key cannot be exercised.
@@ -4978,11 +5782,17 @@ guards keep that true, and they are not interchangeable.
 
 `is_normal_only` is keyed on the **action**, so it can only say "this action is
 Normal-only" — it cannot say "this *spelling* is". It is right for the panel
-directions and for `x`/`ToggleAgentRun`, which binds no modifier at all. It is
-wrong for `OpenProjectPicker` and `OpenWorkspaceDashboard`, because those
-actions also own a `Ctrl` chord (`Ctrl+\`, `Ctrl+O`) that must keep working in
-Insert mode; listing them would have silently taken the chord out too.
-
+directions, for `OpenPanelManager`, for the bare panel toggles `[`/`]`/`\`
+(`ToggleLeftRepos`, `ToggleRightSession`, `ToggleFocusView`) and for
+`NextCenterTab`/`PreviousCenterTab`/`CloseCenterTab`. It is wrong for
+`OpenWorkspaceDashboard`, because that action also owns a `Ctrl` chord (`Ctrl+O`)
+that must keep working in Insert mode; listing it would have silently taken the
+chord out too. `OpenProjectPicker` is not listed either: its bare `F` and
+`Shift+F` spellings are common capitals, so they stay typeable in Insert
+through the built-in shifted-capital rule at the key, while `F`/`Shift+F` still
+open the picker in Normal. `ToggleAgentRun` is absent for the same action-level
+reason: its only spelling is now a chord, which Insert does not need protected
+from.
 The shifted-capitals rule therefore lives in the Insert branch of
 `handle_key_with_bindings`, at the **key**: a text-modifier key whose binding
 matches either shipped map (`DEFAULT_BINDINGS` or `VIM_BINDINGS`) is text.
@@ -5009,6 +5819,248 @@ through `commands::chat::route_composer_to_chat` using
 target is armed but unbound the text is **dropped with a warning** rather than
 rerouted to the agent, since that silent reroute is the exact mistake the
 badge exists to prevent.
+
+### Repositories panel (RP001, ADR-0103)
+
+`/repos` opens `Dialog::Repos` (`components/dialogs/repos.rs::ReposDialog`).
+The box is a viewer of the daemon-owned `ReposPanelSnapshotDto`
+(`crates/codegg-protocol/src/dto.rs`); `app/state/repos.rs::ReposState` caches
+the last snapshot and fences each mutation, and `commands/repos.rs` owns
+refresh, pin, remove/restore, directory browse/mkdir, new-session options and
+start, and session activation. No local filesystem or Git read occurs in the
+TUI for this surface: directory listing and creation go through
+`CoreRequest::ReposDirectoryList` and `ReposDirectoryCreate`
+(`src/core/daemon_repos.rs`), bounded by
+`MAX_REPOS_DIRECTORY_ENTRIES = 500`,
+`MAX_REPOS_DIRECTORY_PATH_BYTES = 4096` and
+`MAX_REPOS_DIRECTORY_NAME_BYTES = 255`.
+
+Rows are `Pinned` (slot label, bubble and title; empty state `No pinned`) and
+`Repositories` in snapshot order: the daemon's local repos (`snapshot.repositories`)
+first, then each active remote host row (`▾ <label> <status glyph> (repo count)`
+with `status_detail`) and its remote repos nested with their sessions indented
+further. A repository label is the basename of its root
+(`daemon_repos.rs::repo_label_for_root`). Remote projects live only under their
+active host group (`repos_panel_snapshot`, `RepoGroupSlot`): a tombstoned host
+hides its repo groups and pinned rows while storage, projects and pins are
+preserved, so re-adding the same endpoint makes the original repos/sessions
+visible again without re-registration. `RemoteHostStatusChanged` and
+`RemoteHostRemoved` core events refresh an open repos panel. Session rows show the
+activity bubble and a single-line spinner toward the right border while a turn
+is active; `crates/codegg-tui/src/theme.rs::traffic_light` owns the fixed
+traffic-light policy independent of a theme's semantic slots (the default Cyber
+Red theme maps `success` to crimson and `error` to blue, which would invert
+green/red meaning): good green `#50c878`, partial blue `#78b4ff`, error red
+`#ff5050`, inactive gray `#64646e` (light-background variants are darker). The
+same policy colours session bubbles
+(`components/dialogs/repos.rs::activity_bubble_color`), `/ssh` host status
+glyphs (`●` connected, `✕` error, `○` disconnected via
+`components/dialogs/ssh.rs::status_glyph`) and repos remote-host groups
+(`repos.rs::host_status_display`); the spinner uses `#c1deff` on the 100 ms
+`components::spinner` cadence. `src/core/repos_activity.rs::ReposActivityRegistry`
+is memory-only (`observe` on turn/subagent events, `snapshot` per session), so
+a daemon restart reports every previously active outcome as open/gray until
+new live events arrive.
+
+Browse keys (Normal): `j`/`k` and arrows move, `g`/`G` jump to the edges,
+`h`/`l` and Left/Right collapse/expand or descend, `Enter` activates a session
+or toggles a repo/host fold, `p` pins/unpins a session, `r` starts inline
+rename (Enter saves, Esc cancels, blank Enter cancels), Delete/Backspace
+confirms a session delete or local repository removal, `a` confirms archive,
+`f` forks into the same worktree, `Shift+F` forks into a new managed worktree,
+`n` opens the new-session box, `Shift+A` opens the add-repository target
+choice, Ctrl+d/u page, Ctrl+r refreshes, and `q`/Esc closes. Pinned sessions
+keep every session key and remain owned by their repo. Pin order is durable
+(`session_pin`, migration v106) with 24 visible slot labels
+`1..9,0,-,=,!,@,#,$,%,^,&,*,(,),_,+` (`protocol::dto::REPOS_PIN_LABELS`)
+followed by unnumbered pins; in main composer Normal mode a bare label key
+(`commands/repos.rs::is_quick_switch_label`, `quick_switch`) activates the
+matching visible pinned session and an empty slot is a no-op. Archived or
+deleted pinned sessions stay hidden and keep their pin row so relative order
+survives restore (`daemon_repos.rs::repos_panel_snapshot`).
+
+`Shift+A` offers `Local directory` / `Remote host` (`ReposMode::RemoteHosts`
+for the remote picker). The local path opens the daemon-backed directory picker
+at the daemon user's home (`~`) with `h`/`l` for parent/enter, `j`/`k`/`g`/`G`,
+Ctrl+d/u paging, Ctrl+r refresh, `d` for an inline `New folder:` field,
+Enter/`a` to select (Enter on a file selects the current directory), and Esc
+back. The remote host picker lists active hosts with shared traffic-light
+status glyphs, status label, detail and repo count plus an `Add new host…` row:
+`j`/`k`/`g`/`G` move, Enter/`l`/Right opens the remote directory picker for
+that host (`Host: <label> <glyph>  Path: …`), `a` (or Enter on the add-new row)
+starts the `/ssh` add-form hand-off, Esc returns to the add-target choice and
+`q`/`Q` close. The hand-off sets `ReposState::pending_remote_add` and opens the
+`/ssh` modal in Add mode; a successful add closes the SSH box and opens the
+remote directory picker for the new host with a fresh `ReposDirectoryList
+{ host_id: Some(..), path: None }` request (refresh with Ctrl+r if the host is
+not connected yet). Closing or cancelling the SSH box clears the pending
+hand-off; a failed add keeps it for retry. Directory requests, creates and
+selections carry `host_id: Option<String>`; `ReposState::directory_host_id`
+clears the previous listing on a target switch and rejects a mismatched-host
+listing with a typed error, and `ReposDirectoryCreated` completions whose host
+no longer matches are ignored. Esc in a remote directory picker returns to the
+host picker (local returns to the add-target choice).
+
+Selecting a local or remote directory opens the shared Confirm box
+(`Add Remote Repository` for remote hosts, naming the host and stating sessions
+start at the remote root). Confirmed local adds register a workspace then
+project; confirmed remote adds send `CoreRequest::WorkspaceRegisterRemote {
+host_id, root }` on the `Register` slot and finish through
+`ReposRegisterFinished` + refresh. Re-adding a local path or a remote
+directory restores the archived project and only sessions whose
+`archive_cause` is `project_removal`, while user-archived sessions stay
+archived (`crates/codegg-core/src/project_catalog.rs::restore_project_for_panel`).
+Repository removal (Delete/Backspace on a local or remote repo row) confirms
+first and calls `ReposProjectRemove`, which archives the project and its active
+sessions with cause `project_removal` without deleting files, workspaces or
+worktrees (`project_catalog.rs::remove_project_for_panel`). Session delete is
+the existing soft delete; archive is the existing session archive.
+
+The new-session box (`ReposMode::NewSession`) is three columns — repository,
+worktree, branch — driven by `ReposNewSessionOptions` and
+`ReposNewSessionStart` (ADR-0103 D7): `h`/`l` or Left/Right switch columns
+(`h`/Esc steps back), `j`/`k` and Up/Down move, `g`/`G` edges, Ctrl+u/d page,
+`i` enters the NOR/INS filter for the active column, Enter chooses/advances
+and starts on the last step, and `a` starts with the current selections from
+any step. The repository column merges local repos with every active remote
+host's repos (remote rows suffixed `  · <host label>`; the filter also matches
+the host label). Worktree choices are `New worktree` plus existing managed
+worktrees or `Local root`; existing-worktree and local-root branch steps show
+the current branch read-only, while `New branch…` opens an inline base/target
+field (`Base: <branch>  New branch:` with Enter start / Esc cancel). Defaults
+come from `ReposConfigDefaults::from_config` over `[repos]`:
+`new_session_worktree` (`new` default, `local` override — any other value
+falls back to `new`), `new_session_branch` (preferred base, `main` default)
+and `default_repository`; the box resolves its repository as selected
+row/project, then last-worked, then configured default, then first
+alphabetical (`app/state/repos.rs::resolve_default_project_id`). From a pinned
+row `n` opens the default repository rather than binding to the pinned
+session's repo.
+
+For a remote repository the daemon returns only the remote root option
+(`worktrees = [local "Remote root"]`, empty branches, `default_branch` none,
+`default_worktree_kind = "local"`, plus an R006 `limitation`). The box always
+selects `local` for a remote repo even when `[repos].new_session_worktree =
+new`, renders `Remote root` / `remote root`, the notes `Managed worktrees
+unavailable (R006)` and `Current branch: unavailable (R006)`, and shows
+`options.limitation` in the status area; `a` on the repository step emits
+`worktree_kind = "local"`. The daemon refuses `new`/`existing` for a remote
+project with `remote_worktree_r006_dependency`.
+
+Docking: `DialogType::Repos` maps to `SidePanelId::Repos` in
+`dialog_map.rs` (`SidePanelId::Repos` is a full panel with hint
+`pinned · sessions`), so the shared `Shift+H/J/K/L` gesture can dock the box
+through `Component::docks_as_viewer`. `ReposDialog::docks_as_viewer` returns
+false while any inline text entry is active (rename, filter, branch target,
+mkdir field) so letters type as text instead of moving the box. Temporary
+`[`/`]`/`\` overrides and focus view are described in [Temporary panel toggles
+and focus view](#temporary-panel-toggles-and-focus-view-rp002).
+
+Dialog lifecycle rules: closing via Esc/`q` clears pending confirm payloads
+when `TuiMsg::CloseDialog` closes a `ConfirmDialog` (`app/input.rs`), so a
+cancelled remove/archive/delete cannot execute from a later confirm;
+`ConfirmDialog` wraps long messages and grows its height with
+`Paragraph::line_count`. Switching from an existing active session to another
+clears `messages_state.messages` (`App::set_session_with_workspace_root`),
+while a draft (`None`) creation preserves optimistic local rows.
+
+Core validation/refusals and authorization/audit for these requests live in
+`src/core/daemon_repos.rs::handle_repos_request` and the authorization policy
+descriptors; the panel projection is bounded by
+`MAX_REPOS_PANEL_SESSIONS = 2000`.
+
+### SSH hosts box (RP003, ADR-0104, ADR-0105)
+
+`/ssh` (`crates/codegg-core/src/command_catalog.rs`, `FrontendAction::OpenSshDialog`)
+opens `Dialog::Ssh`/`DialogType::Ssh` (`components/dialogs/ssh.rs::SshDialog`), a
+modal box over `CoreRequest::RemoteHost{List,Add,Delete,Connect}`. `app/state/ssh.rs::SshState`
+owns the cached `RemoteHostSummaryDto` list, request fences (`SshMutationSlot`),
+delete/connect error slots and the revision `SshDialog::adopt` reconciles, so stale
+list replies and errors for older requests are discarded. `commands/ssh.rs` owns the
+`spawn_registered_tui_task` requests and toasts; no SSH process, key read or secret
+storage exists in the TUI.
+
+Rows show display name, endpoint (`user@host:port`) and status (`connected`,
+`error`, `disconnected`) with the shared `theme.rs::traffic_light` status glyphs
+(`●` green, `✕` red, `○` gray) independent of theme semantic tokens. Browse mode
+supports j/k/Up/Down, PageUp/PageDown/Ctrl+u/d, h/l/Left/Right detail
+collapse/expand, `Enter` forced connect, `d` immediate delete request (no TUI
+confirm; R003 stops/removes the credential/tombstones with no archive), `a` add form,
+`i` shared `ListFilter` NOR/INS filtering (Enter returns Normal keeping the query;
+Normal Esc closes), `r`/Ctrl+r refresh, and `q`/Shift+Q close. Expanded detail lines
+show endpoint, auth mode, config source and status, typed error detail
+(`host.status_detail`), and for `unknown_host_key` or non-empty
+`unauthenticated_fingerprints` the unauthenticated fingerprints plus a
+`codegg remote trust` CLI hint; there is no in-dialog trust action.
+
+The add form (`SshMode::Add`) holds nine fields (Name, Host, Port, User, Password,
+Identity kind, Identity path, Config source, Node binary) with
+`Component::handles_tab() == true` only in Add mode so `FocusManager` forwards
+`Tab`; Tab/Up/Down/BackTab walk fields, Left/Right/Space cycle selectable enums,
+Enter submits and Esc cancels. The write-only password lives only in the
+`SshAddForm` buffer, renders as a fixed eight-bullet mask, and is cleared on submit,
+cancel, close and error; validation errors stay in the form. Submitting sends
+`RemoteHostAdd` through `SshAddSubmit`; daemon status events
+(`CoreEvent::RemoteHostStatusChanged`) update status, detail and
+`unauthenticated_fingerprints` without polling.
+
+### Temporary panel toggles and focus view (RP002)
+
+Three Normal-mode shortcuts in the main composer adjust the side columns without
+touching the persisted layout. They are the actions `ToggleLeftRepos`,
+`ToggleRightSession` and `ToggleFocusView` in `input.rs`, bound to `[`, `]` and
+`\` in both built-in maps, and gated by `App::main_composer_normal_context` —
+the app is not on the Workspace route, `App::composer_holds_keyboard` is true,
+and `App::composer_input_mode` resolves to `Normal`. Insert mode types all three
+as text; a focused panel, an open dialog, the editor route/buffer and the
+Workspace route keep their own keys (editor `[`/`]` prefixes and dialogs are
+consulted before the action match).
+
+`SidePanelHost` owns the temporary layers: `FocusViewSnapshot` (the three
+`PanelSlot`s plus `selected` and `focused`) and `left_override`/`right_override`
+(each an `Option<PanelSlot>`). A slot snapshot is the whole `PanelSlot` — panel
+identity, visibility and history — so restoring it brings back a hidden edge as
+hidden, the prior panel, or no panel at all.
+
+- `[` (`commands::panels::toggle_left_repos`,
+  `SidePanelHost::toggle_left_repos`) snapshots the left slot and shows
+  `SidePanelId::Repos` visible. The first press materializes the hosted Repos
+  component through `materialize_hosted_panel`; if it cannot be filled, the
+  override rolls back to the captured state and a bounded usage notice says
+  why. The second press restores the snapshot and clears the override.
+- `]` (`toggle_right_session`, `SidePanelHost::toggle_right_session`) does the
+  same for the right edge and `SidePanelId::Session`; a right edge that had no
+  panel is restored to no panel (hidden), not to a visible Session.
+- `\` (`toggle_focus_view`, `SidePanelHost::toggle_focus_view`) snapshots all
+  three slots, `selected` and `focused`, hides every edge and drops focus; the
+  second press restores the snapshot exactly. A modal dialog may open over a
+  focus view without ending it: closing the dialog returns to the hidden
+  layout, and the next `\` restores it.
+
+While focus view is active, `[` or `]` exits focus view first (restoring the
+hidden layout) and then shows Repos or Session on its edge. If that edge
+already holds the override, the press only reveals it and keeps the override
+active; the next press restores the pre-override state.
+`settle_temporary_layout` restores focus view and both overrides; `dock`,
+`cycle_placement`, `set_panel_placement`/`move_manager_panel` and the manager's
+`p` settle before mutating layout. `SidePanelHost::select` leaves an override
+in place when the requested panel is already active; selecting a different panel
+settles only the selected edge's override, and a restored base equal to the
+requested id is activated with the override cleared. `set_visible_at`,
+`select_placement`, `focus`/`focus_at` and `blur` exit focus view without dropping
+an override snapshot.
+
+Temporary layers are frontend state only: `SidePanelHost::layout_map` returns
+the persisted layout through `persisted_panel_at`, ignoring overrides and the
+focus snapshot; the toggles never call `persist_panel_placement` and never
+write `ui_state.sidebar_visible` (the manifest preference), and a restart opens
+the persisted layout with no temporary override or focus view.
+
+The project picker moved off bare `\`: it remains on `Shift+F`/`F` in Normal
+mode, and there is no `Ctrl+\` picker chord. Repos also appears in `/panels`
+as a full panel and `/repos` opens the same box; the shared docking gesture
+(`Shift+H/J/K/L`) works on the Repos box while `ReposDialog::docks_as_viewer`
+is true.
 
 ### One chat browser, two surfaces (`crates/codegg-tui/src/chat_browser.rs`)
 
@@ -5097,20 +6149,32 @@ length, the marker, the width or the cursor — is re-rendered on the next
 frame. The two surfaces keep **separate** caches because each browser owns its
 own cursor; a shared cache would serve one surface's selection to the other.
 
-**Contextual keys above the input.** `SidePanel::composer_hints` returns the
-verbs the active panel owns; `App::composer_hint_text` prefers an armed seed
-(`↵ send reply · Esc cancel reply`) over panel hints, and falls back to the
-**composer's own verbs** when the composer holds the keyboard and no panel
-does. `render.rs` reserves one row for the line directly above the composer —
-inside the prompt allocation, so focusing a panel cannot shrink the input.
-Panels advertise their keys once, next to the input those keys modify, rather
-than growing per-panel footers.
+**Contextual keys live in the space menu, not above the input.**
+`SidePanel::composer_hints` returns the verbs the active panel owns and
+`App::panel_hint_entries` exposes them as that panel's contextual space-menu
+entries. On the composer the menu shows the live composer verbs, `y copy
+selection` when a selection exists, `? help` and the turn stop/start control;
+on the editor route it shows the configured `EditorKeymap` menu; on the file
+tree it shows the tree keys; a surface with no contextual actions paints
+`(no actions)`. The files tree and docked Files panel menu additionally
+publishes nested `p` (`path`: `f` full path / `r` relative path) and `g`
+(`git`: `i` add to `.gitignore` / `e` add to `.git/info/exclude`) submenus
+whose entries follow the selected row and bound-root availability. The menu is
+toggled by bare `space` in a navigation surface
+(`App::open_space_menu_on` / `App::close_space_menu`), closes on `Esc`, a
+modal, a route/tab/session switch or a blocked text field, and stays open
+while panel-selection chords retarget it to the newly selected panel (a
+retarget clears the submenu path and recomputes the root entries).
+`App::reconcile_space_menu` is the single visibility authority and
+`render_space_menu_overlay` paints the shared
+`components::space_menu::render_space_menu` last, anchored lower right, so it
+sits on top of every panel and never reserves layout.
 
 **A docked panel advertises itself before you go in — but only a *hosted* one.**
 The host used to return `None` for any unfocused panel, so a docked `/files`
 showed its keymap only after the user had already guessed the keys correctly. It
 now asks every panel regardless of focus and passes honest focus state plus the
-edge it is docked to, so the line can lead with the gesture that makes the verbs
+edge it is docked to, so the hints can lead with the gesture that makes the verbs
 live — `Files · Shift+→/Shift+L in · j/k move · …` — and swap that for
 `Shift+← back` once the panel holds the keyboard. The gesture comes from
 `PanelPlacement::toward`/`away` and `PanelDirection::gesture_key`, the same
@@ -5120,39 +6184,21 @@ values the dispatcher parses, so it cannot name a key that does not work there.
 That "advertise without the keyboard" contract belongs to a **hosted** panel —
 an adopted box whose verbs exist nowhere else. A **bespoke** panel holds a live
 projection the reader can already see and whose chrome names it, so it declines
-when it does not hold the keyboard, and the row goes away. The terminal panel
+when it does not hold the keyboard, and its hints are absent. The terminal panel
 was the one panel keeping an unfocused branch, and the branch outlived its
 reasoning: `"TERM · focus to scroll, select and type"` — and the
 `Shift+←/→` gesture it advertised — all need the keyboard the composer had just
-taken, so the row persisted above the LLM buffer describing a terminal the
+taken, so the hints persisted above the LLM buffer describing a terminal the
 reader was not in. `TerminalPanel::composer_hints` now answers `None` when
 `!hints.focused`.
 
-Two things follow, and both are the point rather than a side effect:
-
-- **The input box does not move.** `session_layout` gives the prompt chunk a
-  fixed, bottom-anchored height, and the hint line and the todo strip are
-  carved off its **top** in that order. Removing the hint therefore shrinks
-  the carved region and hands the row to the transcript (`Min(10)`) — the only
-  chunk that absorbs slack — while the composer stays on its row. Stated
-  explicitly because the arithmetic reads as though the opposite should happen:
-  a hint row that appeared or vanished and dragged the input with it would
-  reflow the frame under the user's hands every time a panel took or lost focus.
-- **Nothing is reserved above the hint row.** There is no working strip, so the
-  transcript gets the rows the strip used to take, and the hint row is a
-  separate row carved from the prompt chunk.
-
-**The row is not vacated when a panel lets go — the composer takes it.** The
-composer's own `space help` chord (see *The row above the composer is the
-buffer's situational surface*) is what the row is for, so a panel releasing the
-keyboard hands the row to the composer rather than removing it. The carved
-region therefore keeps its height, and the transcript above it does not move at
-all. This is
-*stronger* than the property above, and it is the one the frame actually
-carries: the row's **content** changes with the keyboard, its **presence** does
-not, so neither the composer nor the transcript moves when a panel takes or
-loses focus. The row is absent only when nobody holds the keyboard in the main
-buffer — the timeline is open, or the editor's buffer owns it.
+**The layout does not move for a menu or a panel switch.** `session_layout`
+gives the prompt chunk a fixed, bottom-anchored height; with the hint row
+removed, the strips carved from its top are the todo strip, tasks overlay,
+deliverable card and transient banner, in that order. Opening or closing the
+space menu, or switching panels while it is open, changes no claim and no
+rect: the overlay paints over the frame and the transcript and composer stay
+where they are.
 
 What each panel does when it does *not* have the keyboard is the panel's own
 decision, and the split is deliberate. The session, chat, help and agents
@@ -5211,12 +6257,11 @@ Three ordering rules, all load-bearing:
   way to reach the switcher from inside a panel at all. `/panels` is the
   second route — the chord alone would strand the manager in Normal mode,
   since `Shift+S` is the letter `S` in Insert and has to stay typeable.
-- **A toast's height is `wrapped_lines + 2`.** The live column is a fixed
-  60×10 overlay at the top right (`App::render`), so each row a toast spends
-  is a row of transcript it covers. The countdown bar that used to sit under
-  the message cost one row per toast to restate the expiry, and read as a
-  progress indicator for whatever was beside it. Nothing is lost: the
-  retained ring in `/logs` is the durable record.
+- **A toast is a floating overlay at the frame's top right, never a composer
+  strip.** `FrameClaims::toast_rows` bounds its height and `FramePlan::toast`
+  publishes the rect — flush right, starting at the transcript's first row — so
+  it covers panel columns and transcript rows instead of taking a row from
+  either. `/logs` retains the durable record.
 - **Opening the manager does not take focus; committing does.** If opening
   stole the keyboard, a user who pressed it from the composer and then
   cancelled would find their next keystroke going to a panel they never
@@ -5312,8 +6357,9 @@ switches it to Insert — see
 
 Bodies hard-wrap through `wrap::wrap_to_strings` with continuation lines
 indented under the first body column. The panel has **no in-panel keybar**:
-the keys appear on the shared hint line above the composer, so they sit next
-to the input they modify rather than inside the panel they apply to.
+its keys are exposed through `SidePanel::composer_hints` and appear in the
+panel's contextual space menu, so they sit beside the input they modify
+rather than inside the panel they apply to.
 
 Invariants carried over from the window:
 
@@ -5405,14 +6451,33 @@ pre-filter dialog.
 `HelpDialog::new` accepts pre-rendered `Vec<String>` lines and therefore has no
 structured rows; filtering is inert there and scrolling still works.
 
-### Keyboard sidebar and agent-tree inspection (M009)
+### Keyboard sidebar and subagent inspection (M009)
+
+### Session panel vitals and ordered sections (P001)
+
+`App::build_session_vitals` prepares display-only facts from cached session, projection, and agent state. `SessionVitals::paint` turns those facts into lines; `SidebarWidget::content_lines` adds them to the existing panel content model. The panel continues to use its one paragraph, scroll clamp, and scrollbar.
+
+| Readout | Source and rule |
+|---|---|
+| Status | `App::build_status_summary().status`, using the existing status vocabulary. |
+| Last turn | The newest completed `TurnProjection.updated_at`; if the projection has not recorded the matching completion, use the selected session's `CoreEvent::TurnCompleted` receipt time. Never use another session's event. |
+| Session | `Session.id`, shortened to its first eight characters. |
+| Model / provider | `agent_state.current_model`, split at `/`; empty components are absent. |
+| Thinking | The selected reasoning mode's existing detail label. |
+| Context | Session context tokens plus live output tokens; the limit comes from the active turn, falling back to the session limit. No meter or percentage without a resolved positive limit. |
+| Cache | Prefer the active or most recent projection turn's input and cached-token fields; when its completed-turn projection is missing, use the selected session's `CoreEvent::TurnCompleted` usage. Show only with both values and positive input; READ is cached tokens, NEW is saturating `input - cached`, and HIT is cached/input rounded to the nearest integer and bounded to 100. No cache-write count is available. |
+| Speed | Prefer projection throughput: output tokens divided by the completed turn's positive `updated_at - started_at` span and rounded to nearest integer tokens/second. If the completed projection is missing, use CoreEvent output tokens only when the same `(session_id, turn_id)` has a `TurnStarted` monotonic start; `working_since` is watchdog-only and never a speed source. This is whole-turn wall-clock throughput, not provider decode speed. The projection sparkline uses recent completed turns (up to 24 valid samples) and needs at least two samples. |
+
+`recent_turns` is a bounded window, not a total-turn count; do not present its length as a session total. `context_percentage` is the single arithmetic site shared with the footer, whose rendered row remains unchanged. The default vitals block is bounded by `SESSION_VITALS_ROW_BUDGET` (20 rows), required, and placed before selectable sections. `SessionPanelSelection` preserves configured order, requires `vitals`, and drops unknown IDs; selection controls the order of the remaining blocks.
 
 `SidebarWidget` is a bounded projection/index, not an owner of run, job, or
 worktree state. Its `SidebarFocusTarget` identities are logical rows (section,
-task, run, tool-program, or convergence IDs), so keyboard navigation and mouse
-hit testing resolve the same target even when scrolling or collapse changes
-rendered line positions. Selection is presentation-only and is cleared when
-the active project scope changes.
+subagent task, job, MCP server, file-change, tool-program, convergence, snippet
+or skill IDs), so keyboard navigation and mouse hit testing resolve the same
+target even when scrolling or collapse changes rendered line positions. Paint,
+hit testing and keyboard focus all walk the same `SessionPanelSelection` order,
+so the rows a user walks are the rows they see. Selection is presentation-only
+and is cleared when the active project scope changes.
 
 **A focusable row has an action** (invariant I5). The focus list is built
 from the rows whose activation is not a no-op, and the `SidebarFocusTarget`
@@ -5431,25 +6496,36 @@ opposite: there a todo row *is* actionable, so it stays selectable there.
 
 Normal-mode `Space` opens help — a **searchable** keybinding list (see
 [Help dialog search](#help-dialog-search)) — and `Ctrl+Alt+S` enters
-sidebar focus; `j/k` or the arrow keys move, PageUp/PageDown move by a bounded
-viewport step, `h/l` collapse/expand or move to an agent parent, Space toggles
-a collapsible row, Enter inspects, and Esc returns focus to the prompt.
-`Ctrl+B` toggles the sidebar and focuses it when opened; `Ctrl+T` is reserved
-for the todo strip above the input. `Ctrl+Alt+S` is used for sidebar focus
-under the chord contract above. Modal dialogs remain above this surface under
-the canonical `FocusManager`.
+sidebar focus; `j/k` or the arrow keys move and wrap at the first and last
+focusable row, PageUp/PageDown move by a bounded viewport step, `h/l`
+collapse/expand the focused section, Space toggles a collapsible section,
+Enter activates the focused row (toggling a section, opening a subagent tab,
+job detail or the MCP servers dialog, activating a skill, or inserting a
+snippet), and Esc returns focus to the prompt. `Ctrl+B` toggles the sidebar
+and focuses it when opened; `Ctrl+T` is reserved for the todo strip above the
+input. `Ctrl+Alt+S` is used for sidebar focus under the chord contract above.
+Modal dialogs remain above this surface under the canonical `FocusManager`.
 
-The Agent Runs section renders the active projection turn's bounded
-`agent_tree` in deterministic parent-first order with indentation, status,
-attention, progress, and joined branch/worktree/result-commit hints. A tree
-node joins a durable run only when its projection `task_id` exactly matches
-the durable summary's `task_id`; otherwise it remains a partial task row.
-Detached durable runs remain inspectable. Enter delegates to the existing lazy
-`OpenRunDetail`/RunStore surface and never copies transcripts, logs, or diffs
-into sidebar state. The tree is capped independently at 64 source nodes and
-inherits the projection's reconnect/replay bounds.
+The Session panel's primary sections are **Todos, Subagents, Jobs, MCP
+servers, Skills and Snippets**, in that order in the default
+`SessionPanelSelection`; the section editor can reorder them, and paint,
+hit-testing and keyboard focus all follow the selection order. Every one of
+the six uses the same collapsible header (`collapsible_header_for`), focus
+highlight (`with_row_style`) and row layout: its header is focusable, Enter or
+Space toggles collapse, `h`/`l` folds or unfolds it, and a collapsed section
+keeps its header while hiding its rows. Empty or unavailable sections keep
+their header and render their existing empty-state row. MCP server rows are
+focusable and Enter opens the MCP servers dialog (`TuiMsg::OpenMcpDialog`);
+Skills rows activate the named skill; Snippet rows insert their title; a
+toggled section header returns to the same activation. The former **Agent
+Runs** section is removed from the sessions panel: `agent-runs` is no longer a
+registered section ID, its paint, hit targets, focus targets and activation
+variant are gone, and Subagents is the panel's single delegated-run surface.
+The projection's `agent_runs`, `run_groups` and `agent_tree` fields remain
+available to other surfaces, including the run-detail dialog opened from the
+sessions overlay.
 
-**Subagent and job sections** sit between `Todos` and the file-change/MCP
+**Subagent and job sections** sit between `Todos` and the MCP/Skills/Snippets
 sections, so the three "what is this waiting on" surfaces read as one block and
 match the overlay's todos → subagents → jobs order. Rows come from the **same
 `SubagentRow` vector** already handed to `SubagentState::set_rows` for the main
@@ -5458,17 +6534,11 @@ what guarantees one name per subagent across surfaces. Jobs come from
 `snapshot.jobs` filtered by the shared `state::tasks::is_live_state`, so
 "waiting on" is one rule rather than two that drift.
 
-Four properties here are deliberate, and each has a test named after it:
+Three properties here are deliberate, and each has a test named after it:
 
-- **The agent tree keeps `Enter`.** Adding a second adjacent subagent surface
-  made reusing `Enter` on the tree rows tempting; refusing it keeps a working
-  surface working. "What happened to this run" (run-detail dialog) and "show me
-  its run view" (buffer tab) stay separate questions on separate rows
-  (`the_new_sections_do_not_take_over_the_agent_tree_activation`).
-- **A job row activates to nothing.** There is no job transcript and no job
-  dialog, so `Enter` consumes the key via `SidebarActivation::None` rather than
-  fabricating a destination
-  (`a_job_row_is_read_only_and_never_reaches_the_composer`).
+- **A job row opens job detail.** `Enter` on a job row resolves to
+  `SidebarActivation::InspectJob` → `TuiMsg::OpenJobDetail`, the same lazy
+  job-detail dialog the overlay opens; it never reaches the composer.
 - **Job focus targets key on `job_id`, not list index.** Jobs are upserted
   *and* filtered to live states, so an earlier job finishing shifts every
   later index down by one; an index-keyed target would silently move focus onto
@@ -5477,8 +6547,9 @@ Four properties here are deliberate, and each has a test named after it:
 - **The subagent section keeps terminal rows.** Filtering here — as the overlay
   does — would make a finished subagent vanish while its tab may still be open,
   which is the exact failure D3 asks to watch for. Status is drawn per row
-  instead, and when the tree drops the node the row goes and the tab shows its
-  `Detached` state. This settles D3 in favour of agreement with the tab set.
+  instead, and when the projection drops the subagent the row goes and the tab
+  shows its `Detached` state. This settles D3 in favour of agreement with the
+  tab set.
 
 A missing snapshot does **not** clear the subagent section: `set_subagents` is
 called only with rows an arriving snapshot reported, matching
@@ -5491,6 +6562,98 @@ Routing is the ordinary panel path — `SidebarActivation::InspectSubagent` →
 panel never calls `process_msg` itself; only `App::on_mouse`'s
 `ClickTarget::Sidebar` arm does, which is what keeps the click and Enter routes
 identical (`a_clicked_subagent_row_opens_the_same_tab_as_enter`).
+
+### Session panel section editor (P003)
+
+The focused Session panel owns plain `e` in Normal mode and opens the section
+editor over the panel. The editor has its own dialog identity —
+`Dialog::SessionPanelSections` and `DialogType::SessionPanelSections` — so it
+is not the status-line box, is not a double-click confirm, and never docks as
+a panel. `SessionPanelSectionsDialog` holds a copy of the selection it opened
+with; the preference itself stays owned by `commands/appearance.rs`.
+
+| Gesture | Effect |
+|---|---|
+| `Space` | Toggles the highlighted section in the live selection. The required `vitals` section refuses with a visible notice and the live selection is unchanged. |
+| `J` / `K` | Moves the highlighted **selected** section one position within the flat ordered list of selected sections. A section that is not selected refuses with a visible notice. |
+| `h` / `l` | Pages the list. Read only in Normal mode; in the filter's Insert mode they are text. |
+| `Ctrl+U` / `Ctrl+D` | Page outcomes of the shared `ListFilter`, so every list box that consumes the filter pages. |
+| `Enter` | The only writer: it routes the live ids to `commit_session_panel_sections` and closes the box. |
+| `Esc` | Leaves the filter's Insert mode first; in Normal mode it restores the ids and the order captured on open. |
+
+The selected sections form one flat ordered list; `J`/`K` reorders within that
+list. Unselected sections cannot be reordered and remain in registry order.
+
+The **live preview** is the one deliberate divergence from `/statusline`.
+`/statusline` previews a composed footer row; a panel's section set has no
+composed artefact, so the preview is the panel itself: a toggle writes the
+live selection immediately through `TuiMsg::SessionPanelSectionsPreview`, and
+the panel behind the box repaints before `Enter`. `Enter` remains the only
+writer, as it is for `/statusline`, and a failed write leaves the live
+selection changed and toasts — a rollback would contradict what the user can
+see. `Esc` restores the ids it opened with, including their order.
+
+The editor declares `DialogEscDisposition::PreserveInsert`, so the modal host
+does not close the box out from under a filter that is still in Insert mode.
+`e` is a Normal-mode panel gesture: the Session panel does not claim
+Insert-mode keys, so `e` typed while the composer owns Insert stays composer
+text, and `e` typed into the editor's own filter is filter text.
+
+### MCP server summary section (P002)
+
+The Session panel obtains its MCP summary through `CoreRequest::McpServersGet` at
+active-session binding, not while rendering. An unchanged binding is
+deduplicated; reconnect forces a fresh read. The TUI accepts a completion only
+when both its session and request identity still match, so a late result cannot
+restore rows from a previous session.
+
+The section renders the daemon-provided name, origin, state, error text when
+applicable, and tool count. The daemon and sidebar each bound rows to 64
+(`MAX_MCP_SERVER_SUMMARIES`, `MAX_SIDEBAR_MCP_ROWS`); `total_count` remains the
+full table size. The header counts painted rows, and a remainder line states how
+many rows were omitted. An authoritative empty table says "No MCP servers"; a
+missing service, refusal, unexpected response or transport failure says "MCP
+servers unavailable". Neither state is represented as a zero count. The header
+is collapsible and each row is focusable; Enter on a row resolves to
+`SidebarActivation::OpenMcp` → `TuiMsg::OpenMcpDialog` and opens `/mcps`'s MCP
+servers dialog, which consumes the same daemon-backed list cached by
+`SidebarWidget::mcp_server_list`: an unavailable snapshot is distinct from an
+authoritative empty list. The section itself does not connect, disconnect or
+mutate servers. The daemon summary does not include tool/resource names or
+OAuth capability, so the dialog marks those details unavailable rather than
+reporting an empty inventory.
+
+### Skills catalogue section (P002)
+
+The Session panel reads Skills from the **daemon's skill catalogue**, not from
+the agent asset snapshot. `crates/codegg-tui/src/commands/skills_sidebar.rs::refresh_for_binding`
+issues `CoreRequest::SkillCatalogueList` with a `SkillCatalogueRequestDto` naming the
+bound project and the row bound; the daemon answers `CoreResponse::SkillCatalogueList`
+carrying a `SkillCatalogueDto`. The read is issued at binding and deduplicated
+against the current binding; a late completion is applied only when the
+session, project and request identity still match, so a previous session's
+catalogue cannot restore rows.
+
+The daemon handler `src/core/daemon_reads.rs::handle_skill_catalogue_request`
+resolves the project's workspace root from its durable bindings and builds the
+catalogue with `build_skill_catalogue`, which discovers through
+`crate::skills::AssetRegistry`. A client may narrow the entry bound but never
+widen it: the daemon clamps `max_entries` to `MAX_SKILL_CATALOGUE_ENTRIES`.
+`total` is the full registry size; the rows carry name, description, source and
+content digest. The source label distinguishes project, global, configured,
+plugin and native kinds.
+
+The operation is authorized as `skill_catalogue_list` with `ScopeKind::DirectProject`
+and `Capability::ProjectRead` — project-scoped inert metadata, never a body or
+a path.
+
+The section renders a bounded row per skill. A missing catalogue (absent
+daemon, refusal, unexpected response, or a catalogue for another project) says
+"Skills unavailable"; an authoritative empty catalogue says "No skills";
+otherwise the header counts the rows shown and a remainder line states how many
+were omitted. The section never reports a loaded-skill count. Its header is
+collapsible and each row is focusable; Enter on a row activates the named
+skill through `SidebarActivation::Skill` and `dispatch_skills`.
 
 ### UiState (`crates/codegg-tui/src/app/state/ui.rs:41`)
 
@@ -5676,19 +6839,20 @@ A single `Dialog::Plugin` variant handles all plugin dialogs.
 
 ```rust
 pub enum Dialog {
-    None, Model, Agent, Session, Help, Tree, Files, Theme,
-    Question, Permission, PanelManager, Mcp, Keybind,
+    None, Model, AgentsInfo, Agents, Session, Help(HelpRoute), Tree, Files, Repos,
+    Theme, Question, Permission, PanelManager, Mcp, Keybind,
     Share, Import, Template, Connect, ConnectionSelection,
     Context, Cost, Usage, Stats, Goto, Plan, Diff, Confirm,
-    Review, ResearchBrowser, SecurityReview, SourcePreview,
+    ProjectAgentTrust, Review, ResearchBrowser, SecurityReview, SourcePreview,
     ShellShow, Terminal, TaskList, GoalShow, MemoryResults,
-    DoctorReport, Logs, Plugin, RunDetail, JobDetail, ProjectPicker, Collaborators, ProjectChat,
-    Team, Control, TeamTokenSecret, TriggerSecret,
-    TaskSchedule, TaskView, WorkspaceDashboard, PolicySelector, Queue,
+    DoctorReport, Logs, Plugin, RunDetail, TestRunHistory, JobDetail, ProjectPicker,
+    WorktreePicker, Collaborators, ProjectChat, Team, Control, TeamTokenSecret,
+    TaskSchedule, TaskView, TriggerSecret, WorkspaceDashboard, PolicySelector, Queue,
+    StatusLine, Snippets, SessionPanelSections,
 }
 ```
 
-52 variants.
+60 variants.
 
 The `Terminal` dialog renders one interactive terminal view (M003): an
 `InfoDialog` with `InfoType::TerminalShow` driven by the live
@@ -5698,24 +6862,27 @@ link/focus/size/cursor state, output shows the newest bounded lines,
 and keyboard bytes reach the process only under explicit focus
 (`i` focuses, `Esc` unfocuses, `Esc` again closes with detach).
 
-### DialogType (`crates/codegg-tui/src/components/component.rs:22`)
+### DialogType (`crates/codegg-tui/src/components/component.rs::DialogType`)
 
 ```rust
 pub enum DialogType {
-    Share, Model, Agent, Session, Help, Tree, Files, Theme,
-    Permission, PanelManager, Mcp, Question, Diff, Import, Template,
-    Connect, ConnectionSelection, Keybind,
-    Context, Cost, Usage, Stats, Goto, Plan, Review, Confirm,
-    ResearchBrowser, SecurityReview, SourcePreview, ShellShow, Terminal,
-    TaskList, GoalShow, MemoryResults,
-    DoctorReport, Logs, Plugin, RunDetail, JobDetail, Collaborators, ProjectChat,
-    Team, Control, TeamTokenSecret, ProjectPicker, TaskSchedule, TaskView,
-    TriggerSecret, WorkspaceDashboard, PolicySelector, Queue, None,
+    Share, Model, Agent, Session, Help, Tree, Files, Repos,
+    Theme, Permission, PanelManager, Mcp, Question, Diff, Import,
+    Template, Connect, ConnectionSelection, Keybind, Context, Cost, Usage,
+    Stats, Goto, Plan, Review, Confirm, ProjectAgentTrust, ResearchBrowser,
+    SecurityReview, SourcePreview, ShellShow, Terminal, TaskList, GoalShow, MemoryResults,
+    DoctorReport, Logs, Plugin, RunDetail, TestRunHistory, JobDetail, Collaborators,
+    ProjectChat, Team, Control, TeamTokenSecret, ProjectPicker, WorktreePicker, TaskSchedule,
+    TaskView, TriggerSecret, WorkspaceDashboard, PolicySelector, Queue, StatusLine, Snippets,
+    SessionPanelSections, Agents, None,
 }
 ```
 
-53 variants, matching `Dialog` 1:1 through the exhaustive compatibility
-conversions.
+The mapping table in `crates/codegg-tui/src/dialog_map.rs` derives both
+`Dialog` conversions and the optional dock target from one row per variant.
+`Dialog::Help(HelpRoute)` carries the route enum, which after ADR-0100 has the
+single `HelpRoute::Command` variant; converting through `DialogType::Help`
+constructs that same read-only help box, which never copies.
 
 `TaskSchedule` is the WorkOrder scheduling sheet
 (`components/dialogs/task_schedule.rs`): seeded buffers for
@@ -5763,11 +6930,39 @@ Normal-mode `j`/`k`/`g`/`G` navigate, Normal-mode unbound text filters,
 `Enter` with empty prompt descends to the Task view while `Enter` with
 text submits the composer for the selected project, `Esc` blurs chat to
 the composer first and leaves the view only from composer focus.
-Composer routing resolves the selected project through an open tab and
-fails visibly without cwd/hidden-session fallback; chat focus owns
-draft editing/Enter send per project. Event hints mark rows dirty
-without focus theft; reconnect resyncs; revocation clears the row plus
-that project's chat cache. Opened by `/workspace` and the configurable
+While Workspace is active, composer actions target the selected project, not
+the active tab. A missing project **tab** is never a user-visible refusal
+(`resolve_composer_target`, `begin_composer_target_resolution`,
+`ComposerRefusal`). The resolver reads the target project (explicit Workspace
+selection, else the active tab’s project, else the launch project), reuses an
+existing matching tab when one exists, or materializes one from an unambiguous
+registered workspace binding with a canonical root **before** building the
+`UiRouteToken`; an action must never build a route for a tab it has not created
+or activated yet. If a current-generation cache is stale or missing and
+capacity permits, the view starts or reuses its bounded `ProjectGet` to load the
+project’s registered workspace bindings. An explicit workspace/worktree
+selection disambiguates multiple workspaces and wins over another tab of the
+same project; without one, only a single workspace is unambiguous. Refusals are
+data/state only: `NoProject` (no project data), `TabCapacity` (at
+`ProjectTabs::is_at_capacity`), `WorkspaceUnavailable` (no unambiguous
+registered workspace/root), and `ResolutionInProgress`. Capacity never closes a
+user’s tab. The resolver never registers a project or guesses a root, and a
+project with no workspace identity is reported rather than materialized into an
+empty scope. `ProjectGet` has a three-second local deadline; timeout completes
+with an error and clears loading.
+
+A pending action captures the selected project/row/workspace/detail and the
+view, generation, and reconnect identities. It resumes only for the matching
+completion and unchanged selection, consumes its captured intent once, and
+cancels rather than retargeting after a selection change. Outside Workspace,
+composer routing still uses the active tab. Chat focus owns draft editing and
+Enter-send per project. An empty tab state is defensive in the normal App
+lifecycle: construction seeds a compat tab and closing the last tab installs an
+empty compat fallback; `ProjectTabs` can still be empty in isolated states. A
+missing active tab is reported as missing project data, not as an instruction to
+open a tab first.
+Event hints mark rows dirty without focus theft; reconnect resyncs; revocation
+clears the row and that project's chat cache. Opened by `/projects` and the configurable
 `OpenWorkspaceDashboard` action (`Ctrl+O`). The obsolete
 `Dialog::WorkspaceDashboard` modal is retained only as a compatibility
 shim and is never pushed for normal navigation.
@@ -5793,6 +6988,7 @@ canonical lifecycle identity is the live component's `DialogType`; the
 ```rust
 pub trait Component: Send + Any + AsAny {
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg>;
+    fn handles_tab(&self) -> bool { false }
     fn docks_as_viewer(&self) -> bool { false }
     fn keymap_hint(&self) -> Option<String> { None }
     fn render_in_panel(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
@@ -5816,16 +7012,20 @@ pub trait Component: Send + Any + AsAny {
 }
 ```
 
-Three of these defaults are load-bearing:
+Four of these defaults are load-bearing:
 
+- `handles_tab` — `FocusManager::handle_key` forwards `Tab` to the mounted box
+  when this is `true` instead of rotating its focus ring; a multi-field form
+  moving its own field focus owns `Tab` this way (ADR-0042's interception stays
+  the default).
 - `docks_as_viewer` — `App::handle_dialog_key` intercepts `Shift+←/→/↑/↓`
   **only** when this is `true`, which is how the plain viewer boxes dock into
   the side column without each re-implementing the check. A dialog with a
   composer, a filter, or its own mode tracking must answer the gesture
   itself, so the default `false` is the safe one.
 - `keymap_hint` — the verbs this widget owns, spelled the way this widget
-  spells them. The panel host asks for it so the shared hint line above the
-  composer describes **this box** rather than a host-side paraphrase.
+  spells them. The panel host asks for it so the contextual space menu for
+  this panel describes **this box** rather than a host-side paraphrase.
 - `render_in_panel` — defaults to the modal render. A widget that draws its
   own border, title, or keymap footer overrides this instead of `render`,
   because the host has already painted a border and a title into the same
@@ -6016,9 +7216,31 @@ through `TuiCommand::ModelSelectPersisted`, which re-synchronizes the
 display with the authoritative durable value instead of leaving a model
 on screen that will not run.
 
-`App::adopt_persisted_tab_model` and
-`App::reconcile_durable_selection_model` remain the inbound direction:
-the daemon's durable selection converging on the display.
+`App::adopt_persisted_tab_model` still restores the launch manifest's
+last-used model before a session exists; once the daemon answers,
+`App::reconcile_durable_selection` is the inbound direction: the daemon's
+durable selection converging on the display. It records a
+`DurableModelSelection { session_id, connection_id, connection_display_name,
+provider_kind, model_id }` (`app/state/agent.rs`) and resolves the catalog
+entry through `ModelDialog::resolve_durable_catalog_entry`, which matches the
+bound connection id first and otherwise a compatible provider kind plus model
+id while excluding a sibling connection. There is no cross-provider or
+suffix-only fallback: when the catalog cannot answer,
+`App::reconcile_durable_selection` paints
+`ModelDialog::runtime_identity_label` — the normalized provider, qualified as
+`provider:connection` only when several active connections share the kind,
+plus the model id — rather than leaving a stale previous model on screen. The
+label and selection are written to `agent_state.current_model`, the active
+tab and both `ModelDialog` copies; the session panel, status bar and sidebar
+read `agent_state.current_model`, so they cannot drift apart.
+
+Convergence runs at every point the daemon's answer can change: a
+`SessionSelectionLoaded` reply for the active session (another session's
+reply can clear only a stored selection matching that session and never
+overwrites the active display), a catalog refresh through `App::set_models`,
+`TurnStarted` for the active session (which also refreshes the authoritative
+selection), and `App::set_session`, which drops the previous session's stored
+selection on a session change so it cannot leak into the next session.
 
 Pinned by `scripts/check_model_select_convergence.py` and
 `crates/codegg-tui/tests/tui_render/tui_model_selection_persist.inc`.
@@ -6031,8 +7253,8 @@ what a key means:
 
 | Mode | Keys |
 |---|---|
-| Normal (the box opens here) | `i`/`a` enter the filter, `↑/↓`/`j`/`k` navigate, `h`/`l` and `←/→` move the thinking level, `Ctrl+↑/↓` and `PgUp/PgDn` page, `Enter` selects, `Esc` clears a live filter and closes when there is none |
-| Insert | printable characters type into the filter, `Backspace` edits it, `↑/↓` navigate, `←/→` move the thinking level, `Esc` returns to Normal **with the filter intact** |
+| Normal (the box opens here) | `i`/`a` enter the filter, `↑/↓`/`j`/`k` move across model rows and provider headers, `h`/`l` and `←/→` move the thinking level, `Ctrl+↑/↓` and `PgUp/PgDn` page, `f` toggles the selected model/reasoning combo as a favorite, `Ctrl+f` cycles favorite combos, `Ctrl+r` cycles the highlighted model's reasoning, `Ctrl+p` cycles all filtered models, `Enter` selects a model or collapses/expands the highlighted provider header, `Esc` clears a live filter and closes when there is none |
+| Insert | printable characters type into the filter (including `f`), `Backspace` edits it, `↑/↓` navigate, `←/→` move the thinking level, `Ctrl+f`/`Ctrl+r`/`Ctrl+p` still cycle and never type their letter, `Esc` returns to Normal **with the filter intact** |
 
 Three decisions are load-bearing, and each one is a rule about the
 operator's hands rather than about the code:
@@ -6055,12 +7277,80 @@ operator's hands rather than about the code:
   named a key the box ignores is the I4 invariant's finding, not a
   convenience.
 
+**Favorites are global, daemon-owned preferences (M008).** `/models` opens
+with `TuiCommand::ModelFavoritesLoad`; `CoreRequest::ModelFavoritesGet` and
+`ModelFavoritesSet { favorites, expected_revision }` read and replace the
+principal-scoped list from `ModelFavoriteStore` (migration v105
+`model_favorites`, see `architecture/session.md`). A favorite key is
+`(connection_id, model_id, reasoning)` — the same model id on another
+connection or with another reasoning level is a different favorite. The
+dialog never invents a favorite locally: `f` on a model row emits
+`TuiMsg::ToggleModelFavorite`, the app sends `TuiCommand::ModelFavoritesSet`
+with the last confirmed revision, and only the daemon's
+`CoreResponse::ModelFavorites { favorites, revision }` updates
+`ui_state.model_favorites`, its revision and both dialog copies. A stale
+revision returns `preference_conflict`; the dialog reports
+`Favorites not saved: …` in its notice line and enqueues a fresh
+`ModelFavoritesLoad`, adopting the daemon's list instead of the guessed one.
+A load failure preserves the previous list and reports
+`Favorites unavailable: …`. Toggling while the list is still loading queues
+a reload and tells the operator to try again; favorites use the dialog
+notice rather than a toast site. Favorites paint in a pinned
+`★ Favorites (N)` block above the models, each row naming the provider (and
+connection display name when distinct) resolved from the connection
+projection plus the model and reasoning, marking a combo absent from the
+catalog as `(unavailable)` and summarizing overflow rows. Favorites are
+independent of collapse state, and collapse never deletes a favorite.
+
+**Provider grouping collapses without deleting state.** Every provider header
+is a row in the display model: `↑/↓`/`j`/`k` can land on a header
+(`ModelDialog::header_cursor`), and `Enter` there toggles the group's entry in
+the session-local collapsed set instead of selecting a model. A collapsed
+group paints `▸ {label} (collapsed)` and hides its models; `f` and `Ctrl+r`
+on a header explain that a model must be selected, and filtering re-parks the
+cursor on a collapsed matching header. Collapse state is per dialog session
+and is never persisted or sent to the daemon.
+
+**Cycling chords own their letters in both modes.** `Ctrl+f` walks the
+favorite combos in order with wrap, expands a collapsed group to reveal the
+target, and reports `No favorites yet — press f on a model to add one` or
+`Favorite unavailable: …` without selecting another model; `Ctrl+r` cycles
+the highlighted model's reasoning level through the same `cycle_level` path
+as `h`/`l`/`←/→`, and `Ctrl+p` cycles all filtered models with wrap (`Ctrl+m` is
+byte `0x0D`, Enter, under the chord contract above, so the cycle-all chord uses
+`p`, matching the app's `Ctrl+p` model cycle). These
+chords are handled before the mode match, so Insert keeps typing literal
+`f`/`r`/`m` while the chords still cycle and never enter the filter (or the
+Configure tab's add-model fields).
+
 The levels themselves are the **model's own**: the daemon publishes each
 model's capability with the catalog, and the box shows exactly that ladder
-(`default · low · high · max · off` for a model whose gateway publishes
-`low, high, max`). A model with no published capability shows a muted dash:
-the known-label ladder is a *fallback vocabulary*, and presenting it as a
-model's option set is what hid `max` from a model that accepts it.
+(`low · high · max` for a model whose gateway publishes `low, high, max`).
+A model the daemon published **no** capability for is not shown as having
+none: the box renders the known-label ladder and **marks it as a fallback**,
+because a muted dash claimed the model accepts no level at all. The known-label
+ladder is a convenience vocabulary, not a statement about the model — and
+presenting it as the model's option set is what hid `max` from a model that
+accepts it. The fallback is therefore marked as one, and a published
+capability renders exactly the labels it published and nothing else.
+
+**The map is loaded when the box opens (M001).** The capability map was filled
+only by `SessionSelectionLoad`, which the connection dialog's own load
+happened to issue — `/models` never asked for it. A session that had never
+opened that dialog therefore painted **every** row on the fallback ladder,
+including rows whose model the daemon had published a real capability for.
+`App::ensure_model_capabilities` asks for the map when the model dialog opens
+and the map is incomplete, and the box paints from a snapshot taken at open,
+so the snapshot is never half a map. `ModelDialog::ladder` is the one
+derivation: `reasoning_options(capability)`, which always yields at least
+`Inherit`, so an empty option list is not a state this box may show.
+
+**The mode badge holds a column (M001).** The badge used to be appended
+directly behind the typed query, so it moved on every keystroke and a long
+query pushed it onto a second row. The body is a wrapped `Paragraph`, so the
+badge is now painted at a **fixed column** and the query is clipped to the
+room the badge leaves — the badge names the mode in the same place on every
+row. The query itself is untouched; only its display is clipped.
 
 A level picked for a model that is not running yet is held in the box and
 travels with the selection on Enter (`TuiMsg::SelectModel { reasoning }`),
@@ -6097,9 +7387,124 @@ completions `WorkOrderTriggerCreated`, `WorkOrderTriggersListed`, and
 `WorkOrderTriggerRevoked`. Every completion carries its captured
 `UiRouteToken` plus request/generation identity; stale ones (tab
 switch/close, rebind, reconnect, superseding refresh) drop at apply
-time. Slash surface: `/tasks` and `/task` open the WorkOrder Task view
-(capability-gated, legacy fallback with diagnostic), `/schedules`
-keeps low-level schedule diagnostics.
+time. Slash surface: `/tasks` opens the WorkOrder Task view (capability-gated,
+legacy fallback with diagnostic), `/schedules` keeps low-level schedule
+diagnostics. The former `/task` spelling retired in M003: the box has one
+identity, and a second spelling for the same box is the duplication M003
+exists to remove.
+
+### The `/themes` box is a list of names
+
+`/themes` used to be two rows per theme, and the second row was five
+`render_color_swatch` chips of `" {hex} "`. The row budget was
+`2 + (selected ? 1 : 0)` against `area.height - 6`, while the body rendered
+through `Wrap { trim: true }` — so a **wrapped** row was a visual row the
+budget could not see, and at an inner height of 6 the budget yielded zero
+themes: an empty body with no message. There was no filter, and
+`select_up`/`select_down` clamped at both ends.
+
+**A theme is a name.** The box is now one row per theme, carrying the marker
+and the display name and **none of the theme's own colours**. A candidate is
+shown by the **live preview** — moving the highlight repaints the whole
+interface in the candidate theme — and a swatch painted a chip of a colour the
+owner was about to see for real, at the cost of a row each. The swatch and
+its four helpers are gone, and `scripts/check_no_hardcoded_selection_colours.py`
+loses its `theme.rs` exemption with them; that guard **cannot detect a stale
+exemption**, so the removal is deliberate and re-running the guard is the
+proof.
+
+**The list is a ring, and a page is a window.** `ListCursor` is built with
+`ScrollPolicy::Wrap`, which had **no production caller** before this — the
+policy existed and nothing used it. Stepping the highlight one listed row
+wraps at both ends: from the last theme one `j` reaches the first, and from
+the first one `k` reaches the last. Paging uses the same cursor and
+**clamps**, because a page is a window rather than a step, and a page that
+wrapped would jump the owner past the end of the list.
+
+**The filter is the shared one.** `components/list_filter.rs` was extracted
+from `panel_list.rs` and is now the filter grammar every list box uses, so
+this box does not invent a third one: `i` enters it, the query narrows the
+list by name, and `Esc` clears it. The visible count is derived **once**,
+from the painted height, and the cursor's window arithmetic reads that number
+— so the row the owner sees and the row `Enter` commits cannot disagree.
+
+### The status line is a set of segments, and `/statusline` edits it
+
+The footer row used to be self-describing: it held thirteen fact fields and a
+label map, and it parsed its own chip strings back into typed fields
+(`"subagents:"`, `"goal:"`, `"lsp:"`). A display string was therefore an
+interface between the two halves of one widget, and "what does this chip mean"
+had no single answer.
+
+`components/status_segments.rs` answers it once. `SPECS` is the registry of
+everything the row can show — **18 ids** across three slots — `compose` turns
+the app's typed facts plus a persisted selection into rendered segments, and
+`parse_chip` is the only place that knows a chip is `tag:value`. The bar
+partitions the result into `LEFT` / `MIDDLE` / `RIGHT` and paints it, so the
+bar holds no vocabulary and cannot disagree with the box that lists the same
+ids.
+
+| Slot | Elements |
+|---|---|
+| `LEFT` | `status`, `undo` (both **pinned**), `project`, `cwd` |
+| `MIDDLE` | `agent`, `model`, `reasoning`, `policy`, `lsp`, `branch`, `goal`, `subagents`, `tasks`, `mem`, `activity` |
+| `RIGHT` | `tokens`, `context`, `cost` |
+
+`status` and `undo` are **pinned**: the first is the row's identity and the
+second is its only handle on a destructive action, so neither is offered as an
+option. Everything else is a preference, and the **defaults** reproduce the row
+that shipped before the table existed, so a first launch sees the same footer
+it always saw.
+
+**The compact forms are the point.** A footer is one row shared with the
+transcript, so an element says the shortest thing that is still unambiguous:
+`build` rather than `agent:build`, `minimal` rather than `reasoning:minimal`,
+`tasks 3` rather than `tasks:3`.
+
+**Model and reasoning are adjacent regardless of stored order.** When both
+segments render, `compose` applies `place_reasoning_after_model`: visible
+reasoning is placed immediately to the right of the visible model, whether the
+persisted selection stored them reversed or separated. An absent model or
+reasoning fact still drops only itself.
+
+**A segment owns its word, and nothing else says it twice.** The row's
+segments and the activity chain used to overlap: the footer rendered `build`
+(the agent segment) *and* `agent build` (the raw `agent:build` chip leaking
+through the activity segment). The rule is **derived**, never hand-listed: the
+`SPECS` table owns its ids, and the status segment owns the word it is
+currently speaking. A chip is rendered by the activity segment only when **no
+segment of the row already speaks that word** (`chip_is_owned(tag, facts)`),
+so a new segment cannot silently double a word that is already on the row, and
+removing one cannot orphan a chip that was only suppressed because a list
+named it. The list that drifted is gone; there is no list to keep.
+
+One consequence is load-bearing. The shell count used to live only in the
+activity chain (`shell:2`); the segment table has no `shell` element, so the
+count had exactly one home. When the status segment began to speak `shell` for
+a running shell, the chip and the segment would have said it twice, and
+suppressing the chip would have made the count **invisible** rather than
+duplicated. `StatusKind::ShellRunning` therefore carries the count and the
+segment renders `shell 2`, the same shape `bg 3` already used. The same
+derivation removes the `security` duplication.
+
+**The `/statusline` box.** `/statusline` opens a box over the footer with a
+**live preview** line at the top: every edit is applied to the preview before
+it is committed, so the owner sees the row they are about to get. The rows are
+grouped by slot, each with a checkbox; the pinned rows carry `·` and cannot be
+toggled. `space` toggles the highlighted row, `J`/`K` reorder it inside its
+slot, `Enter` commits, `Esc` cancels, and `i` enters the filter — which is
+M006's shared `components/list_filter.rs`, not a second filter.
+
+**The selection is global and it survives a restart.** It is stored under the
+`statusline.segments` key in the `user_preferences` store
+(`crates/codegg-core/src/storage/preferences.rs`), written like `theme.active`
+and read once at startup. Socket mode has no preference store of its own —
+`App::set_preferences` ignores the store in `AppMode::RemoteCore` — so the
+selection is **mirrored into the global config** exactly the way the theme is
+(`App::persist_theme_selection`, `Config::save_global()`), and the SQLite row
+wins when it is present. This is a global frontend display setting, not an
+execution preference: no daemon request, no protocol change, no
+authorization surface.
 
 ### Routes (`crates/codegg-tui/src/route.rs`)
 
@@ -6315,8 +7720,8 @@ and the App layer adopts `Insert` mode; a read-only attachment returns
 viewing mode, so the two surfaces share one set of instincts. vi's `dd`/`dw`
 are gone — `x` then `d` is the same gesture in Helix — and `D` stays as
 delete-to-end-of-line because it has no Helix meaning here. Bare `d` is
-**claimed even with nothing selected**: an unclaimed `d` escapes to the global
-`OpenDiff` binding. `space y` is remembered prefix state, not a chord, because
+**claimed even with nothing selected**, so an empty delete is consumed as a
+no-op. `space y` is remembered prefix state, not a chord, because
 legacy xterm encoding delivers it as two events.
 
 #### Key dispatch authority: ordered stages, one owner per chord
@@ -6463,8 +7868,8 @@ pins the contract that *is* owned here — parity with `gg` — so a future chan
 to `apply_motion` cannot quietly make the new leaves behave differently from
 the old one.
 
-**Goto leaves that are deliberately unbound.** `gd`/`gy`/`gr`/`gi` are the
-language-server jumps and belong with the LSP read surface. `gf`/`ga`/`gm`/`gn`/
+**Goto leaves provided by the LSP read surface.** `gd`/`gy`/`gr`/`gi` route
+to warm-only language-server reads. `gf`/`ga`/`gm`/`gn`/
 `gp` and `g|` need alternate buffers or a count entry point. `gt`/`gc`/`gb` —
 top, middle and bottom **of the screen** — are excluded for a reason worth
 stating: motions resolve against `NOMINAL_VISIBLE_LINES`, a fixed guess at the
@@ -6808,7 +8213,7 @@ both a request id and a generation counter. A completion whose generation
 does not match the current attachment is discarded, so a late result can
 never be applied to a later document.
 
-**Project authority.** `/open <workspace-relative path>` resolves the project
+**Project authority.** `/open <project-relative path>` resolves the project
 and workspace from the active tab's `ProjectExecutionContext` and refuses
 when they are absent. The command performs only a *lexical* path check — no
 filesystem access, no path resolution; containment, `file.read`
@@ -7197,19 +8602,48 @@ resolver which menu's entries the next key is matched against. The path is a
 `Copy` and the presentation keeps exactly one pending-prefix field — the
 property `scripts/check_tui_editor_prefix_state.py` polices.
 
-**The configuration is consulted before the built-in leaves**, so a configured
-key overrides a built-in one of the same name; a key the configuration does
-not claim is not consumed there, and the built-in leaves still get their turn.
-A configured command is **named, not performed**: the resolver parks
-`EditorPendingEffect::RunCommand` and the App layer runs it, because a
-command may need a core client the resolver cannot see.
+**One resolver, three consumers.** `codegg-config` owns parsing and flattening
+(`EditorConfigFile::{flatten_focus,flatten_legacy_modes}`); `EditorKeymap` in
+the TUI compiles every flattened leaf against `EditorKeyAction` (the editor's
+command names, Helix motions/verbs/mode entries and global `ActionKey` names)
+into one keyed tree per focus and mode. A focus-scoped table nests under
+`[keys.<focus>.<mode>.<key sequence...>]` for focuses `global`, `editor`,
+`composer`, `panel`; the legacy `[keys.normal...]` spelling is parsed as the
+editor's Normal mode and overlaid below the canonical table.
 
-**Only the space menu is configurable today.** A mode's own chords are the
-editor's own tables, and a file that tries to rebind one is told so rather
-than quietly ignored. The command names are the editor's own, in snake_case
-(`EditorCommandName::config_name`), and `from_config_name` resolves them
-against the registry's own `ALL` list — one list, so a command that is not
-executable is not bindable either.
+**Configured bindings run before the built-in leaves.** In the editor's Normal
+mode `handle_normal_key` consults the resolver first: a configured single
+chord or a multi-key sequence rooted at any key replaces the built-in Helix
+binding for the same key or prefix, a sequence arms
+`EditorPrefix::Keymap(path)` in the one pending-prefix field, and an unmatched
+key retries into ordinary resolution (`swallows_unmatched` stays `Goto`,
+`View`, `Register`). Every configured action runs through the existing
+funnels: `execute_key_action` sends motions to `helix_motion`, edits through
+`apply_helix_edit`, insert entries through `enter_insert`, colon commands as
+`EditorPendingEffect::RunCommand`, and global actions through
+`App::run_keymap_global_action`. The space menu and its nested tables remain
+one grammar on `EditorPrefix::Space`/`SpaceMenu(path)`; a configured leaf
+inside one may name any `EditorKeyAction`.
+
+**Global, composer and panel maps.** `EditorKeymap::apply_global` and
+`apply_composer` overlay `ui_state.bindings`; `apply_panel` overlays
+`ui_state.panel_bindings`, which a focused side panel consults. The overlay is
+applied after `build_bindings`, so precedence is project over global file,
+canonical over the legacy `[keys.normal...]` alias, and both over the legacy
+`codegg.jsonc` `keybinds` map. The editor route consults the global map
+(`global_action_for` → `App::run_keymap_global_action`) before its buffer
+keymap in Normal mode, reusing the App's existing action entry points.
+
+**Diagnostics are startup toasts, never silent.** Unknown actions,
+unsupported modes, unparseable keys and an action/prefix conflict at the same
+key are recorded in `EditorKeymap::problems`; `App::with_config` surfaces each
+as a toast and the previous or default binding remains in force.
+
+**Help is generated from the active resolver.** `HelpDialog::with_keymap`
+appends an `Active bindings` section from `EditorKeymap::help_rows`, one row
+per configured binding with its focus; the docked help panel receives the same
+resolver through `PanelCtx::keymap`. Rows keep the `HelpRow` shape, so the
+filter searches them like the static rows.
 
 **The menu is a window in the lower right.** It is anchored to the bottom
 right of the text area, flush with the pane's right edge, and it lists the
@@ -7226,6 +8660,117 @@ build cannot honour is listed too, dimmed, so the menu never hides a key
 that exists. The window is titled by its level (`Space`, `Space q`) and its
 bottom border carries the pop-back key (`<space>`), so a nested menu says how
 to leave it.
+
+### The editor's VIM profile and the global switch
+
+The editor has two keymap profiles behind one buffer: Helix (default) and VIM.
+`App.ui_state.vim_mode` is the global source of truth; the config key
+`vim_mode` seeds it at construction, and `EditorState.vim_mode` is synced from
+it in `crates/codegg-tui/src/commands/editor.rs::dispatch_editor_key` before a
+key is routed, so an editor opened or restored after a switch follows the
+active profile rather than the profile it was created under.
+
+**Dispatch ownership.** `editor_buffer_key` sends the buffer to
+`crates/codegg-tui/src/commands/editor_vim.rs::vim_buffer_key` when
+`EditorState.vim_mode` is set and the buffer mode is anything other than
+Insert. In VIM Normal, `vim_normal_keymap_key` resolves a configured
+`editor.toml` editor binding — including a multi-key prefix — before VIM
+motions, unless a VIM visual selection, pending gesture, operator or count is
+armed; an unclaimed key falls through to `vim_buffer_key`. The Helix grammar
+in `handle_normal_key` is untouched when the profile is off; the editor
+route's configured global binding check is skipped in VIM Normal. In
+`App::on_key_inner` a VIM editor in Normal or Visual owns ordinary keys ahead
+of the center-tab chords (modified chords still take the ordinary lookup
+first); Insert always hands keys to the existing insert path. Visual selection
+uses the editor's Select presentation while the App's input mode stays Normal.
+
+**State is gesture state, not a second prefix machine.** `VimState` on
+`EditorState.vim` holds only the pending gesture: `VimPending` (`Goto`,
+`TextObject`, `Find`, `ReplaceChar`, `Register`), the waiting
+`VimOperator` (delete, change, yank), operator and motion counts,
+`register`, `VimVisual` (char, line, block) with its anchor and column, and
+`VimFind` for `;,`. The Helix `EditorPrefix` and its single
+`pending_prefix` field remain the one prefix machine; blur clears VIM's
+partial gesture and attaching a different document resets `VimState`.
+
+**Grammar coverage.** Motions cover `h/j/k/l`, arrows, `w/W/b/B/e/E`,
+`ge/gE`, `0`, `^`, `$`, `_`, `g_`, `gg/G/count+%/`, `g0/g$/gj/gk`,
+`f/F/t/T` with `;` and `,`, `(/`/`)`, `{/}`, `H/M/L`, `Ctrl+d/u/f/b`, and
+counts (with VIM's doubled-operator line ranges). Operators `d`, `c`,
+`y`, `>`, `<`, `g~`, `gu` and `gU` take motions, text objects or a doubled
+key (`dd/cc/yy`, `>>/<<`, `g~~/guu/gUU`); text objects are `iw/aw`,
+`iW/aW`, `i(/a(/i)/a)/ib/ab`, `i[/a[/i]/a]`, `i{/a{/i}/a}/iB/aB`,
+`i</a</i>/a>`, `i"/a"`, `i'/a'`, ``i`/a` ``, `ip/ap` and `is/as`.
+Direct edits are `x/X/D/C/Y/S/s/r/J/~`, `gJ` (join without a space),
+`Ctrl+a`/`Ctrl+x` and `p/P`; insert entries are `i/I/a/A/o/O` (`o/O`
+reuse `editor_open_line`). Visual char/line/block (`v/V/Ctrl+v`) accepts
+`o/O` end swap, `i/a` text objects, `d/x/D/X/c/s/C/S/y/Y`, `></<`
+indent/outdent, `r<char>` replace, `~/u/U` case changes, `p/P` and
+`zz/zt/zb` view alignment. Registers use the existing register store (`"`
+target, named, unnamed, black-hole, system clipboard); the search register is
+refused with the read-only notice and oversized writes report a truncation
+notice. Search is `/ ? n N * #`, the command line is `: ` (including the
+editor's commands and the profile switches below), history is `u` and
+`Ctrl+r`, `.` returns `BufferKey::RepeatInsert` through the existing repeat
+path, `z` followed by `z/t/b` sets the viewport through
+`editor::view_align_line` without moving the cursor, and `Esc` exits Visual
+or cancels a pending gesture. Leaving Insert runs `finish_insert` to clear
+the gesture and step the cursor back onto the last inserted character,
+matching Vim's cursor convention. Every mutation goes through `submit_edit` /
+`editable` and the existing undo funnel; a read-only document refuses mutating
+entries with the existing read-only notice. Line motions clamp to
+`last_reachable_line`, the last line the cursor can occupy rather than the
+phantom line after a trailing newline; `count+%` uses VIM's ceiling rounding.
+
+**Parity extensions and deliberate limits.** The tandem parity audit shares
+helpers between profiles: `editor::detect_indent_unit` (four-space fallback)
+drives `>`/`<`, `editor_vim::increment_number_at_cursor` drives
+`Ctrl+a`/`Ctrl+x` in both Helix and VIM (preserving hex/octal digit width and
+leaving decimal output unpadded), and `transform_case` plus
+`apply_char_operator`/`apply_line_operator` and the visual helpers own the
+case, indent and visual-line commands. An indent operator with an empty range
+falls back to the cursor line; delete-plus-indent doubled sequences such as
+`d>>` stay no-ops as in stock Vim. Helix Normal adds `Home`/`End`/`Ctrl+b`/`Ctrl+f`
+and Insert adds `Home`/`End`/`PageUp`/`PageDown`. VIM's `.` repeats only the
+last insert, `R` is unbound in VIM (Helix `R` still replaces from the
+register), and macros, marks, numbered registers, the full ex language,
+window commands and Visual increment remain out of scope. Helix `End`/`$`/`gl`
+use the shared `LineEnd` content-boundary contract (stock Helix selects the
+last character), Helix `Ctrl+a`/`Ctrl+x` use the shared number-token rules
+rather than stock selection-text increment, `>`/`<` use the detected indent
+unit rather than Vim's `shiftwidth`, and VIM `gq` reflow is unbound.
+Helix-only multi-selection and tree-sitter surfaces stay Helix-only. Stock
+divergences are recorded in `docs/tui.md` and the K003 parity receipt; do not
+silently bind one without updating this contract.
+
+**Switching is immediate, global and persisted.** The profile switch is
+`commands/editor_vim.rs::switch_vim_profile`, which calls
+`apply_vim_profile_with(app, enabled, persist, save)`. The switch sets
+both `ui_state.vim_mode` and `editor_state.vim_mode`, resets
+`EditorState.vim`, leaves Insert for Normal through `enter_editor_normal`
+and `finish_insert` when enabling while typing, clears a Select
+presentation, rebuilds `ui_state.bindings`, `ui_state.panel_bindings` and
+`ui_state.help_lines` through `build_bindings` with the `EditorKeymap`
+overlays and `build_help_lines`, and records the editor notice
+`Editor profile switched to VIM|Helix`. Persistence writes the boolean
+`vim_mode` through `codegg::config::config_write::ConfigDelta` and
+`apply_delta(ConfigLayerKind::Global, ...)`. A failed write keeps the live
+switch, emits an error toast and puts the failure on the editor notice; the
+next restart reloads the last persisted value. Tests set
+`App.persist_vim_mode_to_config` false (or call `apply_vim_profile_with`)
+so they never touch a real config file.
+
+**Surface wiring.** The catalog registers `/vim` and `/helix` (alias
+`/hx`), mapped to `FrontendAction::EnableVimMode` and `DisableVimMode`,
+and the TUI's `BuiltinSlashAction::Vim`/`Helix` dispatch to the same switch.
+The editor ex command line parses `:vim` and `:helix`/`:hx` as
+`EditorCommandName::VimMode` and `HelixMode`. The editor chrome shows the
+active profile through `EditorWidget.profile` (weighted as
+`ClusterWeight::Profile`); a transient editor notice takes the row ahead of it
+and the profile label returns after the next edit clears the notice. Help shows
+`Editor profile: VIM|Helix` in both the static help lines (`build_help_lines`)
+and the searchable help rows
+(`components/dialogs/help.rs::searchable_help_rows`).
 
 ### The editor's Helix UX surface
 
@@ -7261,14 +8806,19 @@ it through `EditorWidget::status_caveat`. The `F2` list stays manual. The TUI ha
 and progress prose are skipped rather than inferred.
 
 **The Insert-mode completion request is a schedule, not an accept path**
-(M004). After an Insert-mode edit changes the document, `handle_editor_key`
-arms one deadline (200 ms, `EDITOR_COMPLETION_DEBOUNCE`) on the editor state.
+(M004). After an Insert-mode edit changes a workspace document,
+`handle_editor_key` arms one deadline (200 ms,
+`EDITOR_COMPLETION_DEBOUNCE`) on the editor state.
 A newer edit, leaving Insert, closing or switching the document, a generation
 bump, or any explicit trigger (`F8`, Insert `Ctrl-x`, `:complete`) cancels it,
 and the explicit triggers call `start_editor_completion` immediately instead.
 `service_editor_completion_debounce` re-checks the generation, the active
 editor view, the Insert mode, the local document revision and the completion
 scope before it issues anything; a mismatch drops the schedule without a
+request. Only a workspace-scoped document can arm completion:
+`commands/editor.rs::current_completion_scope` rejects every scope other than
+`DocumentScope::Workspace` with `CompletionScopeError::Unavailable`, so the
+virtual `COMMIT_EDITMSG` document never schedules debounce or issues an LSP
 request. The fired request reuses the explicit path and the existing popup.
 Acceptance is unchanged: nothing is inserted on arrival, and a candidate
 applies only on the explicit key through the revision witness. The timer is
@@ -7369,11 +8919,12 @@ live in `crates/codegg-tui/src/editor_palette.rs` as `EDITOR_KEYMAP`, so
 nothing was lost: the key that was supposed to answer "what can I press
 here?" still does, in a box the reader can search.
 
-**The composer's hint row carries keys only.** It no longer repeats the
-`COMP`/`NOR`/`INS` prefix — the badge directly above the input box already says
-it — and the row is **removed** while the editor is the active surface, because
-the editor has a keymap of its own and two surfaces claiming the same keys is
-how a keymap becomes a lie.
+**The composer has no hint row; its keys live in the space menu.** The
+contextual space menu carries the composer's live verb entries and `? help`;
+the `[NOR]`/`[INS]` badge directly above the input still names the mode. The
+editor surface uses its configured `EditorKeymap::menu_view` through the same
+shared overlay renderer, so one grammar and one box serve both surfaces and
+neither claims a second visible hint row.
 
 ### Project-scoped file tree (M006-D)
 
@@ -7383,6 +8934,16 @@ unchanged until the user asks for it. `src/directory_listing.rs` holds the
 single shared walk, `crates/codegg-tui/src/file_tree.rs` the presentation node model
 (delegating to the shared walk), `crates/codegg-tui/src/app/state/file_tree.rs` the view
 state, and `crates/codegg-tui/src/components/file_tree.rs` the widget.
+
+**The tree follows the agent.** A `FileChanged` event does not rebuild inline.
+`FileTreeScanCoordinator::schedule_file_change_refresh` records the active tab's
+canonical scope and a 100 ms quiet deadline, and the event loop's quiet-time
+pump issues the rebuild once the stream has been quiet. A burst therefore
+produces one rebuild, and a refresh whose captured scope no longer matches the
+active tab is discarded instead of being written into another workspace's tree.
+The token and context readouts are **turn-completion data**: they are assigned
+from turn events (`ContextUpdated`, and the turn-completion path in
+`app/mod.rs`) and reset on a session switch, not sampled continuously.
 
 **The tree is a navigator, not a content path.** It enumerates directory
 *entries* and never reads file bytes. Opening an entry calls the existing
@@ -7459,6 +9020,40 @@ correcting is deliberate: the user may have meant to resume the older project,
 and discarding their restored tabs would be the opposite mistake — what is
 never acceptable is the two disagreeing invisibly.
 
+**The editor locator is persisted, and it is not a path authority.** The
+manifest carries an optional `editor` locator —
+`crates/codegg-tui/src/app/state/manifest.rs::PersistedEditor` — holding a
+workspace-relative `path`, the daemon-confirmed `project_id` and
+`workspace_id`, and the presentation offsets `cursor_byte`,
+`viewport_line` and `view_scroll`. It never holds file content and never an
+absolute path: `is_safe_relative_path` refuses an absolute path, a `..`
+component, and a Windows drive or UNC prefix — the last lexically on every
+host, because a manifest written on Windows can be read on Unix, where
+`Path::components` does not recognize the prefix — at load, and the bounding
+keeps the tabs while dropping the locator. The locator is recorded from `attachment_info()` only while the
+attachment's scope is `DocumentScope::Workspace`, so a global-scope document
+and an unsaved buffer are never persisted.
+
+The restore ordering is the part that has to hold.
+`crates/codegg-tui/src/commands/manifest_restore.rs::maybe_restore_editor`
+opens only when the locator's `project_id` and `workspace_id` match the
+**active** tab and that tab's `workspace_root` is bound; otherwise it retains
+the locator and issues no request, and the tab-switch, session-activation and
+project-picker seams retry it. The open itself is one `open_editor` naming
+`DocumentScope::Workspace`, so the daemon's `DocumentOpen` remains the only
+containment authority — the TUI resolves no root and joins no path.
+
+The presentation is applied after the open settles, and it waits on `App`
+rather than on `EditorState`: opening a document calls `activate_center_tab`,
+which swaps the target tab's own `EditorState` in, so a position queued on
+the outgoing state is parked with the tab it came from and the completion
+finds nothing to apply. `App::pending_editor_presentation` is taken exactly
+once by `apply_pending_editor_presentation` after `reset_for_open`, with the
+byte clamped to a UTF-8 boundary and the line clamped to the last line. A
+refused open clears the retained locator so the next save does not re-record
+a file that did not open, and a delete suppresses the live locator before the
+close.
+
 **Focus and layout.** The layout split degrades to the full-width editor on a
 narrow terminal rather than producing a degenerate pane. While the tree is
 focused it claims a strict subset of keys — `j`/`k` to move, `Ctrl+d`/`Ctrl+u`
@@ -7506,40 +9101,68 @@ truncation reason.
 ### Command mode and agent management (M006-F)
 
 M006-F adds the `:` command line to the editor buffer and turns `/agents`
-into a management panel.
+into a management panel. M004 **completes** that panel: it routes bare
+`/agents` to it, deletes the selector that used to stand between the user
+and the panel, and gives the panel the three scopes and the key map the
+owner asked for.
 
-#### `/agents` opens agents, and `Enter` opens the editor
+#### `/agents` opens the management panel, and the selector is deleted
 
-Bare `/agents` opens the **agent dialog** (`Dialog::Agent`) — the same surface
-`/agent` opens. It previously opened `PanelPickerDialog` ("which panel should
-this go in?") instead, which answered a question nobody asked: someone typing
-`/agents` wants to see agents. Panel *placement* is a different question and
-stays on `/panels`.
+Bare `/agents` opens the **Agents side panel** — the management surface
+where agents and subagents are added, edited, scoped, disabled, restored
+and deleted. It does not open a box, and it never *selects* an agent:
+opening it leaves `agent_state.current_agent` exactly as it was, and no
+key inside it changes it. Switching stays `Ctrl+A` (`SwitchAgent`),
+which is the one gesture for it.
 
-`PanelPickerDialog` was **retired** with that route. It had exactly one caller,
-and its selection half hard-coded `SidePanelId::Agents`, so it was a one-off
-shim for `/agents` rather than a general placement tool; leaving it in place
-would have been dead code that clippy's `-D warnings` rejects and that no
-surface could reach. Its list mechanics were never duplicated: the manager
-shares `PanelListState` (`components/dialogs/panel_list.rs`) directly, which is
-where the shared `move_cursor`/`scroll`/`matches`/`mode_badge` behavior now
-lives alone.
+This is a **routing change, not a second implementation**. The panel
+already existed and already owned the rows and the verbs, so `/agents`
+and `/panels` → Agents now open the same surface through the same one
+key map. Two key maps for one management surface is the defect this line
+exists to remove.
+
+The **selector modal is deleted, not hidden** (D5).
+`components/dialogs/agent.rs` is gone, and with it `TuiMsg::SelectAgent`,
+its handler, its dispatch arm, the selector variant of `Dialog::Agent`,
+and `FrontendAction::SelectAgent` (slug `select_agent`). That action
+lost its only producer, and the repo forbids dead-code allowances, so
+keeping it would assert a capability no surface can reach.
+`scripts/check_frontend_action_set.py` is the guard that says whether the
+declared set and the dispatchable set still agree — run it, do not
+reason about it.
+
+`Dialog::Agent` did double duty: `InfoType::Agents` — the text report
+behind `/agents show`, `--all`, `diff`, `validate` and `reload` — mapped
+onto the same variant. That half survives as `Dialog::AgentsInfo`,
+carrying the `InfoDialog` widget, so the text forms keep working while
+the selector half of the variant is gone.
+
+`PanelPickerDialog` was **retired** with the original route. It had
+exactly one caller, and its selection half hard-coded
+`SidePanelId::Agents`, so it was a one-off shim for `/agents` rather than
+a general placement tool; leaving it in place would have been dead code
+that clippy’s `-D warnings` rejects and that no surface could reach. Its
+list mechanics were never duplicated: the manager shares
+`PanelListState` (`components/dialogs/panel_list.rs`) directly, which is
+where the shared `move_cursor`/`scroll`/`matches`/`mode_badge` behavior
+now lives alone.
 
 The picker commits through the **same** `TuiMsg::SelectPanel` the manager
 emits; there is no second route into panel selection.
 `App::pending_panel_picker_subject` is what gives the selection its second
-half: the manager selects a panel and stops, while this box exists to have the
-chosen content *loaded* into the chosen panel afterwards. It is spent on
-commit, so a picker the user abandoned cannot load its content into the next
-panel they pick.
+half: the manager selects a panel and stops, while this box exists to have
+the chosen content *loaded* into the chosen panel afterwards. It is spent
+on commit, so a picker the user abandoned cannot load its content into
+the next panel they pick.
 
 `AgentsPanel::handle_key` had **no `Enter` arm** — it fell through to the
-catch-all and returned `Consumed` without emitting a message, so selecting a
-row consumed the key and did nothing. `Enter` now means the same as `e`:
-open that agent's config. The verbs stayed provenance-checked in the command
-layer, so adding a key does not widen what a built-in allows. It consumes the `document.v1` surface the earlier
-editor milestones established; the one *additive* protocol change is the
-create/delete pair described below.
+catch-all and returned `Consumed` without emitting a message, so selecting
+a row consumed the key and did nothing. `Enter` now means the same as `e`:
+open that agent’s config. The verbs stayed provenance-checked in the
+command layer, so adding a key does not widen what a built-in allows. It
+consumes the `document.v1` surface the earlier editor milestones
+established; the one *additive* protocol change is the create/delete pair
+described below.
 
 #### The `:` command line is modal, bounded, and one registry
 
@@ -7597,24 +9220,47 @@ uses for its five direction arms — so `Shift+L` means the same thing whether
 the keyboard is in the composer or in the buffer. Two dispatchers for one
 gesture family is exactly how a box and its panel drift.
 
-#### `/agents` actions differ by provenance, and the panel says so
+#### `/agents` is a management panel, and it has exactly one key map
 
-`crates/codegg-tui/src/panels/agents.rs` holds presentation only (cursor, viewport, armed
-action); every action becomes `TuiMsg::AgentPanelAction` and is resolved in
-`commands/agent_editor.rs`, which re-checks provenance so a verb the panel
-could not offer is still refused if it arrives another way.
+`crates/codegg-tui/src/panels/agents.rs` holds presentation only (cursor,
+viewport, armed action); every action becomes `TuiMsg::AgentPanelAction`
+and is resolved in `commands/agent_editor.rs`, which re-checks provenance
+so a verb the panel could not offer is still refused if it arrives another
+way.
 
-| Origin | Edit | Deactivate | Delete | Restore |
-|---|---|---|---|---|
-| Project (`<root>/.codegg/agents/<name>.toml`) | yes | yes | yes (`d` then `d` — armed, not immediate) | no |
-| Global (`~/.config/codegg/agents/<name>.toml`) | yes | yes | yes (armed, as above) | no |
-| Default (`build`, `explore`, …) | via override | yes | **no** | yes (drops the override) |
+| Key | Verb | Meaning |
+|---|---|---|
+| `a` | add | ask the scope first — global / project / worktree, default **project** — then open the editor on the full template |
+| `e`, `Enter` | edit | open that agent’s config in the editor |
+| `d` | delete or disable | two-press confirm; a custom agent’s file is deleted, a built-in is disabled by an override, a disabled built-in is re-enabled |
+| `r` | restore | drop the override, leaving the built-in |
+| `s` | scope | move the agent between global / project / worktree |
+| `j`, `k`, `g`, `G` | navigate | move the cursor |
 
-A built-in agent is compiled into `generated.rs` and has **no file of its
-own**. Deleting one would only remove its override and leave the agent
-present, which is worse than offering no delete at all. Restore is exact
-precisely because the default has no saved copy to go stale: removing the
-override falls back to the compiled definition.
+`t` (deactivate) **retired into** `d`. "Stop using this agent" and "remove
+this agent" are the same question to a user, and one key that means one
+of two things is worse than two keys that each mean one thing.
+`AgentSelection` therefore reads `Edit`, `Delete`, `Restore`, `New` and
+`Scope` — `ToggleDisabled` is gone.
+
+`d` is the only verb here that removes work, so it is **armed**, not
+immediate: `d` then `d` acts, and anything else cancels. What the second
+press does depends on what the row is:
+
+| Row | `d` (after the confirm) |
+|---|---|
+| custom agent — a file the user wrote | delete that file through the document controller |
+| built-in with no override | write an override carrying `disable = true` at the **global** scope — a built-in is global by construction (ADR-0078 R3) |
+| built-in that is disabled | remove the flag; **no confirmation** to re-enable |
+| built-in with an override | delete the override and leave the built-in; the toast says **which** one it removed |
+
+`r` is offered exactly when the stack holds more than the built-in, and it
+removes the override. A built-in has **no file of its own** — it is
+compiled into `generated.rs` — so deleting one would only remove its
+override and leave the agent present, which is worse than offering no
+delete at all. Restore is exact precisely because the default has no saved
+copy to go stale: removing the override falls back to the compiled
+definition.
 
 #### Create and delete are additive, contained, and never overwrite
 
@@ -7642,50 +9288,87 @@ escape. Four additions of their own:
 Both carry `Capability::FileModify` in `authorization/policy.rs`. Grading
 either as a read would let a read-only attachment create or destroy files.
 
-#### Scope: two authorities, and the UI always says which
+#### Scope: three authorities, and the UI always says which
 
-An agent config lives in one of two places, and they are not
+An agent config lives in one of three places, and they are not
 interchangeable:
 
-| Scope | Location | Who sees the edit |
-|---|---|---|
-| `DocumentScope::Workspace` | `<root>/.codegg/agents/<name>.toml` | this project |
-| `DocumentScope::GlobalAgent` | `~/.config/codegg/agents/<name>.toml` | **every project on this machine** |
+| Scope | `DocumentScope` | Location | Who sees the edit |
+|---|---|---|---|
+| worktree | `DocumentScope::Workspace` | `<checkout>/.codegg/agents/<name>.toml` | this checkout |
+| project | `DocumentScope::ProjectAgent` | `<project primary checkout>/.codegg/agents/<name>.toml` | every checkout of this project |
+| global | `DocumentScope::GlobalAgent` | `~/.config/codegg/agents/<name>.toml` | **every project on this machine** |
 
 `DocumentOpen` is workspace-contained by design, and a global agent is
 outside every workspace, so workspace containment can never reach it. The
-answer is **not** to relax that containment. `DocumentScope` establishes a
-second, separately named authority (`src/core/global_agent_authority.rs`) with
-its own root and its own write gate, and the global scope is **stricter** than
-the workspace scope, never wider:
+answer is **not** to relax that containment. `DocumentScope` establishes
+separately named authorities (`src/core/global_agent_authority.rs`,
+`src/core/project_agent_authority.rs`) with their own roots and their own
+write gates, and both are **stricter** than the workspace scope, never
+wider:
 
-| | Workspace | GlobalAgent |
-|---|---|---|
-| Allowed shape | any workspace-relative path under the root | exactly `<name>.toml`, one level, no separators |
-| Name rule | `validate_relative` (no `..`, no absolute) | `[A-Za-z0-9_-]{1,64}`, bounded |
-| Write gate | that workspace's repository lock | a process-wide mutex for the agent directory |
-| LSP managed document | yes | **no** — it is not a workspace document |
-| External-disk refresh | yes | no |
+| | Workspace | GlobalAgent | ProjectAgent |
+|---|---|---|---|
+| Allowed shape | any workspace-relative path under the root | exactly `<name>.toml`, one level, no separators | exactly `<name>.toml`, one level, no separators |
+| Name rule | `validate_relative` (no `..`, no absolute) | `[A-Za-z0-9_-]{1,64}`, bounded | `[A-Za-z0-9_-]{1,64}`, bounded |
+| Write gate | that workspace’s repository lock | a process-wide mutex for the agent directory | a per-project gate for the project agent root |
+| LSP managed document | yes | **no** — it is not a workspace document | **no** — it is not a workspace document |
+| External-disk refresh | yes | no | no |
+
+**A create attaches, so a writer that does not edit must release.** The
+daemon attaches whatever `DocumentCreate` makes — that is what gives the
+editor's new-file flow its buffer without a second round trip. A surface
+that writes a file it never opens (the agents panel writing a
+`disable = true` override, or a scope move creating the target before
+deleting the source) must release that attachment with
+`TuiDocumentSession::close`, because the delete path refuses a live
+attachment — under the global and project scopes with "this global agent
+is open in the editor". Without the release the panel could write an
+override it was then unable to remove, which is the cycle
+`d` → `d` → `d` walks straight into. The live receipt found it: the
+toast claimed the override was removed and the file was still there.
 
 The narrow rule runs in `DocumentScope::validate_global_agent_filename`
-*before* any filesystem work, and then the shared checks still run: every
-global create/write/delete goes through `src/lsp/mutation.rs` exactly as a
-workspace write does. The global path adds a root and a gate; it never
-replaces a containment check with a cheaper one.
+and `DocumentScope::validate_project_agent_filename` *before* any
+filesystem work, and then the shared checks still run: every
+create/write/delete goes through `src/lsp/mutation.rs` exactly as a
+workspace write does. An extra authority adds a root and a gate; it
+never replaces a containment check with a cheaper one.
 
 **These are separate match arms, not one arm with a conditional root.** The
-two authorities differ in containment, locking, *and* side effects; folding
-them together is how a "just this once" LSP sync or repository lock ends up
-applied to a path outside the workspace it was written for. The global
-handlers live in their own `impl CoreDaemon` block in
+authorities differ in containment, locking, *and* side effects; folding
+them together is how a "just this once" LSP sync or repository lock ends
+up applied to a path outside the workspace it was written for. The global
+and project handlers live in their own `impl CoreDaemon` blocks in
 `src/core/daemon_documents.rs`.
 
+The **project root** is the catalog project’s *primary checkout* — the
+project workspace that is not one of the project’s managed worktree
+workspaces — and the daemon resolves it itself
+(`crates/codegg-core/src/project_agent_root.rs`), so the frontend never
+needs the path in order to write there. When the active checkout **is**
+that primary checkout there is no separate project layer: the project
+scope and the worktree scope are the same directory, and the panel says
+so rather than offering two names for one place. When the project root
+cannot be resolved in the current session the project scope is
+**unavailable** — the scope question says so and offers the scopes that
+do exist. The TUI never guesses a path: it does not substitute the
+workspace root for the project root, does not read the process cwd, and
+does not read a catalog database the daemon owns.
+
+A **scope move** is create-then-delete, in that order, through the same
+checked document path: the file is created at the target first, and the
+source is deleted only once the target exists. A failure at create leaves
+the source in place and reports the target error, because the opposite
+order would destroy the agent on a failed write.
+
 `DocumentScope` is part of the attachment key
-(`DocumentKey::key_string`), because a global `build.toml` and a workspace
-`build.toml` are different documents under different roots — collapsing them
-would let one be served from the other's root. It travels on the wire rather
-than being inferred server-side, because it is also the discriminator the
-future admin authorization check needs (§ *One daemon, many agents* below).
+(`DocumentKey::key_string`), because a global `build.toml`, a project
+`build.toml` and a worktree `build.toml` are different documents under
+different roots — collapsing them would let one be served from the
+other’s root. It travels on the wire rather than being inferred
+server-side, because it is also the discriminator the future admin
+authorization check needs (§ *One daemon, many agents* below).
 
 #### The blast radius is always on screen
 
@@ -7695,8 +9378,10 @@ remembered:
 
 - the editor status row carries a `[project]` / `[global]` badge, warning-
   coloured when global (`crates/codegg-tui/src/components/editor.rs`);
-- the `/agents` row badge is `default` / `project` / `global`, with global in
-  the warning colour (`crates/codegg-tui/src/panels/agents.rs`);
+- the `/agents` row badge is `default` / `project` / `worktree` / `global`,
+  with global in the warning colour, and the authority axes are visible
+  beside it — `subagent` and `disabled` — so a disabled default is both
+  visible and actionable (`crates/codegg-tui/src/panels/agents.rs`);
 - the new-agent template states its scope in a header comment, so the
   distinction is still there after the buffer is closed.
 
@@ -7706,16 +9391,24 @@ path alone would treat a workspace file that happens to be called
 
 #### Choosing a scope when creating
 
-`:new <name>` creates a project agent (the historical behaviour).
-`:new global <name>` creates a global one. `split_scope_word` consumes a
-leading `global`/`project` only when a name follows it, so `:new global` is
-still an agent *named* `global` — no agent name is unreachable.
+`a` asks the **scope** first — global / project / worktree — and defaults
+to **project**. The question marks the scope the row already lives at, and
+it refuses to proceed when the chosen scope is unavailable in this session
+— the project scope is unavailable when the session cannot resolve the
+catalog project’s primary checkout — saying why rather than offering a
+scope that would fail later.
+
+The text forms keep working beside it: `:new <name>` creates a project
+agent (the historical behaviour) and `:new global <name>` creates a global
+one. `split_scope_word` consumes a leading `global`/`project` only when a
+name follows it, so `:new global` is still an agent *named* `global` — no
+agent name is unreachable.
 
 When the name already exists, `:new` opens the file that actually defines the
 agent rather than creating a second, shadowed definition: `:new global build`
 with a project `build` opens the project file, because that is the definition
-in effect. When a default carries overrides at **both** scopes the row
-presents the project one, for the same reason.
+in effect. When a default carries overrides at more than one scope the row
+presents the one in effect, for the same reason.
 
 #### One daemon, many agents (future)
 
@@ -7897,7 +9590,78 @@ directory locator the initial-session path uses. It is deliberately not
 a template picker, none of which belong in a launch with nothing to clear.
 Gated on `!cli.no_session`.
 
-### Stopping a turn and carrying on (`/stop`, `/start`, `x`)
+### An action that needs a session binds one (`session_seam`)
+
+No surface refuses an action because a session is absent (ADR-0085). A session is an identity the
+daemon mints, not a permission it grants, so a control that says "no active session" is reporting the
+absence of a name as though it were the absence of a right.
+
+`commands::session_seam::with_session(app, action)` returns `true` and runs the action immediately
+when a non-empty session is bound, and otherwise `true` after queueing it. The queue is bounded at
+`MAX_DEFERRED_ACTIONS` (8) and drained in order once the create lands, so the second of two
+immediate presses does not mint a second session. `DeferredAction` names what was asked for
+(`OpenConnectionSelection`, `OpenGoalPanel`, `OpenControlPanel`, and the control and task verbs);
+a variant is a verb, never a place.
+
+Three properties are load-bearing:
+
+- **The refusal vocabulary names causes, not sessions or tabs.** `SessionCreateRefusal` covers
+  `CoreClientUnavailable`, `CommandChannelUnavailable`, and
+  `ProjectContextUnavailable(reason)`. The seam resolves through the materializing composer
+  target (see "A project tab is not a permission" below); a missing project tab is never a
+  refusal. A user reading one learns what is actually missing.
+- **The scope is captured at arm time and re-validated at completion.** A tab switch during the
+  round trip refuses the queued actions instead of applying them to the project the user moved to.
+- **`false` means the action did not happen, and always comes with a rendered reason.** The seam
+  never returns `false` silently; a full queue and a failed create both report, because a dropped
+  control that looks identical to a working one is the defect this module exists to remove.
+
+What the seam deliberately does not do: it does not make an effect session-independent, and it does
+not weaken a daemon-side `NeedsSession` answer. The frontend supplies an identity; the daemon still
+judges whether the request is well formed. Proved by `commands::session_seam::tests`, including
+`two_immediate_actions_share_one_session_create` and `daemon_failure_is_reported_and_clears_the_queue`.
+
+### Sessionless refusals name data, a permission, or a transport (S006)
+
+Every production refusal literal is recorded in `docs/refusal-disposition.toml` through
+`scripts/check_no_session_named_refusals.py --write --decisions FILE`; `--report` lists one line
+per recorded disposition, and the guard fails on an unrecorded site and on a stale entry. The
+recorded dispositions are data-state, binds-on-demand, authorization, transport, removed and
+TabCapacity; a retired session-named literal stays as a tombstone whose rule says where the
+condition is now stated. No refusal names a session or conversation, and the frontend never
+tells the user to go choose an existing one.
+
+- **`/reload` is project-scoped.** `commands::agents::refresh_assets_for_session` resolves the
+  active project/workspace and sends the same `AssetRefresh` scope as `project_init`; the
+  editor-save trigger sends `session_id: None`, and the command route carries no session when
+  none is bound. Only a missing project/workspace binding refuses.
+- **Session verbs open the chooser.** With no bound session, `/share`, `/unshare` and `/export`
+  (`commands::sessions::dispatch_share`/`dispatch_unshare`/`dispatch_export`) open
+  `Dialog::Session` instead of printing guidance.
+- **Shell promotion binds through the seam.** `handle_shell_include` and the automatic `!!`
+  promotion use `DeferredAction::PromoteShellOutput` when no session is bound; after the seam
+  creates the session the promotion resumes only for a sessionless run in the same workspace.
+  `submit_shell_ask_standalone` names the missing daemon or remote connection, and observer
+  refusals name observer mode.
+- **`/test history` and `/rerun` are workspace-scoped.** `commands::test` parses `/test history`
+  and `commands::run_rerun::start_test_run_history` captures the active composer or TaskView
+  route, validates the returned `RunList` workspace identity, keeps `kind == "test"` summaries,
+  and mounts `Dialog::TestRunHistory`. Selecting a run sends its validated workspace with the
+  rerun message. `start_run_rerun` reuses only a bound session with that workspace id; otherwise
+  it reserves `run_rerun_in_flight` and creates a `SessionOrigin::Action` locator through
+  `SessionCreate` before sending `RunRerun { session_id: Some(locator) }`. The marker is held
+  across create and rerun, coalesces duplicate same-parent requests, and is cleared only on a
+  definite outcome. A denial after create reports the retained locator; an ambiguous create or
+  rerun reports that an action session may remain and blocks automatic replay. No source-session
+  id is shown or returned.
+- **The Goal panel states absence.** `commands::goals::start_goal_show(..., panel: true)`
+  carries the panel origin to `GoalOperationFinished`; a completed inactive read sets
+  `PlaceholderState::Empty("the current project has no goal")` so the hosted panel body renders
+  "Nothing to show." with that scope instead of remaining `Loading`. A live read stays loading
+  until its response, and a failed panel read sets `Failed`.
+
+
+### Stopping, retrying, and carrying on (`/stop`, `/retry`, `/start`, `x`)
 
 `CoreRequest::TurnCancel` is addressed by `(session_id, turn_id)` and the
 daemon **rejects** a mismatch (`turn_id_mismatch`) rather than ignoring it, so
@@ -7929,6 +9693,38 @@ silently run something the user did not ask for.
 The spelling is `/start`, not `/resume`, because `/sessions` has owned the
 `resume` alias for switching sessions all along and the registry rejects a
 name/alias collision rather than letting one silently shadow the other.
+
+`/retry` is a daemon-effect command (catalog version 25) addressed by the
+failed turn's durable id. `CoreRequest::SessionRetry { session_id, expected_turn_id }` is admitted
+through ordinary turn admission and its
+request id is the idempotency key. The daemon reads the latest failed
+`turn_admission_receipt`, recomposes the prompt from `retry_payload_json`,
+and admits one new turn. The model comes from the session's current durable
+selection; when the session has never recorded a durable selection, the
+failed turn's recorded `model` is the fallback (`TurnSubmit` stores the model
+the frontend named on the admission receipt). A durable selection — including
+`LegacyUnresolved`, which refuses `model_unresolved` — is never bypassed by
+the fallback. A stale expected turn id (`retry_turn_changed`), an active turn
+(`turn_already_active`), no failed turn (`no_failed_turn`), a receipt
+without a retry payload (`retry_payload_unavailable`), or a session with
+neither durable selection nor recorded model (`model_unselected`) is a typed
+refusal, not a second turn. A repeated request id for the same retry converges
+on the admitted receipt rather than creating another turn.
+
+`TurnFailed` and an error `TurnCompleted` latch `SessionState::stopped_turn`
+and `SessionState::failed_turn_id`; `TurnStarted`, a successful completion, a
+draft session start, and a session switch clear them. The TUI refuses `/retry`
+locally while the session is `Working` and sends `expected_turn_id` only from
+`failed_turn_id`; a successful result adopts the active turn and clears the
+failed/stopped state, while a refusal preserves the failed turn and reports
+why. The composer hint advertises `/retry` only while a failed turn id is
+present.
+
+`/retry` never restarts subagents. Every terminal child outcome is persisted as
+a durable notice and injected at the next turn boundary, including after a
+parent provider failure, `/retry`, or a follow-up turn; the retried turn sees
+the failed-child notice and must call the task tool explicitly to continue a
+child.
 
 `x` (`InputAction::ToggleAgentRun`) covers both directions in one key because
 the state already says which applies. Stopping is the destructive direction, so
@@ -8256,6 +10052,8 @@ action.
   direction selects a pane** (`→` takes the keyboard into the column, `←`
   returns it to the main buffer, `↑`/`↓` cycle which panel type is loaded).
   The key says *which way*; the surface underneath says *what is there*.
+
+The same handoff applies to command-opened views. `/toast` opens Notifications in a Logs-targeted box, and placing it adopts that same view into Logs. When `/chat` is invoked from Workspace, it opens a Chat box for the selected project; while the box owns keyboard input, Workspace retains Chat as its destination intent without claiming the panel has focus. Placing the box adopts that same Chat view into the Chat panel.
   Resolving this once is what keeps a box and its panel from implementing the
   same rule twice and drifting — and it is why `ChatDialog`, `HelpDialog` and
   the terminal view can all be dockable without any of them knowing what
@@ -8288,13 +10086,13 @@ action.
   window is in Normal mode — the guard that stops a live event from clobbering
   a half-typed message. Flipping the mode first would silently drop a draft the
   user wrote and never sent.
-- **The box→panel map is one `match` arm in `App::dock_target`.** Thirty-one
-  boxes each map to their panel; everything else returns `None` and the
-  gesture warns rather than silently navigating. A dockable box with no panel
-  counterpart is a bug, not a silent no-op. `DialogType::Control` exists
-  separately from `DialogType::Team` for exactly this reason — both are
-  `InfoDialog`, but they are different panels, so they cannot share an
-  identity.
+- **The box→panel map is one table in `crates/codegg-tui/src/dialog_map.rs`.**
+  `DialogType::dock_target` reads the same rows as both `Dialog` conversions;
+  everything else returns `None` and the gesture warns rather than silently
+  navigating. A dockable box with no panel counterpart is a bug, not a silent
+  no-op. `DialogType::Control` exists separately from `DialogType::Team` for
+  exactly this reason — both are `InfoDialog`, but they are different panels,
+  so they cannot share an identity.
 - **The docking gesture is intercepted once, for every box.**
   `App::handle_dialog_key` resolves `Shift+←/→/↑/↓` before handing a key to
   the mounted modal, gated on `Component::docks_as_viewer()`. A viewer box
@@ -8328,12 +10126,15 @@ action.
   showing a frame earlier. A panel with nothing adopted that cannot be
   materialized (no pending plan confirmation, no security receipt) still
   renders a placeholder — an empty bordered box is indistinguishable from a
-  rendering bug — but the placeholder describes **state**, never instructions:
-  nothing loaded, a load in flight, or the reason it cannot act. It used to
-  read "Run `<cmd>` to open it, then Shift+← to move it here", which described
-  a workflow the surface does not have: the panel is already in place, so there
-  is nothing to move into it, and `Shift+←` names a different edge on every
-  placement.
+  rendering bug — but the placeholder describes **state**, never instructions.
+  **Hosted panel bodies have exactly three states.** `panels::hosted::PanelBody`
+  is Loading, Empty with a named scope, or Failed with a reason. Empty is only
+  produced after a completed load; a missing adopted box is not evidence of
+  emptiness. The manager's `PlaceholderState::Cannot(reason)` is presented as
+  Failed with that reason. It used to read "Run `<cmd>` to open it, then
+  Shift+← to move it here", which described a workflow the surface does not
+  have: the panel is already in place, so there is nothing to move into it, and
+  `Shift+←` names a different edge on every placement.
 - **Selecting a hosted panel loads it: one step, not two.**
   `commands::panels::select_panel` materializes an empty hosted panel before
   selecting it, through the same seams as its `/` command
@@ -8436,11 +10237,13 @@ action.
   (`completion_scroll_offset`) so a selection past the 8-row window stays
   on screen and click hit-testing matches the drawn window.
 - **The chat tail carries a live activity line**: `MessagesWidget::activity`
-  renders `⠋ thinking 3s` / `⠹ running bash 12s` while the agent works, and
-  a finished reasoning block's collapsed header reads `Thought for 3.2s`
+  renders a spinner, label and elapsed seconds while the agent works — a
+  bounded thinking phrase on the one 100 ms cadence for `Thinking`/`Writing`,
+  and the exact phase label for approval wait, retries, tools and queued work —
+  and a finished reasoning block's collapsed header reads `Thought for 3.2s`
   (`reasoning_durations`, click to expand via `message_has_reasoning` ->
-  `toggle_reasoning`). Spinner frames are derived from elapsed whole
-  seconds, not a per-frame counter, so the animation is frame-rate
+  `toggle_reasoning`). Both frames and phrases are pure functions of elapsed
+  time and the phase seed, not per-frame counters, so renders are frame-rate
   independent and reproducible under a `TestBackend`.
 - **Completion popups resolve foreground against the selection fill**:
   `render_completions` picks label/description foregrounds via
@@ -8449,6 +10252,26 @@ action.
   background, so an accent and the selection fill can share a luminance —
   resolving against the popup background renders the highlighted row as an
   unreadable block.
+- **An accepted run belongs to the daemon, not the TUI process.** Closing the
+  TUI detaches the frontend; it does not cancel the accepted turn. The turn
+  may continue and complete while no TUI is attached. Reopening the same
+  session reattaches to that turn.
+- **One Escape key closes a box.** The modal host consults
+  `Component::dialog_esc_disposition` before ordinary dialog key dispatch.
+  `CloseInNormal` closes immediately; `PreserveInsert` lets the active
+  input/filter state consume `Esc` to leave Insert while retaining its text,
+  after which Normal-mode `Esc` closes; `AuthorizationAnswer` routes `Esc`
+  through the component's explicit authorization outcome.
+- **A filterable box enters its filter with `i`** from Normal mode (an
+  existing `a` alias may remain). Its mode badge derives from the same state
+  used by filter dispatch; do not maintain a second badge-only mode.
+- **`q` is never the only exit.** It may remain only as a non-required alias
+  outside text-entry states, and a printable `q` remains data while an input
+  owns the keyboard. `Shift+Q` panel exit is unchanged.
+- **Permission and question boxes answer `Esc`.** Permission `Esc` means
+  `DenyOnce`, except that it cancels a pending persistent-grant confirmation.
+  Question `Esc` submits the explicit decline payload `{"declined":true}`.
+  Neither is a silent dismissal.
 
 ## Testing
 
@@ -8484,6 +10307,173 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 - [session.md](session.md) — Session storage
 
 ## Source verification
+
+Checked 2026-12-18 the WP-D cross-session attention contract against
+`crates/codegg-protocol/src/core.rs::{AttentionClass,CoreEvent::AttentionNotification}`,
+`src/core/attention.rs::{attention_source,compose_attention_label,CoreDaemon::start_attention_forwarder}`,
+`src/core/event_log.rs::{event_matches_filter,event_matches_raw_filter,should_persist}`,
+`crates/codegg-config/src/schema.rs::NotificationConfig::cross_session`,
+`crates/codegg-tui/src/app/mod.rs::{apply_config_notifications,apply_core_event}`,
+and the tests `attention_notification_renders_origin_label_and_never_switches_session`,
+`attention_notification_for_the_active_session_does_not_double_render`,
+`cross_session_gate_off_suppresses_attention_and_does_not_queue_it`,
+`attention_notification_reaches_foreign_live_subscriber_without_replay`,
+`attention_notifications_are_raw_live_only_and_never_persisted`,
+`attention_notification_has_no_projection_mapping`, and
+`crossing_attention_toast_renders_class_phrase_and_origin_label`.
+
+Checked 2026-12-18 the shared contextual space menu and the retired composer
+hint row against `crates/codegg-tui/src/components/space_menu.rs::render_space_menu`,
+`crates/codegg-tui/src/app/state/space_menu.rs::SpaceMenuState`,
+`crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::reconcile_space_menu,App::composer_space_entries,App::panel_hint_entries,App::status_notices}`,
+`crates/codegg-tui/src/app/render.rs::render_space_menu_overlay`,
+`crates/codegg-tui/src/layout.rs::{FrameClaims,FramePlan}`,
+`crates/codegg-tui/src/components/status_segments.rs::StatusNotice`,
+`crates/codegg-tui/src/input.rs::space_is_not_help_and_question_mark_remains_help`,
+and the render tests
+`crates/codegg-tui/tests/tui_render/tui_main_buffer.inc::no_composer_hint_row_is_reserved_or_painted_in_any_mode_or_route`
+and
+`crates/codegg-tui/tests/tui_render/tui_main_buffer.inc::the_footer_carries_the_safety_facts_the_hint_row_used_to_hold`.
+
+Checked 2026-12-18 the files-panel inline create, rename and undo/redo contract against
+`crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,InlineEdit,InlineEditKind,FileMutationFence}`,
+`crates/codegg-tui/src/commands/file_tree.rs::{handle_panel_key,handle_inline_edit_key,submit_inline_edit,apply_workspace_file_mutation}`,
+`crates/codegg-tui/src/components/dialogs/files.rs::{HINT,FilesDialog::handle_key}`,
+`crates/codegg-tui/src/components/file_tree.rs::inline_edit_line`,
+`crates/codegg-protocol/src/workspace_files.rs::MAX_WORKSPACE_FILE_UNDO_DEPTH`,
+`src/core/daemon_workspace_files.rs::{CoreDaemon::handle_workspace_file_mutation,CoreDaemon::handle_workspace_file_undo,CoreDaemon::handle_workspace_file_redo}`,
+`scripts/check_tui_files_no_local_fs.py`, and `scripts/check_tui_files_keymap_drift.py`.
+
+Checked 2026-12-18 the files-panel duplicate, copy/paste, trash and permanent-delete
+keys and nested space submenus against
+`crates/codegg-tui/src/commands/file_tree.rs::{duplicate_selected,copy_selected_name,paste_into_selected,confirm_trash_selected,confirm_permanent_delete_selected,apply_pending_delete_confirmation,report_workspace_file_completion}`,
+`crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::files_space_entries,App::files_submenu_entries,App::files_space_menu_view,App::handle_files_space_menu_key}`,
+`crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,FileMutationFence}`,
+`crates/codegg-tui/src/app/state/dialog.rs::PendingWorkspaceFileDelete`,
+`crates/codegg-tui/src/components/dialogs/files.rs::{HINT,FilesDialog::handle_key}`,
+`crates/codegg-tui/src/components/dialogs/confirm.rs::ConfirmDialog`,
+`crates/codegg-protocol/src/workspace_files.rs::WorkspaceFileOperationDto`,
+`src/core/daemon_workspace_files.rs`, and `src/core/daemon_workspace_trash.rs`.
+
+Checked 2026-12-18 the M004 daemon-owned workspace change projection and highlighting contract against
+`crates/codegg-protocol/src/git.rs::{GitReadOperationDto,GitReadRequestDto,GitReadResultDto,GitWorkspaceChangesDto,GitWorkspaceChangedFileDto,GitLineRangeDto,MAX_GIT_CHANGED_LINE_RANGES_PER_FILE,MAX_GIT_CHANGED_LINE_RANGES}`,
+`src/core/daemon_reads.rs::{CoreDaemon::workspace_change_facts,CoreDaemon::resolve_workspace_git_root,git_read_facts}`,
+`crates/egggit/src/diff.rs::{changed_line_ranges,ChangedLinesSummary,ChangedFileLines,LineRange}`,
+`crates/codegg-tui/src/app/state/workspace_changes.rs::{WorkspaceChangesState,WorkspaceChangedFile,WORKSPACE_CHANGES_REFRESH_INTERVAL}`,
+`crates/codegg-tui/src/commands/workspace_changes.rs::{tick_interval,refresh,refresh_at,service_refresh,apply_loaded}`,
+`crates/codegg-tui/src/runtime/event_loop.rs::animation_interval`,
+`crates/codegg-tui/src/app/render.rs::App::refresh_file_tree_surfaces`,
+`crates/codegg-tui/src/components/file_tree.rs::FileTreeView::with_changes`,
+`crates/codegg-tui/src/components/dialogs/files.rs::FilesDialog::adopt_changes`,
+`crates/codegg-tui/src/components/editor.rs::EditorWidget::changed_lines`,
+`crates/codegg-tui/src/theme.rs::Theme::changed`, `crates/codegg-tui/src/theme_projection.rs::Theme::from`,
+and the tests `apply_replaces_wholesale_and_empty_clears_every_highlight`, `derives_strict_ancestor_directories_for_nested_paths`, `drops_stale_generation_and_other_workspace_answers`, `switching_key_clears_projection_and_start_fresh_request`, `reset_invalidates_in_flight_and_failure_keeps_previous_projection`, `normalizes_paths_and_line_ranges_and_reports_truncation`, `refresh_due_throttles_by_interval_and_failed_spawn_releases_reservation`, `changed_files_and_ancestor_directories_are_highlighted_and_clean_rows_are_not`, `changed_rows_and_ancestor_directories_highlight_in_both_surfaces_and_clear_on_empty_projection`, `changed_line_numbers_use_the_changed_token_without_touching_text_or_clean_rows`, `workspace_changes_reports_uncommitted_files_and_clears_after_commit`, `workspace_changes_refuses_absent_unknown_and_wrong_project_workspaces`, `workspace_changes_converts_paths_for_a_nested_workspace_and_excludes_outside_paths`, `workspace_changes_caps_rows_and_reports_truncation`.
+
+Checked 2026-12-18 the WP-C notification-surface contract against
+`crates/codegg-tui/src/app/modal.rs::{show_short_or_info,open_info_dialog}`
+(persistent InfoDialog), `crates/codegg-tui/src/app/render.rs::render_prompt`
+(shell-ask `ASK #{id}` badge, placeholder, and warning destination style),
+`crates/codegg-tui/src/app/mod.rs::composer_hint_text_bounded` (shell-ask hint),
+`crates/codegg-tui/src/commands/shell.rs::begin_shell_ask` and
+`crates/codegg-tui/src/commands/turn_control.rs::toggle_stop_or_resume` (no toast),
+`crates/codegg-tui/src/components/dialogs/session.rs`
+(`delete {count} empty session(s)? C again confirms`),
+`scripts/check_toast_disposition.py` (alert-only live disposition, writer
+transitions/tombstones, `--self-test`), and the render tests
+`crates/codegg-tui/tests/tui_render/tui_main_buffer.inc::a_pending_shell_ask_arms_the_composer_badge_placeholder_and_hint`
+and
+`crates/codegg-tui/src/components/dialogs/session.rs::dialog_frame::the_armed_empty_cleanup_renders_its_count_and_confirming_key`.
+
+Checked 2026-12-17 the project/workspace copy boundary against
+`plans/001-terminology-and-domain-model.md` (Workspace),
+`crates/codegg-tui/src/app/prompt_turn.rs::send_prompt_with_target`,
+`crates/codegg-tui/src/commands/workspace_dashboard.rs`
+(`selected_workspace_target`, `workspace_composer_context`),
+`crates/codegg-tui/src/commands/prompt.rs::project_vocabulary_prompt_target_must_match_the_live_active_tab`,
+and `scripts/check_project_vocabulary.py`.
+
+Checked 2026-12-17 the `/open <project-relative path>` project-authority note, the `space F` / `space D` unavailable-leaf rows, and the `editor.rs` key hints against `crates/codegg-tui/src/commands/editor.rs` (`dispatch_open_document`, `normalize_relative_path`, `run_editor_command`), `crates/codegg-tui/src/editor.rs` (`help` and the space-leaf hint tables), and `crates/codegg-tui/src/command.rs::built_in_commands`.
+
+Checked 2026-12-15 the plan-002 display polish against
+`crates/codegg-tui/src/components/status_segments.rs` (`compose`,
+`place_reasoning_after_model`),
+`crates/codegg-tui/src/components/dialogs/project_agent_trust.rs`
+(`ProjectAgentTrustDialog::{preferred_area, render, handle_key}`),
+`crates/codegg-tui/src/components/spinner.rs` (`THINKING_PHRASES`,
+`PHRASE_HOLD_FRAMES`, `thinking_phrase`),
+`crates/codegg-tui/src/components/messages.rs` (`ActivityIndicator::line_at`,
+`MessagesWidget::{begin_activity, end_activity}` and activity-row reservation),
+`crates/codegg-tui/src/app/mod.rs` (Esc on an active subagent tab selects
+`CenterTabRef::Main`), `crates/codegg-tui/src/app/render.rs`
+(`render_subagent_view`, `render_vertical_scrollbar`), and
+`crates/codegg-tui/src/app/state/center_tabs.rs` (`subagent_scrollbar_geometry`).
+
+Checked 2026-12-15 the sessions-panel six-section contract against
+`crates/codegg-tui/src/components/sidebar.rs` (`content_lines`, `line_targets`,
+`focus_targets`, `order_sidebar_rows`, `collapsible_header_for`, `toggle_section`,
+`move_focus`), `crates/codegg-tui/src/components/session_sections.rs::SPECS`,
+`crates/codegg-tui/src/panels/session.rs::SessionPanel::handle_key`,
+`crates/codegg-tui/src/app/input.rs` (`TuiMsg::OpenMcpDialog`), and
+`crates/codegg-tui/src/app/render.rs` (sidebar population no longer reads
+`snapshot.agent_runs`, `run_groups` or `agent_tree`).
+
+Checked 2026-12-14 the S007 project-tab non-permission contract against
+`crates/codegg-tui/src/commands/workspace_dashboard.rs`
+(`resolve_composer_target`, `begin_composer_target_resolution`,
+`ComposerRefusal`, `find_workspace_target_tab`),
+`crates/codegg-tui/src/commands/session_seam.rs` (`SessionCreateRefusal`,
+`start_pending_session_create`),
+`crates/codegg-tui/src/app/prompt_turn.rs` (`send_prompt_with_target`),
+`crates/codegg-tui/src/commands/work_orders.rs` (`capture_route`,
+`target_tab_candidates`, `preferred_target_tab`,
+`defer_task_view_action_if_needed`, `apply_task_project_materialized`,
+`apply_task_schedule_project_materialized`,
+`confirm_task_schedule_captured`), and the S007 library/render regressions.
+
+Checked 2026-12-14 the toast manifest writer against `scripts/check_toast_disposition.py --write --decisions FILE`, its self-test, and `docs/toast-disposition.toml`; the live guard and `scripts/verify.sh quick` pass on the candidate worktree.
+
+Checked 2026-12-13 the Workspace composer target against
+`crates/codegg-tui/src/commands/workspace_dashboard.rs` (`resolve_composer_target`,
+`begin_composer_target_resolution`, `composer_selection_snapshot`,
+`take_composer_target_completion`, `resume_pending_composer_target`),
+`crates/codegg-tui/src/commands/workspace_view.rs`
+(`start_project_workspaces_load`, `apply_project_loaded`,
+`workspace_project_get_timeout_clears_loading_and_reports_error`),
+`crates/codegg-tui/src/app/state/workspace_view.rs`
+(`ComposerSelectionSnapshot`, `PendingComposerTarget`),
+`crates/codegg-tui/src/app/mod.rs` (`App` construction),
+`crates/codegg-tui/src/app/state/project_tabs.rs` (`ProjectTabs::from_compat`,
+`close_fallback_tab`), and
+`crates/codegg-tui/src/commands/project_picker.rs::close_active_project_tab`.
+
+Verified 2026-12-11 the situational row's composition against
+`crates/codegg-tui/src/app/mod.rs` (`situational_facts`,
+`composer_hint_text_bounded`), `crates/codegg-tui/src/components/hint_line.rs`
+(`fit_parts` returns `String::new()` when the first part overflows),
+`crates/codegg-tui/src/wrap.rs` (`ellipsize_to_width`) and
+`crates/codegg-tui/src/app/render.rs` (`render_composer_hints`), with the
+regression test in `app/turn_submit.rs` and receipts
+`trust2-20261211T035830` (16/16) and `narrow-20261211T040110` (80 columns:
+the fact ellipsizes, the failure yields).
+
+Verified 2026-12-10 the `session_seam` contract against
+`crates/codegg-tui/src/commands/session_seam.rs` (`with_session`,
+`DeferredAction`, `SessionCreateRefusal`, `MAX_DEFERRED_ACTIONS`) and its
+test module, together with the three call sites in `commands/panels.rs` and
+`app/mod.rs` that bind instead of refusing.
+
+Verified 2026-12-09 that the assistant-prose link builder emits no OSC-8
+against `crates/codegg-tui/src/components/messages.rs` and the buffer
+assertion in its test module.
+
+Verified the toast box height against the painted rows on 2026-12-07 against `crates/codegg-tui/src/components/toast.rs::toast_height`, `crates/codegg-tui/src/components/toast.rs::wrapped_line_count` and `crates/codegg-tui/src/wrap.rs::wrap_to_strings`.
+Verified the editor locator's refusal set on 2026-12-08 against `crates/codegg-tui/src/app/state/manifest.rs::is_safe_relative_path` and `crates/codegg-tui/src/app/state/manifest.rs::has_windows_drive_or_unc_prefix`, and re-measured `cargo test -p codegg-tui --lib manifest` (23 passed).
+
+Verified the transcript's tool-call identity on 2026-12-08 against `crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call`, `crates/codegg-tui/src/components/messages.rs::MessagesWidget::update_tool_call`, `crates/codegg-tui/src/components/messages.rs::MessagesWidget::mark_tool_call_running` and the shared encoder's `src/wire/adaptation.rs::validate_tools`, and with the restored-session lane whose receipt is `plans/closure/agent-findings-corrective/receipts/wpd-restored-session-lane-20261208T022255Z.json`.
+
+Verified the toast's opaque background on 2026-12-08 against `crates/codegg-tui/src/components/toast.rs::ToastManager::render`, the clear and the block style it gives the toast's own box, and the paint order that puts the toast after the panels and before the dialog in `crates/codegg-tui/src/app/render.rs::App::render`.
+
+Verified Session panel turn-vitals fallback on 2026-12-05 against `crates/codegg-tui/src/app/state/session.rs::CompletedTurnVitals`, `crates/codegg-tui/src/app/mod.rs::App::apply_core_event`, and `crates/codegg-tui/src/app/render.rs::App::build_session_vitals`.
 
 Re-verified the daemon-backed editor diagnostics lifecycle on 2026-10-27
 against `crates/codegg-tui/src/commands/editor.rs`, `crates/codegg-tui/src/editor_lsp.rs`,
@@ -8678,6 +10668,25 @@ controller snapshot revision and valid non-overlapping UTF-16 ranges;
 unknown token types and malformed/stale results render as plain text. The
 TUI retains no document text outside the controller snapshot.
 
+**Semantic refresh is ambient.** The debounced semantic-token refresh
+(`commands/editor.rs::service_editor_semantic_refresh` →
+`request_editor_semantic_tokens`) never opens or closes an LSP panel: it
+waits while `EditorLspState::panel` is `Some` or `read_loading` is set, and
+a semantic response (`EditorLspState::apply_semantic_read`) updates semantic
+state only, never `panel`, `selected_index` or `preview_candidate`. A
+semantic failure never opens a panel either. Explicit reads still open the
+read-result panel and report a failure there; `read_opens_panel` keeps that
+branch explicit.
+
+**Diagnostics and hover render as plain rows.** `bounded_diagnostic_views`
+flattens newlines in a server message to single spaces, so a multi-line
+diagnostic stays one row without running its sentences together. Hover text
+is rendered through `editor_lsp::hover_lines`, which drops markdown fence and
+blank lines and draws one row per content line. `render_lsp_panel` picks a
+compact title when the full hint does not fit the popup
+(`EditorWidget::lsp_panel_title`), so the close key stays visible at narrow
+widths.
+
 ### Editor LSP keymap and its degradation contract (M013)
 
 M013 bound Helix's LSP gestures into the M005 leaf tables
@@ -8699,16 +10708,17 @@ pending slot now live in `crates/codegg-tui/src/editor_effect.rs`.)
 | `space Y` | copy **only** the primary selection |
 | `space p` / `space P` / `space R` | paste after / paste before / replace with the clipboard |
 | `space S` | workspace symbols, queried with the token at the cursor |
-| `space d` | refresh and open the diagnostics panel |
+| `space d` | refresh and open the active-file diagnostics panel |
+| `space D` | open the bounded workspace diagnostics view from the project diagnostics pull/stream |
 | `space h`, `gr` | references |
 | `gd` | definition |
 | `gi` | implementation |
-| `]d` / `[d` | next / previous diagnostic, cursor moves |
-| `gy` | **unavailable**: no language server implements type definition here |
-| `space F` | **unavailable**: one workspace root, and `space f` opens it |
+| `]d` / `[d` | next / previous active-file diagnostic, cursor moves |
+| `gy` | type definition, through the warm-only read surface |
+| `space F` | **unavailable**: one project root, and `space f` opens it |
 | `space b` | **unavailable**: one document is attached at a time |
 | `space j` | **unavailable**: no visited-position history |
-| `space D` | **unavailable**: no server capability backs a separate workspace-diagnostics request |
+
 | `space c` / `space C` | toggle the line comment / wrap the range in the block pair, using the edited buffer's own grammar tokens; refused, with the extension named, when the syntax declares no token |
 | `space '` | **unavailable**: the pickers are not fuzzy, so there is no query to recall |
 | `space a` | the **code-action read** — the actions the server would offer at the cursor, each with the diff of its own edit; the panel is the picker |
@@ -8848,11 +10858,10 @@ the screen tidier would lose work, so the editor keeps them and says the file
 changed on disk.
 
 **Degradation is a status row, not a toast.** `EditorPendingEffect::Unavailable`
-carries the reason a key is unbound, so a Helix user pressing `gy` learns the
-capability is missing rather than assuming the keypress was dropped. A
-`NotReady` read prints "Language server not ready"; an `Ambiguous` one names the
-several servers running; an `Unsupported` one names the missing server
-capability. None of them falls through to "No results", which would read as a
+carries the reason an unavailable leaf cannot act. `gy` is a warm-only read: a
+`NotReady` result prints "Language server not ready", an `Ambiguous` result
+names the candidate servers, and an `Unsupported` result names the missing
+server capability. None falls through to "No results", which would read as a
 clean workspace.
 
 **Capital leaves resolve on both terminal conventions.** `PrefixLeaf::glyph`'s
@@ -8861,9 +10870,11 @@ doc always claimed the dispatch reconciled `Char('S')`+`NONE` with
 F` would have been live on one terminal and dead on another. `leaf_lookup_char`
 now upper-cases under `SHIFT`, which makes the doc true.
 
-F2–F9 are untouched: the function-key `match` in `handle_editor_key` returns
-before `editor_buffer_key` runs, and a leaf is a *second* key after a prefix, so
-the two cannot collide.
+F2–F9 stay in the function-key `match` in `handle_editor_key`, before
+`editor_buffer_key` runs, and a leaf is a *second* key after a prefix, so the two
+cannot collide. `F9` is mode-split: Insert mode refreshes semantic tokens, while
+Normal mode emits `EditorPendingEffect::ToggleBreakpoint` for the daemon-owned
+breakpoint toggle (see "Debug panel and `/debug`").
 
 ### Completion popup and transactional acceptance (M004)
 
@@ -8891,7 +10902,7 @@ The completion popup consumes the M003 `LspCompletionGet` surface and
 nothing else. The trigger is `F8` (claimed inside `handle_editor_key` in
 **both** modes, so it never falls through to the global bindings) and
 `:complete` from Normal mode; terminals that cannot send `F8` always have
-the command spelling. `F8` is spoken for here — the syntax-highlight
+the command spelling. `F8` is spoken for here — the Insert-mode syntax-highlight
 retry is `F9`, because a highlight refresh that silently took `F8` would
 make completion unreachable from a terminal that can send function keys. While open, the popup owns exactly `Up`/`Down`
 (`j`/`k` only in Normal mode, where they are navigation rather than text),
@@ -9176,3 +11187,361 @@ family forms match the catalog, and `is_observer_allowed_command` checks folded 
 by form. `read_only_policy_blocks_every_control_family` and
 `observer_insert_routes_to_chat_with_zero_control_requests` cover allowed chat forms,
 blocked shell/terminal/plugin mutations, and observer text routing without turn control.
+
+Re-verified 2026-12-03 against `crates/codegg-tui/src/input.rs`,
+`crates/codegg-tui/src/app/mod.rs`, `crates/codegg-tui/src/app/state/file_tree.rs`,
+`crates/codegg-tui/src/components/messages.rs`, and
+`crates/codegg-tui/src/components/messages/layout.rs`: the default `Ctrl+Alt+D`
+spelling is absent, `OpenDiff` dispatch is inert, tree indentation clamps row depth
+relative to its scope, and transcript click resolution checks part-row ranges after
+excluding rendered search chrome.
+
+Re-verified 2026-12-03 against `crates/codegg-tui/src/layout.rs` (`FrameClaims`,
+`plan_frame`, and `FramePlan`), `crates/codegg-tui/src/app/render.rs` (toast
+painting), `crates/codegg-tui/src/components/dialogs/agents.rs` (description-column
+bounds), `crates/codegg-tui/src/components/component/focus.rs` (modal component
+authority), and `crates/codegg-tui/src/app/mod.rs` (`dock_target`): banner
+placement, transcript floor, width limits, and queue docking match the contract.
+Hint-row fitting was checked against `crates/codegg-tui/src/app/mod.rs`
+(`hint_line::fit_parts`).
+
+Re-verified 2026-12-04 against `crates/codegg-tui/src/panels/hosted.rs`
+(`PanelBody`, `PlaceholderState::Cannot`), `crates/codegg-tui/src/components/toast.rs`
+(`ToastManager::add`, `ToastOrigin::caller`), `crates/codegg-tui/src/layout.rs`
+(`TuiLayout::plan_frame`, `FramePlan::toast`) and `crates/codegg-tui/src/app/render.rs`
+(the `plan.toast` painting): the hosted panel body states, the toast identity rule
+and the toast-strip placement match the code.
+
+Checked 2026-12-04 against `crates/codegg-tui/src/command_route.rs`
+(`scope_for`) and `src/core/daemon_commands.rs` (`command_workspace_root`,
+`CommandWorkspaceRoot`, `workspace_binding_refusal`,
+`REFUSAL_WORKSPACE_UNRESOLVED`): the sessionless command scope, the attached
+session's precedence, the logged tab mismatch and the daemon's refusal of an
+unbound or unresolvable workspace match the code.
+
+Checked 2026-12-04 for the workspace-owned terminal routing against
+`crates/codegg-tui/src/commands/interactive_terminal.rs::resolve_terminal_workspace`,
+`crates/codegg-tui/src/app/project_session.rs::App::project_execution_context`,
+`crates/codegg-protocol/src/interactive_process.rs::InteractiveProcessCreateRequest`,
+and `src/core/daemon.rs::interactive_execution_context`: an attached session's
+workspace binding stays authoritative, the active project tab's daemon-assigned
+workspace ID is used when no session is attached, and a missing canonical identity
+is refused rather than derived from a path or process cwd.
+
+Checked 2026-12-04 for the session panel vitals and ordered sections against
+`App::build_status_summary` and `App::build_session_vitals` in
+`crates/codegg-tui/src/app/render.rs`; `context_percentage`,
+`SessionVitals::paint`, and `SESSION_VITALS_ROW_BUDGET` in
+`crates/codegg-tui/src/components/session_vitals.rs`; `SPECS` and
+`SessionPanelSelection` in `crates/codegg-tui/src/components/session_sections.rs`;
+and `SidebarWidget::content_lines` / `render_with_title` in
+`crates/codegg-tui/src/components/sidebar.rs`. The startup seam is in
+`App::with_config` and `App::apply_persisted_preferences` in
+`crates/codegg-tui/src/app/mod.rs`.
+
+Verified 2026-12-04 for the accepted-run-survives-the-TUI wording against the
+final C006 receipt at
+`plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T151715Z-8869/`
+and its closure record `plans/closure/sessionless-workspace-authority-corrective/006-status.md`.
+The receipt records the same turn accepted before the close, completing while no
+TUI was attached, and completing after the reopen, with a durable transcript row
+persisted during the closed interval.
+
+Checked 2026-12-04 for the one-close-key contract against
+`crates/codegg-tui/src/components/component.rs::DialogEscDisposition`,
+`crates/codegg-tui/src/app/mod.rs::App::handle_dialog_key`,
+`crates/codegg-tui/src/components/dialogs/question.rs::QuestionDialog::handle_key`
+(with `escape_submits_the_explicit_decline_outcome`),
+`crates/codegg-tui/src/components/dialogs/permission.rs::PermissionDialog::handle_key`,
+and `crates/codegg-tui/src/components/list_filter.rs::ListFilter::handle_key`. The two live
+authorization receipts at 150x45 and 240x45 are still outstanding and are recorded as open
+in `plans/closure/tui-absence-and-box-behaviour-corrective/002-status.md`.
+
+Verified 2026-12-04 for the P002 Session panel sections against
+`crates/codegg-tui/src/commands/mcp_sidebar.rs::refresh_for_session` and
+`crates/codegg-tui/src/commands/skills_sidebar.rs::refresh_for_binding`,
+`catalogue_from_response` and `apply_skills_catalogue_loaded`,
+`crates/codegg-tui/src/components/sidebar.rs::set_mcp_servers`,
+`set_skills_catalogue`, `skills_catalogue_read_is_for_binding`,
+`begin_skills_catalogue_read` and `apply_skills_catalogue_read`, the
+`MAX_SIDEBAR_MCP_ROWS` and `MAX_SIDEBAR_SKILL_ROWS` bounds, the daemon handler
+`src/core/daemon_reads.rs::handle_skill_catalogue_request` with
+`build_skill_catalogue`, and the `skill_catalogue_list` and
+`mcp_servers_get` descriptors in
+`crates/codegg-core/src/authorization/policy.rs`. The Skills section reads the
+daemon's skill catalogue; the agent asset snapshot is not its source.
+
+Checked 2026-12-04 for the section editor wording against
+`crates/codegg-tui/src/components/dialogs/session_panel_sections.rs::SessionPanelSectionsDialog`
+(`handle_key`, `dialog_esc_disposition`, `toggle_highlighted`,
+`move_highlighted`), the `Dialog::SessionPanelSections` and
+`DialogType::SessionPanelSections` variants in
+`crates/codegg-tui/src/app/types.rs` and
+`crates/codegg-tui/src/components/component.rs`,
+`crates/codegg-tui/src/components/list_filter.rs::ListFilter::handle_key`,
+`crates/codegg-tui/src/components/session_sections.rs::SPECS`, and
+`crates/codegg-tui/src/panels/session.rs::SessionPanel::composer_hints`.
+`App::dock_target` has no arm for the editor, so it is a modal box.
+
+Re-verified 2026-12-04 for the snippet milestone: checked `crates/codegg-tui/src/components/dialogs/snippet.rs::SnippetDialog` and `SnippetListState`, `crates/codegg-tui/src/commands/snippet.rs::SnippetIntent` and `insert_body`, `crates/codegg-tui/src/components/session_sections.rs::SectionId` and `SPECS`, `crates/codegg-tui/src/components/sidebar.rs::set_sections` and `set_snippets_unavailable`, and `crates/codegg-tui/src/panels/session.rs::PanelKey::Intent`. The daemon-side request and response variants for the snippet corpus are still in flight and are not described here. Checked 2026-12-05 against `SidebarWidget::toggle_focused`, `activate_focused`, `focus_at` and `SidebarSnippetState`; `App::dispatch_sidebar_activation`, `on_click` — whose `ClickTarget::Sidebar` arm focuses through `focus_at`, so a click resolves the row it landed on and needs no preceding move —, `argument_source_rows`, `handle_slash_enter` and `accept_completion`; `SessionPanel::handle_key`; `SnippetDialog::handle_key`, `deletion_lines` and `paint_state`; and `apply_snippets_loaded`, `resolve_title`, `apply_resolution`, `insert_body` and `apply_write_finished`. Regression tests cover shared keyboard/pointer insertion, the list states, completion bounds and conflict re-listing.
+
+Re-verified 2026-12-05 for the sessionless git-probe trigger: read `crates/codegg-tui/src/app/mod.rs::ensure_tui_cmd_channel`, `App::arm_startup_work`, `App::reissue_pending_startup_work` and the `pending_startup_work` field, `crates/codegg-tui/src/runtime/event_loop.rs::run_event_loop`, `crates/codegg-tui/src/commands/git_sidebar.rs::start_refresh_git_sidebar`, `crates/codegg-tui/src/app/project_session.rs::active_workspace_root`, and the shared-channel readers `crates/codegg-tui/src/commands/snippet.rs::apply_sidebar_list` and `crates/codegg-tui/src/commands/project_init.rs::recv_matching`.
+
+Checked 2026-12-05 for Session panel vitals arithmetic, MCP list sharing and
+section ordering against `App::build_session_vitals` and
+`completed_turn_metrics_convert_projection_milliseconds_to_seconds` — since
+renamed `turn_completed_projection_envelope_populates_session_vitals`, which
+drives the reducer and then the same renderer — in
+`crates/codegg-tui/src/app/render.rs`, `SessionVitals::paint` in
+`crates/codegg-tui/src/components/session_vitals.rs`,
+`SidebarWidget::mcp_server_list` and `McpDialog::set_server_list`, and
+`SessionPanelSectionsDialog::move_highlighted` plus
+`uppercase_j_and_k_reorder_within_the_selected_sections`. The cache, speed,
+availability and flat selected-list descriptions follow those implementations.
+
+Verified the notification-policy additions on 2026-12-10 against the owner-supplied criteria; checked the existing manifest and guard references in `docs/toast-disposition.toml` and `scripts/check_toast_disposition.py`.
+
+Checked 2026-12-05 for transcript-load guards and graceful shutdown against
+`crates/codegg-tui/src/commands/sessions.rs::start_load_session_messages`,
+`apply_session_messages_loaded`, `client_driven_load_for_an_inactive_session_is_ignored`,
+`client_driven_load_records_the_caller_session_id_in_its_request`,
+`crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown`, and
+`crates/codegg-tui/src/lib.rs::prepare_shutdown_does_not_issue_core_requests_for_a_running_turn`.
+
+Verified 2026-12-14 the observer binding, snapshot-before-replay, cursor-resume fallback,
+sequence-gap resync and revocation cleanup against
+`crates/codegg-tui/src/commands/observe.rs` (`resume_observe`, `apply_observe_resumed`,
+`after_observer_projection_event`, `reconnect_without_a_bound_local_base_falls_back_to_fresh_subscribe`,
+`valid_bound_base_uses_cursor_resume`, `replay_completion_installs_snapshot_before_folding_events`,
+`resumed_snapshot_rejects_project_and_session_binding_mismatches`,
+`authorization_revocation_clears_observer_state_without_evicting_primary`,
+`projection_sequence_gap_triggers_resync_and_fresh_subscribe`), and
+`crates/codegg-tui/src/app/state/projection_client.rs::observer_cleanup_preserves_the_primary_subscription`.
+Verified viewport ownership and observer-only header/content against
+`crates/codegg-tui/src/app/render.rs` (`App::viewport_owner`, `App::render_observed_session`,
+`observer_view_replaces_change_review_and_subagent_viewports`) and
+`crates/codegg-tui/tests/tui_render/tui_render.inc`
+(`observer_lifecycle_status_is_visible_on_each_route`,
+`observer_status_survives_workspace_without_dashboard_and_early_returns`).
+
+Checked 2026-12-15 for S006: `commands/agents.rs::refresh_assets_for_session`,
+`commands/sessions.rs::{dispatch_share, dispatch_unshare, dispatch_export}`,
+`commands/shell.rs::{handle_shell_include, handle_deferred_shell_include, submit_shell_ask_standalone}`,
+`commands/run_rerun.rs::{start_test_run_history, apply_test_run_history_loaded, start_run_rerun, create_locator_and_rerun}`,
+`commands/goals.rs::{start_goal_show, apply_goal_operation_finished}`,
+`components/dialogs/test_run_history.rs`, `scripts/check_no_session_named_refusals.py`, and
+`docs/refusal-disposition.toml`.
+
+Verified 2026-12-16 for `/retry`, stopped/failed turn state, and failed-child
+notices against `crates/codegg-core/src/command_catalog.rs`,
+`crates/codegg-protocol/src/core.rs::CoreRequest::SessionRetry`,
+`src/core/daemon_turns.rs` (the retry admission, recorded-model fallback, and
+refusal codes), `src/core/daemon_commands.rs` (the `retry` command form),
+`crates/codegg-core/src/session_control.rs` (`latest_failed_turn_receipt`),
+`crates/codegg-tui/src/commands/turn_control.rs` (`retry`,
+`apply_retry_result`, and `retry_tests`),
+`crates/codegg-tui/src/app/mod.rs::llm_buffer_key_hints`, and
+`src/agent/job_notification_recovery.rs`.
+
+Verified 2026-12-16 for truthful model display and `/models` favorites
+against `crates/codegg-tui/src/app/state/agent.rs::DurableModelSelection`,
+`crates/codegg-tui/src/app/mod.rs` (`reconcile_durable_selection`,
+`reconcile_stored_durable_selection`, `clear_durable_selection_for_session`,
+`set_models`, `set_session_with_workspace_root`, `toggle_model_favorite`,
+`apply_model_favorites_loaded`, `apply_model_favorites_set_finished`),
+`crates/codegg-tui/src/runtime/command_dispatch.rs`
+(`SessionSelectionLoaded`, `ModelFavoritesLoad`/`Loaded`/`Set`),
+`crates/codegg-tui/src/components/dialogs/model.rs`
+(`resolve_durable_catalog_entry`, `runtime_identity_label`, `favorite_section`,
+`select_model_extras`, `handle_key`, `toggle_selected_favorite`,
+`toggle_header_collapse`, `cycle_favorite`, `cycle_reasoning_shortcut`,
+`cycle_all_models`), `crates/codegg-core/src/approval.rs::ModelFavoriteStore`,
+`crates/codegg-protocol/src/core.rs::{ModelFavoriteDto,
+CoreResponse::ModelFavorites, CoreRequest::ModelFavoritesGet,
+CoreRequest::ModelFavoritesSet}`, `src/core/daemon_ops.rs`,
+`scripts/check_model_select_convergence.py`, and
+`crates/codegg-tui/tests/tui_render/tui_model_selection_persist.inc`.
+
+Verified 2026-12-16 for shared runtime-preference revisions against
+`crates/codegg-core/src/approval.rs::RuntimePreferenceStore`,
+`crates/codegg-tui/src/app/mod.rs::adopt_runtime_preference_revision`,
+`crates/codegg-tui/src/commands/reasoning.rs::{apply_preference_updated,apply_preference_loaded}`,
+`crates/codegg-tui/src/commands/policy.rs::{apply_snapshot_loaded,apply_policy_updated}`,
+`crates/codegg-tui/src/commands/work_orders.rs::{apply_task_model_prefetched,apply_sheet_prefetched,apply_task_model_pref_saved}`,
+`crates/codegg-tui/src/app/commands.rs::TuiCommand::TaskModelPrefSaved`, and
+`crates/codegg-tui/src/runtime/command_dispatch.rs`.
+
+Verified 2026-12-18 for the dialog identity map against
+`crates/codegg-tui/src/dialog_map.rs` (`dialog_map!`, `DialogType::dock_target`,
+both `From` conversions), `crates/codegg-tui/src/app/types.rs::Dialog::is_open`,
+`crates/codegg-tui/src/components/component.rs::DialogType`,
+`crates/codegg-tui/src/components/dialogs/help.rs::HelpRoute`,
+`crates/codegg-tui/src/components/dialogs/info.rs::InfoDialog::dialog_type_for_info_type`,
+`crates/codegg-tui/src/app/mod.rs::App::dock_target`,
+`crates/codegg-tui/src/commands/panels.rs::control_and_team_mount_their_own_docking_panels`,
+and `crates/codegg-tui/src/components/component/focus.rs::active_dialog_type_follows_the_stack_for_distinct_panel_identities`.
+
+Checked 2026-12-19 the RP001 repositories panel against
+`crates/codegg-tui/src/components/dialogs/repos.rs::{ReposDialog,docks_as_viewer,activity_bubble_color,handle_browse_key,handle_new_session_key,handle_directory_key}`,
+`crates/codegg-tui/src/commands/repos.rs::{quick_switch,is_quick_switch_label,activate_session}`,
+`crates/codegg-tui/src/app/state/repos.rs::{ReposConfigDefaults,resolve_default_project_id}`,
+`crates/codegg-tui/src/app/input.rs::TuiMsg::CloseDialog`,
+`crates/codegg-tui/src/app/mod.rs::App::set_session_with_workspace_root`,
+`crates/codegg-tui/src/components/dialogs/confirm.rs`,
+`crates/codegg-protocol/src/core.rs::{CoreRequest::ReposPanelQuery,CoreRequest::ReposPinToggle,CoreRequest::ReposProjectRemove,CoreRequest::ReposDirectoryList,CoreRequest::ReposDirectoryCreate,CoreRequest::ReposNewSessionOptions,CoreRequest::ReposNewSessionStart}`,
+`crates/codegg-protocol/src/dto.rs::{REPOS_PIN_LABELS,ReposPanelSnapshotDto}`,
+`src/core/daemon_repos.rs::{handle_repos_request,repos_panel_snapshot,repo_label_for_root,MAX_REPOS_DIRECTORY_ENTRIES,MAX_REPOS_DIRECTORY_PATH_BYTES,MAX_REPOS_DIRECTORY_NAME_BYTES,MAX_REPOS_PANEL_SESSIONS}`,
+`src/core/repos_activity.rs::{ReposActivityRegistry,observe,snapshot}`,
+`crates/codegg-core/src/project_catalog.rs::{remove_project_for_panel,restore_project_for_panel}`,
+`crates/codegg-config/src/schema.rs::ReposConfig`,
+`crates/codegg-tui/src/dialog_map.rs` and `crates/codegg-tui/src/panels/mod.rs::SidePanelId::Repos`.
+The `Dialog` and `DialogType` variant lists were re-read from
+`crates/codegg-tui/src/app/types.rs` (60 variants) and
+`crates/codegg-tui/src/components/component.rs` (60 variants) to include `Repos`.
+
+Checked 2026-12-19 the RP002 temporary panel toggles and focus view against
+`crates/codegg-tui/src/panels/mod.rs::{SidePanelHost::layout_map,SidePanelHost::persisted_panel_at,SidePanelHost::toggle_left_repos,SidePanelHost::toggle_right_session,SidePanelHost::toggle_focus_view,SidePanelHost::settle_temporary_layout,FocusViewSnapshot,SidePanelId::is_bespoke}`,
+`crates/codegg-tui/src/commands/panels.rs::{toggle_left_repos,toggle_right_session,toggle_focus_view,move_manager_panel,set_panel_placement,cycle_panel_placement,materialize_hosted_panel,open_panel_box}`,
+`crates/codegg-tui/src/input.rs::{ActionKey::ToggleLeftRepos,ActionKey::ToggleRightSession,ActionKey::ToggleFocusView,is_normal_only,default_bindings_internal,vim_bindings_internal,insert_panel_direction_bindings,default_help_entries}`,
+`crates/codegg-tui/src/app/mod.rs::{App::main_composer_normal_context,App::composer_input_mode,App::composer_holds_keyboard}`,
+`crates/codegg-tui/src/commands/editor.rs` (local `[`/`]` arms),
+`crates/codegg-tui/src/commands/editor_tests.rs::panel_toggle_keys_do_not_steal_the_editor_route_bindings`,
+`crates/codegg-tui/src/components/dialogs/panel_manager.rs::the_list_shows_the_full_panels_and_folds_the_detail_views`,
+and the render tests in `crates/codegg-tui/tests/tui_render/tui_panel_placement.inc`
+(`the_manager_lists_and_selects_repos`, `the_repos_command_opens_the_repos_box_and_docks_to_left_and_bottom`,
+`left_repos_toggle_shows_repos_and_restores_files_and_hidden_left_edges`,
+`right_session_toggle_restores_another_panel_and_no_right_panel`,
+`focus_view_hides_every_panel_and_restores_the_frame`,
+`brackets_and_backslash_are_text_while_composing`,
+`focused_panel_and_modal_own_the_panel_toggle_keys`) and
+`crates/codegg-tui/tests/tui_render/tui_panel_docking.inc::every_viewer_box_docks_from_the_one_shared_gesture`.
+The bespoke/hosted split was re-read from `SidePanelId::is_bespoke` (4 bespoke, 31 hosted of `SidePanelId::ALL`).
+
+Checked 2026-12-20 for RP003 WP-A `/ssh`: `Component::handles_tab` in
+`crates/codegg-tui/src/components/component.rs`; `FocusManager::handle_key`
+forwarding in `crates/codegg-tui/src/components/component/focus.rs::FocusManager::handle_key`;
+`SnippetDialog::handles_tab`; `SshDialog::{handles_tab,handle_key}`; the
+`tab_is_forwarded_when_the_component_owns_tab_fields` focus test; and the `/ssh`
+add-form focus path.
+
+Checked 2026-12-20 for the `/ssh` hosts box and shared status colours:
+`crates/codegg-tui/src/theme.rs::{traffic_light,is_light_background}`;
+`crates/codegg-tui/src/components/dialogs/ssh.rs::{SshDialog,status_glyph,status_label,host_detail_lines,trust_command,SshAddForm,handle_browse_key,handle_input_key,handles_tab}`;
+`crates/codegg-tui/src/components/dialogs/repos.rs::{activity_bubble_color,host_status_display}`;
+`crates/codegg-tui/src/app/state/ssh.rs::{SshState,SshMutationSlot}`;
+`crates/codegg-tui/src/commands/ssh.rs`;
+`rendered_host_glyphs_keep_traffic_light_colors_under_cyber_red_theme` and
+`remote_host_status_glyphs_use_traffic_light_policy_colors`.
+
+Checked 2026-12-20 for RP003 WP-B remote repositories: `src/core/daemon_repos.rs::{repos_panel_snapshot,RepoGroupSlot}`; `src/core/remote_hosts.rs::{panel_groups,handle_workspace_register_remote}`; `crates/codegg-tui/src/app/state/repos.rs::{ReposState::all_repositories,ReposState::begin_directory_request,ReposState::apply_directory,ReposState::directory_host_id,ReposState::pending_remote_add,ReposState::take_pending_remote_add}`; `crates/codegg-tui/src/app/state/dialog.rs::PendingReposAction::AddRemoteRepository`; `crates/codegg-tui/src/app/types.rs::{TuiMsg::ReposAddRemoteHost,TuiMsg::ReposDirectoryRequest,TuiMsg::ReposDirectoryCreate,TuiMsg::ReposDirectorySelect}`; `crates/codegg-tui/src/commands/repos.rs::{register_remote_repository,request_directory,create_directory,apply_directory_created,request_directory_selection,request_remote_add_confirmation,open_add_remote_host,open_remote_directory_picker}`; `crates/codegg-tui/src/commands/ssh.rs::apply_add_finished`; `crates/codegg-tui/src/app/mod.rs::{App::apply_core_event,App::close_dialog}`; `crates/codegg-tui/src/components/dialogs/repos.rs::{ReposMode::RemoteHosts,ReposDialog::open_remote_directory_picker,ReposDialog::handle_remote_hosts_key,ReposDialog::new_session_repos,ReposDialog::repo_is_remote,ReposDialog::default_worktree_kind_for,ReposDialog::new_session_start_shortcut,render_remote_hosts,repo_column_lines,worktree_column_lines,branch_column_lines}`; and tests `remote_host_picker_lists_status_and_browses_host_folders`, `empty_remote_host_picker_points_at_add_host`, `remote_directory_picker_carries_host_and_returns_to_host_list`, `remote_repository_header_removes_and_opens_new_session`, `remote_new_session_defaults_to_remote_root_and_shows_r006_limitation`, `remote_directory_and_registration_requests_carry_host_id`, `remote_directory_rejects_listing_for_another_host`, `repos_add_host_handoff_opens_ssh_add_and_cancels_with_the_dialog`, `remote_host_events_refresh_an_open_repos_panel`, `add_from_repos_picker_handoff_opens_remote_directory_picker`, and `same_remote_root_on_two_hosts_registers_two_workspaces_and_survives_host_delete`.
+
+Checked 2026-12-20 for selection-update preference revision adoption:
+`CoreResponse::SessionSelectionUpdated` in
+`crates/codegg-protocol/src/core.rs`, the `SessionSelectionUpdate` arm in
+`src/core/daemon_sessions.rs`, `TuiCommand::SessionSelectionLoad` and its
+dispatch in `crates/codegg-tui/src/runtime/command_dispatch.rs`, and the tests
+`a_successful_selection_update_reloads_the_connection_catalog` and
+`a_selection_update_revision_reaches_the_next_yolo_request`.
+
+Checked 2026-12-20 the configurable editor keymap against crates/codegg-config/src/editor.rs::{KeymapFocus,ScopedKeyBinding,EditorConfigFile::flatten_focus,parse_editor_config,merge_config}, crates/codegg-tui/src/editor_keymap.rs::{EditorKeyAction,KeymapPath,BindingNode,KeyLookup,EditorKeymap::apply,EditorKeymap::help_rows}, crates/codegg-tui/src/editor.rs::EditorPrefix::Keymap, crates/codegg-tui/src/commands/editor.rs::{resolve_pending_prefix,execute_key_action,editor_buffer_key}, crates/codegg-tui/src/app/mod.rs::App::run_keymap_global_action and crates/codegg-tui/src/components/dialogs/help.rs::HelpDialog::with_keymap.
+
+Checked 2026-12-20 the VIM profile and global switch against
+`crates/codegg-tui/src/commands/editor_vim.rs::{VimState,VimPending,VimOperator,VimVisual,VimFind,vim_buffer_key,step_key,finish_insert,escape_normal,switch_vim_profile,apply_vim_profile_with,refresh_profile_bindings,last_reachable_line}`,
+`crates/codegg-tui/src/app/state/editor.rs::{EditorState::vim_mode,EditorState::vim,EditorState::detach,EditorState::disarm_prefix}`,
+`crates/codegg-tui/src/commands/editor.rs::{dispatch_editor_key,editor_buffer_key,editor_open_line}`,
+`crates/codegg-tui/src/app/mod.rs::{App::on_key_inner,App::dispatch_frontend_action,App::persist_vim_mode_to_config}`,
+`crates/codegg-tui/src/input.rs::build_help_lines`,
+`crates/codegg-tui/src/components/editor.rs::{EditorWidget::profile,ClusterWeight}`,
+`crates/codegg-tui/src/components/dialogs/help.rs::searchable_help_rows`,
+`crates/codegg-tui/src/editor.rs::{EditorCommandName::VimMode,EditorCommandName::HelixMode,parse_editor_command}`,
+`crates/codegg-tui/src/command.rs::{BuiltinSlashAction::Vim,BuiltinSlashAction::Helix}`,
+`crates/codegg-core/src/command_catalog.rs`, `crates/codegg-core/src/frontend_action.rs::{FrontendAction::EnableVimMode,FrontendAction::DisableVimMode}`,
+`docs/tui.md`, `.opencode/skills/tui/SKILL.md`, and the K002 VIM tests in
+`crates/codegg-tui/src/commands/editor_tests.rs`.
+
+Checked 2026-12-20 for the Helix/VIM parity audit against
+`crates/codegg-tui/src/commands/editor_vim.rs::{VimPending,VimOperator,VimMotion,transform_case,ranges_covered_lines,apply_char_operator,apply_line_operator,motion_result,increment_number_at_cursor,step_operator_pending,step_visual,step_normal,step_key,join_lines,replace_visual_char}`,
+`crates/codegg-tui/src/commands/editor.rs::{handle_normal_key,handle_insert_key}`,
+`crates/codegg-tui/src/editor.rs::{IndentUnit,detect_indent_unit,outdent_bytes,view_align_line}`,
+the K003 tests in `crates/codegg-tui/src/commands/editor_tests.rs`, and the
+stock Vim 9.1 / Helix 25.07 comparison receipt
+`/Users/davidbowman/projects/screenshots/workorder6/receipts/k003-parity/`.
+
+Checked 2026-12-21 for GP002 (ADR-0107) the hosted Git panel and commit-message editor against
+`crates/codegg-tui/src/app/state/git_panel.rs::{GitPanelState,GitPanelView,GitPushChoice,PendingCommitAction,PendingCommitMessage,GIT_PANEL_REFRESH_INTERVAL,GIT_COMMIT_DEBOUNCE,MAX_PENDING_COMMIT_MESSAGE_BYTES,MAX_GIT_NOTICE_CHARS}`,
+`crates/codegg-tui/src/commands/git_panel.rs::{compute_display,tick_interval,service_refresh,refresh,refresh_history,toggle_stage,confirm_commit,execute_push,spawn_generation,activate_generated_preview,blank_commit_message,edit_commit_message,ensure_commit_document,after_commit_document_opened,on_commit_open_failed,commit_message_text}`,
+`crates/codegg-tui/src/commands/editor.rs::{apply_editor_opened,save_editor,close_editor,close_file_tab,run_editor_command}`,
+`crates/codegg-tui/src/app/mod.rs::App::editor_state_for_generation`,
+`crates/codegg-tui/src/components/dialogs/git.rs::{GitDialog,Overlay,Group,ChangeRow}`,
+`crates/codegg-tui/src/panels/mod.rs::SidePanelId::Git`, `crates/codegg-tui/src/dialog_map.rs`, and the focused
+tests in `crates/codegg-tui/src/commands/git_panel.rs::tests`,
+`crates/codegg-tui/src/components/dialogs/git.rs::tests`,
+`crates/codegg-tui/src/app/state/git_panel.rs::tests`,
+`crates/codegg-tui/src/commands/editor_tests.rs`, and
+`crates/codegg-tui/src/command_route_tests.rs`.
+
+Checked 2026-12-21 for GP003 (ADR-0107) the editable split diff and read-only
+diff browsers against `crates/codegg-tui/src/app/state/diff_view.rs::{DiffRequestKind,DiffViewState,EditableSplit,changed_ranges}`,
+`crates/codegg-tui/src/commands/diff_viewer.rs::{open_diff,apply_diff_finished,apply_editable_finished,return_to_git_panel}`,
+`crates/codegg-tui/src/components/diff.rs::{DiffViewer::from_patch,render_baseline_pane}`,
+`crates/codegg-tui/src/components/dialogs/diff.rs::DiffBrowserDialog`,
+`crates/codegg-tui/src/app/render.rs::App::render_editor_view`,
+`crates/codegg-tui/src/commands/editor.rs::{dispatch_editor_key,handle_editor_key,save_editor,apply_editor_operation_finished}`,
+`crates/codegg-tui/src/unified_diff.rs::parse_patch`, and the
+`commands::diff_viewer`, `components::diff`, `components::dialogs::diff`, and
+`unified_diff` tests.
+
+Checked 2026-12-21 for GP004 (ADR-0107) the `/git` and `/panels` wiring against
+`crates/codegg-core/src/command_catalog.rs` (`/git` forms),
+`crates/codegg-core/src/frontend_action.rs::{FrontendAction::OpenGitPanel,FrontendAction::ALL}`,
+`crates/codegg-tui/src/command.rs::BuiltinSlashAction::Git`,
+`crates/codegg-tui/src/app/mod.rs::App::dispatch_frontend_action`,
+`crates/codegg-tui/src/commands/git_panel.rs::dispatch_git`,
+`crates/codegg-tui/src/app/state/git_panel.rs::GitPanelOverlay`,
+`crates/codegg-tui/src/components/dialogs/git.rs::GitDialog::adopt`,
+`crates/codegg-tui/src/commands/panels.rs::open_panel_box`, and
+`crates/codegg-tui/src/dialog_map.rs`.
+
+Checked 2026-12-21 for workspace-only completion scoping:
+`crates/codegg-tui/src/commands/editor.rs::current_completion_scope` rejects
+every scope except `DocumentScope::Workspace`, and
+`commands::editor::tests::commit_message_edits_never_arm_insert_completion`
+pins that Insert edits in the virtual `COMMIT_EDITMSG` document arm no
+debounce and issue no LSP completion request.
+
+Checked 2026-12-21 for the LSP editor keymap against `GOTO_LEAVES` and
+`SPACE_LEAVES` in `crates/codegg-tui/src/editor.rs`,
+`EditorPendingEffect::OpenWorkspaceDiagnostics` and `refresh_editor_diagnostics`
+in `crates/codegg-tui/src/commands/editor.rs`, and `bounded_diagnostic_views`
+with `render_lsp_panel` in the TUI state and renderer.
+
+Checked 2026-12-21 for DBG002 (ADR-0108) the hosted Debug panel, `/debug`
+forms, dialog keys, failure/termination semantics and editor gutter/F9 contract
+against `crates/codegg-core/src/command_catalog.rs` (`/debug`),
+`crates/codegg-core/src/frontend_action.rs::FrontendAction::OpenDebugPanel`,
+`crates/codegg-tui/src/command.rs::BuiltinSlashAction::Debug`,
+`crates/codegg-tui/src/commands/debug_panel.rs::{dispatch_debug,issue_operation,apply_loaded,tick_interval,service_refresh,on_panel_focused,toggle_editor_breakpoint}`,
+`crates/codegg-tui/src/app/state/debug_panel.rs::DebugPanelState`,
+`crates/codegg-tui/src/components/dialogs/debug.rs::{DebugDialog,adopt,handle_key,dialog_esc_disposition,keymap_hint_line}`,
+`crates/codegg-tui/src/panels/mod.rs::SidePanelId::Debug`,
+`crates/codegg-tui/src/dialog_map.rs`,
+`crates/codegg-tui/src/app/render.rs::{App::refresh_debug_surfaces,App::render_editor_view}`,
+`crates/codegg-tui/src/components/editor.rs::EditorWidget`,
+`crates/codegg-tui/src/commands/editor.rs::{EditorPendingEffect::ToggleBreakpoint,handle_editor_key}`,
+and the tests in `crates/codegg-tui/tests/tui_render/tui_debug_panel.inc` and
+`crates/codegg-tui/src/commands/editor_tests.rs`.
+
+Checked 2026-12-22 the ambient semantic refresh, plain-row diagnostics and
+hover, and compact panel titles against
+`crates/codegg-tui/src/commands/editor.rs::{service_editor_semantic_refresh,request_editor_semantic_tokens,read_opens_panel,apply_editor_lsp_read}`,
+`crates/codegg-tui/src/editor_lsp.rs::{apply_semantic_read,single_line_diagnostic_message,hover_lines,bounded_diagnostic_views}`,
+`crates/codegg-tui/src/components/editor.rs::{EditorWidget::lsp_panel_title,EditorWidget::render_lsp_panel}`,
+and the tests `a_semantic_refresh_never_closes_an_open_lsp_panel`,
+`closing_the_workspace_diagnostics_panel_keeps_the_editor_route`,
+`multi_line_diagnostic_messages_flatten_to_one_spaced_line`,
+`hover_markdown_fences_become_plain_rows` and
+`a_narrow_lsp_panel_uses_the_compact_title_so_escape_stays_visible`.
+
+Checked 2026-12-22 for R002 deletion-only changed-line anchors and file-tree paste-source reconciliation against `crates/egggit/src/diff.rs::parse_changed_lines`, `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState::reconcile_paste_source,FileTreeState::begin_pending_history,FileTreeState::finish_pending_mutation_with_history}`, `crates/codegg-tui/src/commands/file_tree.rs::apply_workspace_file_mutation`, `crates/codegg-tui/src/app/state/workspace_changes.rs::WorkspaceChangesState::{is_changed_file,ranges_for}`, and the focused parser, file-tree and workspace-change tests.
+
+Checked 2026-12-22 for R005 VIM Normal configured bindings against `crates/codegg-tui/src/commands/editor.rs::{editor_buffer_key,vim_normal_keymap_key}` and `crates/codegg-tui/src/commands/editor_tests.rs::vim_mode_honors_configured_editor_binding_and_falls_back_to_vim_motion`.

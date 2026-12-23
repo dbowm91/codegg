@@ -108,7 +108,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
-        // C005 (ADR-0022 §2, accepted): a directory listing discloses
+        // A directory listing discloses
         // filenames and structure, so it carries the same
         // `DirectProject` + `FileRead` gate as opening a file. There is
         // deliberately no weaker `project.observe` shortcut: observing
@@ -132,7 +132,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::GitRead),
         ),
-        // M007-H (work package C): the daemon's own `/revert` restores paths
+        // The daemon's own `/revert` restores paths
         // in a checkout, so it asks for the write capability and not the
         // read one. The scope is the project whose checkout is written, the
         // same `DirectProject` the git read resolves through.
@@ -141,13 +141,37 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::GitWrite),
         ),
-        // M007-I (work package A): the daemon's own diff read discloses the
+        // The daemon's own diff read discloses the
         // working tree's bytes against `HEAD`. It is a **read**: it asks for
         // the read capability and not the write one, and it resolves through
         // the same `DirectProject` scope the git read does. There is no write
         // path behind this variant.
         R::GitDiff { .. } => OperationDescriptor::new(
             "git_diff",
+            ScopeKind::DirectProject,
+            Some(Capability::GitRead),
+        ),
+        // Human Git panel mutations write the checkout's index or history, so
+        // they ask for `git.write` through the same direct-project scope.
+        R::GitStage { .. } => OperationDescriptor::new(
+            "git_stage",
+            ScopeKind::DirectProject,
+            Some(Capability::GitWrite),
+        ),
+        R::GitCommit { .. } => OperationDescriptor::new(
+            "git_commit",
+            ScopeKind::DirectProject,
+            Some(Capability::GitWrite),
+        ),
+        R::GitPush { .. } => OperationDescriptor::new(
+            "git_push",
+            ScopeKind::DirectProject,
+            Some(Capability::GitWrite),
+        ),
+        // Commit-message generation reads the staged diff and calls a model;
+        // it discloses repository state, so it needs `git.read`.
+        R::GitCommitMessageGenerate { .. } => OperationDescriptor::new(
+            "git_commit_message_generate",
             ScopeKind::DirectProject,
             Some(Capability::GitRead),
         ),
@@ -162,7 +186,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::ProjectRead),
         ),
-        // M007-I (work package B): the promotion workflow. The daemon owns
+        // The promotion workflow. The daemon owns
         // the durable record, so a request against it is an **effect**: it
         // stages, rejects and publishes. It takes the same
         // `command.execute` grant the catalog's daemon-effect commands take,
@@ -173,7 +197,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::CommandExecute),
         ),
-        // M007-D: reading the daemon's command catalog discloses which
+        // Reading the daemon's command catalog discloses which
         // commands exist and how each one is classified. It is inert
         // metadata, so it takes the same `project.read` grant the skill
         // catalogue uses: knowing that `/reload` exists says nothing about
@@ -183,7 +207,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::ProjectRead),
         ),
-        // M007-D: executing a daemon-effect command is an effect, so it
+        // Executing a daemon-effect command is an effect, so it
         // carries the dedicated `command.execute` capability rather than a
         // generic project grant. The capability is a property of the
         // catalog entry and is re-checked server-side; it is never a
@@ -222,6 +246,24 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::FileModify),
         ),
+        // File-panel mutations (create/rename/undo/redo) materialize, rename
+        // or restore entries inside the workspace, so they carry the same
+        // `FileModify` capability the document create/delete pair does.
+        R::WorkspaceFileMutation { .. } => OperationDescriptor::new(
+            "workspace_file_mutation",
+            ScopeKind::DirectProject,
+            Some(Capability::FileModify),
+        ),
+        R::WorkspaceFileUndo { .. } => OperationDescriptor::new(
+            "workspace_file_undo",
+            ScopeKind::DirectProject,
+            Some(Capability::FileModify),
+        ),
+        R::WorkspaceFileRedo { .. } => OperationDescriptor::new(
+            "workspace_file_redo",
+            ScopeKind::DirectProject,
+            Some(Capability::FileModify),
+        ),
         R::ProjectInitDraftGet { .. } => OperationDescriptor::new(
             "project_init_draft",
             ScopeKind::DirectProject,
@@ -255,9 +297,31 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::Opaque,
             Some(Capability::ProjectConfigure),
         ),
+        // The import rewrites the owner's global configuration file, so no
+        // project linkage exists and a team principal fails closed.
+        R::ProviderConnectionImport { .. } => OperationDescriptor::new(
+            "provider_connection_import",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectConfigure),
+        ),
         R::ProviderSetupList => {
             OperationDescriptor::new("provider_setup_list", ScopeKind::Enumeration, None)
         }
+        R::ProviderOAuthBegin { .. } => OperationDescriptor::new(
+            "provider_oauth_begin",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectConfigure),
+        ),
+        R::ProviderOAuthStatus { .. } => OperationDescriptor::new(
+            "provider_oauth_status",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectRead),
+        ),
+        R::ProviderOAuthCancel { .. } => OperationDescriptor::new(
+            "provider_oauth_cancel",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectConfigure),
+        ),
         R::EggpoolConnectionCancel { .. } => OperationDescriptor::new(
             "eggpool_connection_cancel",
             ScopeKind::Opaque,
@@ -361,7 +425,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::SessionRead),
         ),
-        // C002 (ADR-0060): a compaction request acts on the session's own
+        // A compaction request acts on the session's own
         // agent context — the same class as a steer.
         R::SessionCompact { .. } => OperationDescriptor::new(
             "session_compact",
@@ -383,7 +447,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::Opaque,
             Some(Capability::SessionRead),
         ),
-        // M002: the delegated-run transcript page read.
+        // The delegated-run transcript page read.
         //
         // The scope is the **session**, so the authorization boundary
         // resolves the session's project and checks the caller's
@@ -408,7 +472,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::SessionRead),
         ),
-        // M006: a launch creates a session *and* places it in a
+        // A launch creates a session *and* places it in a
         // checkout. The session is the primary effect, so the
         // descriptor carries `session.create`; the checkout half is
         // authorized separately by the handler, which asks for
@@ -470,7 +534,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::AgentInvoke),
         ),
-        // M004 desktop session slice: daemon-resolved prompt submit.
+        // Desktop session slice: daemon-resolved prompt submit.
         // Same authority as `TurnSubmit`; the daemon supplies the
         // provider identity the client is not trusted to assert.
         R::SessionPromptSubmit { .. } => OperationDescriptor::new(
@@ -478,7 +542,12 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::AgentInvoke),
         ),
-        // M007-I (work packages D and E): the ask, as one request. It
+        R::SessionRetry { .. } => OperationDescriptor::new(
+            "session_retry",
+            ScopeKind::ViaSession,
+            Some(Capability::AgentInvoke),
+        ),
+        // The ask, as one request. It
         // stages the evidence and admits the turn, so it takes the same
         // authority as the prompt submit it replaces. The operation is
         // named after the command that issues it, `/shell-ask`.
@@ -547,7 +616,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::AgentInvoke),
         ),
-        // M006 (ADR-0036): hands one queued prompt to the turn that is already
+        // Hands one queued prompt to the turn that is already
         // running. `AgentInvoke` rather than a distinct capability: it reaches
         // the same turn-steering surface as `turn_steer`, and a policy that
         // could steer directly but not steer from the queue would be a way
@@ -673,6 +742,11 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::Opaque,
             Some(Capability::ProjectConfigure),
         ),
+        R::WorkspaceRegisterRemote { .. } => OperationDescriptor::new(
+            "workspace_register_remote",
+            ScopeKind::Opaque,
+            Some(Capability::NodeTarget),
+        ),
         R::WorkspaceList { .. } => OperationDescriptor::new(
             "workspace_list",
             ScopeKind::Opaque,
@@ -688,8 +762,32 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::Opaque,
             Some(Capability::ProjectRead),
         ),
+        R::ProjectAgentTrustRead { .. } => OperationDescriptor::new(
+            "project_agent_trust_read",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectRead),
+        ),
+        R::ProjectAgentTrustRecord { .. } => OperationDescriptor::new(
+            "project_agent_trust_record",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectConfigure),
+        ),
         R::WorkspaceServicesSnapshot => {
             OperationDescriptor::new("workspace_services_snapshot", ScopeKind::Global, None)
+        }
+        R::McpServersGet => OperationDescriptor::new("mcp_servers_get", ScopeKind::Global, None),
+        R::SnippetList => OperationDescriptor::new("snippet_list", ScopeKind::Global, None),
+        R::SnippetUpsert { .. } => {
+            OperationDescriptor::new("snippet_upsert", ScopeKind::Global, None)
+        }
+        R::SnippetDelete { .. } => {
+            OperationDescriptor::new("snippet_delete", ScopeKind::Global, None)
+        }
+        R::SnippetImport { .. } => {
+            OperationDescriptor::new("snippet_import", ScopeKind::Global, None)
+        }
+        R::SnippetExport { .. } => {
+            OperationDescriptor::new("snippet_export", ScopeKind::Global, None)
         }
         R::WorkspaceConfigReload { .. } => OperationDescriptor::new(
             "workspace_config_reload",
@@ -729,6 +827,65 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::ProjectConfigure),
         ),
+        R::ReposPanelQuery => OperationDescriptor::new(
+            "repos_panel_query",
+            ScopeKind::Enumeration,
+            Some(Capability::ProjectRead),
+        ),
+        R::ReposPinToggle { .. } => OperationDescriptor::new(
+            "repos_pin_toggle",
+            ScopeKind::ViaSession,
+            Some(Capability::SessionCreate),
+        ),
+        R::ReposProjectRemove { .. } => OperationDescriptor::new(
+            "repos_project_remove",
+            ScopeKind::DirectProject,
+            Some(Capability::ProjectConfigure),
+        ),
+        R::ReposDirectoryList { .. } => OperationDescriptor::new(
+            "repos_directory_list",
+            ScopeKind::Opaque,
+            Some(Capability::FileRead),
+        ),
+        R::ReposDirectoryCreate { .. } => OperationDescriptor::new(
+            "repos_directory_create",
+            ScopeKind::Opaque,
+            Some(Capability::FileModify),
+        ),
+        R::ReposNewSessionOptions { .. } => OperationDescriptor::new(
+            "repos_new_session_options",
+            ScopeKind::DirectProject,
+            Some(Capability::ProjectRead),
+        ),
+        R::ReposNewSessionStart { .. } => OperationDescriptor::new(
+            "repos_new_session_start",
+            ScopeKind::DirectProject,
+            Some(Capability::SessionCreate),
+        ),
+        // Remote SSH host administration is local-owner state. The opaque
+        // scope carries no project locator, so ordinary team principals fail
+        // closed with `MissingScope` and only the LocalOwner broad policy
+        // authorizes.
+        R::RemoteHostList => OperationDescriptor::new(
+            "remote_host_list",
+            ScopeKind::Opaque,
+            Some(Capability::NodeTarget),
+        ),
+        R::RemoteHostAdd { .. } => OperationDescriptor::new(
+            "remote_host_add",
+            ScopeKind::Opaque,
+            Some(Capability::NodeTarget),
+        ),
+        R::RemoteHostDelete { .. } => OperationDescriptor::new(
+            "remote_host_delete",
+            ScopeKind::Opaque,
+            Some(Capability::NodeTarget),
+        ),
+        R::RemoteHostConnect { .. } => OperationDescriptor::new(
+            "remote_host_connect",
+            ScopeKind::Opaque,
+            Some(Capability::NodeTarget),
+        ),
         R::ProjectDelete { .. } => OperationDescriptor::new(
             "project_delete",
             ScopeKind::DirectProject,
@@ -747,7 +904,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         R::ProjectCatalogCapabilities => {
             OperationDescriptor::new("project_catalog_capabilities", ScopeKind::Global, None)
         }
-        // ── Project Work Orders M004: Global Workspace Dashboard ──
+        // ── Global Workspace Dashboard ──
         //
         // Enumeration-style like `project_list`: the daemon returns only
         // projects where the caller holds `project.read`. Per-row
@@ -859,7 +1016,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::Opaque,
             Some(Capability::SessionRead),
         ),
-        // Eggwork M002: a read-only operator view of a remote node's host.
+        // A read-only operator view of a remote node's host.
         // It is scoped to no project, so it reuses the existing remote-node
         // grant (`node.target`, owner-only) rather than inventing a second
         // authority: the same principal that may target a node may observe
@@ -924,7 +1081,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::Opaque,
             Some(Capability::AuditRead),
         ),
-        // C005 (ADR-0031, accepted): idle-continuation grant management.
+        // Idle-continuation grant management.
         // Create/revoke carry `agent.invoke` — creating a future owner
         // turn requires the authority sufficient to submit that turn —
         // scoped `via_session` so the project resolves through the owning
@@ -1037,29 +1194,24 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::FileModify),
         ),
-        // M007-H: a preview carries code, so the read mirrors
-        // `lsp_preview_apply`'s scope and takes `FileRead`.
+        // A preview carries code, so the read takes `FileRead`; and the
+        // handle it names is the project's, so it resolves the direct
+        // project (ADR-0089). The apply stays `ViaSession`.
         R::LspPreviewRead { .. } => OperationDescriptor::new(
             "lsp_preview_read",
-            ScopeKind::ViaSession,
+            ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
-        // M006-B (ADR-0012 §4). Both read operations are gated at
-        // `FileRead`, deliberately mirroring `lsp_preview_apply`'s
-        // `ViaSession` scope rather than the generic projection stream's
-        // `Opaque` + `ProjectObserve`.
+        // An LSP read is a project fact (ADR-0088): these take `DirectProject`,
+        // while `lsp_preview_apply` stays `ViaSession` + `FileModify` (ADR-0008).
         R::LspReadGet { .. } => OperationDescriptor::new(
             "lsp_read_get",
-            ScopeKind::ViaSession,
+            ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
-        // M003 (ADR-0021 §4). The completion read discloses the same source
-        // content as the other LSP reads, so it shares their `ViaSession` +
-        // `FileRead` gate. There is deliberately no weaker `project.observe`
-        // shortcut: suggestions carry code and snippets.
         R::LspCompletionGet { .. } => OperationDescriptor::new(
             "lsp_completion_get",
-            ScopeKind::ViaSession,
+            ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
         R::LspDiagnosticsGet { .. } => OperationDescriptor::new(
@@ -1069,7 +1221,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         ),
         R::LspServerStatusGet { .. } => OperationDescriptor::new(
             "lsp_server_status_get",
-            ScopeKind::ViaSession,
+            ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
         R::LspControl { request }
@@ -1080,10 +1232,20 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         {
             OperationDescriptor::new(
                 "lsp_cache_status_get",
-                ScopeKind::ViaSession,
+                ScopeKind::DirectProject,
                 Some(Capability::FileRead),
             )
         }
+        R::DebugRead { .. } => OperationDescriptor::new(
+            "debug_read",
+            ScopeKind::DirectProject,
+            Some(Capability::DebugRead),
+        ),
+        R::DebugControl { .. } => OperationDescriptor::new(
+            "debug_control",
+            ScopeKind::DirectProject,
+            Some(Capability::DebugControl),
+        ),
         R::LspControl { .. } => OperationDescriptor::new(
             "lsp_control",
             ScopeKind::ViaSession,
@@ -1091,26 +1253,26 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         ),
         R::LspWorkflowExecute { .. } => OperationDescriptor::new(
             "lsp_workflow_execute",
-            ScopeKind::ViaSession,
+            ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
-        // M007-G (ADR-0057): the narrow `plugin.manage` capability is the
+        // The narrow `plugin.manage` capability is the
         // whole gate, and it is not inferred from `command.execute`.
         R::PluginManage { .. } => OperationDescriptor::new(
             "plugin_manage",
             ScopeKind::ViaSession,
             Some(Capability::PluginManage),
         ),
-        // M006-B: the diagnostics *stream* needs `file.read`, not the
+        // The diagnostics *stream* needs `file.read`, not the
         // `project.observe` the generic `ProjectionSubscribe` uses. See ADR-0012
-        // §4 — diagnostics carry source content, and `project.observe` would
+        // — diagnostics carry source content, and `project.observe` would
         // understate what the subscription discloses.
         R::LspDiagnosticsSubscribe { .. } => OperationDescriptor::new(
             "lsp_diagnostics_subscribe",
             ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
-        // M007-H: the start is the surface that may apply a checked change,
+        // The start is the surface that may apply a checked change,
         // so it takes `lsp_preview_apply`'s gate; the read carries source
         // excerpts, so it takes `FileRead` at the same scope.
         R::SecurityReviewStart { .. } => OperationDescriptor::new(
@@ -1136,7 +1298,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::CommandExecute),
         ),
-        // M007-H: the list discloses what the read discloses.
+        // The list discloses what the read discloses.
         R::HumanShellRunList { .. } => OperationDescriptor::new(
             "human_shell_run_list",
             ScopeKind::DirectProject,
@@ -1160,7 +1322,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         R::AuditCapabilities => {
             OperationDescriptor::new("audit_capabilities", ScopeKind::Global, None)
         }
-        // ── Interactive Process Sessions M002: Bounded Attach/Resume ──
+        // ── Bounded Attach/Resume ──
         //
         // Transport-level scope is intentionally `Global` with no semantic
         // capability: per-process authority is enforced by the daemon's
@@ -1201,7 +1363,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         R::InteractiveProcessRemove { .. } => {
             OperationDescriptor::new("interactive_process_remove", ScopeKind::Global, None)
         }
-        // ── Presence and Observation M001: Project-Scoped Presence Leases ──
+        // ── Project-Scoped Presence Leases ──
         //
         // Heartbeat writes only the caller's own contribution (principal
         // and client come from transport authority) and snapshot reads
@@ -1221,7 +1383,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::ProjectObserve),
         ),
-        // ── Project Collaboration M001: Project Channel/Message Protocol ──
+        // ── Project Channel/Message Protocol ──
         //
         // Every chat operation requires `project.chat` on the owning
         // project. Channel-scoped requests carry only the channel
@@ -1296,10 +1458,10 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::ProjectChat),
         ),
-        // ── Project Collaboration M003: Separately Authorized Structured Chat Actions ──
+        // ── Separately Authorized Structured Chat Actions ──
         //
         // The gate enforces `project.chat` on the owning project (same
-        // as M001 chat). The daemon handler additionally checks the
+        // as chat). The daemon handler additionally checks the
         // ordinary semantic capability for the action kind before
         // creating anything (`agent.delegate` / `job.submit` /
         // `session.read`). Reads share the chat gate so unauthorized
@@ -1319,7 +1481,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::ProjectChat),
         ),
-        // ── Team Collaboration Corrective M002: Chat Access Policy Admin ──
+        // ── Chat Access Policy Admin ──
         //
         // Policy inspection/mutation is membership/collaboration
         // administration, not ordinary message sending. Reads and
@@ -1347,7 +1509,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::MemberManage),
         ),
-        // ── Team Collaboration Corrective M003: Membership/Device-Token Admin ──
+        // ── Membership/Device-Token Admin ──
         //
         // Membership administration is project teamwork: reads and writes
         // both require `member.manage` on the owning project (Owner only
@@ -1411,7 +1573,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::Opaque,
             Some(Capability::ProjectConfigure),
         ),
-        // ── Team Collaboration Corrective M004: Shared-Session Controller Lease ──
+        // ── Shared-Session Controller Lease ──
         //
         // Turn-scoped controller lease from ADR-0007. All operations are
         // session-scoped (`ViaSession`): `SessionControlGet` inspects the
@@ -1445,7 +1607,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::ProjectConfigure),
         ),
-        // ── Execution Reliability M003: Approval / Sandbox / Policy ──
+        // ── Approval / Sandbox / Policy ──
         //
         // Principal-scoped daemon-owned preferences. Transport-level scope
         // is `Global` with no semantic capability: the daemon binds the
@@ -1471,7 +1633,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         R::TaskModelPreferenceSet { .. } => {
             OperationDescriptor::new("task_model_preference_set", ScopeKind::Global, None)
         }
-        // Provider reasoning control M002: the reasoning selection is a
+        // The reasoning selection is a
         // daemon-owned, principal-scoped preference, exactly like the
         // approval and Task-composer preferences beside it. The principal
         // comes from transport authority, never from the request body, so
@@ -1486,10 +1648,16 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         R::ReasoningCapabilities => {
             OperationDescriptor::new("reasoning_capabilities", ScopeKind::Global, None)
         }
+        R::ModelFavoritesGet => {
+            OperationDescriptor::new("model_favorites_get", ScopeKind::Global, None)
+        }
+        R::ModelFavoritesSet { .. } => {
+            OperationDescriptor::new("model_favorites_set", ScopeKind::Global, None)
+        }
         R::ExecutionPolicyGet { .. } => {
             OperationDescriptor::new("execution_policy_get", ScopeKind::Global, None)
         }
-        // ── Project Work Orders M001: Domain, Storage, and Protocol ──
+        // ── Domain, Storage, and Protocol ──
         //
         // Every work-order operation is project-scoped from its first
         // version. `project_id` requests resolve directly; ID-only
@@ -1583,7 +1751,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::SessionRead),
         ),
-        // ── Project Work Orders M005: external task triggers ─────────
+        // ── External task triggers ───────────────────────────────────
         //
         // Trigger *management* is ordinary principal-authorized project
         // mutation/reads: creation requires the authority sufficient to
@@ -1612,7 +1780,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::SessionCreate),
         ),
-        // Eggplan M003 repository Plan binding is an explicit,
+        // Eggplan repository Plan binding is an explicit,
         // host/user-authorized operation. It requires session-creation
         // authority in the direct project scope: it creates durable runtime
         // state and takes over plan ownership, so a read-only principal can
@@ -1632,7 +1800,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::SessionCreate),
         ),
-        // M006: the scratch census reads the daemon's own disposable cache.
+        // The scratch census reads the daemon's own disposable cache.
         // No project linkage exists — a tree is addressed by an opaque digest
         // that cannot be inverted to a session — so team principals fail
         // closed and only the local owner is authorized. It is a bounded read
@@ -1640,7 +1808,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         R::ScratchUsage { .. } => {
             OperationDescriptor::new("scratch_usage", ScopeKind::Opaque, None)
         }
-        // M007: the operator disposition removes one of those trees. It is
+        // The operator disposition removes one of those trees. It is
         // still daemon-global state with no project linkage, so the scope
         // stays `Opaque` and team principals still fail closed. Unlike the
         // census it mutates the filesystem, so it claims `FileModify`.
@@ -1719,6 +1887,20 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             request: dummy_provider_connection_create(),
         },
         R::ProviderSetupList,
+        R::ProviderOAuthBegin {
+            provider_id: String::new(),
+            display_name: None,
+            scope: codegg_protocol::provider::ProviderConnectionScope::Personal {
+                owner_id: String::new(),
+            },
+            flow_id: None,
+        },
+        R::ProviderOAuthStatus {
+            flow_id: String::new(),
+        },
+        R::ProviderOAuthCancel {
+            flow_id: String::new(),
+        },
         R::EggpoolConnectionCancel {
             operation_id: String::new(),
         },
@@ -1796,6 +1978,7 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             title: None,
             project_id: None,
             workspace_id: None,
+            origin: codegg_protocol::core::SessionOrigin::Explicit,
         },
         R::SessionAttach {
             session_id: String::new(),
@@ -1874,6 +2057,10 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             text: String::new(),
             plan_mode: false,
             human_shell_promotion_ids: Vec::new(),
+        },
+        R::SessionRetry {
+            session_id: String::new(),
+            expected_turn_id: None,
         },
         R::HumanShellPromotionStage {
             session_id: String::new(),
@@ -1983,6 +2170,12 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         R::WorkspaceRegister {
             root: String::new(),
         },
+        R::WorkspaceRegisterRemote {
+            request: codegg_protocol::dto::WorkspaceRegisterRemoteRequestDto {
+                host_id: String::new(),
+                root: String::new(),
+            },
+        },
         R::WorkspaceList {
             include_archived: false,
         },
@@ -1992,7 +2185,46 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         R::WorkspaceSnapshotRequest {
             workspace_id: String::new(),
         },
+        R::ProjectAgentTrustRead {
+            workspace_id: String::new(),
+        },
+        R::ProjectAgentTrustRecord {
+            workspace_id: String::new(),
+            allowed: false,
+        },
         R::WorkspaceServicesSnapshot,
+        R::McpServersGet,
+        R::SnippetList,
+        R::SnippetUpsert {
+            request: codegg_protocol::core::SnippetUpsertDto {
+                id: None,
+                description: String::new(),
+                command: String::new(),
+                tag: Vec::new(),
+                output: String::new(),
+                folders: Vec::new(),
+                favorite: false,
+                expected_revision: None,
+            },
+        },
+        R::SnippetDelete {
+            request: codegg_protocol::core::SnippetDeleteDto {
+                id: String::new(),
+                expected_revision: 0,
+            },
+        },
+        R::SnippetImport {
+            request: codegg_protocol::core::SnippetImportDto {
+                path: String::new(),
+                origin_library: String::new(),
+            },
+        },
+        R::SnippetExport {
+            request: codegg_protocol::core::SnippetExportDto {
+                path: String::new(),
+                overwrite: false,
+            },
+        },
         R::WorkspaceConfigReload {
             workspace_id: String::new(),
         },
@@ -2011,6 +2243,53 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         },
         R::ProjectRestore {
             project_id: String::new(),
+        },
+        R::ReposPanelQuery,
+        R::ReposPinToggle {
+            session_id: String::new(),
+        },
+        R::ReposProjectRemove {
+            project_id: String::new(),
+        },
+        R::ReposDirectoryList {
+            path: None,
+            host_id: None,
+        },
+        R::ReposDirectoryCreate {
+            parent: String::new(),
+            name: String::new(),
+            host_id: None,
+        },
+        R::ReposNewSessionOptions {
+            project_id: String::new(),
+        },
+        R::ReposNewSessionStart {
+            project_id: String::new(),
+            worktree_kind: String::new(),
+            worktree_id: None,
+            base_branch: None,
+            target_branch: None,
+            idempotency_key: None,
+        },
+        R::RemoteHostList,
+        R::RemoteHostAdd {
+            request: codegg_protocol::dto::RemoteHostAddRequestDto {
+                display_name: String::new(),
+                host: String::new(),
+                port: 22,
+                user: None,
+                config_source: "codegg".to_string(),
+                identity_kind: None,
+                identity_path: None,
+                node_binary: None,
+                password: None,
+            },
+        },
+        R::RemoteHostDelete {
+            host_id: String::new(),
+        },
+        R::RemoteHostConnect {
+            host_id: String::new(),
         },
         R::ProjectUpdate {
             request: codegg_protocol::dto::ProjectUpdateRequestDto {
@@ -2255,12 +2534,32 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         },
         R::LspServerStatusGet {
             request: codegg_protocol::lsp::LspServerStatusGetRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: String::new(),
                 server_id: None,
             },
         },
+        R::DebugRead {
+            request: codegg_protocol::debug::DebugRequestDto {
+                project_id: String::new(),
+                workspace_id: None,
+                operation: codegg_protocol::debug::DebugOperationDto::AdapterList,
+            },
+        },
+        R::DebugControl {
+            request: codegg_protocol::debug::DebugRequestDto {
+                project_id: String::new(),
+                workspace_id: None,
+                operation: codegg_protocol::debug::DebugOperationDto::SessionStop {
+                    debug_session_id: String::new(),
+                },
+            },
+        },
         R::LspControl {
             request: codegg_protocol::lsp::LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: String::new(),
                 server_id: String::new(),
                 action: codegg_protocol::lsp::LspControlActionDto::Restart,
@@ -2268,6 +2567,8 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         },
         R::LspControl {
             request: codegg_protocol::lsp::LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: String::new(),
                 server_id: String::new(),
                 action: codegg_protocol::lsp::LspControlActionDto::CacheStatus,
@@ -2275,6 +2576,8 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         },
         R::LspWorkflowExecute {
             request: codegg_protocol::lsp::LspWorkflowRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: String::new(),
                 workflow: codegg_protocol::lsp::LspWorkflowKindDto::ReviewFile,
                 primary_path: String::new(),
@@ -2286,7 +2589,7 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
                 failure_text: None,
             },
         },
-        // M007-G (ADR-0057): one representative request covers the
+        // One representative request covers the
         // plugin operation in the matrix.
         R::PluginManage {
             request: codegg_protocol::plugin_catalogue::PluginManageRequestDto {
@@ -2378,7 +2681,8 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         R::LspPreviewRead {
             request: codegg_protocol::lsp::LspPreviewReadDto {
                 preview_id: String::new(),
-                workspace_id: String::new(),
+                project_id: None,
+                workspace_id: None,
                 session_id: String::new(),
             },
         },
@@ -2659,6 +2963,11 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             expected_revision: None,
         },
         R::ReasoningCapabilities,
+        R::ModelFavoritesGet,
+        R::ModelFavoritesSet {
+            favorites: Vec::new(),
+            expected_revision: None,
+        },
         R::ExecutionPolicyGet { session_id: None },
         R::WorkOrderCapabilities,
         R::WorkOrderCreate {
@@ -2812,6 +3121,7 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
                 project_id: String::new(),
                 operation: codegg_protocol::git::GitReadOperationDto::Status,
                 max_rows: None,
+                workspace_id: None,
             },
         },
         R::SkillCatalogueList {
@@ -2820,7 +3130,7 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
                 max_entries: None,
             },
         },
-        // M007-I (work packages D and E): the atomic ask. The payload
+        // The atomic ask. The payload
         // values are inert placeholders and only the variant matters here.
         R::SessionPromptSubmitWithHumanShellPromotions {
             session_id: String::new(),
@@ -2828,7 +3138,7 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             plan_mode: false,
             human_shell_promotions: Vec::new(),
         },
-        // M007-I (work package B): one representative request against the
+        // One representative request against the
         // daemon's promotion workflow. The payload values are inert
         // placeholders and only the variant matters here.
         R::SkillPromotion {
@@ -2841,7 +3151,7 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
                 target_scope: None,
             },
         },
-        // M007-D: the command catalog read and the daemon-effect command
+        // The command catalog read and the daemon-effect command
         // executor. The payload values are inert placeholders and only the
         // variant matters here.
         R::CommandCatalog {
@@ -2888,7 +3198,9 @@ fn dummy_provider_connection_create() -> codegg_protocol::provider::CreateProvid
         endpoint: None,
         port: None,
         tls_policy: None,
-        credential: codegg_protocol::provider::SecretInput::new("placeholder").expect("literal"),
+        credential: Some(
+            codegg_protocol::provider::SecretInput::new("placeholder").expect("literal"),
+        ),
         credential_kind: codegg_protocol::provider::ProviderCredentialKind::default(),
         display_name: None,
         scope: codegg_protocol::provider::ProviderConnectionScope::Personal {
@@ -3014,6 +3326,8 @@ fn dummy_lsp_read_get() -> codegg_protocol::lsp::LspReadRequestDto {
     codegg_protocol::lsp::LspReadRequestDto {
         operation: codegg_protocol::lsp::LspReadOperation::Hover,
         session_id: String::new(),
+        project_id: None,
+        workspace_id: None,
         path: String::new(),
         line: None,
         column: None,
@@ -3027,6 +3341,8 @@ fn dummy_lsp_read_get() -> codegg_protocol::lsp::LspReadRequestDto {
 fn dummy_lsp_completion_get() -> codegg_protocol::lsp::LspCompletionRequestDto {
     codegg_protocol::lsp::LspCompletionRequestDto {
         session_id: String::new(),
+        project_id: None,
+        workspace_id: None,
         path: String::new(),
         document_id: String::new(),
         revision: 0,
@@ -3070,11 +3386,20 @@ mod tests {
                 project_id: "project-1".to_string(),
                 operation: codegg_protocol::git::GitReadOperationDto::Status,
                 max_rows: None,
+                workspace_id: None,
             },
         });
         assert_eq!(descriptor.operation, "git_read");
         assert_eq!(descriptor.scope_kind, ScopeKind::DirectProject);
         assert_eq!(descriptor.capability_name(), "git.read");
+    }
+
+    #[test]
+    fn mcp_servers_get_is_a_global_read_without_capability() {
+        let descriptor = operation_descriptor(&CoreRequest::McpServersGet);
+        assert_eq!(descriptor.operation, "mcp_servers_get");
+        assert_eq!(descriptor.scope_kind, ScopeKind::Global);
+        assert_eq!(descriptor.capability_name(), "none");
     }
 
     /// The Phase 3 skill catalogue is project-scoped inert metadata, so it
@@ -3093,7 +3418,7 @@ mod tests {
         assert_eq!(descriptor.capability_name(), "project.read");
     }
 
-    /// M007-G (ADR-0057): the mutating plugin forms ask for the narrow
+    /// The mutating plugin forms ask for the narrow
     /// `plugin.manage` capability, not `command.execute`.
     #[test]
     fn plugin_management_requires_the_narrow_plugin_manage_capability() {
@@ -3137,20 +3462,53 @@ mod tests {
     }
 
     #[test]
+    fn debug_read_and_control_have_separate_direct_project_capabilities() {
+        let read = operation_descriptor(&CoreRequest::DebugRead {
+            request: codegg_protocol::debug::DebugRequestDto {
+                project_id: "project-1".to_owned(),
+                workspace_id: Some("workspace-1".to_owned()),
+                operation: codegg_protocol::debug::DebugOperationDto::AdapterList,
+            },
+        });
+        assert_eq!(read.operation, "debug_read");
+        assert_eq!(read.scope_kind, ScopeKind::DirectProject);
+        assert_eq!(read.capability_name(), "debug.read");
+
+        let control = operation_descriptor(&CoreRequest::DebugControl {
+            request: codegg_protocol::debug::DebugRequestDto {
+                project_id: "project-1".to_owned(),
+                workspace_id: Some("workspace-1".to_owned()),
+                operation: codegg_protocol::debug::DebugOperationDto::SessionStop {
+                    debug_session_id: "debug-session-1".to_owned(),
+                },
+            },
+        });
+        assert_eq!(control.operation, "debug_control");
+        assert_eq!(control.scope_kind, ScopeKind::DirectProject);
+        assert_eq!(control.capability_name(), "debug.control");
+    }
+
+    #[test]
     fn lsp_cache_inspection_and_mutation_have_separate_authority() {
         let status = operation_descriptor(&CoreRequest::LspControl {
             request: codegg_protocol::lsp::LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: "session-1".to_owned(),
                 server_id: String::new(),
                 action: codegg_protocol::lsp::LspControlActionDto::CacheStatus,
             },
         });
         assert_eq!(status.operation, "lsp_cache_status_get");
-        assert_eq!(status.scope_kind, ScopeKind::ViaSession);
+        // A cache status is a read, and a read is a project fact
+        // (ADR-0088): it resolves the caller's direct project.
+        assert_eq!(status.scope_kind, ScopeKind::DirectProject);
         assert_eq!(status.capability_name(), "file.read");
 
         let clear = operation_descriptor(&CoreRequest::LspControl {
             request: codegg_protocol::lsp::LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: "session-1".to_owned(),
                 server_id: String::new(),
                 action: codegg_protocol::lsp::LspControlActionDto::CacheClear,
@@ -3158,5 +3516,31 @@ mod tests {
         });
         assert_eq!(clear.operation, "lsp_control");
         assert_eq!(clear.capability_name(), "lsp.control");
+        // The mutation is not a read: it keeps the session scope it has
+        // always had, so the two directions of this split are both stated.
+        assert_eq!(clear.scope_kind, ScopeKind::ViaSession);
+    }
+
+    /// The preview pair on opposite scopes: the project's handle (ADR-0089), the session's write (ADR-0008).
+    #[test]
+    fn the_preview_read_is_the_projects_and_the_apply_is_the_sessions() {
+        let read = operation_descriptor(&CoreRequest::LspPreviewRead {
+            request: codegg_protocol::lsp::LspPreviewReadDto {
+                preview_id: "editor-preview-1".to_owned(),
+                project_id: Some("project-1".to_owned()),
+                workspace_id: Some("workspace-1".to_owned()),
+                session_id: String::new(),
+            },
+        });
+        assert_eq!(read.operation, "lsp_preview_read");
+        assert_eq!(read.scope_kind, ScopeKind::DirectProject);
+        assert_eq!(read.capability_name(), "file.read");
+
+        let apply = operation_descriptor(&CoreRequest::LspPreviewApply {
+            request: dummy_lsp_preview_apply(),
+        });
+        assert_eq!(apply.operation, "lsp_preview_apply");
+        assert_eq!(apply.scope_kind, ScopeKind::ViaSession);
+        assert_eq!(apply.capability_name(), "file.modify");
     }
 }

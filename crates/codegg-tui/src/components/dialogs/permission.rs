@@ -23,6 +23,7 @@ const DENY_ONCE_CHOICE: usize = 2;
 #[derive(Clone)]
 pub struct PermissionDialog {
     pub request: PermissionRequest,
+    pub request_id: Option<String>,
     pub selected_option: usize,
     pub theme: Arc<Theme>,
     pub confirm_persistent: bool,
@@ -37,12 +38,21 @@ pub struct PermissionDialog {
 
 impl PermissionDialog {
     pub fn new(request: PermissionRequest, theme: Arc<Theme>) -> Self {
+        Self::new_with_request_id(request, None, theme)
+    }
+
+    pub fn new_with_request_id(
+        request: PermissionRequest,
+        request_id: Option<String>,
+        theme: Arc<Theme>,
+    ) -> Self {
         let risk = classify_tool_risk(
             &request.tool,
             request.args.as_ref().unwrap_or(&serde_json::Value::Null),
         );
         Self {
             request,
+            request_id,
             selected_option: 0,
             theme,
             confirm_persistent: false,
@@ -256,7 +266,39 @@ impl PermissionDialog {
             _ => {}
         }
 
-        if details.is_empty() {
+        if self.request.args.is_none() {
+            let request_id = self
+                .request_id
+                .as_deref()
+                .map(crate::wrap::normalize_inline)
+                .unwrap_or_else(|| "unknown".to_string());
+            let mut chars = request_id.chars();
+            let bounded_id = chars.by_ref().take(80).collect::<String>();
+            let request_id = if chars.next().is_some() {
+                format!("{bounded_id}…")
+            } else {
+                bounded_id
+            };
+            let width = inner.width.saturating_sub(4).max(16);
+            let identity = format!(
+                "Arguments unavailable for {} (request {}).",
+                self.request.tool, request_id
+            );
+            details.extend(
+                crate::wrap::wrap_to_strings(&identity, width)
+                    .into_iter()
+                    .map(|row| Line::from(Span::styled(row, Style::default().fg(theme.warning)))),
+            );
+            let explanation = format!(
+                "PermissionPending omitted args; no unique unresolved {} call matched in transcript.",
+                self.request.tool
+            );
+            details.extend(
+                crate::wrap::wrap_to_strings(&explanation, width)
+                    .into_iter()
+                    .map(|row| Line::from(Span::styled(row, Style::default().fg(theme.muted)))),
+            );
+        } else if details.is_empty() {
             details.push(Line::from(Span::styled(
                 "No additional details",
                 Style::default().fg(theme.muted),
@@ -376,6 +418,9 @@ impl PermissionDialog {
 }
 
 impl Component for PermissionDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::AuthorizationAnswer
+    }
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         match key.code {
             KeyCode::Esc => {
@@ -394,11 +439,15 @@ impl Component for PermissionDialog {
                     self.commit(DENY_ONCE_CHOICE)
                 }
             }
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Up | KeyCode::Char('k')
+                if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT =>
+            {
                 self.cursor_up();
                 None
             }
-            KeyCode::Down | KeyCode::Char('j') => {
+            KeyCode::Down | KeyCode::Char('j')
+                if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT =>
+            {
                 self.cursor_down();
                 None
             }
@@ -424,15 +473,16 @@ impl Component for PermissionDialog {
                 }
                 self.commit(digit_index)
             }
-            code => match Self::option_for_key(code) {
-                // In the interstitial the direct keys answer the prompt
-                // itself (`y` confirms, `n` backs out) rather than re-arming it.
-                Some(choice) if self.confirm_persistent => {
-                    self.commit(if choice == 0 { 0 } else { 1 })
+            code if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT => {
+                match Self::option_for_key(code) {
+                    Some(choice) if self.confirm_persistent => {
+                        self.commit(if choice == 0 { 0 } else { 1 })
+                    }
+                    Some(choice) => self.commit(choice),
+                    None => None,
                 }
-                Some(choice) => self.commit(choice),
-                None => None,
-            },
+            }
+            _ => None,
         }
     }
 
@@ -508,8 +558,6 @@ mod tests {
         assert_eq!(d.selected_option, 0);
     }
 
-    /// Regression: the confirm branch used to read `pending_persistent` after
-    /// clearing it, silently degrading an "always" answer to "allow once".
     #[test]
     fn always_allow_survives_confirmation_and_always_deny_is_reachable() {
         let mut d = dialog();
@@ -534,11 +582,7 @@ mod tests {
 
     #[test]
     fn esc_denies_when_no_confirmation_is_armed() {
-        // Regression: Esc used to emit `CloseDialog`, which only tore down
-        // the UI. The daemon-side waiter stayed parked on an unbounded human
-        // wait with no dialog left to answer it, so the turn hung until it
-        // was cancelled. Esc is advertised as "cancel", so it must answer the
-        // request — identically to the `n` direct key.
+        // Esc submits DenyOnce so dismissal cannot strand the daemon's permission waiter.
         let mut d = dialog();
         assert_eq!(
             d.handle_key(key(KeyCode::Esc)),
@@ -633,6 +677,45 @@ mod tests {
     fn out_of_range_digit_is_ignored() {
         let mut d = dialog();
         assert_eq!(d.handle_key(key(KeyCode::Char('9'))), None);
+    }
+
+    #[test]
+    fn decision_letters_require_none_or_shift_and_navigation_rejects_other_modifiers() {
+        for code in ['y', 'p', 'n'] {
+            let mut d = dialog();
+            assert_eq!(
+                d.handle_key(KeyEvent::new(KeyCode::Char(code), KeyModifiers::CONTROL)),
+                None,
+                "Ctrl+{code} must not answer a permission request"
+            );
+            assert!(!d.confirm_persistent);
+        }
+
+        for (code, expected) in [('Y', 0), ('N', 2)] {
+            let mut d = dialog();
+            assert_eq!(
+                d.handle_key(KeyEvent::new(KeyCode::Char(code), KeyModifiers::SHIFT)),
+                Some(TuiMsg::SubmitPermission {
+                    choice_index: expected
+                })
+            );
+        }
+
+        let mut d = dialog();
+        assert_eq!(
+            d.handle_key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::SHIFT)),
+            None
+        );
+        assert!(d.confirm_persistent);
+
+        for code in [KeyCode::Char('j'), KeyCode::Char('k')] {
+            let mut d = dialog();
+            assert_eq!(
+                d.handle_key(KeyEvent::new(code, KeyModifiers::CONTROL)),
+                None
+            );
+            assert_eq!(d.selected_option, 0);
+        }
     }
 
     #[test]

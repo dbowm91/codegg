@@ -25,8 +25,12 @@ Exit code 0 on success, 1 on failure.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -230,7 +234,220 @@ def check_server_wiring() -> list[str]:
     return failures
 
 
+# --- Self-test --------------------------------------------------------------
+
+# The guard's root-anchored paths, so a self-test can point every one of them
+# at a synthetic tree instead of re-reading the repository.
+_SELF_TEST_PATHS = {
+    "ROOT": "",
+    "TRIGGER_CORE": "crates/codegg-core/src/work_order/trigger.rs",
+    "STORE_CORE": "crates/codegg-core/src/work_order/store.rs",
+    "IDENTITY": "crates/codegg-core/src/identity.rs",
+    "TRANSPORT_AUTH": "crates/codegg-core/src/transport_auth.rs",
+    "PROTOCOL_WORK_ORDER": "crates/codegg-protocol/src/work_order.rs",
+    "PROTOCOL_CORE": "crates/codegg-protocol/src/core.rs",
+    "SCHEMA": "crates/codegg-core/src/session/schema.rs",
+    "STORAGE_MOD": "crates/codegg-core/src/storage/mod.rs",
+    "DAEMON_TRIGGERS": "src/core/daemon_work_orders.rs",
+    "FIRE_ROUTE": "src/server/routes/task_trigger.rs",
+    "HTTP_SERVER": "src/server/http.rs",
+    "SAFE_PUBLICATION": "crates/codegg-core/src/projection_replay/safe_publication.rs",
+}
+
+_SELF_TEST_SOURCES = tuple(
+    rel for name, rel in _SELF_TEST_PATHS.items() if name != "ROOT"
+)
+
+_CLEAN_RESULT = "task-trigger boundary guard ok"
+
+
+def _run_at(root: Path) -> tuple[int, str]:
+    """Run the guard's own main() against root, with its output captured."""
+    saved = {name: globals()[name] for name in _SELF_TEST_PATHS}
+    saved_argv = sys.argv
+    buffer = io.StringIO()
+    try:
+        for name, rel in _SELF_TEST_PATHS.items():
+            globals()[name] = root if rel == "" else root / rel
+        sys.argv = [saved_argv[0]]
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = main()
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        globals().update(saved)
+        sys.argv = saved_argv
+    return code, buffer.getvalue()
+
+
+def _synthetic_tree(real_root: Path, base: Path) -> Path:
+    """A copy of every file this guard reads, inside a temporary directory."""
+    tree = base / "tree"
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            raise AssertionError(f"self-test source is missing or empty: {rel}")
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    return tree
+
+
+def _self_test() -> int:
+    real_root = ROOT
+    failures: list[str] = []
+
+    def case(name: str, mutate, expect_code: int, needle: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _synthetic_tree(real_root, Path(tmp))
+            mutate(tree)
+            code, output = _run_at(tree)
+        if code != expect_code or needle not in output:
+            failures.append(
+                f"{name}: expected exit {expect_code} and {needle!r}; "
+                f"got exit {code} and {output.strip()!r}"
+            )
+
+    def edit(tree: Path, rel: str, mutate_text) -> None:
+        path = tree / rel
+        original = path.read_text(encoding="utf-8")
+        patched = mutate_text(original)
+        if patched == original:
+            raise AssertionError(f"self-test mutation did not change {rel}")
+        path.write_text(patched, encoding="utf-8")
+
+    def inject_production(text: str, line: str) -> str:
+        # Doc prose and test code may name secrets; only production lines count.
+        marker = "#[cfg(test)]"
+        index = text.find(marker)
+        if index == -1:
+            return text + "\n" + line + "\n"
+        return text[:index] + line + "\n" + text[index:]
+
+    def unchanged(tree: Path) -> None:
+        return None
+
+    def prefix_collides_with_personal_tokens(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-core/src/work_order/trigger.rs",
+            lambda text: text.replace(
+                'TASK_TRIGGER_PREFIX: &str = "cggtr_"',
+                'TASK_TRIGGER_PREFIX: &str = "cggt_"',
+            ),
+        )
+
+    def firing_becomes_a_core_operation(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-protocol/src/core.rs",
+            lambda text: text.replace(
+                "pub enum CoreRequest {", "pub enum CoreRequest {\n    TriggerFire,", 1
+            ),
+        )
+
+    def get_route_registered(tree: Path) -> None:
+        edit(
+            tree,
+            "src/server/routes/task_trigger.rs",
+            lambda text: inject_production(
+                text,
+                'fn injected(router: Router) -> Router { router.route("/api/v1/task-triggers/fire", get(fire_task_trigger)) }',
+            ),
+        )
+
+    def secret_reaches_a_log_line(tree: Path) -> None:
+        edit(
+            tree,
+            "src/server/routes/task_trigger.rs",
+            lambda text: inject_production(
+                text, 'fn injected() { tracing::info!("presented secret"); }'
+            ),
+        )
+
+    def query_string_is_read(tree: Path) -> None:
+        edit(
+            tree,
+            "src/server/routes/task_trigger.rs",
+            lambda text: inject_production(
+                text, "fn injected(query: Query<Params>) {}"
+            ),
+        )
+
+    def migration_withdrawn(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-core/src/session/schema.rs",
+            lambda text: text.replace("migrate_v63", "withdraw_v63"),
+        )
+
+    def layout_version_behind_the_migration(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-core/src/storage/mod.rs",
+            lambda text: text.replace(
+                "STORAGE_LAYOUT_VERSION: u32 = ", "STORAGE_LAYOUT_VERSION: u32 = 1; // "
+            ),
+        )
+
+    case("clean tree", unchanged, 0, _CLEAN_RESULT)
+    case(
+        "trigger prefix collides with the personal-token prefix",
+        prefix_collides_with_personal_tokens,
+        1,
+        "TASK_TRIGGER_PREFIX must be",
+    )
+    case(
+        "firing becomes a Core operation",
+        firing_becomes_a_core_operation,
+        1,
+        "firing must NOT be a CoreRequest variant",
+    )
+    case(
+        "a GET route is registered for firing",
+        get_route_registered,
+        1,
+        "fire path must never register GET",
+    )
+    case(
+        "a presented secret reaches a log line",
+        secret_reaches_a_log_line,
+        1,
+        "log line mentions",
+    )
+    case(
+        "the fire handler reads query parameters",
+        query_string_is_read,
+        1,
+        "fire handler must never read query strings",
+    )
+    case("task-trigger migration withdrawn", migration_withdrawn, 1, "migrate_v63")
+    case(
+        "storage layout trails the migration",
+        layout_version_behind_the_migration,
+        1,
+        "STORAGE_LAYOUT_VERSION must be >= 63",
+    )
+
+    # Anti-vacuity: every rule reads one of a fixed list of files. A relocated
+    # file is caught only because read() raises, so the list is asserted whole.
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            failures.append(f"anti-vacuity: a file this guard reads is missing or empty: {rel}")
+
+    if failures:
+        for failure in failures:
+            print(f"task-trigger-boundaries self-test failed: {failure}")
+        return 1
+    print("task-trigger-boundaries self-test ok (8 cases)")
+    return 0
+
+
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
     checks = [
         check_prefix_separation,
         check_verifier_only_storage,

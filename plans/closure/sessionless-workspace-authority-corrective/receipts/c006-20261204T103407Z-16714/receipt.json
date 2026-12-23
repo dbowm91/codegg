@@ -1,0 +1,23 @@
+{
+  "captured_at": "2026-12-04T10:35:33.419020+00:00",
+  "detach_path": "crates/codegg-tui/src/runtime/event_loop.rs::run_event_loop -> crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown -> src/core/transport/daemon_socket.rs::handle_client -> src/core/daemon.rs::CoreDaemon::note_client_disconnected",
+  "failures": [
+    "expect-before-close: expected visible text 'C006_BEFORE_CLOSE'",
+    "turn status before close was 'failed', expected 'accepted'"
+  ],
+  "follow_up": null,
+  "isolation": {
+    "daemon_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T103407Z-16714/daemon",
+    "data_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T103407Z-16714/data",
+    "provider": "loopback-only OpenAI-compatible deterministic stream",
+    "workspace": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T103407Z-16714/workspace"
+  },
+  "milestone": "C006",
+  "result": {
+    "accepted_before_close": false,
+    "before_visible": false,
+    "reattached": false,
+    "turn_status": "failed"
+  },
+  "verdict": "proof inconclusive"
+}

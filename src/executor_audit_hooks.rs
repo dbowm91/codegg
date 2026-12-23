@@ -1,7 +1,7 @@
-//! Executor-owned live audit hook pins (identity/audit M004).
+//! Executor-owned live audit hook pins.
 //!
 //! Declarative owner table consumed by the coverage guard
-//! (`scripts/check_audit_coverage.py`) and the M004 qualification matrix
+//! (`scripts/check_audit_coverage.py`) and the qualification matrix
 //! (`tests/core_daemon/identity_live_execution_audit.inc`). Each row names one live
 //! executor hook by audit action, canonical owner file, and emit symbol.
 //!
@@ -22,7 +22,7 @@ pub struct ExecutorHookPin {
     pub emit_symbol: &'static str,
 }
 
-/// Declarative executor-hook owner table (M004).
+/// Declarative executor-hook owner table.
 ///
 /// Three live actions, one row per canonical emit owner:
 ///

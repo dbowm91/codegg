@@ -91,6 +91,24 @@ impl RunningTool {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct TurnVitalsStart {
+    pub session_id: String,
+    pub turn_id: String,
+    pub started_at: std::time::Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompletedTurnVitals {
+    pub session_id: String,
+    pub turn_id: String,
+    pub completed_at: std::time::SystemTime,
+    pub elapsed: Option<std::time::Duration>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+}
+
 pub struct SessionState {
     pub session: Option<Session>,
     pub session_status: SessionStatus,
@@ -112,19 +130,15 @@ pub struct SessionState {
     /// turns that were simply running several slow commands. Tracking the
     /// in-flight call lets the watchdog tell "working" apart from "wedged".
     pub running_tool: Option<RunningTool>,
-    /// The daemon-issued id of the turn currently in flight.
+    /// Daemon-issued id for the active turn; `TurnCancel` rejects mismatches.
     ///
-    /// `CoreRequest::TurnCancel` addresses a turn by `(session_id, turn_id)`
-    /// and the daemon *rejects* a mismatch (`turn_id_mismatch`) rather than
-    /// ignoring it, so stopping a turn is impossible without this id. It
-    /// arrives on two wires — `CoreEvent::TurnStarted` and the
-    /// `TurnAdmissionReceipt` returned by submit — and both used to be
-    /// discarded, which is why nothing in the TUI could interrupt a turn.
-    ///
-    /// Bound from `TurnStarted`: that is the event-level truth, so it
-    /// survives a frontend reconnect that joins a turn already running in the
-    /// daemon. Cleared by every terminal turn event.
+    /// Received from `TurnStarted` or the admission receipt, retained across
+    /// reconnects, and cleared by terminal turn events.
     pub active_turn_id: Option<String>,
+    pub failed_turn_id: Option<String>,
+    /// Start and last-completion facts used when the projection has not caught up.
+    pub turn_vitals_start: Option<TurnVitalsStart>,
+    pub completed_turn_vitals: Option<CompletedTurnVitals>,
     /// The user stopped the current turn, and has not resumed or replaced it.
     ///
     /// A cancelled turn arrives as an ordinary `TurnCompleted` with an
@@ -139,7 +153,6 @@ pub struct SessionState {
     /// overloaded" was a message that vanished in seconds and a log line the
     /// user does not know exists. This is the one durable line the main buffer
     /// shows, because it is the surface with no status row of its own.
-    ///
     /// Cleared when the agent resumes rather than on a timer: a user who is
     /// still reading the reason should not have it disappear underneath them,
     /// and a user who has started a new turn has already moved past it.
@@ -156,7 +169,6 @@ pub struct SessionState {
     pub project_dir: String,
     pub last_edited_file: Option<String>,
     pub changed_files: Vec<ChangedFile>,
-    pub mcp_servers: Vec<(String, String)>,
     pub context_tokens: usize,
     pub context_limit: usize,
     pub compaction_count: usize,
@@ -242,7 +254,6 @@ pub struct GitSidebarState {
     pub conflicted_paths: Vec<String>,
 }
 
-#[allow(dead_code)]
 impl GitSidebarState {
     /// Bump the generation counter for a new refresh attempt. Returns
     /// the new generation value to embed in the spawned task.

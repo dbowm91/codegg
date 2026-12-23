@@ -1,4 +1,4 @@
-//! Runtime inference feedback for provider connection qualification (M010).
+//! Runtime inference feedback for provider connection qualification.
 //!
 //! Provisioning can only ever establish *catalog reachability* for most
 //! providers: `Provider::models()` may return a local/static array, and

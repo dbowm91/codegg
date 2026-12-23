@@ -17,19 +17,12 @@ use crate::managed_process::{
 };
 use crate::security::sandbox::{SandboxConfig, SandboxMode};
 
-/// The daemon-pinned Git executable used by the contained child.
-///
-/// The binary is resolved by the daemon, not by the child and not by the
-/// model, so the child cannot be pointed at a different Git.
+/// Daemon-resolved Git executable; the child cannot choose another.
 pub fn resolve_git_binary() -> Option<PathBuf> {
     crate::git_publication::resolve_git_binary()
 }
 
-/// The daemon-owned scratch root the contained child may write to.
-///
-/// It is not a repository and it never becomes one: the mount view refuses a
-/// `.git` entry inside a write root unless the launch explicitly expects a
-/// pointer there.
+/// Daemon-owned scratch root; the mount view refuses unexpected `.git` entries in write roots.
 pub fn default_worktree_scratch_root() -> PathBuf {
     crate::git_publication::default_publication_scratch_root()
         .parent()
@@ -37,45 +30,26 @@ pub fn default_worktree_scratch_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("git-worktree"))
 }
 
-/// The Linux enforcement tiers a contained worktree child is launched with.
-///
-/// The **grant** — the set of paths the child may write — is identical for
-/// every tier. The tiers decide which enforcement dimensions the launch
-/// obtains *on top of* that grant.
+/// Enforcement tiers add host-specific controls to the same path grant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorktreeLaunchTiers {
-    /// The M005 offline-network tier, which implies M004's process/IPC tier.
     pub offline_network: bool,
-    /// The M004 process/IPC tier.
     pub process_isolation: bool,
 }
 
 impl WorktreeLaunchTiers {
-    /// The production tiers: the M005 offline network and the M004
-    /// process/IPC boundary it implies.
     pub const PRODUCTION: Self = Self {
         offline_network: true,
         process_isolation: true,
     };
 
-    /// The filesystem grant alone.
-    ///
-    /// A host that cannot provide the M004/M005 tiers still enforces the
-    /// **grant**, which is the dimension this milestone is about: through the
-    /// protected mount view on Linux and through Seatbelt on macOS. The path
-    /// set is identical; only the dimensions the host cannot obtain are left
-    /// out, and the launch reports which ones it actually obtained.
+    /// Filesystem-only grant: Linux mount view or macOS Seatbelt.
     pub const FILESYSTEM_ONLY: Self = Self {
         offline_network: false,
         process_isolation: false,
     };
 
-    /// The tiers this host can obtain.
-    ///
-    /// The request follows the host, not the caller: a Linux-only tier asked
-    /// for elsewhere is refused before the child starts. Linux gets the
-    /// production tiers; every other platform gets the filesystem grant,
-    /// enforced by its registered backend or refused by the helper.
+    /// Return host-supported tiers; unsupported Linux-only requests are refused before spawn.
     pub fn for_host() -> Self {
         #[cfg(target_os = "linux")]
         {
@@ -88,57 +62,28 @@ impl WorktreeLaunchTiers {
     }
 }
 
-/// Everything one contained worktree creation names.
-///
-/// The paths are resolved **before** the child runs, and they are the whole
-/// grant: the child may write the checkout, the scratch and the **shared**
-/// administration root, and nothing else. The shared root is the *parent* of
-/// every linked worktree's own administration directory. See
-/// `architecture/git.md` for the grant and its documented reach.
+/// Resolved inputs and write grant for one contained worktree (`architecture/git.md`).
 #[derive(Clone, Debug)]
 pub struct WorktreeChildPaths {
-    /// The daemon-pinned Git executable.
     pub git_binary: PathBuf,
-    /// The repository's Git directory.
     pub gitdir: PathBuf,
-    /// The source working tree — readable, never writable.
     pub repository_root: PathBuf,
-    /// The checkout the child creates.
     pub checkout: PathBuf,
-    /// The daemon scratch root.
     pub scratch: PathBuf,
-    /// `<common-gitdir>/worktrees/` — the **shared** administration root, and
-    /// the parent of every linked worktree's own administration directory.
+    /// Shared admin root containing every linked worktree's admin directory.
     pub administration_root: PathBuf,
-    /// The linked worktree's own administration directory — the child writes
-    /// it *through* the shared root above, which is what the grant names.
     pub administration_dir: PathBuf,
-    /// The daemon's branch, already created.
     pub branch: String,
-    /// The base commit the checkout is written from.
     pub base_commit: String,
 }
 
-/// The contained operation, in two steps.
-///
-/// Step one creates the linked worktree **detached**. Step two attaches the
-/// daemon's branch to it.
-///
-/// The split is not a preference — it is forced by what Git does. Measured on
-/// Git 2.43.0 and 2.55.0: `git worktree add <path> <existing-branch>` locks
-/// and rewrites the branch ref even when the value is unchanged, so the
-/// attached form cannot run inside a grant that excludes `refs`. The detached
-/// form writes no ref at all, and attaching the branch afterwards is a write
-/// inside the shared administration root the grant already names.
+/// Create the worktree detached, then attach the pre-existing branch; attached add rewrites `refs`, outside the grant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorktreeChildStep {
-    /// `git --git-dir=<gitdir> worktree add --detach <checkout> <commit>`
     Create,
-    /// `git --git-dir=<administration-dir> symbolic-ref HEAD refs/heads/<branch>`
     AttachBranch,
 }
 
-/// Creates a managed worktree through a contained `git worktree add`.
 pub struct ContainedGitWorktreeCreator {
     git_binary: PathBuf,
     scratch_root: PathBuf,
@@ -152,41 +97,24 @@ impl ContainedGitWorktreeCreator {
         }
     }
 
-    /// The daemon-pinned Git executable the child runs.
     pub fn git_binary(&self) -> &Path {
         &self.git_binary
     }
 
-    /// The daemon-owned scratch root.
     pub fn scratch_root(&self) -> &Path {
         &self.scratch_root
     }
 }
 
-/// Everything the contained child runs with: the argv, the working directory,
-/// the environment and the sandbox description.
-///
-/// The composition is separated from the launch so that the **grant** can be
-/// inspected, and the launch itself exercised, without a host that can obtain
-/// every enforcement tier.
+/// Composed launch inputs, kept separate so the grant can be inspected without host enforcement.
 pub struct WorktreeChildLaunch {
-    /// The argv, starting with the daemon-pinned Git executable.
     pub argv: Vec<std::ffi::OsString>,
-    /// The child's working directory: the repository's Git directory. The
-    /// child never sees the source working tree.
     pub cwd: PathBuf,
-    /// The child's sanitized environment.
     pub environment: EnvironmentPolicy,
-    /// The sandbox description — the grant.
     pub spec: crate::security::sandbox::SandboxLaunchSpec,
 }
 
-/// Compose the launch one step of the contained worktree child runs with.
-///
-/// This is the **one authorized operation** described in `architecture/git.md`.
-/// Both steps use the same grant: the child may write the checkout,
-/// the daemon scratch and the **shared** administration root, and nothing
-/// else.
+/// Compose one step using the fixed grant from `architecture/git.md`.
 pub fn compose_worktree_child_launch(
     paths: &WorktreeChildPaths,
     step: WorktreeChildStep,
@@ -204,13 +132,7 @@ pub fn compose_worktree_child_launch(
     })
 }
 
-/// The environment the contained worktree child runs with.
-///
-/// The child's Git configuration is the repository's own and nothing else: the
-/// system and global configuration files are explicitly excluded, so a
-/// host-level `core.hooksPath` or filter driver cannot reach the child. The
-/// repository's *own* `core.hooksPath` is pinned on the argv instead — see
-/// [`WORKTREE_CHILD_HOOKS_PATH_PIN`].
+/// Exclude system/global Git config and pin repository `core.hooksPath` on argv, preventing host hooks and filters.
 pub fn worktree_child_environment(scratch: &Path) -> EnvironmentPolicy {
     EnvironmentPolicy::sanitized()
         .with_var("GIT_CONFIG_NOSYSTEM", "1")
@@ -239,14 +161,7 @@ impl ContainedWorktreeCreator for ContainedGitWorktreeCreator {
             ));
         }
 
-        // ── The branch is the daemon's ─────────────────────────────────────
-        //
-        // It is created before the child runs, through the existing typed,
-        // policy-allowed `git branch` path. The child therefore attaches to a
-        // branch that already exists and writes no ref at all. If the branch
-        // were absent, `git worktree add` would try to create it — and the
-        // child's grant excludes `refs`, so the attempt would fail closed
-        // rather than write a ref.
+        // The daemon creates the branch first; the child attaches without writing refs.
         let executor = GitMutationExecutor::new();
         let created = git_ops::branch_create(
             &executor,
@@ -268,23 +183,13 @@ impl ContainedWorktreeCreator for ContainedGitWorktreeCreator {
             )));
         }
 
-        // ── The paths the grant names ──────────────────────────────────────
         let gitdir = canonical(&request.repository_gitdir)?;
         let scratch = prepare_scratch_root(&self.scratch_root)?;
-        // Neither the checkout nor the administration root exists yet — the
-        // daemon creates the first and the second is created below — so both
-        // are resolved through their existing parent rather than through
-        // `canonicalize`, which demands every component exist.
+        // Resolve missing grant leaves through existing parents to preserve symlink checks.
         let checkout = canonical_pending(&request.worktree_path)?;
-        // A linked worktree's administration directory always lives inside
-        // the repository's Git directory — `git worktree add` has no
-        // separate-git-dir option — so the grant names the **shared** root
-        // that holds every one of them.
         let administration_root = canonical_pending(&gitdir.join("worktrees"))?;
 
-        // The shared administration root has to exist before the launch: the
-        // grant names it, and the child may only write paths the launch
-        // description already declares.
+        // Create the shared administration root before declaring it in the grant.
         std::fs::create_dir_all(&administration_root).map_err(|error| {
             WorktreeServiceError::Git(format!(
                 "the worktree administration directory could not be prepared: {error}"
@@ -303,14 +208,7 @@ impl ContainedWorktreeCreator for ContainedGitWorktreeCreator {
                 .to_string(),
         );
 
-        // Git refuses to create a worktree in a non-empty directory, and it
-        // creates the checkout's `.git` pointer itself. The checkout therefore
-        // has to exist and be empty before the child runs.
-        //
-        // `create_dir` and not `create_dir_all`: the leaf must not exist
-        // already, and a path that does exist is exactly the collision this
-        // refuses — including a symlink planted at the leaf, which
-        // `create_dir_all` would silently follow to somewhere else.
+        // Git needs an empty checkout; `create_dir` rejects existing leaves and symlinks.
         std::fs::create_dir(&checkout).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 WorktreeServiceError::Collision(checkout.display().to_string())
@@ -335,11 +233,6 @@ impl ContainedWorktreeCreator for ContainedGitWorktreeCreator {
             ));
         }
 
-        // ── The one authorized operation, in its two steps ────────────────
-        //
-        // Step one creates the linked worktree **detached**; step two attaches
-        // the daemon's branch to it. The two shapes, and why they are split
-        // that way, are on `WorktreeChildStep`.
         let paths = WorktreeChildPaths {
             git_binary: self.git_binary.clone(),
             gitdir: gitdir.clone(),
@@ -383,9 +276,7 @@ impl ContainedWorktreeCreator for ContainedGitWorktreeCreator {
                 ))
             }
         };
-        // The mount view is the dimension this milestone's grant is about, and
-        // it must be **obtained**, not merely requested. The comparison is on
-        // whole paths — see `obtained_write_root_is_present`.
+        // Assert obtained roots, not requested roots.
         for required in [&checkout, &scratch, &administration_root] {
             if !obtained_write_root_is_present(&guarantees, required) {
                 return Err(WorktreeServiceError::Git(format!(
@@ -394,8 +285,7 @@ impl ContainedWorktreeCreator for ContainedGitWorktreeCreator {
                 )));
             }
         }
-        // Assert the network boundary only where the host requested it; macOS
-        // cannot obtain it, and ADR-0048's amendment records that as a limit.
+        // Assert network isolation only when requested; macOS cannot obtain it.
         if tiers.offline_network && !network_enforced {
             return Err(WorktreeServiceError::Git(
                 "the worktree child did not obtain the offline network boundary".into(),
@@ -410,9 +300,7 @@ impl ContainedWorktreeCreator for ContainedGitWorktreeCreator {
         }
         verify_pointer(&checkout, &administration_dir)?;
 
-        // Step two: attach the daemon's branch. The branch was created by the
-        // daemon before the child ran, and the child never writes a ref — the
-        // attach only repoints the new worktree's own `HEAD` at that branch.
+        // Attach the pre-created branch by updating the new worktree's `HEAD` only.
         let attach = run_worktree_child_step(
             &paths,
             WorktreeChildStep::AttachBranch,
@@ -428,9 +316,6 @@ impl ContainedWorktreeCreator for ContainedGitWorktreeCreator {
                 String::from_utf8_lossy(&attach.stderr.head).trim()
             )));
         }
-        // The attach is a contained launch too, and its obtained enforcement
-        // is asserted the same way: the administration root must be in
-        // the scope the launch actually obtained.
         let attach_guarantees = match &attach.sandbox {
             SandboxExecutionOutcome::Enforced { guarantees, .. } => guarantees.clone(),
             _ => {
@@ -455,42 +340,14 @@ impl ContainedWorktreeCreator for ContainedGitWorktreeCreator {
     }
 }
 
-/// Whether the launch's **obtained** enforcement names `required` as a
-/// writable root.
-///
-/// Containment is asserted, not requested: the launch's obtained scope,
-/// not the requested configuration, is the evidence. See `architecture/git.md`.
-/// This is the writable-root half of that assertion.
-///
-/// The comparison is on **whole paths**, never on a substring of the joined
-/// report. A substring test accepts a root that merely shares a prefix with
-/// the required one — `/repo/.git/worktrees-old` contains
-/// `/repo/.git/worktrees` — and that root is not the one the child obtained.
-///
-/// The obtained set is compared by **membership**, so a backend that reports
-/// its roots in a different order, or reports extra roots alongside the
-/// required one, still passes: the question is whether the required root is
-/// *among* the obtained roots, not whether the obtained list matches it
-/// exactly.
-///
-/// Public so the integration suite can prove the prefix-sharing rejection
-/// against the same function the launch itself uses.
+/// Check exact whole-path membership in obtained writable roots, not requested configuration (`architecture/git.md`).
 pub fn obtained_write_root_is_present(guarantees: &[String], required: &Path) -> bool {
     obtained_write_roots(guarantees)
         .iter()
         .any(|root| root.as_path() == required)
 }
 
-/// The writable roots the launch reported it actually obtained.
-///
-/// The mount view reports them as one comma-joined entry, so the set is
-/// recovered by splitting that entry back into its elements. Splitting is
-/// what makes the comparison exact: the elements are whole paths, and a
-/// prefix-sharing root is a different element, not a match.
-///
-/// A path that itself contains a comma is split here and therefore never
-/// matches. That is the safe direction: the launch fails closed rather than
-/// passing on a partial path.
+/// Split the mount view's comma-joined roots; a comma in a path fails closed.
 fn obtained_write_roots(guarantees: &[String]) -> Vec<PathBuf> {
     guarantees
         .iter()
@@ -506,9 +363,7 @@ fn obtained_write_roots(guarantees: &[String]) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// The child is launched through the canonical managed-process owner, with the
-/// sandbox description as a **required** sandbox: there is no uncontained
-/// route to fall back to.
+/// Launch through the managed-process owner with containment required; no uncontained fallback.
 async fn run_worktree_child_step(
     paths: &WorktreeChildPaths,
     step: WorktreeChildStep,
@@ -516,8 +371,7 @@ async fn run_worktree_child_step(
     timeout: std::time::Duration,
     tiers: WorktreeLaunchTiers,
 ) -> Result<crate::managed_process::ManagedProcessResult, WorktreeServiceError> {
-    // The tier is chosen once by the caller, so the request and the
-    // post-launch assertion cannot disagree about what the host obtained.
+    // Choose the tier once so request and obtained-scope assertion agree.
     let launch = compose_worktree_child_launch(paths, step, tiers)?;
     let mut managed = ManagedProcessRequest::new(
         launch.argv,
@@ -532,15 +386,7 @@ async fn run_worktree_child_step(
     })
 }
 
-/// Verify that the checkout's `.git` is the **pointer file** the child's grant
-/// authorized, naming the administration directory under the grant's shared
-/// root.
-///
-/// The mount view exempts exactly one path from its "hide a `.git` that does
-/// not exist yet" rule: the checkout's own `.git`. The child could in
-/// principle have created a *directory* there instead — a nested repository
-/// the child controls. This check is what makes that a failure rather than a
-/// success, and it is the reason the exemption is safe to grant.
+/// Require the checkout's `.git` to be the authorized pointer file, not a child-controlled nested repository.
 fn verify_pointer(checkout: &Path, administration_dir: &Path) -> Result<(), WorktreeServiceError> {
     let pointer_path = checkout.join(".git");
     let metadata = std::fs::symlink_metadata(&pointer_path).map_err(|error| {
@@ -595,7 +441,7 @@ fn verify_pointer(checkout: &Path, administration_dir: &Path) -> Result<(), Work
 /// The launch description the contained child runs with.
 ///
 /// Building the description is separated from launching it so the **grant**
-/// can be asserted on a host that cannot obtain the M004/M005 tiers: the
+/// can be asserted on a host that cannot obtain the tiers: the
 /// composition is identical whether or not this machine can enforce it.
 /// What differs between hosts is whether the launch obtains the enforcement,
 /// and that is read from the launch's own result.
@@ -612,15 +458,7 @@ pub fn build_worktree_grant(
     tiers: WorktreeLaunchTiers,
 ) -> Result<crate::security::sandbox::SandboxLaunchSpec, WorktreeServiceError> {
     let args = worktree_child_args(paths, step);
-    // The write roots are **per step**, and the narrower grant is always the
-    // better one. The creation step writes the checkout's files and the
-    // administration directory. The attach step writes only the
-    // administration directory — and that matters, because the protected
-    // mount view follows the checkout's `.git` pointer and protects the
-    // administration directory it names. Granting the checkout as a write
-    // root in the attach step would let the mount view narrow the grant
-    // under the child, silently, at the moment the child needs to write
-    // there.
+    // Create writes checkout plus admin state; attach writes only admin to preserve the exact mount grant.
     let (write_roots, expects_pointer) = match step {
         WorktreeChildStep::Create => (
             vec![
@@ -644,13 +482,10 @@ pub fn build_worktree_grant(
                 .map(|path| path.display().to_string())
                 .collect(),
         )
-        // The repository's Git directory is visible and immutable, except for
-        // the administration directory named above.
+        // Keep the Git directory read-only except for the shared admin root.
         .with_read_only_paths(vec![paths.gitdir.display().to_string()]);
     if expects_pointer {
-        // The child creates the checkout's `.git` **pointer file**, which
-        // names the administration directory. It is not repository metadata
-        // the child controls.
+        // The child creates a `.git` pointer, not repository metadata.
         config = config.with_expected_created_git_pointers(vec![paths
             .checkout
             .join(".git")
@@ -662,8 +497,7 @@ pub fn build_worktree_grant(
     } else if tiers.process_isolation {
         config = config.with_linux_process_isolation(true);
     } else {
-        // The mount view exists only on Linux; macOS enforces the same write
-        // roots with Seatbelt, and asking for the view there is refused.
+        // Linux uses the mount view; macOS enforces the same roots with Seatbelt.
         #[cfg(target_os = "linux")]
         {
             config = config.with_linux_protected_mount_view(true);
@@ -680,23 +514,10 @@ pub fn build_worktree_grant(
     Ok(spec)
 }
 
-/// The configuration the contained child runs with, pinned on its **argv**.
-///
-/// `core.hooksPath` is the one repository configuration this pin removes: a
-/// `post-checkout` hook would otherwise run inside the containment, where the
-/// **shared** administration root is writable (`architecture/git.md`).
-///
-/// The pin is on the argv, not in the environment: Git's command-scope
-/// variables (`GIT_CONFIG_COUNT` and friends) are hard-denied by the child's
-/// environment policy, so a pin carried there would be a no-op.
+/// Pin `core.hooksPath` on argv to block repository hooks; Git command-scope env overrides are denied (`architecture/git.md`).
 pub const WORKTREE_CHILD_HOOKS_PATH_PIN: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 
-/// The argv one step of the contained child runs.
-///
-/// Both shapes are fixed by the daemon. The child cannot choose a different
-/// Git, a different path, or a different branch: the argv *is* the authority.
-/// Both shapes carry the hooks-path pin ahead of the subcommand, because a
-/// Git **global** option only applies before it.
+/// Daemon-fixed argv; the hooks-path global option precedes each subcommand.
 fn worktree_child_args(paths: &WorktreeChildPaths, step: WorktreeChildStep) -> Vec<String> {
     let mut args: Vec<String> = WORKTREE_CHILD_HOOKS_PATH_PIN
         .iter()
@@ -755,9 +576,7 @@ fn assert_grant(
             )));
         }
     }
-    // The device nodes are writable under every profile — they hold no
-    // persistent state — so they are not part of the grant. Everything else
-    // is.
+    // Device nodes are writable but hold no persistent state, so they are outside the grant.
     let devices = device_write_allowances();
     let granted = writes
         .iter()
@@ -775,9 +594,7 @@ fn assert_grant(
             "the repository's Git directory was granted to the worktree child as writable",
         ));
     }
-    // Nothing under the Git directory is writable except the shared
-    // administration root itself. This is the property that makes branch
-    // creation by the child impossible rather than merely unintended.
+    // Only the shared admin root is writable; the child cannot create branches.
     for write in writes {
         if write.starts_with(gitdir) && write != administration_root {
             return Err(fail(&format!(
@@ -786,9 +603,7 @@ fn assert_grant(
             )));
         }
     }
-    // The source working tree is not the child's to write. The child needs
-    // the objects, the refs and the index; it does not need the project's
-    // files.
+    // The source worktree stays read-only; Git objects, refs, and index remain readable.
     if writes.contains(&paths.repository_root) {
         return Err(fail(
             "the source working tree was granted to the worktree child as writable",
@@ -799,8 +614,7 @@ fn assert_grant(
             "the repository's Git directory was not granted to the worktree child as readable",
         ));
     }
-    // The pointer exemption is a property of the step that creates the
-    // checkout. The attach step creates nothing, so it asks for no exemption.
+    // Only checkout creation receives the `.git` pointer exemption.
     let expected_pointer = checkout.join(".git");
     if expects_pointer {
         if spec.expected_created_git_pointers.len() != 1
@@ -830,9 +644,7 @@ fn assert_grant(
             "the worktree child was not launched with the protected mount view",
         ));
     }
-    // The filesystem-only shape must carry no Linux-only flag: the helper
-    // refuses those where they cannot be enforced. On Linux that tier *is* the
-    // mount view, so the property is asserted where it is meaningful.
+    // Filesystem-only tier carries no Linux-only flags, which the helper cannot enforce elsewhere.
     if !cfg!(target_os = "linux")
         && !tiers.process_isolation
         && !tiers.offline_network
@@ -847,7 +659,6 @@ fn assert_grant(
     Ok(())
 }
 
-/// The device nodes the sandbox makes writable under every profile.
 fn device_write_allowances() -> Vec<PathBuf> {
     crate::security::sandbox::policy::device_write_allowances()
         .into_iter()
@@ -865,19 +676,7 @@ fn canonical(path: &Path) -> Result<PathBuf, WorktreeServiceError> {
     })
 }
 
-/// Resolve a path whose **final component does not exist yet**.
-///
-/// `std::fs::canonicalize` fails when any component is missing, but two of
-/// the paths this module names are created *after* the grant is composed: the
-/// checkout (the daemon creates it, because Git refuses to create a worktree
-/// in a non-empty directory) and the administration directory (Git creates it
-/// on demand, and a repository that has never had a linked worktree has no
-/// `worktrees` directory at all).
-///
-/// So the path is resolved through its nearest **existing** ancestor, and the
-/// components that do not exist yet are re-joined as names. That still
-/// resolves every symlink that could redirect the path — the part that
-/// matters — without demanding the leaf be there first.
+/// Resolve a missing leaf through its nearest existing ancestor, preserving symlink checks.
 fn canonical_pending(path: &Path) -> Result<PathBuf, WorktreeServiceError> {
     let mut pending: Vec<std::ffi::OsString> = Vec::new();
     let mut current = path.to_path_buf();
@@ -912,13 +711,7 @@ fn unresolved(path: &Path, error: &std::io::Error) -> WorktreeServiceError {
     ))
 }
 
-/// Prepare the daemon-owned scratch root the contained child may write to.
-///
-/// The directory is created with **explicit owner-only permissions** rather
-/// than the ambient umask. A scratch root another local user could write to
-/// would be a place to plant files the child trusts, so the permissions are
-/// set rather than inherited — the same reason the managed-agent scratch
-/// subsystem refuses a group- or other-writable cache root.
+/// Prepare a private scratch root with explicit owner-only permissions, independent of umask.
 fn prepare_scratch_root(root: &Path) -> Result<PathBuf, WorktreeServiceError> {
     std::fs::create_dir_all(root).map_err(|error| {
         WorktreeServiceError::Storage(format!(

@@ -1,22 +1,13 @@
-//! Daemon-owned provider-connection provisioning.
-//!
-//! This module is intentionally a narrow vertical slice over the existing
-//! encrypted credential store and provider-connection metadata. It owns the
-//! cross-store sequence, bounded probe, cancellation registry, and redacted
-//! protocol projections. Session/model selection remains elsewhere.
-//!
-//! The canonical service is the provider-neutral
-//! [`ProviderConnectionProvisioner`] driven by
-//! [`CreateProviderConnectionRequest`]: one pre-credential setup-catalog
-//! definition selects the endpoint policy, credential contract, and probe
-//! strategy, while Eggpool remains a named compatible-proxy preset.
-//! [`EggpoolProvisioner`] is a compatibility alias over the same service.
+//! Daemon-owned provider-connection provisioning: a narrow slice over the encrypted
+//! credential store and provider-connection metadata, canonical via
+//! [`ProviderConnectionProvisioner`]; Eggpool is a compatible-proxy preset.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{
-    collections::hash_map::DefaultHasher,
+    collections::{hash_map::DefaultHasher, HashSet},
     hash::{Hash, Hasher},
 };
 
@@ -26,21 +17,28 @@ use thiserror::Error;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+use codegg_config::config_write::{apply_delta, apply_deltas_to_path, ConfigDelta};
+use codegg_config::schema::{
+    AuthConfig as ConfigAuthConfig, ConnectionDeclaration, ConnectionScope, ConnectionScopeKind,
+    ConnectionTlsPolicy,
+};
+use codegg_config::ConfigLayerKind;
 use codegg_core::identity::{PrincipalId, ProjectId, ProviderConnectionId};
 use codegg_core::provider_connections::{
-    Endpoint, ProviderConnection, ProviderConnectionState, ProviderKind, ProviderScope, SecretRef,
-    TlsPolicy,
+    Endpoint, NewProviderConnection, ProviderConnection, ProviderConnectionState, ProviderKind,
+    ProviderScope, SecretBindingLocator, SecretRef, TlsPolicy,
 };
 use codegg_protocol::provider::{
     ConnectionHealthDto, ConnectionProvisioningStatusDto, ConnectionRefreshStatusDto,
     ConnectionRotateChange, ConnectionRotateStatusDto, CreateEggpoolConnectionRequest,
     CreateEggpoolConnectionResult, CreateProviderConnectionRequest, EggpoolConnectionScope,
-    EggpoolTlsPolicy, ProviderConnectionScope, ProviderConnectionSummaryDto,
-    ProviderCredentialKind, ProviderModelDto, ProviderTlsPolicy, SecretInputRef,
+    EggpoolTlsPolicy, ProviderConnectionImportReportDto, ProviderConnectionImportSkipDto,
+    ProviderConnectionScope, ProviderConnectionSummaryDto, ProviderCredentialKind,
+    ProviderModelDto, ProviderTlsPolicy, SecretInputRef,
 };
 use codegg_providers::qualification::{CatalogOutcome, CredentialVerification};
 use codegg_providers::setup_catalog::{
-    self, SetupEndpointPolicy, SetupProbeStrategy, AZURE_ID, CUSTOM_COMPATIBLE_ID,
+    self, SetupAuthFlow, SetupEndpointPolicy, SetupProbeStrategy, AZURE_ID, CUSTOM_COMPATIBLE_ID,
     EGGPOOL_PRESET_ID,
 };
 
@@ -58,6 +56,10 @@ pub enum EggpoolError {
     UnsupportedProvider(String),
     #[error("credential kind is not supported by this provider")]
     UnsupportedCredentialKind,
+    #[error("credential is required for this provider")]
+    CredentialRequired,
+    #[error("provider '{0}' requires an OAuth sign-in flow")]
+    OAuthFlowRequired(String),
     #[error("credential store unavailable")]
     CredentialStore,
     #[error(
@@ -66,12 +68,26 @@ pub enum EggpoolError {
     MasterKeyMissing,
     #[error("connection provisioning conflict")]
     Conflict,
+    #[error("connection name '{0}' is already in use for this provider")]
+    NameTaken(String),
     #[error("connection provisioning was cancelled")]
     Cancelled,
     #[error("Eggpool probe failed: {0:?}")]
     Probe(ProbeReason),
     #[error("connection persistence failed")]
     Storage,
+    #[error("global provider connection configuration could not be read")]
+    DeclarationRead,
+    #[error(
+        "global provider connection declaration changed during write; retry after re-reading it"
+    )]
+    DeclarationConflict,
+    #[error("global provider connection declaration could not be written")]
+    DeclarationWrite,
+    #[error("provider connection declaration is invalid or cannot be materialized")]
+    InvalidDeclaration,
+    #[error("provider connection declaration is not in the global configuration layer")]
+    GlobalDeclarationRequired,
     #[error("rotation failed: {0}")]
     Rotation(#[from] RotationError),
     #[error("refresh failed: {0}")]
@@ -98,6 +114,12 @@ pub enum RotationError {
     Cancelled,
     #[error("rotation persistence failed")]
     Storage,
+    #[error("the rotated declaration is not valid: {0}")]
+    DeclarationInvalid(String),
+    #[error("the configuration file changed while the rotation was committing")]
+    DeclarationConflict,
+    #[error("the configuration file could not be written")]
+    DeclarationWrite,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -161,6 +183,31 @@ impl ProbeReason {
     }
 }
 
+/// Input for provisioning one OAuth-backed provider connection.
+pub struct OAuthConnectionProvisionRequest {
+    pub kind: codegg_providers::OAuthProviderKind,
+    pub credentials: eggpass_auth::Credentials,
+    pub display_name: Option<String>,
+    pub scope: ProviderConnectionScope,
+    pub operation_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum ProvisionCredential<'a> {
+    None,
+    Static(&'a str),
+    OAuth {
+        kind: codegg_providers::OAuthProviderKind,
+        credentials: &'a eggpass_auth::Credentials,
+    },
+}
+
+impl ProvisionCredential<'_> {
+    fn is_some(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct NormalizedSpec {
     provider_id: String,
@@ -171,6 +218,7 @@ struct NormalizedSpec {
     display_name: String,
     credential_kind: codegg_providers::CredentialKind,
     probe_strategy: SetupProbeStrategy,
+    has_credential: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -188,10 +236,7 @@ struct ProbeResult {
     models: Vec<ProbedModel>,
     catalog_revision: String,
     duration_ms: u64,
-    /// What this probe proved about the credential — see
-    /// [`codegg_providers::qualification`]. Catalog reachability and
-    /// credential verification are separate facts; a catalog probe that
-    /// returns a usable model list only proves the catalog is reachable.
+    /// What this probe proved about the credential (catalog reachability is separate).
     credential: CredentialVerification,
 }
 
@@ -200,18 +245,53 @@ struct RotationSecret {
     expires_at: Instant,
 }
 
-/// Crash-consistency: per-connection maps are ephemeral caches; the SQL
-/// store is authoritative. Multi-map updates are not atomic — a crash
-/// between them only drops cached status, which is rebuilt on demand.
-///
-/// This is the canonical provider-neutral provisioning service. The
-/// `EggpoolProvisioner` alias below keeps historical call sites compiling;
-/// new code must use this name and the generic
-/// [`CreateProviderConnectionRequest`].
+/// What one import run did or would have done; never carries a credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionImportReport {
+    pub run_id: String,
+    pub dry_run: bool,
+    pub file: String,
+    pub declarations_written: Vec<String>,
+    pub adopted: Vec<String>,
+    pub skipped: Vec<ConnectionImportSkip>,
+}
+
+impl ConnectionImportReport {
+    pub fn to_dto(&self) -> ProviderConnectionImportReportDto {
+        ProviderConnectionImportReportDto {
+            run_id: self.run_id.clone(),
+            dry_run: self.dry_run,
+            file: self.file.clone(),
+            declarations_written: self.declarations_written.clone(),
+            adopted: self.adopted.clone(),
+            skipped: self
+                .skipped
+                .iter()
+                .map(|skip| ProviderConnectionImportSkipDto {
+                    id: skip.id.clone(),
+                    reason: skip.reason.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionImportSkip {
+    pub id: String,
+    pub reason: String,
+}
+
+/// Crash-consistency: per-connection maps are ephemeral caches; the SQL store is
+/// authoritative, and multi-map updates may drop cached status rebuilt on demand.
+/// Canonical provider-neutral provisioning service; `EggpoolProvisioner` is an alias.
 #[derive(Clone)]
 pub struct ProviderConnectionProvisioner {
     pool: sqlx::SqlitePool,
     credential_store: Option<Arc<codegg_providers::CredentialStore>>,
+    declaration_config_path: Option<PathBuf>,
+    #[cfg(test)]
+    _test_declaration_config_dir: Option<Arc<tempfile::TempDir>>,
     operations: Arc<DashMap<String, CancellationToken>>,
     refreshes: Arc<RefreshFlights>,
     refresh_statuses: Arc<DashMap<String, ConnectionRefreshStatusDto>>,
@@ -225,39 +305,68 @@ pub struct ProviderConnectionProvisioner {
 }
 
 /// Compatibility alias for the historical Eggpool-specific service name.
-/// New code must use [`ProviderConnectionProvisioner`].
 pub type EggpoolProvisioner = ProviderConnectionProvisioner;
-/// Provider-neutral name for the provisioning failure type.
 pub type ProviderProvisionError = EggpoolError;
 
-/// Identity of the connection currently being provisioned.
-///
-/// These four scalars are always threaded together through the provisioning
-/// path and are meaningless apart from each other, so they travel as one
-/// value rather than as a long positional argument list.
+/// Identity of the connection being provisioned, threaded as one value.
 #[derive(Clone, Copy)]
 struct ProvisioningTarget<'a> {
     operation_id: &'a str,
     connection_id: &'a ProviderConnectionId,
-    secret_ref: &'a SecretRef,
     account_id: &'a str,
+    connection: &'a NewProviderConnection,
 }
 
 impl ProviderConnectionProvisioner {
-    pub fn new(pool: sqlx::SqlitePool) -> Self {
+    /// The daemon's provisioner, writing to the user's global configuration file.
+    /// Crate-private because it resolves the user's own file; tests pass an isolated path.
+    pub(crate) fn new(pool: sqlx::SqlitePool) -> Self {
         let credential_store = codegg_providers::CredentialStore::at_default_location()
             .ok()
             .map(Arc::new);
         Self::with_credential_store(pool, credential_store)
     }
 
-    pub fn with_credential_store(
+    /// Crate-private for the same reason: resolves the user's global configuration file.
+    pub(crate) fn with_credential_store(
         pool: sqlx::SqlitePool,
         credential_store: Option<Arc<codegg_providers::CredentialStore>>,
+    ) -> Self {
+        #[cfg(test)]
+        let provisioner = {
+            let directory =
+                Arc::new(tempfile::tempdir().expect("isolated provider config directory"));
+            let path = directory.path().join("codegg.yaml");
+            let mut provisioner = Self::build(pool, credential_store, Some(path));
+            provisioner._test_declaration_config_dir = Some(directory);
+            provisioner
+        };
+        #[cfg(not(test))]
+        let provisioner = Self::build(pool, credential_store, None);
+        provisioner
+    }
+
+    /// A provisioner whose declarations are written to `declaration_config_path`.
+    /// Tests must name an isolated file because the declaration write is real.
+    pub fn with_credential_store_and_config_path(
+        pool: sqlx::SqlitePool,
+        credential_store: Option<Arc<codegg_providers::CredentialStore>>,
+        declaration_config_path: PathBuf,
+    ) -> Self {
+        Self::build(pool, credential_store, Some(declaration_config_path))
+    }
+
+    fn build(
+        pool: sqlx::SqlitePool,
+        credential_store: Option<Arc<codegg_providers::CredentialStore>>,
+        declaration_config_path: Option<PathBuf>,
     ) -> Self {
         Self {
             pool,
             credential_store,
+            declaration_config_path,
+            #[cfg(test)]
+            _test_declaration_config_dir: None,
             operations: Arc::new(DashMap::new()),
             refreshes: Arc::new(DashMap::new()),
             refresh_statuses: Arc::new(DashMap::new()),
@@ -277,8 +386,7 @@ impl ProviderConnectionProvisioner {
         }
     }
 
-    /// Start the optional bounded health refresh loop. Background provider
-    /// I/O is disabled by default and is never part of daemon startup.
+    /// Start the optional bounded health refresh loop; disabled by default, never part of daemon startup.
     pub fn start_background_refresh(self: &Arc<Self>) {
         let enabled = codegg_config::schema::Config::load()
             .ok()
@@ -314,8 +422,29 @@ impl ProviderConnectionProvisioner {
         });
     }
 
-    /// Compatibility adapter: the legacy Eggpool-named request runs through
-    /// the same generic provisioning service as every other provider.
+    pub(crate) fn credential_store_handle(&self) -> Option<Arc<codegg_providers::CredentialStore>> {
+        self.credential_store.clone()
+    }
+
+    /// The provider reference and stored OAuth credential for one connection, read before deletion.
+    pub(crate) async fn connection_secret_context(
+        &self,
+        connection_id: &ProviderConnectionId,
+    ) -> Option<(String, Option<eggpass_auth::Credentials>)> {
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
+        let connection = store.get(connection_id).await.ok().flatten()?;
+        let binding = connection.secret_binding?;
+        let credentials = self.credential_store.as_ref().and_then(|store| {
+            store
+                .oauth_credentials(&binding.provider_ref, Some(&binding.account_ref))
+                .ok()
+                .flatten()
+        });
+        Some((binding.provider_ref, credentials))
+    }
+
+    /// Compatibility adapter: legacy Eggpool-named request runs through the generic service.
     pub async fn create(
         &self,
         request: CreateEggpoolConnectionRequest,
@@ -324,23 +453,47 @@ impl ProviderConnectionProvisioner {
             .await
     }
 
-    /// Provision one durable provider connection for any setup-catalog
-    /// provider through the shared sequence:
-    ///
-    /// validate/normalize → staged journal → operation-owned protected
-    /// credential write → bounded probe/model discovery → one final
-    /// transaction publishing connection, health, catalog, and committed
-    /// provisioning state.
-    ///
-    /// No network I/O happens inside the final SQLite transaction. Failures
-    /// map to redacted stable codes; secrets never reach SQLite, logs, or
-    /// protocol responses.
+    /// Provision one durable provider connection through the shared sequence: validate/
+    /// normalize → global declaration → journal → credential write → bounded probe/model
+    /// discovery → materialized connection and catalog. No network I/O in the final SQLite transaction; secrets never reach SQLite, logs, or responses.
     pub async fn create_connection(
         &self,
         request: CreateProviderConnectionRequest,
     ) -> Result<CreateEggpoolConnectionResult, EggpoolError> {
-        self.reconcile_once().await;
-        let spec = normalize_generic(&request)?;
+        self.create_connection_inner(request, None).await
+    }
+
+    /// Provision from a completed daemon-owned OAuth flow through the same pipeline as static provisioning.
+    pub async fn create_oauth_connection(
+        &self,
+        request: OAuthConnectionProvisionRequest,
+    ) -> Result<CreateEggpoolConnectionResult, EggpoolError> {
+        let provider_id = request.kind.provider_id().to_string();
+        let inner = CreateProviderConnectionRequest {
+            provider_id,
+            endpoint: None,
+            port: None,
+            tls_policy: None,
+            credential: None,
+            credential_kind: ProviderCredentialKind::Bearer,
+            display_name: request.display_name,
+            scope: request.scope,
+            operation_id: request.operation_id,
+        };
+        self.create_connection_inner(inner, Some((request.kind, request.credentials)))
+            .await
+    }
+
+    async fn create_connection_inner(
+        &self,
+        request: CreateProviderConnectionRequest,
+        oauth: Option<(
+            codegg_providers::OAuthProviderKind,
+            eggpass_auth::Credentials,
+        )>,
+    ) -> Result<CreateEggpoolConnectionResult, EggpoolError> {
+        self.reconcile_once().await?;
+        let spec = normalize_generic(&request, oauth.as_ref().map(|(kind, _)| *kind))?;
         let operation_id = request
             .operation_id
             .clone()
@@ -351,31 +504,41 @@ impl ProviderConnectionProvisioner {
         let secret_ref = SecretRef::new();
         let idempotency_key = idempotency_key(&spec);
         let scope_parts = storage_scope(&spec.scope);
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
 
-        // Replacement, not refusal.
-        //
-        // Re-running `/connect` for a provider that is already connected is the
-        // normal way to rotate its credential (a new key, a changed plan), so
-        // refusing with `Conflict` made the surface unusable: the user had to
-        // discover `/connections`, tombstone the connection by hand, and only
-        // then could they re-add the very provider they were trying to update.
-        //
-        // The existing active connection is recorded here and carried through
-        // provisioning. It is *not* tombstoned up front: the new credential is
-        // probed first, and only a successful probe swaps the connection. A bad
-        // key therefore fails without destroying a working configuration.
-        let superseded = sqlx::query_as::<_, (String, i64)>(
-            "SELECT id, revision FROM provider_connections WHERE provider_kind = ? AND endpoint = ? AND tls_policy = ? AND scope_kind = ? AND scope_ref = ? AND state = 'active'",
+        // Replacement, not refusal: re-running `/connect` under an existing name rotates the
+        // credential; a bad key fails without destroying the working configuration. Names identify one connection per endpoint.
+        let named = sqlx::query_as::<_, (String, i64, String, String, String, String)>(
+            "SELECT id, revision, endpoint, tls_policy, scope_kind, scope_ref FROM provider_connections WHERE provider_kind = ? AND display_name = ? AND state = 'active'",
         )
         .bind(&spec.provider_storage_key)
-        .bind(spec.endpoint.as_str())
-        .bind(tls_key(spec.tls_policy))
-        .bind(scope_parts.0)
-        .bind(scope_parts.1)
-        .fetch_optional(&self.pool)
+        .bind(&spec.display_name)
+        .fetch_all(&self.pool)
         .await
         .map_err(|_| EggpoolError::Storage)?;
+        let superseded = match named.as_slice() {
+            [] => None,
+            [(id, revision, endpoint, tls, scope_kind, scope_ref)]
+                if endpoint.as_str() == spec.endpoint.as_str()
+                    && tls.as_str() == tls_key(spec.tls_policy)
+                    && scope_kind.as_str() == scope_parts.0
+                    && scope_ref.as_str() == scope_parts.1 =>
+            {
+                Some((id.clone(), *revision))
+            }
+            _ => return Err(EggpoolError::NameTaken(spec.display_name.clone())),
+        };
         if let Some((existing_id, _)) = superseded.as_ref() {
+            let existing_id =
+                ProviderConnectionId::parse(existing_id).map_err(|_| EggpoolError::Storage)?;
+            if !store
+                .is_config_materialized(&existing_id)
+                .await
+                .map_err(|_| EggpoolError::Storage)?
+            {
+                return Err(EggpoolError::NameTaken(spec.display_name.clone()));
+            }
             tracing::info!(
                 %existing_id,
                 provider = %spec.provider_id,
@@ -383,14 +546,7 @@ impl ProviderConnectionProvisioner {
             );
         }
 
-        // In-flight duplicate guard. This deliberately counts only *non-terminal*
-        // states: a 'committed' row records that provisioning succeeded, not
-        // that the provider is unavailable. Counting 'committed' here made a
-        // permanently-unique `idempotency_key` (see the table constraint) block
-        // every future /connect for a provider the user had ever connected, so
-        // the second attempt at any provider failed with `connection_conflict`.
-        // Duplicate detection for an existing connection is the active-row
-        // query above; this guard only rejects a genuinely concurrent attempt.
+        // In-flight duplicate guard counts only non-terminal states; `committed` provisioning is terminal.
         if sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM provider_provisioning WHERE idempotency_key = ? AND state IN ('staged', 'probing')",
         )
@@ -403,12 +559,8 @@ impl ProviderConnectionProvisioner {
             return Err(EggpoolError::Conflict);
         }
 
-        // `provider_provisioning.idempotency_key` is UNIQUE for the lifetime of
-        // the row, so a terminal row from an earlier attempt (committed, failed,
-        // or cancelled) would make this INSERT fail — and that failure was
-        // reported as `Conflict`, turning ordinary retry-after-disconnect into a
-        // permanent dead end. Retire the superseded terminal rows first so the
-        // new operation owns the key.
+        // `idempotency_key` is UNIQUE for the row's lifetime, so retire superseded terminal rows
+        // before inserting a new attempt; otherwise retry-after-disconnect is a permanent Conflict.
         if let Err(error) = sqlx::query(
             "DELETE FROM provider_provisioning WHERE idempotency_key = ? AND state IN ('committed', 'failed', 'cancelled')",
         )
@@ -419,6 +571,22 @@ impl ProviderConnectionProvisioner {
             tracing::warn!(?error, "eggpool superseded provisioning cleanup failed");
             return Err(EggpoolError::Storage);
         }
+
+        let declaration = declaration_for_spec(&spec, &account_id);
+        write_global_declaration(
+            self.declaration_config_path.as_deref(),
+            &connection_id,
+            &declaration,
+        )?;
+        let connection_input = provider_connection_input(&spec, &account_id, secret_ref.clone())?;
+        store
+            .materialize_declaration(
+                &connection_id,
+                connection_input.clone(),
+                ProviderConnectionState::ProvisioningRotating,
+            )
+            .await
+            .map_err(|_| EggpoolError::Storage)?;
 
         let now = now_millis();
         sqlx::query(
@@ -443,8 +611,6 @@ impl ProviderConnectionProvisioner {
         .map_err(|_| EggpoolError::Conflict)?;
 
         let cancel = CancellationToken::new();
-        let store =
-            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
         store
             .add_reference(
                 &connection_id,
@@ -454,21 +620,51 @@ impl ProviderConnectionProvisioner {
             .await
             .map_err(|_| EggpoolError::Storage)?;
         self.operations.insert(operation_id.clone(), cancel.clone());
+        let credential = match oauth.as_ref() {
+            Some((kind, credentials)) => ProvisionCredential::OAuth {
+                kind: *kind,
+                credentials,
+            },
+            None => match request.credential.as_ref() {
+                Some(credential) => ProvisionCredential::Static(credential.expose()),
+                None => ProvisionCredential::None,
+            },
+        };
         let result = self
             .create_inner(
-                request.credential.expose(),
+                credential,
                 &spec,
                 ProvisioningTarget {
                     operation_id: &operation_id,
                     connection_id: &connection_id,
-                    secret_ref: &secret_ref,
                     account_id: &account_id,
+                    connection: &connection_input,
                 },
                 superseded,
                 cancel,
             )
             .await;
         self.operations.remove(&operation_id);
+        if result.is_err() {
+            if spec.has_credential {
+                self.mark_declaration_credential_missing(&connection_id, &connection_input)
+                    .await;
+            } else {
+                if let Err(error) = remove_global_declaration(
+                    self.declaration_config_path.as_deref(),
+                    &connection_id,
+                ) {
+                    tracing::warn!(
+                        %error,
+                        %connection_id,
+                        reason = "declaration_removal_failed",
+                        "credentialless provider declaration could not be removed"
+                    );
+                }
+                self.mark_declaration_failed(&connection_id, &connection_input)
+                    .await;
+            }
+        }
         if let Err(error) = store
             .remove_reference(
                 &connection_id,
@@ -484,7 +680,7 @@ impl ProviderConnectionProvisioner {
 
     async fn create_inner(
         &self,
-        secret: &str,
+        credential: ProvisionCredential<'_>,
         spec: &NormalizedSpec,
         target: ProvisioningTarget<'_>,
         superseded: Option<(String, i64)>,
@@ -493,37 +689,54 @@ impl ProviderConnectionProvisioner {
         let ProvisioningTarget {
             operation_id,
             connection_id,
-            secret_ref,
             account_id,
+            connection,
         } = target;
-        let store = self
-            .credential_store
-            .clone()
-            .ok_or(EggpoolError::CredentialStore)?;
-        // Credential write uses the canonical create-on-write resolver: a
-        // fresh local store bootstraps the managed key, while pre-existing
-        // encrypted material without a usable key fails closed with
-        // `MasterKeyMissing` (never a silent replacement key). The write is
-        // operation-owned: compensation below removes exactly this binding.
-        if let Err(error) = store.put(
-            &spec.provider_id,
-            Some(account_id),
-            spec.credential_kind,
-            secret,
-            None,
-            Vec::new(),
-        ) {
-            self.fail(operation_id, ProbeReason::AuthenticationFailed.code())
-                .await;
-            return Err(match error {
-                codegg_providers::AuthError::MasterKeyMissing => EggpoolError::MasterKeyMissing,
-                _ => EggpoolError::CredentialStore,
-            });
+        let store = if credential.is_some() {
+            Some(
+                self.credential_store
+                    .clone()
+                    .ok_or(EggpoolError::CredentialStore)?,
+            )
+        } else {
+            None
+        };
+        // Credential writes use the create-on-write resolver: pre-existing material without a
+        // usable key fails closed as `MasterKeyMissing`; compensation removes exactly this binding.
+        if let Some(store) = store.as_ref() {
+            let write_result = match &credential {
+                ProvisionCredential::None => Ok(()),
+                ProvisionCredential::Static(secret) => store.put(
+                    &spec.provider_id,
+                    Some(account_id),
+                    spec.credential_kind,
+                    secret,
+                    None,
+                    Vec::new(),
+                ),
+                ProvisionCredential::OAuth { kind, credentials } => {
+                    store.put_oauth(&spec.provider_id, Some(account_id), *kind, credentials)
+                }
+            };
+            if let Err(error) = write_result {
+                self.fail(operation_id, ProbeReason::AuthenticationFailed.code())
+                    .await;
+                return Err(match error {
+                    codegg_providers::AuthError::MasterKeyMissing => EggpoolError::MasterKeyMissing,
+                    _ => EggpoolError::CredentialStore,
+                });
+            }
         }
 
         if cancel.is_cancelled() {
-            self.compensate(operation_id, &spec.provider_id, account_id, &store, None)
-                .await;
+            self.compensate(
+                operation_id,
+                &spec.provider_id,
+                account_id,
+                store.as_ref(),
+                None,
+            )
+            .await;
             return Err(EggpoolError::Cancelled);
         }
         if sqlx::query(
@@ -539,39 +752,64 @@ impl ProviderConnectionProvisioner {
                 operation_id,
                 &spec.provider_id,
                 account_id,
-                &store,
+                store.as_ref(),
                 Some("connection_storage_error"),
             )
             .await;
             return Err(EggpoolError::Storage);
         }
 
-        // Bounded validation/model discovery selected by the provider
-        // definition. Both strategies run outside the final transaction.
-        let probe = match spec.probe_strategy {
-            SetupProbeStrategy::AuthenticatedCompatibleCatalog => tokio::time::timeout(
-                WORKFLOW_TIMEOUT,
-                probe(
-                    spec.endpoint.as_str(),
-                    secret,
-                    Some(spec.provider_id.as_str()),
-                    cancel.clone(),
-                ),
-            )
-            .await
-            .map_err(|_| EggpoolError::Probe(ProbeReason::Timeout))?
-            .map_err(EggpoolError::Probe),
-            SetupProbeStrategy::ProviderCatalog => {
-                probe_provider_catalog(spec, secret, cancel.clone())
-                    .await
-                    .map_err(EggpoolError::Probe)
-            }
+        // Bounded validation/model discovery runs outside the final transaction.
+        let probe_secret = match &credential {
+            ProvisionCredential::Static(secret) => *secret,
+            _ => "",
         };
-        let probe = match probe {
+        let oauth_credential = match &credential {
+            ProvisionCredential::OAuth { .. } => store
+                .as_ref()
+                .and_then(|store| {
+                    store
+                        .get_credential(&spec.provider_id, Some(account_id))
+                        .ok()
+                        .flatten()
+                })
+                .map(Some)
+                .ok_or(EggpoolError::Probe(ProbeReason::AuthenticationFailed)),
+            _ => Ok(None),
+        };
+        let probe = match oauth_credential {
+            Err(error) => Err(error),
+            Ok(oauth_credential) => match spec.probe_strategy {
+                SetupProbeStrategy::AuthenticatedCompatibleCatalog => tokio::time::timeout(
+                    WORKFLOW_TIMEOUT,
+                    probe(
+                        spec.endpoint.as_str(),
+                        probe_secret,
+                        Some(spec.provider_id.as_str()),
+                        cancel.clone(),
+                    ),
+                )
+                .await
+                .map_err(|_| EggpoolError::Probe(ProbeReason::Timeout))?
+                .map_err(EggpoolError::Probe),
+                SetupProbeStrategy::ProviderCatalog => {
+                    probe_provider_catalog(spec, probe_secret, oauth_credential, cancel.clone())
+                        .await
+                        .map_err(EggpoolError::Probe)
+                }
+            },
+        };
+        let mut probe = match probe {
             Ok(value) => value,
             Err(EggpoolError::Probe(ProbeReason::Cancelled)) => {
-                self.compensate(operation_id, &spec.provider_id, account_id, &store, None)
-                    .await;
+                self.compensate(
+                    operation_id,
+                    &spec.provider_id,
+                    account_id,
+                    store.as_ref(),
+                    None,
+                )
+                .await;
                 return Err(EggpoolError::Cancelled);
             }
             Err(error) => {
@@ -579,17 +817,26 @@ impl ProviderConnectionProvisioner {
                     operation_id,
                     &spec.provider_id,
                     account_id,
-                    &store,
+                    store.as_ref(),
                     Some(error_code(&error)),
                 )
                 .await;
                 return Err(error);
             }
         };
+        if !spec.has_credential {
+            probe.credential = CredentialVerification::NoCredentialRequired;
+        }
 
         if cancel.is_cancelled() {
-            self.compensate(operation_id, &spec.provider_id, account_id, &store, None)
-                .await;
+            self.compensate(
+                operation_id,
+                &spec.provider_id,
+                account_id,
+                store.as_ref(),
+                None,
+            )
+            .await;
             return Err(EggpoolError::Cancelled);
         }
 
@@ -597,8 +844,7 @@ impl ProviderConnectionProvisioner {
             .finalize(
                 operation_id,
                 connection_id,
-                secret_ref,
-                account_id,
+                connection,
                 spec,
                 superseded.as_ref(),
                 &probe,
@@ -609,10 +855,25 @@ impl ProviderConnectionProvisioner {
                 operation_id,
                 &spec.provider_id,
                 account_id,
-                &store,
+                store.as_ref(),
                 Some("connection_storage_error"),
             )
             .await;
+        } else if let Some((old_id, _)) = superseded {
+            // Retire the superseded connection in place inside the publish transaction; its declaration
+            // leaves the file (the authority), while its row and history stay for diagnostics.
+            if let Ok(old_id) = ProviderConnectionId::parse(&old_id) {
+                if let Err(error) =
+                    remove_global_declaration(self.declaration_config_path.as_deref(), &old_id)
+                {
+                    tracing::warn!(
+                        %error,
+                        %old_id,
+                        reason = "declaration_removal_failed",
+                        "replaced provider connection declaration could not be removed"
+                    );
+                }
+            }
         }
         result
     }
@@ -621,21 +882,26 @@ impl ProviderConnectionProvisioner {
         &self,
         operation_id: &str,
         connection_id: &ProviderConnectionId,
-        secret_ref: &SecretRef,
-        account_id: &str,
+        connection_input: &NewProviderConnection,
         spec: &NormalizedSpec,
         superseded: Option<&(String, i64)>,
         probe: &ProbeResult,
     ) -> Result<CreateEggpoolConnectionResult, EggpoolError> {
+        let connection =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone())
+                .materialize_declaration(
+                    connection_id,
+                    connection_input.clone(),
+                    ProviderConnectionState::Active,
+                )
+                .await
+                .map_err(|_| EggpoolError::Storage)?;
+        let connection_revision = connection.revision;
         let mut tx = self.pool.begin().await.map_err(|_| EggpoolError::Storage)?;
-        let (scope_kind, scope_ref) = storage_scope(&spec.scope);
+        let mut retired_connection_id: Option<&str> = None;
 
-        // Retire the connection this one replaces, inside the same transaction
-        // that publishes the replacement. Doing it here (rather than before the
-        // probe) is what makes replacement safe: if the probe fails we never
-        // reach this point, so a bad key leaves the previous connection intact
-        // and selectable. Tombstoning preserves the old row's identity, audit
-        // history and references for diagnostics, matching `/connections` `d`.
+        // Retire the replaced connection in the same transaction that publishes the replacement,
+        // so a failed probe leaves the previous connection intact and selectable.
         if let Some((existing_id, _)) = superseded {
             let now = now_millis();
             let retired = sqlx::query(
@@ -647,6 +913,7 @@ impl ProviderConnectionProvisioner {
             .await
             .map_err(|_| EggpoolError::Storage)?;
             if retired.rows_affected() == 1 {
+                retired_connection_id = Some(existing_id.as_str());
                 let revision: i64 =
                     sqlx::query_scalar("SELECT revision FROM provider_connections WHERE id = ?")
                         .bind(existing_id)
@@ -695,26 +962,9 @@ impl ProviderConnectionProvisioner {
                 .map_err(|_| EggpoolError::Storage)?;
             }
         }
-        sqlx::query(
-            "INSERT INTO provider_connections (id, provider_kind, display_name, endpoint, tls_policy, scope_kind, scope_ref, secret_ref, secret_provider_ref, secret_account_ref, state, revision, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)",
-        )
-        .bind(connection_id.as_str())
-        .bind(&spec.provider_storage_key)
-        .bind(&spec.display_name)
-        .bind(spec.endpoint.as_str())
-        .bind(tls_key(spec.tls_policy))
-        .bind(scope_kind)
-        .bind(scope_ref)
-        .bind(secret_ref.as_str())
-        .bind(&spec.provider_id)
-        .bind(account_id)
-        .bind(now_millis())
-        .bind(now_millis())
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| EggpoolError::Conflict)?;
-        sqlx::query("INSERT INTO provider_connection_health (connection_id, revision, status, credential_status, duration_ms, checked_at, catalog_revision) VALUES (?, 1, 'healthy', ?, ?, ?, ?)")
+        sqlx::query("INSERT INTO provider_connection_health (connection_id, revision, status, credential_status, duration_ms, checked_at, catalog_revision) VALUES (?, ?, 'healthy', ?, ?, ?, ?)")
             .bind(connection_id.as_str())
+            .bind(connection_revision as i64)
             .bind(probe.credential.code())
             .bind(probe.duration_ms as i64)
             .bind(now_millis())
@@ -722,9 +972,29 @@ impl ProviderConnectionProvisioner {
             .execute(&mut *tx)
             .await
             .map_err(|_| EggpoolError::Storage)?;
+        if let Some(retired_connection_id) = retired_connection_id {
+            let repointed = sqlx::query(
+                "UPDATE session SET provider_connection_id = ?, provider_connection_revision = ?, model_catalog_revision = ? WHERE provider_connection_id = ?",
+            )
+            .bind(connection_id.as_str())
+            .bind(connection_revision as i64)
+            .bind(&probe.catalog_revision)
+            .bind(retired_connection_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| EggpoolError::Storage)?;
+            tracing::info!(
+                retired_connection_id = %retired_connection_id,
+                new_connection_id = %connection_id,
+                display_name = %spec.display_name,
+                sessions_repointed = repointed.rows_affected(),
+                "repointed session pins after connection rotation"
+            );
+        }
         for model in &probe.models {
-            sqlx::query("INSERT INTO provider_connection_models (connection_id, revision, model_id, model_name, context_window, max_output_tokens, supports_tools, supports_vision) VALUES (?, 1, ?, ?, ?, ?, ?, ?)")
+            sqlx::query("INSERT INTO provider_connection_models (connection_id, revision, model_id, model_name, context_window, max_output_tokens, supports_tools, supports_vision) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
                 .bind(connection_id.as_str())
+                .bind(connection_revision as i64)
                 .bind(&model.id)
                 .bind(&model.name)
                 .bind(model.context_window as i64)
@@ -743,11 +1013,7 @@ impl ProviderConnectionProvisioner {
             .map_err(|_| EggpoolError::Storage)?;
         tx.commit().await.map_err(|_| EggpoolError::Storage)?;
 
-        // Drop the superseded connection's credential binding now that the
-        // replacement is durable. Leaving it behind would leave two records
-        // for one provider, and provider resolution picks a single record per
-        // provider — the replaced (stale) key could win and silently undo the
-        // rotation the user just performed.
+        // Drop the superseded credential binding once the replacement is durable; otherwise a stale key can win resolution.
         if let Some((existing_id, _)) = superseded {
             let previous_binding: Option<(String, String)> = sqlx::query_as(
                 "SELECT secret_provider_ref, secret_account_ref FROM provider_connections WHERE id = ?",
@@ -763,7 +1029,10 @@ impl ProviderConnectionProvisioner {
                         &provider_ref,
                         &account_ref,
                         Some(existing_id),
-                        Some(account_id),
+                        connection_input
+                            .secret_binding
+                            .as_ref()
+                            .map(|binding| binding.account_ref.as_str()),
                     )
                     .await;
                 }
@@ -797,11 +1066,13 @@ impl ProviderConnectionProvisioner {
         operation_id: &str,
         provider_ref: &str,
         account_id: &str,
-        store: &codegg_providers::CredentialStore,
+        store: Option<&std::sync::Arc<codegg_providers::CredentialStore>>,
         failure_code: Option<&str>,
     ) {
-        if let Err(error) = store.remove(provider_ref, Some(account_id)) {
-            tracing::warn!(?error, %operation_id, "eggpool compensate credential removal failed");
+        if let Some(store) = store {
+            if let Err(error) = store.remove(provider_ref, Some(account_id)) {
+                tracing::warn!(?error, %operation_id, "eggpool compensate credential removal failed");
+            }
         }
         let (state, code) =
             failure_code.map_or(("cancelled", "cancelled"), |code| ("failed", code));
@@ -842,8 +1113,8 @@ impl ProviderConnectionProvisioner {
         &self,
         operation_id: &str,
     ) -> Result<ConnectionProvisioningStatusDto, EggpoolError> {
-        self.reconcile_once().await;
-        sqlx::query_as::<_, (String, String, String, Option<String>)>(
+        self.reconcile_once().await?;
+        sqlx::query_as::<_, (String, String, String, Option<String>)> (
             "SELECT operation_id, state, connection_id, failure_code FROM provider_provisioning WHERE operation_id = ?",
         )
         .bind(operation_id)
@@ -860,6 +1131,7 @@ impl ProviderConnectionProvisioner {
     }
 
     pub async fn list(&self) -> Result<Vec<ProviderConnectionSummaryDto>, EggpoolError> {
+        self.reconcile_once().await?;
         let store =
             codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
         let connections = store.list().await.map_err(|_| EggpoolError::Storage)?;
@@ -898,9 +1170,7 @@ impl ProviderConnectionProvisioner {
         .fetch_all(&self.pool)
         .await
         .map_err(|_| EggpoolError::Storage)?;
-        // The reasoning capability is a property of the model *and* of the
-        // provider that serves it, so it is resolved against the
-        // connection's provider kind.
+        // Reasoning capability resolves against the serving provider kind as well as the model.
         let provider_kind =
             codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone())
                 .get(connection_id)
@@ -933,9 +1203,8 @@ impl ProviderConnectionProvisioner {
         ))
     }
 
-    /// Register a bounded local secret for a rotation request. The handle is
-    /// the only value that enters the protocol; the plaintext remains in this
-    /// daemon-owned map until the rotation commits or fails.
+    /// Register a bounded local secret for a rotation; the handle is the only protocol
+    /// value while plaintext stays in this daemon-owned map.
     pub fn register_rotation_secret(&self, secret: SecretInputRef, value: String) -> bool {
         if value.is_empty()
             || value.len() > codegg_protocol::provider::SecretInput::MAX_LEN
@@ -1136,18 +1405,16 @@ impl ProviderConnectionProvisioner {
             }
         };
 
-        let credential_store = self
-            .credential_store
-            .clone()
-            .ok_or(RotationError::Storage)?;
-        // Staged rotation credentials live under the connection's own
-        // provider namespace (Eggpool rows keep `eggpool`, so historical
-        // behavior is unchanged while catalog rows stay coherent).
+        let credential_store = self.credential_store.clone();
+        // Staged rotation credentials live under the connection's own provider namespace.
         let provider_ref = old_binding
             .as_ref()
             .map(|binding| binding.provider_ref.clone())
             .unwrap_or_else(|| EGGPOOL_PRESET_ID.to_string());
-        let (binding, probe_secret) = if let Some(value) = staged_secret.as_deref() {
+        let optional_credential = provider_is_credential_optional(&provider_ref);
+        let (binding, probe_secret, used_credential) = if let Some(value) = staged_secret.as_deref()
+        {
+            let credential_store = credential_store.as_ref().ok_or(RotationError::Storage)?;
             let account = format!("rot-{}", uuid::Uuid::new_v4());
             let secret_ref = SecretRef::new();
             credential_store
@@ -1168,16 +1435,24 @@ impl ProviderConnectionProvisioner {
                 )
                 .map_err(|_| RotationError::Storage)?,
                 value.to_owned(),
+                true,
             )
         } else {
             let binding = old_binding
                 .clone()
                 .ok_or(RotationError::SecretUnavailable)?;
-            let value = credential_store
-                .get_plaintext(&provider_ref, Some(&binding.account_ref), |_| true)
-                .map_err(|_| RotationError::Storage)?
-                .ok_or(RotationError::SecretUnavailable)?;
-            (binding, value)
+            let stored = match credential_store.as_ref() {
+                Some(store) => store
+                    .get_plaintext(&provider_ref, Some(&binding.account_ref), |_| true)
+                    .map_err(|_| RotationError::Storage)?,
+                None => None,
+            };
+            match stored {
+                Some(value) => (binding, value, true),
+                None if optional_credential => (binding, String::new(), false),
+                None if credential_store.is_none() => return Err(RotationError::Storage),
+                None => return Err(RotationError::SecretUnavailable),
+            }
         };
         let probe_result = tokio::time::timeout(
             WORKFLOW_TIMEOUT,
@@ -1192,56 +1467,96 @@ impl ProviderConnectionProvisioner {
         .map_err(|_| RotationError::ProbeFailed)?
         .map_err(|error| match error {
             ProbeReason::Cancelled => RotationError::Cancelled,
-            // A real completion rejected the staged key. Report it as a
-            // credential rejection rather than a generic probe failure: the
-            // rotation never commits, the staged secret is dropped, and the
-            // previously bound credential keeps its own durable verdict.
+            // A real completion rejecting the staged key reports credential rejection; rotation never commits.
             ProbeReason::AuthenticationFailed => RotationError::CredentialRejected,
             _ => RotationError::ProbeFailed,
         });
-        let probe_result = match probe_result {
+        let mut probe_result = match probe_result {
             Ok(result) => result,
             Err(error) => {
                 if staged_secret.is_some() {
-                    if let Err(error) =
-                        credential_store.remove(&provider_ref, Some(&binding.account_ref))
-                    {
-                        tracing::warn!(?error, "eggpool staged credential cleanup failed");
+                    if let Some(credential_store) = credential_store.as_ref() {
+                        if let Err(error) =
+                            credential_store.remove(&provider_ref, Some(&binding.account_ref))
+                        {
+                            tracing::warn!(?error, "eggpool staged credential cleanup failed");
+                        }
                     }
                 }
                 return Err(error);
             }
         };
+        if !used_credential {
+            probe_result.credential = CredentialVerification::NoCredentialRequired;
+        }
 
         let new_revision = current.revision.saturating_add(1);
+        // The configuration file is the authority for a connection's definition: rotation writes
+        // the declaration it commits so the next reconcile does not undo the row.
+        let declaration = declaration_for_rotation(
+            connection_id,
+            &current,
+            &endpoint,
+            tls_policy,
+            &display_name,
+            &binding,
+            used_credential,
+        )
+        .map_err(RotationError::DeclarationInvalid)?;
         let mut tx = self
             .pool
             .begin()
             .await
             .map_err(|_| RotationError::Storage)?;
-        let update = sqlx::query(
-            "UPDATE provider_connections SET endpoint = ?, tls_policy = ?, display_name = ?, secret_ref = ?, secret_provider_ref = ?, secret_account_ref = ?, state = 'active', revision = ?, time_updated = ? WHERE id = ? AND revision = ?",
-        )
-        .bind(endpoint.as_str())
-        .bind(tls_key(tls_policy))
-        .bind(&display_name)
-        .bind(binding.secret_ref.as_str())
-        .bind(&binding.provider_ref)
-        .bind(&binding.account_ref)
-        .bind(new_revision as i64)
-        .bind(now_millis())
-        .bind(connection_id.as_str())
-        .bind(expected_revision as i64)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| RotationError::Storage)?;
-        if update.rows_affected() != 1 {
+        let projected = NewProviderConnection {
+            provider_kind: provider_kind_from_declaration(&binding.provider_ref),
+            display_name: display_name.clone(),
+            endpoint: endpoint.clone(),
+            tls_policy,
+            scope: current.scope.clone(),
+            secret_binding: Some(binding.clone()),
+        };
+        let updated = store
+            .apply_definition(
+                &mut tx,
+                connection_id,
+                &projected,
+                ProviderConnectionState::Active,
+                new_revision,
+                Some(expected_revision),
+            )
+            .await
+            .map_err(|_| RotationError::Storage)?;
+        if updated != 1 {
             drop(tx);
             if staged_secret.is_some() {
-                let _ = credential_store.remove(&provider_ref, Some(&binding.account_ref));
+                if let Some(credential_store) = credential_store.as_ref() {
+                    let _ = credential_store.remove(&provider_ref, Some(&binding.account_ref));
+                }
             }
             return Err(RotationError::StaleRevision);
         }
+        // The declaration is written before the transaction commits, so a failed file write rolls
+        // the row back and a failed commit leaves the file for reconcile to project.
+        if let Err(error) = write_global_declaration(
+            self.declaration_config_path.as_deref(),
+            connection_id,
+            &declaration,
+        ) {
+            let _ = tx.rollback().await;
+            if staged_secret.is_some() {
+                if let Some(credential_store) = credential_store.as_ref() {
+                    let _ = credential_store.remove(&provider_ref, Some(&binding.account_ref));
+                }
+            }
+            return Err(rotation_declaration_error(error));
+        }
+        // Write the ownership marker after the declaration; a marker without a declaration would
+        // let reconcile purge the row it was meant to describe.
+        store
+            .adopt_config_materialized_in(&mut tx, connection_id)
+            .await
+            .map_err(|_| RotationError::Storage)?;
         let old_catalog = sqlx::query_scalar::<_, Option<String>>(
             "SELECT catalog_revision FROM provider_connection_health WHERE connection_id = ?",
         )
@@ -1250,16 +1565,8 @@ impl ProviderConnectionProvisioner {
         .await
         .map_err(|_| RotationError::Storage)?
         .flatten();
-        // The copy shortcut is only valid when the previous revision actually
-        // holds the catalog to copy. Matching digests alone are not enough: if
-        // the catalog was ever stranded behind a revision bump, `old_catalog`
-        // can still equal the probe digest (the upstream catalog genuinely did
-        // not change) while `expected_revision` holds no rows at all. The copy
-        // then inserts nothing, the catalog stays empty at the new revision,
-        // and no later rotate or refresh can ever rebuild it — `/connections`
-        // reports zero models forever. Observed live on a connection at
-        // revision 16 whose models were stranded at revisions 1-3, through a
-        // rotate that reported success.
+        // The copy shortcut is valid only when the previous revision holds the catalog; matching
+        // digests alone can copy nothing while stranding an empty catalog.
         let previous_catalog_rows: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM provider_connection_models WHERE connection_id = ? AND revision = ?",
         )
@@ -1296,16 +1603,15 @@ impl ProviderConnectionProvisioner {
                     .map_err(|_| RotationError::Storage)?;
             }
         }
-        // A rotation/refresh installs a new revision, so the credential verdict is
-        // re-derived from *this* probe rather than inherited: the previous
-        // revision's verdict described a different credential.
-        sqlx::query("UPDATE provider_connection_health SET revision = ?, status = 'healthy', credential_status = ?, reason_code = NULL, duration_ms = ?, checked_at = ?, catalog_revision = ? WHERE connection_id = ?")
+        // A rotation/refresh re-derives the credential verdict from this probe; upsert because a
+        // config-materialized connection has no health row before its first probe.
+        sqlx::query("INSERT INTO provider_connection_health (connection_id, revision, status, credential_status, reason_code, duration_ms, checked_at, catalog_revision) VALUES (?, ?, 'healthy', ?, NULL, ?, ?, ?) ON CONFLICT(connection_id) DO UPDATE SET revision = excluded.revision, status = excluded.status, credential_status = excluded.credential_status, reason_code = NULL, duration_ms = excluded.duration_ms, checked_at = excluded.checked_at, catalog_revision = excluded.catalog_revision")
+            .bind(connection_id.as_str())
             .bind(new_revision as i64)
             .bind(probe_result.credential.code())
             .bind(probe_result.duration_ms as i64)
             .bind(now_millis())
             .bind(&probe_result.catalog_revision)
-            .bind(connection_id.as_str())
             .execute(&mut *tx)
             .await
             .map_err(|_| RotationError::Storage)?;
@@ -1332,9 +1638,9 @@ impl ProviderConnectionProvisioner {
         tx.commit().await.map_err(|_| RotationError::Storage)?;
 
         if staged_secret.is_some() && delete_previous_on_commit {
-            if let Some(old) = old_binding {
+            if let (Some(old), Some(credential_store)) = (old_binding, credential_store.as_ref()) {
                 self.prune_superseded_credential(
-                    &credential_store,
+                    credential_store,
                     &old.provider_ref,
                     &old.account_ref,
                     Some(connection_id.as_str()),
@@ -1441,11 +1747,8 @@ impl ProviderConnectionProvisioner {
             )
             .bind(refresh_error_code(error))
             .bind(now_millis())
-            // Only a genuine typed 401/403 may move the credential axis. Every
-            // other refresh failure (timeout, endpoint policy, bounded body,
-            // cancellation, storage) leaves `credential_status` untouched — a
-            // transient failure must never read as an invalid key, which would
-            // erase a valid credential's verified state on a bad network day.
+            // Only a genuine typed 401/403 moves the credential axis; transient/storage failures
+            // leave `credential_status` untouched so a bad network day never erases verification.
             .bind(i64::from(matches!(error, RefreshError::CredentialRejected)))
             .bind(CredentialVerification::AuthenticationFailed.code())
             .bind(connection_id.as_str())
@@ -1493,11 +1796,8 @@ impl ProviderConnectionProvisioner {
             .map(|entry| entry.value().clone())
     }
 
-    /// Purge durable metadata and, after the metadata transaction commits,
-    /// remove the exact credential binding that belonged to that connection.
-    /// Credential cleanup is best-effort because the metadata store is the
-    /// authoritative purge boundary; reconciliation removes any orphan left
-    /// by a credential-store failure.
+    /// Purge durable metadata, then best-effort remove the exact credential binding;
+    /// the metadata transaction is the authoritative purge boundary.
     pub async fn purge(
         &self,
         connection_id: &ProviderConnectionId,
@@ -1512,11 +1812,8 @@ impl ProviderConnectionProvisioner {
             .await
     }
 
-    /// One-step delete for the operator's `d` verb: tombstone, then purge.
-    ///
-    /// Sharing [`Self::purge`] keeps the two verbs on one removal boundary —
-    /// a deleted connection drops its credential binding exactly like a purged
-    /// one, and a `Blocked` outcome leaves the tombstone for `p` to finish.
+    /// One-step delete for `d`: tombstone then purge through [`Self::purge`]; a `Blocked`
+    /// outcome leaves the tombstone for `p` to finish.
     pub async fn delete(
         &self,
         connection_id: &ProviderConnectionId,
@@ -1527,13 +1824,25 @@ impl ProviderConnectionProvisioner {
     > {
         let store =
             codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
-        // Read the binding before the row goes away: purge removes the row,
-        // and the credential it referenced has to be dropped with it or it is
-        // orphaned with nothing left referencing it.
-        let binding = store
-            .get(connection_id)
-            .await?
-            .and_then(|connection| connection.secret_binding);
+        // Read the binding before the row goes away so the credential is dropped with it.
+        let current = store.get(connection_id).await?;
+        if current.is_some() && store.is_config_materialized(connection_id).await? {
+            let declarations = read_global_declarations(self.declaration_config_path.as_deref())
+                .map_err(|_| {
+                    codegg_core::provider_connections::ProviderConnectionError::Invalid(
+                        "global provider connection configuration could not be read".to_owned(),
+                    )
+                })?;
+            if declarations.contains_key(connection_id.as_str()) {
+                remove_global_declaration(self.declaration_config_path.as_deref(), connection_id)
+                    .map_err(|_| {
+                    codegg_core::provider_connections::ProviderConnectionError::Invalid(
+                        "global provider connection declaration could not be removed".to_owned(),
+                    )
+                })?;
+            }
+        }
+        let binding = current.and_then(|connection| connection.secret_binding);
         let outcome = store
             .delete_permanently(connection_id, expected_revision)
             .await?;
@@ -1559,11 +1868,8 @@ impl ProviderConnectionProvisioner {
         Ok(outcome)
     }
 
-    /// Drop the credential a removed connection pointed at.
-    ///
-    /// Only on `Purged`: a `Blocked` outcome leaves the tombstone in place,
-    /// and a tombstoned row still needs its binding to be diagnosable and to
-    /// be purgeable once the references clear.
+    /// Drop the credential a removed connection pointed at, only on `Purged`; a `Blocked`
+    /// tombstone still needs its binding diagnosable/purgeable.
     fn drop_credential_if_purged(
         &self,
         binding: Option<codegg_core::provider_connections::SecretBindingLocator>,
@@ -1621,15 +1927,20 @@ impl ProviderConnectionProvisioner {
         }
         let binding = current
             .secret_binding
-            .ok_or(RefreshError::CredentialMissing)?;
-        let store_credentials = self
-            .credential_store
             .clone()
             .ok_or(RefreshError::CredentialMissing)?;
-        let api_key = store_credentials
-            .get_plaintext(&binding.provider_ref, Some(&binding.account_ref), |_| true)
-            .map_err(|_| RefreshError::CredentialMissing)?
-            .ok_or(RefreshError::CredentialMissing)?;
+        let optional_credential = provider_is_credential_optional(&binding.provider_ref);
+        let stored_key = match self.credential_store.clone() {
+            Some(store) => store
+                .get_plaintext(&binding.provider_ref, Some(&binding.account_ref), |_| true)
+                .map_err(|_| RefreshError::CredentialMissing)?,
+            None => None,
+        };
+        let (api_key, used_credential) = match stored_key {
+            Some(value) => (value, true),
+            None if optional_credential => (String::new(), false),
+            None => return Err(RefreshError::CredentialMissing),
+        };
         let config = super::load_config_or_default();
         let refresh_config = config.provider_connections.unwrap_or_default();
         let probe_options = codegg_providers::EggpoolProbeOptions {
@@ -1638,7 +1949,7 @@ impl ProviderConnectionProvisioner {
             overall_timeout: Duration::from_millis(refresh_config.refresh_overall_timeout_ms),
             ..codegg_providers::EggpoolProbeOptions::default()
         };
-        let probe_result = tokio::time::timeout(
+        let mut probe_result = tokio::time::timeout(
             Duration::from_millis(refresh_config.refresh_overall_timeout_ms),
             probe_with_options(
                 current.endpoint.as_str(),
@@ -1654,14 +1965,16 @@ impl ProviderConnectionProvisioner {
             ProbeReason::Timeout => RefreshError::Timeout,
             ProbeReason::CatalogOversized => RefreshError::BoundedBody,
             ProbeReason::Cancelled => RefreshError::Cancelled,
-            // A typed 401/403 from an authenticated request is the only
-            // refresh failure that says anything about the credential.
+            // A typed 401/403 from an authenticated request is the only refresh failure about the credential.
             ProbeReason::AuthenticationFailed => RefreshError::CredentialRejected,
             ProbeReason::RedirectDisallowed | ProbeReason::TlsFailed => {
                 RefreshError::EndpointPolicy
             }
             _ => RefreshError::Unknown,
         })?;
+        if !used_credential {
+            probe_result.credential = CredentialVerification::NoCredentialRequired;
+        }
         let mut tx = self.pool.begin().await.map_err(|_| RefreshError::Storage)?;
         let old_catalog = sqlx::query_scalar::<_, Option<String>>(
             "SELECT catalog_revision FROM provider_connection_health WHERE connection_id = ?",
@@ -1671,13 +1984,8 @@ impl ProviderConnectionProvisioner {
         .await
         .map_err(|_| RefreshError::Storage)?
         .flatten();
-        // A matching digest means the upstream catalog did not change, so there is
-        // nothing to promote. It does NOT mean this connection already holds
-        // its catalog: when the local rows are missing at the current revision
-        // — the state a stranded catalog leaves behind — refresh took the
-        // no-op branch, wrote no models, and could never repair it no matter
-        // how many times it was pressed. An absent catalog counts as changed so
-        // refresh rebuilds it.
+        // A matching digest means upstream did not change, but missing local rows at the current
+        // revision still require a rebuild; treat an absent catalog as changed.
         let current_catalog_rows: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM provider_connection_models WHERE connection_id = ? AND revision = ?",
         )
@@ -1716,23 +2024,22 @@ impl ProviderConnectionProvisioner {
         } else {
             current.revision
         };
-        // A refresh rediscovers the catalog for the *same* credential, so it
-        // only promotes the credential axis when this refresh's own bounded
-        // completion accepted the key. `Unverified` (empty catalog, timeout,
-        // cancellation, an unresolvable surface, a non-auth status) must leave
-        // the stored verdict exactly as it was: a routine catalog refresh, or a
-        // bad network day, must never erase a durable `verified` (or a genuine
-        // `authentication_failed`) that came from real inference. Rotation is
-        // different: it installs a new credential, so the verdict is re-derived
-        // from that probe.
-        sqlx::query("UPDATE provider_connection_health SET revision = ?, status = 'healthy', credential_status = CASE WHEN ? THEN ? ELSE credential_status END, reason_code = NULL, duration_ms = ?, checked_at = ?, catalog_revision = ? WHERE connection_id = ?")
+        // A refresh rediscovers with the same credential, so only an accepted completion promotes
+        // the credential axis; `Unverified` leaves the stored verdict untouched.
+        let promotes_credential = probe_result.credential.is_verified()
+            || matches!(
+                probe_result.credential,
+                CredentialVerification::NoCredentialRequired
+            );
+        // Upsert: a config-materialized connection has no health row until a probe observes it.
+        sqlx::query("INSERT INTO provider_connection_health (connection_id, revision, status, credential_status, reason_code, duration_ms, checked_at, catalog_revision) VALUES (?, ?, 'healthy', ?, NULL, ?, ?, ?) ON CONFLICT(connection_id) DO UPDATE SET revision = excluded.revision, status = excluded.status, credential_status = CASE WHEN ? THEN excluded.credential_status ELSE credential_status END, reason_code = NULL, duration_ms = excluded.duration_ms, checked_at = excluded.checked_at, catalog_revision = excluded.catalog_revision")
+            .bind(connection_id.as_str())
             .bind(revision as i64)
-            .bind(i64::from(probe_result.credential.is_verified()))
-            .bind(CredentialVerification::Verified.code())
+            .bind(probe_result.credential.code())
             .bind(probe_result.duration_ms as i64)
             .bind(now_millis())
             .bind(&probe_result.catalog_revision)
-            .bind(connection_id.as_str())
+            .bind(i64::from(promotes_credential))
             .execute(&mut *tx)
             .await
             .map_err(|_| RefreshError::Storage)?;
@@ -1813,29 +2120,9 @@ impl ProviderConnectionProvisioner {
         })
     }
 
-    /// Bounded, non-secret discriminator for the bound credential.
-    ///
-    /// Decryption happens here, in the root crate, because `codegg-core` must
-    /// stay credential-free and `codegg-protocol` must never see plaintext.
-    /// Only [`codegg_providers::credential_tail_hint`]'s `…abcd` tail reaches
-    /// the wire, and only when a binding exists — the plaintext itself is
-    /// dropped immediately and is never logged.
-    ///
-    /// Scoping, deliberately narrow:
-    ///
-    /// - Only the *previous* binding of the connection being rotated or
-    ///   replaced is considered. Records that no connection ever bound (a
-    ///   key added by hand, or a leftover from an older build) are never
-    ///   swept here: nothing proves they are disposable, and deleting them
-    ///   would destroy credentials an unbound session still needs.
-    /// - The record is removed only when it is **provably unreferenced** by
-    ///   any other connection row. A credential two connections share is
-    ///   kept and reported; deleting it would silently break the second
-    ///   connection.
-    /// - `keep_account` is the binding the just-committed write claimed, so a
-    ///   rotation can never delete the credential it just installed.
-    /// - An unreadable connection store counts as "still referenced": the
-    ///   default is to keep the record and say so.
+    /// Bounded, non-secret discriminator for the bound credential: decryption happens here
+    /// and only the `…abcd` tail reaches the wire; plaintext is dropped immediately.
+    /// Cleanup is narrow: only the previous binding of a rotated/replaced connection, and only when provably unreferenced by any other connection row.
     async fn prune_superseded_credential(
         &self,
         store: &codegg_providers::CredentialStore,
@@ -1868,10 +2155,7 @@ impl ProviderConnectionProvisioner {
         }
     }
 
-    /// `true` when a connection other than `except` still binds this account.
-    ///
-    /// Raw SQL stays inside this store: pruning a credential is only safe once
-    /// no connection row can point at it.
+    /// `true` when a connection other than `except` still binds this account; raw SQL stays in this store.
     async fn credential_account_referenced(
         &self,
         provider_ref: &str,
@@ -1914,9 +2198,7 @@ impl ProviderConnectionProvisioner {
         }
     }
 
-    /// Best-effort by design: an absent hint is a missing discriminator, never
-    /// a provisioning error, so an unreadable credential store degrades the
-    /// picker instead of failing a connection list.
+    /// Best-effort: an unreadable credential store degrades the picker rather than failing a connection list.
     async fn credential_hint(&self, connection: &ProviderConnection) -> Option<String> {
         let store = self.credential_store.as_ref()?;
         let binding = connection.secret_binding.as_ref()?;
@@ -1926,60 +2208,866 @@ impl ProviderConnectionProvisioner {
         codegg_providers::credential_tail_hint(&plaintext)
     }
 
-    async fn reconcile_once(&self) {
-        if self.reconciled.load(Ordering::Acquire) {
-            return;
-        }
-        if let Err(error) = sqlx::query(
-            "DELETE FROM provider_connection_references WHERE reference_kind = 'provisioning_operation' AND reference_id NOT IN (SELECT operation_id FROM provider_provisioning WHERE state IN ('staged', 'probing'))",
-        )
-        .execute(&self.pool)
-        .await
+    async fn mark_declaration_credential_missing(
+        &self,
+        connection_id: &ProviderConnectionId,
+        connection: &NewProviderConnection,
+    ) {
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
+        if let Err(error) = store
+            .materialize_declaration(
+                connection_id,
+                connection.clone(),
+                ProviderConnectionState::CredentialMissing,
+            )
+            .await
         {
-            tracing::warn!(?error, "eggpool reconcile orphan reference cleanup failed");
+            tracing::warn!(?error, %connection_id, "provider declaration credential-missing state could not be retained");
         }
-        let rows = match sqlx::query_as::<_, (String, String, String)>(
-            "SELECT operation_id, secret_provider_ref, secret_account_ref FROM provider_provisioning WHERE state IN ('staged', 'probing')",
+    }
+
+    async fn mark_declaration_failed(
+        &self,
+        connection_id: &ProviderConnectionId,
+        connection: &NewProviderConnection,
+    ) {
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
+        if let Err(error) = store
+            .materialize_declaration(
+                connection_id,
+                connection.clone(),
+                ProviderConnectionState::Error,
+            )
+            .await
+        {
+            tracing::warn!(?error, %connection_id, "failed provider declaration state could not be retained");
+        }
+    }
+
+    async fn reconcile_once(&self) -> Result<(), EggpoolError> {
+        if !self.reconciled.load(Ordering::Acquire) {
+            if let Err(error) = sqlx::query(
+                "DELETE FROM provider_connection_references WHERE reference_kind = 'provisioning_operation' AND reference_id NOT IN (SELECT operation_id FROM provider_provisioning WHERE state IN ('staged', 'probing'))",
+            )
+            .execute(&self.pool)
+            .await
+            {
+                tracing::warn!(?error, "provider connection orphan reference cleanup failed");
+            }
+            let rows = sqlx::query_as::<_, (String, String, String)>(
+                "SELECT operation_id, secret_provider_ref, secret_account_ref FROM provider_provisioning WHERE state IN ('staged', 'probing')",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| EggpoolError::Storage)?;
+            if rows.is_empty() {
+                self.reconciled.store(true, Ordering::Release);
+            } else if let Some(credentials) = self.credential_store.clone() {
+                for (operation_id, provider, account) in rows {
+                    if let Err(error) = credentials.remove(&provider, Some(&account)) {
+                        tracing::warn!(?error, %operation_id, "provider connection credential cleanup failed");
+                    }
+                    if let Err(error) = sqlx::query("UPDATE provider_provisioning SET state = 'failed', failure_code = 'daemon_restarted', time_updated = ? WHERE operation_id = ?")
+                        .bind(now_millis())
+                        .bind(operation_id.clone())
+                        .execute(&self.pool)
+                        .await
+                    {
+                        tracing::error!(?error, %operation_id, "provider connection restart state transition failed");
+                    }
+                }
+                self.reconciled.store(true, Ordering::Release);
+            }
+        }
+
+        let declarations = read_global_declarations(self.declaration_config_path.as_deref())?;
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
+        let in_progress = sqlx::query_scalar::<_, String>(
+            "SELECT connection_id FROM provider_provisioning WHERE state IN ('staged', 'probing')",
         )
         .fetch_all(&self.pool)
         .await
+        .map_err(|_| EggpoolError::Storage)?
+        .into_iter()
+        .collect::<HashSet<_>>();
+        let mut declared_ids = HashSet::with_capacity(declarations.len());
+        for (raw_id, declaration) in declarations {
+            let id = ProviderConnectionId::parse(&raw_id)
+                .map_err(|_| EggpoolError::InvalidDeclaration)?;
+            declared_ids.insert(raw_id.clone());
+            if in_progress.contains(&raw_id) {
+                continue;
+            }
+            let declaration = declaration
+                .resolve(
+                    &raw_id,
+                    Some(ConfigLayerKind::Global),
+                    Some(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID),
+                )
+                .map_err(|_| EggpoolError::InvalidDeclaration)?;
+            let current = store.get(&id).await.map_err(|_| EggpoolError::Storage)?;
+            let was_config_materialized = if current.is_some() {
+                store
+                    .is_config_materialized(&id)
+                    .await
+                    .map_err(|_| EggpoolError::Storage)?
+            } else {
+                false
+            };
+            let (input, state) =
+                declaration_input(&id, &declaration, self.credential_store.as_ref())?;
+            let mut retraction_failed = false;
+            if was_config_materialized {
+                if let Some(previous) = current.as_ref().and_then(|row| row.secret_binding.as_ref())
+                {
+                    let retained = input.secret_binding.as_ref().is_some_and(|binding| {
+                        binding.provider_ref == previous.provider_ref
+                            && binding.account_ref == previous.account_ref
+                    });
+                    if !retained {
+                        match self.credential_store.as_ref() {
+                            Some(credentials) => {
+                                if credentials
+                                    .remove(&previous.provider_ref, Some(&previous.account_ref))
+                                    .is_err()
+                                {
+                                    tracing::warn!(
+                                        %id,
+                                        provider_id = %previous.provider_ref,
+                                        account_id = %previous.account_ref,
+                                        reason = "credential_store_retraction_failed",
+                                        "provider declaration credential could not be retracted"
+                                    );
+                                    retraction_failed = true;
+                                }
+                            }
+                            None => {
+                                tracing::warn!(
+                                    %id,
+                                    provider_id = %previous.provider_ref,
+                                    account_id = %previous.account_ref,
+                                    reason = "credential_store_unavailable",
+                                    "provider declaration credential could not be retracted"
+                                );
+                                retraction_failed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            match store.materialize_declaration(&id, input, state).await {
+                Ok(_) => {}
+                // One un-materializable declaration must not fail the pass.
+                Err(codegg_core::provider_connections::ProviderConnectionError::Conflict) => {
+                    tracing::warn!(
+                        %id,
+                        reason = "materialization_conflict",
+                        "declared provider connection cannot be materialized"
+                    );
+                }
+                Err(_) => return Err(EggpoolError::InvalidDeclaration),
+            }
+            if retraction_failed {
+                return Err(EggpoolError::CredentialStore);
+            }
+        }
+
+        for id in store
+            .config_materialized_ids()
+            .await
+            .map_err(|_| EggpoolError::Storage)?
         {
-            Ok(rows) => rows,
-            Err(_) => return,
-        };
-        if rows.is_empty() {
-            self.reconciled.store(true, Ordering::Release);
-            return;
-        }
-        let Some(store) = self.credential_store.clone() else {
-            return;
-        };
-        for (operation_id, provider, account) in rows {
-            if let Err(error) = store.remove(&provider, Some(&account)) {
-                tracing::warn!(?error, %operation_id, "eggpool reconcile credential cleanup failed");
+            if declared_ids.contains(id.as_str()) || in_progress.contains(id.as_str()) {
+                continue;
             }
-            if let Err(error) = sqlx::query("UPDATE provider_provisioning SET state = 'failed', failure_code = 'daemon_restarted', time_updated = ? WHERE operation_id = ?")
-                .bind(now_millis())
-                .bind(operation_id.clone())
-                .execute(&self.pool)
-                .await
+            let Some(connection) = store.get(&id).await.map_err(|_| EggpoolError::Storage)? else {
+                continue;
+            };
+            // A replaced connection keeps its row; an explicit removal is purged.
+            if connection.state == ProviderConnectionState::Tombstoned
+                && self.retired_by_replacement(&id).await
             {
-                tracing::error!(?error, %operation_id, "eggpool reconcile state transition failed");
+                continue;
+            }
+            match self.delete(&id, connection.revision).await {
+                Ok(codegg_core::provider_connections::PurgeOutcome::Blocked(_)) => {
+                    tracing::warn!(%id, "provider connection removal is pending an in-flight reference");
+                }
+                Ok(codegg_core::provider_connections::PurgeOutcome::Purged) => {}
+                Err(_) => return Err(EggpoolError::Storage),
             }
         }
-        self.reconciled.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Whether the catalog retired this connection by replacement (row stays) or removal (row purged).
+    async fn retired_by_replacement(&self, id: &ProviderConnectionId) -> bool {
+        let count = async |action: &'static str| {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM provider_connection_audit_events WHERE connection_id = ? AND action = ?",
+            )
+            .bind(id.as_str())
+            .bind(action)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(0)
+        };
+        if count("replace:superseded").await == 0 {
+            return false;
+        }
+        count("transition:tombstoned").await == 0
+    }
+
+    /// Import provider connections that predate the configuration file. One-time migration
+    /// run only on operator request: one atomic file replace, dry run writes nothing. Candidates
+    /// are rows with no `config:materialized` event; an existing declaration adopts its row;
+    /// the ownership marker is recorded after the file write.
+    pub async fn import_declarations(
+        &self,
+        dry_run: bool,
+    ) -> Result<ConnectionImportReport, EggpoolError> {
+        let path = self
+            .declaration_config_path
+            .clone()
+            .or_else(codegg_config::global_config_path)
+            .ok_or(EggpoolError::DeclarationRead)?;
+        let declarations = read_global_declarations(self.declaration_config_path.as_deref())?;
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
+        let rows = store.list().await.map_err(|_| EggpoolError::Storage)?;
+        let owned = store
+            .config_materialized_ids()
+            .await
+            .map_err(|_| EggpoolError::Storage)?
+            .into_iter()
+            .map(|id| id.as_str().to_owned())
+            .collect::<HashSet<_>>();
+
+        let mut report = ConnectionImportReport {
+            run_id: uuid::Uuid::new_v4().to_string(),
+            dry_run,
+            file: path.display().to_string(),
+            declarations_written: Vec::new(),
+            adopted: Vec::new(),
+            skipped: Vec::new(),
+        };
+        let mut deltas: Vec<ConfigDelta> = Vec::new();
+        for row in &rows {
+            let id = row.id.as_str();
+            // The file owns this row; a vanished declaration is a removal, never resurrected by import.
+            if owned.contains(id) {
+                continue;
+            }
+            // The declaration wins: the row is taken over, not rewritten.
+            if declarations.contains_key(id) {
+                report.adopted.push(id.to_owned());
+                continue;
+            }
+            if let Some(reason) = import_skip_reason(row.state) {
+                report.skipped.push(ConnectionImportSkip {
+                    id: id.to_owned(),
+                    reason: reason.to_owned(),
+                });
+                continue;
+            }
+            match declaration_for_import(&row.id, row) {
+                Ok(declaration) => {
+                    let value = serde_json::to_value(&declaration)
+                        .map_err(|_| EggpoolError::InvalidDeclaration)?;
+                    deltas.push(ConfigDelta::from_segments(["connections", id], value));
+                    report.declarations_written.push(id.to_owned());
+                }
+                Err(reason) => report.skipped.push(ConnectionImportSkip {
+                    id: id.to_owned(),
+                    reason,
+                }),
+            }
+        }
+        if dry_run {
+            return Ok(report);
+        }
+        if !deltas.is_empty() {
+            apply_deltas_to_path(&path, ConfigLayerKind::Global, &deltas).map_err(|error| {
+                match error {
+                    codegg_config::config_write::ConfigWriteError::Conflict { .. } => {
+                        EggpoolError::DeclarationConflict
+                    }
+                    codegg_config::config_write::ConfigWriteError::InvalidConnectionId {
+                        ..
+                    } => EggpoolError::InvalidDeclaration,
+                    _ => EggpoolError::DeclarationWrite,
+                }
+            })?;
+        }
+        let mut taken = report.declarations_written.clone();
+        taken.extend(report.adopted.iter().cloned());
+        for id in &taken {
+            let Ok(connection_id) = ProviderConnectionId::parse(id) else {
+                continue;
+            };
+            if let Err(error) = store.adopt_config_materialized(&connection_id).await {
+                // The declaration is in the file but the row is not yet owned; the next run adopts it.
+                tracing::warn!(%id, ?error, "imported provider connection could not be adopted");
+            }
+        }
+        if !taken.is_empty() {
+            write_import_receipt(&path, &report)?;
+        }
+        Ok(report)
     }
 }
 
-/// Provider-neutral normalization driven by the setup catalog.
-///
-/// Fixed-endpoint providers resolve to their catalog URL and reject
-/// caller-supplied endpoint material; endpoint-requiring providers validate a
-/// full user URL without imposing the Eggpool preset's default port or `/v1`
-/// path; proxy presets reuse the Eggpool host/port/TLS normalization with
-/// their own default port.
+fn read_global_declarations(
+    path_override: Option<&Path>,
+) -> Result<std::collections::HashMap<String, ConnectionDeclaration>, EggpoolError> {
+    let path = path_override
+        .map(Path::to_path_buf)
+        .or_else(codegg_config::global_config_path)
+        .ok_or(EggpoolError::DeclarationRead)?;
+    if !path.exists() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let config = codegg_config::load_config(&path).map_err(|_| EggpoolError::DeclarationRead)?;
+    config
+        .validate()
+        .map_err(|_| EggpoolError::InvalidDeclaration)?;
+    Ok(config.connections.unwrap_or_default())
+}
+
+fn write_global_declaration(
+    path_override: Option<&Path>,
+    id: &ProviderConnectionId,
+    declaration: &ConnectionDeclaration,
+) -> Result<(), EggpoolError> {
+    let value = serde_json::to_value(declaration).map_err(|_| EggpoolError::InvalidDeclaration)?;
+    let delta = ConfigDelta::from_segments(["connections", id.as_str()], value);
+    apply_global_declaration_delta(path_override, &delta)
+}
+
+fn remove_global_declaration(
+    path_override: Option<&Path>,
+    id: &ProviderConnectionId,
+) -> Result<(), EggpoolError> {
+    let delta = ConfigDelta::remove_from_segments(["connections", id.as_str()]);
+    apply_global_declaration_delta(path_override, &delta)
+}
+
+fn apply_global_declaration_delta(
+    path_override: Option<&Path>,
+    delta: &ConfigDelta,
+) -> Result<(), EggpoolError> {
+    let result = match path_override {
+        Some(path) => {
+            codegg_config::config_write::apply_delta_to_path(path, ConfigLayerKind::Global, delta)
+        }
+        None => apply_delta(ConfigLayerKind::Global, delta),
+    };
+    result.map(|_| ()).map_err(|error| match error {
+        codegg_config::config_write::ConfigWriteError::Conflict { .. } => {
+            EggpoolError::DeclarationConflict
+        }
+        codegg_config::config_write::ConfigWriteError::InvalidConnectionId { .. } => {
+            EggpoolError::InvalidDeclaration
+        }
+        _ => EggpoolError::DeclarationWrite,
+    })
+}
+
+/// The declaration scope a row's scope projects onto.
+fn connection_scope(scope: &ProviderScope) -> ConnectionScope {
+    match scope {
+        ProviderScope::Personal { owner } => ConnectionScope {
+            kind: ConnectionScopeKind::Personal,
+            owner: Some(owner.as_str().to_owned()),
+            project_id: None,
+            deployment_id: None,
+        },
+        ProviderScope::Project { project_id } => ConnectionScope {
+            kind: ConnectionScopeKind::Project,
+            owner: None,
+            project_id: Some(project_id.as_str().to_owned()),
+            deployment_id: None,
+        },
+        ProviderScope::Deployment { deployment_id } => ConnectionScope {
+            kind: ConnectionScopeKind::Deployment,
+            owner: None,
+            project_id: None,
+            deployment_id: Some(deployment_id.clone()),
+        },
+    }
+}
+
+/// The declaration that describes a connection the rotation just declared, resolved as
+/// the file resolves it so a form the file would refuse is never written.
+fn declaration_for_rotation(
+    id: &ProviderConnectionId,
+    current: &ProviderConnection,
+    endpoint: &Endpoint,
+    tls_policy: TlsPolicy,
+    display_name: &str,
+    binding: &codegg_core::provider_connections::SecretBindingLocator,
+    has_credential: bool,
+) -> Result<ConnectionDeclaration, String> {
+    let declaration = ConnectionDeclaration {
+        provider_kind: Some(binding.provider_ref.clone()),
+        display_name: Some(display_name.to_owned()),
+        endpoint: Some(endpoint.as_str().to_owned()),
+        tls_policy: Some(match tls_policy {
+            TlsPolicy::Required => ConnectionTlsPolicy::Required,
+            TlsPolicy::Optional => ConnectionTlsPolicy::Optional,
+            TlsPolicy::Disabled => ConnectionTlsPolicy::Disabled,
+        }),
+        scope: Some(connection_scope(&current.scope)),
+        auth: Some(if has_credential {
+            ConfigAuthConfig::Stored {
+                account_id: Some(binding.account_ref.clone()),
+            }
+        } else {
+            ConfigAuthConfig::None
+        }),
+        account_id: Some(binding.account_ref.clone()),
+        enabled: Some(true),
+    };
+    declaration
+        .resolve(
+            id.as_str(),
+            Some(ConfigLayerKind::Global),
+            Some(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID),
+        )
+        .map_err(|errors| errors.join("; "))
+}
+
+fn declaration_for_spec(spec: &NormalizedSpec, account_id: &str) -> ConnectionDeclaration {
+    ConnectionDeclaration {
+        provider_kind: Some(spec.provider_id.clone()),
+        display_name: Some(spec.display_name.clone()),
+        endpoint: Some(spec.endpoint.as_str().to_owned()),
+        tls_policy: Some(match spec.tls_policy {
+            TlsPolicy::Required => ConnectionTlsPolicy::Required,
+            TlsPolicy::Optional => ConnectionTlsPolicy::Optional,
+            TlsPolicy::Disabled => ConnectionTlsPolicy::Disabled,
+        }),
+        scope: Some(connection_scope(&spec.scope)),
+        auth: Some(if spec.has_credential {
+            ConfigAuthConfig::Stored {
+                account_id: Some(account_id.to_owned()),
+            }
+        } else {
+            ConfigAuthConfig::None
+        }),
+        account_id: Some(account_id.to_owned()),
+        enabled: Some(true),
+    }
+}
+
+fn import_skip_reason(state: ProviderConnectionState) -> Option<&'static str> {
+    match state {
+        ProviderConnectionState::Active | ProviderConnectionState::CredentialMissing => None,
+        ProviderConnectionState::Disabled => Some("the connection is disabled"),
+        ProviderConnectionState::Tombstoned => Some("the connection is retired"),
+        ProviderConnectionState::ProvisioningRotating => {
+            Some("the connection is still provisioning")
+        }
+        ProviderConnectionState::Error => Some("the connection is in an error state"),
+        ProviderConnectionState::Stale => Some("the connection is stale"),
+    }
+}
+
+/// The declaration for a row the file has not described yet; every field comes from
+/// the row, including the credential provider reference.
+fn declaration_for_row(row: &ProviderConnection) -> Result<ConnectionDeclaration, String> {
+    let binding = row.secret_binding.as_ref();
+    let provider_kind = match binding {
+        Some(binding) => binding.provider_ref.clone(),
+        None => row
+            .provider_kind
+            .storage_key()
+            .map_err(|error| error.to_string())?,
+    };
+    let account_id = binding
+        .map(|binding| binding.account_ref.clone())
+        .unwrap_or_else(|| row.id.as_str().to_owned());
+    Ok(ConnectionDeclaration {
+        provider_kind: Some(provider_kind),
+        display_name: Some(row.display_name.clone()),
+        endpoint: Some(row.endpoint.as_str().to_owned()),
+        tls_policy: Some(match row.tls_policy {
+            TlsPolicy::Required => ConnectionTlsPolicy::Required,
+            TlsPolicy::Optional => ConnectionTlsPolicy::Optional,
+            TlsPolicy::Disabled => ConnectionTlsPolicy::Disabled,
+        }),
+        scope: Some(connection_scope(&row.scope)),
+        auth: Some(ConfigAuthConfig::Stored {
+            account_id: Some(account_id.clone()),
+        }),
+        account_id: Some(account_id),
+        enabled: Some(true),
+    })
+}
+
+/// The declaration an import writes, resolved as the file resolves it; an undescribable
+/// row is reported instead of written.
+fn declaration_for_import(
+    id: &ProviderConnectionId,
+    row: &ProviderConnection,
+) -> Result<ConnectionDeclaration, String> {
+    let declaration = declaration_for_row(row)?;
+    let resolved = declaration
+        .resolve(
+            id.as_str(),
+            Some(ConfigLayerKind::Global),
+            Some(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID),
+        )
+        .map_err(|errors| errors.join("; "))?;
+    let tls_policy = match resolved.tls_policy {
+        Some(ConnectionTlsPolicy::Required) => TlsPolicy::Required,
+        Some(ConnectionTlsPolicy::Optional) => TlsPolicy::Optional,
+        Some(ConnectionTlsPolicy::Disabled) => TlsPolicy::Disabled,
+        None => return Err("the declaration has no TLS policy".to_owned()),
+    };
+    Endpoint::new(resolved.endpoint.as_deref().unwrap_or_default(), tls_policy)
+        .map_err(|error| error.to_string())?;
+    Ok(resolved)
+}
+
+/// Durable record of one import run beside the configuration file; the row ownership
+/// marker, not this receipt, makes a second run take nothing.
+fn write_import_receipt(
+    config_path: &Path,
+    report: &ConnectionImportReport,
+) -> Result<(), EggpoolError> {
+    let path = config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("connection-import.json");
+    let imported = report
+        .declarations_written
+        .iter()
+        .chain(report.adopted.iter())
+        .cloned()
+        .collect::<Vec<_>>();
+    let skipped = report
+        .skipped
+        .iter()
+        .map(|skip| serde_json::json!({ "id": skip.id, "reason": skip.reason }))
+        .collect::<Vec<_>>();
+    let receipt = serde_json::json!({
+        "run_id": report.run_id,
+        "file": report.file,
+        "time_created": now_millis(),
+        "imported": imported,
+        "skipped": skipped,
+    });
+    let body = serde_json::to_vec_pretty(&receipt).map_err(|_| EggpoolError::DeclarationWrite)?;
+    write_file_atomically(&path, &body)
+}
+
+/// Write a file through a temporary name and rename; a partial receipt would read as "took nothing".
+fn write_file_atomically(path: &Path, contents: &[u8]) -> Result<(), EggpoolError> {
+    let temporary = path.with_extension(format!(
+        "json.tmp.{}.{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::write(&temporary, contents).map_err(|_| EggpoolError::DeclarationWrite)?;
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        tracing::warn!(%error, path = %path.display(), "import receipt could not be replaced");
+        return Err(EggpoolError::DeclarationWrite);
+    }
+    Ok(())
+}
+
+fn provider_is_credential_optional(provider_id: &str) -> bool {
+    setup_catalog::setup_definition(provider_id)
+        .is_some_and(|definition| !definition.credential_required)
+}
+
+fn provider_connection_input(
+    spec: &NormalizedSpec,
+    account_id: &str,
+    secret_ref: SecretRef,
+) -> Result<NewProviderConnection, EggpoolError> {
+    let provider_kind = provider_kind_from_declaration(&spec.provider_id);
+    let secret_binding =
+        SecretBindingLocator::new(secret_ref, spec.provider_id.clone(), account_id)
+            .map_err(|_| EggpoolError::Storage)?;
+    Ok(NewProviderConnection {
+        provider_kind,
+        display_name: spec.display_name.clone(),
+        endpoint: spec.endpoint.clone(),
+        tls_policy: spec.tls_policy,
+        scope: spec.scope.clone(),
+        secret_binding: Some(secret_binding),
+    })
+}
+
+fn declaration_input(
+    id: &ProviderConnectionId,
+    declaration: &ConnectionDeclaration,
+    credentials: Option<&Arc<codegg_providers::CredentialStore>>,
+) -> Result<(NewProviderConnection, ProviderConnectionState), EggpoolError> {
+    let provider_id = declaration
+        .provider_kind
+        .as_deref()
+        .ok_or(EggpoolError::InvalidDeclaration)?;
+    let provider_kind = provider_kind_from_declaration(provider_id);
+    let display_name = declaration
+        .display_name
+        .clone()
+        .ok_or(EggpoolError::InvalidDeclaration)?;
+    let endpoint_value = declaration
+        .endpoint
+        .as_deref()
+        .ok_or(EggpoolError::InvalidDeclaration)?;
+    let tls_policy = match declaration
+        .tls_policy
+        .ok_or(EggpoolError::InvalidDeclaration)?
+    {
+        ConnectionTlsPolicy::Required => TlsPolicy::Required,
+        ConnectionTlsPolicy::Optional => TlsPolicy::Optional,
+        ConnectionTlsPolicy::Disabled => TlsPolicy::Disabled,
+    };
+    let endpoint =
+        Endpoint::new(endpoint_value, tls_policy).map_err(|_| EggpoolError::InvalidDeclaration)?;
+    let scope = declaration
+        .scope
+        .as_ref()
+        .ok_or(EggpoolError::InvalidDeclaration)?;
+    let scope = match scope.kind {
+        ConnectionScopeKind::Personal => ProviderScope::personal(
+            PrincipalId::parse(
+                scope
+                    .owner
+                    .as_deref()
+                    .ok_or(EggpoolError::InvalidDeclaration)?,
+            )
+            .map_err(|_| EggpoolError::InvalidDeclaration)?,
+        ),
+        ConnectionScopeKind::Project => ProviderScope::project(
+            ProjectId::parse(
+                scope
+                    .project_id
+                    .as_deref()
+                    .ok_or(EggpoolError::InvalidDeclaration)?,
+            )
+            .map_err(|_| EggpoolError::InvalidDeclaration)?,
+        ),
+        ConnectionScopeKind::Deployment => ProviderScope::deployment(
+            scope
+                .deployment_id
+                .clone()
+                .ok_or(EggpoolError::InvalidDeclaration)?,
+        )
+        .map_err(|_| EggpoolError::InvalidDeclaration)?,
+    };
+    let auth = declaration
+        .auth
+        .as_ref()
+        .ok_or(EggpoolError::InvalidDeclaration)?;
+    let account_id = match auth {
+        ConfigAuthConfig::Stored { account_id } => {
+            account_id.as_deref().unwrap_or(id.as_str()).to_owned()
+        }
+        _ => id.as_str().to_owned(),
+    };
+    let desired_binding = SecretBindingLocator::new(
+        SecretRef::parse(id.as_str()).map_err(|_| EggpoolError::InvalidDeclaration)?,
+        provider_id.to_owned(),
+        account_id.clone(),
+    )
+    .map_err(|_| EggpoolError::InvalidDeclaration)?;
+    let stored_auth = matches!(auth, ConfigAuthConfig::Stored { .. });
+    let credential_optional = provider_is_credential_optional(provider_id);
+    let provider_auth = provider_auth_config(auth);
+    let resolver_context = codegg_providers::ResolverContext {
+        provider_id: provider_id.to_owned(),
+        account_id: stored_auth.then(|| account_id.clone()),
+        store: if stored_auth {
+            credentials.cloned()
+        } else {
+            None
+        },
+        capability: codegg_providers::credential_capability_for(provider_id),
+        ..Default::default()
+    };
+    let mut secret_binding = None;
+    let mut credential_reason = None;
+    if matches!(auth, ConfigAuthConfig::None) && credential_optional {
+        secret_binding = Some(desired_binding);
+    } else {
+        match codegg_providers::AuthResolver::new().resolve(Some(&provider_auth), &resolver_context)
+        {
+            Ok(Some(resolved)) if !resolved.credential.secret.is_empty() => {
+                if let Some(credentials) = credentials {
+                    let existing = credentials
+                        .get_credential(provider_id, Some(&account_id))
+                        .ok()
+                        .flatten();
+                    // An OAuth refreshable envelope is authoritative; never overwrite with plaintext bearer projection.
+                    let oauth_preserved = existing
+                        .as_ref()
+                        .is_some_and(|credential| credential.is_oauth())
+                        && resolved.credential.is_oauth();
+                    let unchanged = oauth_preserved
+                        || existing.as_ref().is_some_and(|credential| {
+                            credential.secret == resolved.credential.secret
+                                && credential.kind == resolved.credential.kind
+                                && credential.expires_at == resolved.credential.expires_at
+                        });
+                    if !unchanged {
+                        if credentials
+                            .find_record(provider_id, Some(&account_id))
+                            .is_some()
+                        {
+                            tracing::info!(
+                                %id,
+                                provider_id,
+                                account_id,
+                                "config-materialized connection overwrites an existing credential"
+                            );
+                        }
+                        if let Err(error) = credentials.put(
+                            provider_id,
+                            Some(&account_id),
+                            resolved.credential.kind,
+                            &resolved.credential.secret,
+                            resolved.credential.expires_at,
+                            Vec::new(),
+                        ) {
+                            credential_reason = Some(declaration_auth_failure_reason(&error));
+                            if credentials.remove(provider_id, Some(&account_id)).is_err() {
+                                tracing::warn!(
+                                    %id,
+                                    provider_id,
+                                    account_id,
+                                    reason = "credential_store_cleanup_failed",
+                                    "provider declaration credential cleanup failed"
+                                );
+                            }
+                        } else {
+                            secret_binding = Some(desired_binding);
+                        }
+                    } else {
+                        secret_binding = Some(desired_binding);
+                    }
+                } else {
+                    credential_reason = Some("credential_store_unavailable");
+                }
+            }
+            Ok(Some(_)) => credential_reason = Some("empty_credential"),
+            Ok(None) => credential_reason = Some("no_credential_resolved"),
+            Err(error) => credential_reason = Some(declaration_auth_failure_reason(&error)),
+        }
+    }
+    if let Some(reason) = credential_reason {
+        tracing::warn!(
+            %id,
+            provider_id,
+            account_id,
+            reason,
+            "provider declaration credential could not be resolved"
+        );
+    }
+    let state = if declaration.enabled == Some(false) {
+        ProviderConnectionState::Disabled
+    } else if secret_binding.is_some() {
+        ProviderConnectionState::Active
+    } else {
+        ProviderConnectionState::CredentialMissing
+    };
+    Ok((
+        NewProviderConnection {
+            provider_kind,
+            display_name,
+            endpoint,
+            tls_policy,
+            scope,
+            secret_binding,
+        },
+        state,
+    ))
+}
+
+fn provider_auth_config(auth: &ConfigAuthConfig) -> codegg_providers::AuthConfig {
+    match auth {
+        ConfigAuthConfig::ApiKey {
+            env,
+            value,
+            encrypted_value,
+        } => codegg_providers::AuthConfig::ApiKey {
+            env: env.clone(),
+            value: value.clone(),
+            encrypted_value: encrypted_value.clone(),
+        },
+        ConfigAuthConfig::Stored { account_id } => codegg_providers::AuthConfig::Stored {
+            account_id: account_id.clone(),
+        },
+        ConfigAuthConfig::ExternalCommand {
+            command,
+            args,
+            timeout_ms,
+        } => codegg_providers::AuthConfig::ExternalCommand {
+            command: command.clone(),
+            args: args.clone(),
+            timeout_ms: *timeout_ms,
+        },
+        ConfigAuthConfig::OAuthDevice {
+            client_id,
+            scopes,
+            auth_url,
+            token_url,
+        } => codegg_providers::AuthConfig::OAuthDevice {
+            client_id: client_id.clone(),
+            scopes: scopes.clone(),
+            auth_url: auth_url.clone(),
+            token_url: token_url.clone(),
+        },
+        ConfigAuthConfig::None => codegg_providers::AuthConfig::None,
+    }
+}
+
+fn declaration_auth_failure_reason(error: &codegg_providers::AuthError) -> &'static str {
+    match error {
+        codegg_providers::AuthError::NotFound(_) => "credential_not_found",
+        codegg_providers::AuthError::Expired(_) => "credential_expired",
+        codegg_providers::AuthError::AmbiguousCredential { .. } => "credential_ambiguous",
+        codegg_providers::AuthError::MasterKeyMissing => "master_key_missing",
+        codegg_providers::AuthError::Crypto(_) => "credential_decryption_failed",
+        codegg_providers::AuthError::Io(_) => "credential_store_io_failed",
+        codegg_providers::AuthError::Json(_) => "credential_store_data_invalid",
+        codegg_providers::AuthError::Unsupported(_) => "unsupported_auth_mode",
+        codegg_providers::AuthError::Invalid(_) => "invalid_auth_configuration",
+        codegg_providers::AuthError::ExternalCommand { .. } => "external_auth_failed",
+    }
+}
+
+fn provider_kind_from_declaration(provider_id: &str) -> ProviderKind {
+    match provider_id {
+        "eggpool" => ProviderKind::Eggpool,
+        "openai_compatible" => ProviderKind::OpenAiCompatible,
+        "openai" => ProviderKind::OpenAi,
+        "anthropic" => ProviderKind::Anthropic,
+        "google" => ProviderKind::Google,
+        "azure_openai" => ProviderKind::AzureOpenAi,
+        value if value == EGGPOOL_PRESET_ID => ProviderKind::Eggpool,
+        value if value == AZURE_ID => ProviderKind::AzureOpenAi,
+        value if value == CUSTOM_COMPATIBLE_ID => ProviderKind::OpenAiCompatible,
+        value if value.starts_with("other:") => {
+            ProviderKind::Other(value.trim_start_matches("other:").to_owned())
+        }
+        value => ProviderKind::Other(value.to_owned()),
+    }
+}
+
+/// Provider-neutral normalization driven by the setup catalog: fixed endpoints resolve
+/// to the catalog URL, endpoint-requiring providers validate a full user URL, proxies reuse preset normalization.
 fn normalize_generic(
     request: &CreateProviderConnectionRequest,
+    oauth: Option<codegg_providers::OAuthProviderKind>,
 ) -> Result<NormalizedSpec, EggpoolError> {
     let provider_id = request.provider_id.trim();
     if provider_id.is_empty() || provider_id.chars().any(char::is_control) {
@@ -1992,13 +3080,34 @@ fn normalize_generic(
     if !definition.connectable {
         return Err(EggpoolError::UnsupportedProvider(provider_id.to_string()));
     }
-    let credential_kind = match request.credential_kind {
-        ProviderCredentialKind::ApiKey => codegg_providers::CredentialKind::ApiKey,
-        ProviderCredentialKind::Bearer => codegg_providers::CredentialKind::BearerToken,
+    let (credential_kind, has_credential) = if let Some(kind) = oauth {
+        let expected_flow = match kind {
+            codegg_providers::OAuthProviderKind::Xai => SetupAuthFlow::OAuthDevice,
+            codegg_providers::OAuthProviderKind::ChatGpt => SetupAuthFlow::OAuthLoopback,
+        };
+        if kind.provider_id() != provider_id || definition.auth_flow != expected_flow {
+            return Err(EggpoolError::UnsupportedProvider(provider_id.to_string()));
+        }
+        if request.credential.is_some() {
+            return Err(EggpoolError::UnsupportedCredentialKind);
+        }
+        (codegg_providers::CredentialKind::BearerToken, true)
+    } else {
+        if definition.auth_flow != SetupAuthFlow::Credential {
+            return Err(EggpoolError::OAuthFlowRequired(provider_id.to_string()));
+        }
+        let credential_kind = match request.credential_kind {
+            ProviderCredentialKind::ApiKey => codegg_providers::CredentialKind::ApiKey,
+            ProviderCredentialKind::Bearer => codegg_providers::CredentialKind::BearerToken,
+        };
+        if !definition.credential_capability.accepts(credential_kind) {
+            return Err(EggpoolError::UnsupportedCredentialKind);
+        }
+        if definition.credential_required && request.credential.is_none() {
+            return Err(EggpoolError::CredentialRequired);
+        }
+        (credential_kind, request.credential.is_some())
     };
-    if !definition.credential_capability.accepts(credential_kind) {
-        return Err(EggpoolError::UnsupportedCredentialKind);
-    }
     let mut display_name =
         display_name_for(request.display_name.as_deref(), definition.display_name)?;
     let mut scope = scope_from_generic(&request.scope)?;
@@ -2035,9 +3144,7 @@ fn normalize_generic(
                     let base_url = default_base_url.ok_or_else(|| {
                         EggpoolError::InvalidEndpoint("provider has no default endpoint".into())
                     })?;
-                    let endpoint = Endpoint::new(base_url, TlsPolicy::Required)
-                        .map_err(|error| EggpoolError::InvalidEndpoint(error.to_string()))?;
-                    (endpoint, TlsPolicy::Required)
+                    endpoint_from_user_url(base_url, None)?
                 }
             }
         }
@@ -2062,14 +3169,16 @@ fn normalize_generic(
                     .tls_policy
                     .unwrap_or(ProviderTlsPolicy::Required)
                     .into(),
-                api_key: request.credential.clone(),
+                api_key: request
+                    .credential
+                    .clone()
+                    .ok_or(EggpoolError::CredentialRequired)?,
                 display_name: Some(display_name.clone()),
                 scope: request.scope.clone().into(),
                 operation_id: request.operation_id.clone(),
             };
             let normalized = normalize_endpoint(&compat, default_port, definition.display_name)?;
-            // Adopt the preset path's scope/display so the host form and the
-            // generic form agree exactly (same inputs, same validation).
+            // Adopt the preset's scope/display so host and generic forms agree exactly.
             display_name = normalized.display_name;
             scope = normalized.scope;
             (normalized.endpoint, normalized.tls_policy)
@@ -2084,16 +3193,12 @@ fn normalize_generic(
         display_name,
         credential_kind,
         probe_strategy: definition.probe_strategy,
+        has_credential,
     })
 }
 
-/// Storage `provider_kind` for one setup-catalog provider ID.
-///
-/// Native transports keep their first-class storage keys; every other
-/// catalog provider (specialized or compatible) is stored as
-/// `other:{id}` so durable rows preserve the exact implementation identity
-/// instead of being coerced to a generic compatible row. Unknown IDs are
-/// rejected before any write.
+/// Storage `provider_kind` for one setup-catalog provider: native keys stay, every
+/// other catalog provider is `other:{id}`, unknown IDs rejected before any write.
 fn storage_provider_kind(provider_id: &str) -> Result<String, EggpoolError> {
     match provider_id {
         EGGPOOL_PRESET_ID => Ok(EGGPOOL_PRESET_ID.to_string()),
@@ -2110,16 +3215,43 @@ fn storage_provider_kind(provider_id: &str) -> Result<String, EggpoolError> {
 }
 
 fn display_name_for(requested: Option<&str>, default: &str) -> Result<String, EggpoolError> {
-    let display_name = requested.unwrap_or(default).trim();
-    if display_name.is_empty()
-        || display_name.len() > 200
-        || display_name.chars().any(char::is_control)
-    {
-        return Err(EggpoolError::InvalidEndpoint(
-            "display name is invalid".into(),
-        ));
+    if let Some(requested) = requested {
+        let display_name = requested.trim();
+        if display_name.is_empty()
+            || display_name.len() > 200
+            || display_name.chars().any(char::is_control)
+        {
+            return Err(EggpoolError::InvalidEndpoint(
+                "display name is invalid".into(),
+            ));
+        }
+        if !codegg_core::session::qualified_model::is_grammar_safe_name(display_name) {
+            return Err(EggpoolError::InvalidEndpoint(
+                "display name must contain only letters, digits, '.', '_' or '-'".into(),
+            ));
+        }
+        return Ok(display_name.to_owned());
     }
-    Ok(display_name.to_owned())
+
+    // Defaults are generated metadata: replace unsafe runs, bound the label, keep empty default usable.
+    let mut display_name = String::new();
+    let mut separator_pending = false;
+    for character in default.trim().chars() {
+        if display_name.len() == 200 {
+            break;
+        }
+        if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
+            display_name.push(character);
+            separator_pending = false;
+        } else if !display_name.is_empty() && !separator_pending {
+            display_name.push('-');
+            separator_pending = true;
+        }
+    }
+    if display_name.is_empty() {
+        display_name.push_str("connection");
+    }
+    Ok(display_name)
 }
 
 fn scope_from_generic(scope: &ProviderConnectionScope) -> Result<ProviderScope, EggpoolError> {
@@ -2140,11 +3272,8 @@ fn scope_from_generic(scope: &ProviderConnectionScope) -> Result<ProviderScope, 
     Ok(scope)
 }
 
-/// Validate a caller-supplied full base URL for endpoint-requiring or
-/// override-capable providers. Unlike the proxy-preset normalization this
-/// imposes no default port and preserves the caller path; userinfo, query
-/// strings, fragments, control characters, and path traversal are rejected
-/// before any network request is possible.
+/// Validate a caller-supplied full base URL for endpoint-requiring/override-capable
+/// providers; rejects userinfo, query, fragment, control chars, traversal before network.
 fn validate_user_endpoint(raw: &str) -> Result<String, EggpoolError> {
     let invalid = |message: &str| EggpoolError::InvalidEndpoint(message.into());
     let value = raw.trim();
@@ -2212,9 +3341,7 @@ struct NormalizedEndpoint {
     display_name: String,
 }
 
-/// Shared host/port/TLS/path normalization for proxy presets. The Eggpool
-/// form keeps calling this with the Eggpool default port; generic presets
-/// pass their own catalog default port.
+/// Shared host/port/TLS/path normalization for proxy presets.
 fn normalize_endpoint(
     request: &CreateEggpoolConnectionRequest,
     default_port: u16,
@@ -2350,11 +3477,8 @@ async fn probe(
     .await
 }
 
-/// Bounded credential-verification budget.
-///
-/// The catalog half of this probe is a metadata read; this half spends a real
-/// (one-token) completion, so it gets a tighter budget than the caller's
-/// workflow timeout and never inherits a refresh's long read timeout.
+/// Bounded credential-verification budget: a real one-token completion, tighter than
+/// the caller's workflow timeout and never inheriting a long refresh timeout.
 const CREDENTIAL_VERIFY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CREDENTIAL_VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -2366,11 +3490,7 @@ async fn probe_with_options(
     options: codegg_providers::EggpoolProbeOptions,
 ) -> Result<ProbeResult, ProbeReason> {
     let started = Instant::now();
-    // Provider-neutral compatible validation: explicit http(s) endpoint,
-    // preserved port/path, never injects the Eggpool preset `:11300`.
-    // The Eggpool preset's host-shorthand + default-port handling already
-    // happened in `NormalizedSpec`; the probe must not re-apply it to
-    // generic upstreams.
+    // Generic compatible validation: explicit http(s) endpoint, no injected Eggpool default port.
     let probe = codegg_providers::CompatibleProbe::new(
         endpoint,
         codegg_providers::EggpoolApiKey::from(api_key),
@@ -2401,11 +3521,8 @@ async fn probe_with_options(
         return Err(ProbeReason::EmptyCatalog);
     }
     let models = qualify_routable_models(provider_id, discovered)?;
-    // A catalog revision identifies the rows this connection actually stores,
-    // so it is computed *after* qualification. Provision already digests the
-    // qualified list; digesting the raw discovery here would make every
-    // refresh report "catalog changed" against a freshly provisioned
-    // connection and bump its revision for no change a user can observe.
+    // Compute catalog revision after qualification; digesting raw discovery would report
+    // "catalog changed" against a freshly provisioned connection.
     let catalog_revision = codegg_providers::eggpool::digest_models(
         &models
             .iter()
@@ -2415,11 +3532,8 @@ async fn probe_with_options(
             })
             .collect::<Vec<_>>(),
     );
-    // A `/models` 2xx is a **catalog** fact. It is not credential evidence:
-    // several real endpoints answer an unauthenticated reader with 200, and a
-    // key with no active entitlement sails through the catalog only to fail
-    // every completion. So `Verified` is earned here, by a real completion,
-    // and never by the catalog request above.
+    // A `/models` 2xx is a catalog fact, not credential evidence; `Verified` requires a
+    // real completion because some endpoints answer unauthenticated readers with 200.
     let credential = verify_probe_credential(
         endpoint,
         api_key,
@@ -2437,23 +3551,9 @@ async fn probe_with_options(
     })
 }
 
-/// Keep only the models the shared wire profile can actually route.
-///
-/// Refresh and rotate discover through the provider-neutral `CompatibleProbe`,
-/// which reads `/models` and nothing else. That is the right *availability*
-/// source and the wrong *selectability* one: the shared profile has a reviewed
-/// wire mapping for only some of the ids an upstream advertises, and a model
-/// with no mapping fails closed at `wire_unresolved` before a request is ever
-/// built. Provision already filters — it goes through `Provider::models()` —
-/// but refresh and rotate did not, so the first refresh replaced a correctly
-/// qualified catalog with an unqualified one and promoted a never-dispatchable
-/// entry to the top of the picker. Measured on OpenCode Go: `cat-jam-free`
-/// sorts first, has no reviewed wire mapping, and every turn bound to it fails
-/// without reaching the network.
-///
-/// Providers the shared profile does not adapt are returned untouched: there is
-/// no reviewed contract to qualify against, and inventing one here would
-/// silently strip models from every generic OpenAI-compatible upstream.
+/// Keep only models the shared wire profile can actually route. Refresh/rotate discovery
+/// reads `/models` alone and would otherwise promote unroutable ids (`wire_unresolved`).
+/// Providers the shared profile does not adapt are returned untouched; no reviewed contract.
 fn qualify_routable_models(
     provider_id: Option<&str>,
     models: Vec<ProbedModel>,
@@ -2470,28 +3570,17 @@ fn qualify_routable_models(
             codegg_providers::provider_profile::resolve_route(provider_id, &model.id).is_ok()
         })
         .collect();
-    // Qualification emptied a non-empty upstream catalog: every model this
-    // provider offers is unroutable. Committing that as an empty catalog would
-    // strand the connection at a revision with no rows and leave `/connections`
-    // reporting zero models — a silent lie that is harder to diagnose than the
-    // failure. Fail the probe and keep the catalog the connection already holds.
+    // If qualification empties a non-empty catalog, fail the probe and keep the current
+    // catalog instead of stranding the connection with zero models.
     if routable.is_empty() {
         return Err(ProbeReason::EmptyCatalog);
     }
     Ok(routable)
 }
 
-/// Run the bounded credential-verification completion for one probed catalog.
-///
-/// Returns the durable credential verdict:
-///
-/// * a real completion accepted the key → `Verified`;
-/// * a completion 401/403 → the probe fails with
-///   [`ProbeReason::AuthenticationFailed`], so a dead key can never be
-///   committed by a rotation;
-/// * an empty catalog, an unresolvable surface, a transport failure, or a
-///   non-authentication status → `Unverified`. Honestly unknown, never a
-///   promotion and never a rejection.
+/// Run the bounded credential-verification completion: accepted → `Verified`; 401/403
+/// fails the probe (`AuthenticationFailed`); empty catalog, unresolvable surface,
+/// transport/non-auth failure → `Unverified` (never a promotion).
 async fn verify_probe_credential(
     endpoint: &str,
     api_key: &str,
@@ -2500,9 +3589,7 @@ async fn verify_probe_credential(
     cancel: &CancellationToken,
     provider_cancel: &codegg_providers::EggpoolCancellationToken,
 ) -> Result<CredentialVerification, ProbeReason> {
-    // An empty catalog leaves nothing to run a completion against. Reporting
-    // that as unverified is the honest answer; claiming `Verified` from a
-    // catalog that produced no model would be the exact defect being fixed.
+    // Empty catalog leaves nothing to verify; report unverified rather than claiming Verified.
     let Some(model) = pick_verification_model(provider_id, models) else {
         return Ok(CredentialVerification::Unverified);
     };
@@ -2529,9 +3616,7 @@ async fn verify_probe_credential(
         codegg_providers::CredentialVerificationOutcome::Accepted => {
             Ok(CredentialVerification::Verified)
         }
-        // A typed 401/403 from a real completion is the one positive proof of a
-        // bad key. It must abort the probe so the rotation fails loudly rather
-        // than committing a credential that cannot work.
+        // A typed 401/403 from a real completion proves a bad key and must abort the probe.
         codegg_providers::CredentialVerificationOutcome::Rejected => {
             Err(ProbeReason::AuthenticationFailed)
         }
@@ -2541,18 +3626,9 @@ async fn verify_probe_credential(
     }
 }
 
-/// Choose the model to spend a verification completion on.
-///
-/// A model that the shared wire profile cannot route is useless here: the
-/// probe resolves a route per model and gives up when none exists, so picking
-/// an unroutable entry turns every verification into a silent `Inconclusive`
-/// and a credential can never be proven. Measured live: OpenCode Go's catalog
-/// lists `cat-jam-free` first, it has no reviewed wire mapping, and choosing
-/// it made every rotation report `unverified` regardless of the key.
-///
-/// Preference order: a tool-capable model that also routes (the same class of
-/// request the agent loop issues), any routable model, then a tool-capable
-/// model, then anything. Returns `None` only for an empty catalog.
+/// Choose the verification model: prefer a routable tool-capable model, then any
+/// routable model, then tool-capable, then anything. An unroutable first entry would
+/// make verification inconclusive. Returns `None` only for an empty catalog.
 fn pick_verification_model<'a>(
     provider_id: Option<&str>,
     models: &'a [ProbedModel],
@@ -2587,24 +3663,13 @@ fn map_probe_reason(reason: codegg_providers::EggpoolProbeReasonCode) -> ProbeRe
     }
 }
 
-/// Catalog discovery for ordinary catalog providers: construct the provider
-/// through the canonical definition builder and call `Provider::models()`
-/// behind the operation cancellation and overall timeout boundary,
-/// normalizing the result into the bounded connection catalog.
-/// Provider-specific failures map into the generic provisioning reason
-/// taxonomy without response bodies, credentials, or transport detail.
-///
-/// This is **not** an authentication probe. `Provider::models()` may return a
-/// local/static array without any network I/O, generic OpenAI-compatible
-/// discovery falls back rather than proving auth, and some provider `/models`
-/// endpoints are publicly readable — so success yields
-/// [`CredentialVerification::Unverified`] and only real inference feedback can
-/// promote a connection. A typed provider auth error is still propagated as
-/// [`ProbeReason::AuthenticationFailed`], because that *is* a genuine
-/// authenticated rejection.
+/// Catalog discovery through the canonical provider definition and `Provider::models()`
+/// behind cancellation/timeout bounds; provider-specific errors map to the generic
+/// taxonomy. Success is only `Unverified` unless a typed auth error proves rejection.
 async fn probe_provider_catalog(
     spec: &NormalizedSpec,
     secret: &str,
+    oauth_credential: Option<codegg_providers::Credential>,
     cancel: CancellationToken,
 ) -> Result<ProbeResult, ProbeReason> {
     use codegg_providers::Provider as _;
@@ -2613,14 +3678,14 @@ async fn probe_provider_catalog(
     const MODEL_STRING_LIMIT: usize = 256;
 
     let started = Instant::now();
-    let credential = match spec.credential_kind {
+    let credential = oauth_credential.unwrap_or_else(|| match spec.credential_kind {
         codegg_providers::CredentialKind::ApiKey => {
             codegg_providers::Credential::api_key(secret.to_owned())
         }
         codegg_providers::CredentialKind::BearerToken => {
             codegg_providers::Credential::bearer(secret.to_owned(), None)
         }
-    };
+    });
     let provider = setup_catalog::build_durable_provider(
         &spec.provider_id,
         credential,
@@ -2692,22 +3757,14 @@ async fn probe_provider_catalog(
         models: probed,
         catalog_revision,
         duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-        // `Provider::models()` success is a **catalog** fact, never a
-        // credential fact. Several providers return a local/static array with
-        // no network I/O, generic OpenAI-compatible discovery is
-        // deliberately best-effort and falls back rather than proving auth,
-        // and some provider `/models` endpoints are publicly readable. The
-        // classification therefore always lands on `Unverified` here, and the
-        // credential is promoted later by real inference feedback.
+        // `Provider::models()` success is a catalog fact, never credential evidence; classification
+        // lands on `Unverified`, and real inference feedback promotes later.
         credential,
     })
 }
 
 fn map_provider_error_reason(error: &codegg_providers::ProviderError) -> ProbeReason {
-    // Typed classification only — never provider-specific string matching.
-    // `error_class() == "auth"` covers both the `Auth` variant and API errors
-    // carrying a 401/403 code, so a genuine credential rejection is never
-    // flattened into a generic catalog failure.
+    // Typed classification only: `error_class() == "auth"` covers `Auth` and 401/403 API errors.
     match error.error_class() {
         "auth" => ProbeReason::AuthenticationFailed,
         "timeout" => ProbeReason::Timeout,
@@ -2720,13 +3777,21 @@ fn error_code(error: &EggpoolError) -> &'static str {
         EggpoolError::Probe(reason) => reason.code(),
         EggpoolError::Cancelled => "cancelled",
         EggpoolError::CredentialStore => "credential_store_unavailable",
+        EggpoolError::OAuthFlowRequired(_) => "oauth_flow_required",
         EggpoolError::MasterKeyMissing => "master_key_missing",
         EggpoolError::InvalidEndpoint(_) => "invalid_endpoint",
         EggpoolError::InvalidScope(_) => "invalid_scope",
         EggpoolError::UnsupportedProvider(_) => "unsupported_provider",
         EggpoolError::UnsupportedCredentialKind => "unsupported_credential_kind",
+        EggpoolError::CredentialRequired => "credential_required",
         EggpoolError::Conflict => "connection_conflict",
+        EggpoolError::NameTaken(_) => "connection_name_taken",
         EggpoolError::Storage => "connection_storage_error",
+        EggpoolError::DeclarationRead => "connection_declaration_read_failed",
+        EggpoolError::DeclarationConflict => "connection_declaration_conflict",
+        EggpoolError::DeclarationWrite => "connection_declaration_write_failed",
+        EggpoolError::InvalidDeclaration => "invalid_connection_declaration",
+        EggpoolError::GlobalDeclarationRequired => "global_connection_required",
         EggpoolError::Rotation(_) => "connection_rotation_failed",
         EggpoolError::Refresh(_) => "connection_refresh_failed",
     }
@@ -2754,6 +3819,8 @@ fn model_dto(
 fn idempotency_key(spec: &NormalizedSpec) -> String {
     let mut h = Sha256::new();
     h.update(spec.provider_id.as_bytes());
+    h.update([0]);
+    h.update(spec.display_name.as_bytes());
     h.update([0]);
     h.update(spec.endpoint.as_str().as_bytes());
     h.update([0]);
@@ -2806,6 +3873,17 @@ fn refresh_error_code(error: &RefreshError) -> &'static str {
     }
 }
 
+/// The rotation error a failed declaration write maps to.
+fn rotation_declaration_error(error: EggpoolError) -> RotationError {
+    match error {
+        EggpoolError::DeclarationConflict => RotationError::DeclarationConflict,
+        EggpoolError::InvalidDeclaration => RotationError::DeclarationInvalid(
+            "the declaration the rotation writes is not valid".to_owned(),
+        ),
+        _ => RotationError::DeclarationWrite,
+    }
+}
+
 fn rotation_error_code(error: &RotationError) -> &'static str {
     match error {
         RotationError::NotFound => "not_found",
@@ -2817,6 +3895,9 @@ fn rotation_error_code(error: &RotationError) -> &'static str {
         RotationError::CredentialRejected => "credential_authentication_failed",
         RotationError::Cancelled => "cancelled",
         RotationError::Storage => "storage",
+        RotationError::DeclarationInvalid(_) => "declaration_invalid",
+        RotationError::DeclarationConflict => "declaration_conflict",
+        RotationError::DeclarationWrite => "declaration_write",
     }
 }
 
@@ -2898,24 +3979,14 @@ mod tests {
         }
     }
 
-    /// Number of HTTP requests one successful probe now makes: the catalog
-    /// read, then the bounded credential-verification completion.
-    ///
-    /// A fixture that serves only the first turns the completion into a
-    /// transport error, which is indistinguishable from an unreachable provider
-    /// — so every "probe succeeds" fixture must serve both.
+    /// HTTP requests one successful probe makes: catalog read plus verification completion;
+    /// fixtures must serve both or the completion turns into a transport error.
     const PROBE_REQUEST_COUNT: usize = 2;
 
-    /// Idle window a fake endpoint waits for an *additional* request before
-    /// giving up.
-    ///
-    /// The first request keeps the long readiness barrier; every later one only
-    /// has to beat the gap between the catalog response and the immediately
-    /// following completion, so a probe that legitimately stops after its first
-    /// request does not park the test thread for seconds.
+    /// Idle window a fake endpoint waits for an additional request before giving up;
+    /// the first request keeps the long readiness barrier, later ones only need the gap.
     const EXTRA_REQUEST_IDLE: Duration = Duration::from_millis(750);
-    /// Reconnection fixtures deliberately exercise sequential probes and need
-    /// to tolerate concurrent CI load between the two creates.
+    /// Reconnection fixtures exercise sequential probes and tolerate concurrent CI load.
     const REPEATED_PROBE_REQUEST_IDLE: Duration = Duration::from_secs(5);
 
     /// Raw HTTP response for one request head.
@@ -2927,12 +3998,8 @@ mod tests {
         )
     }
 
-    /// Serve `count` sequential requests, answering each through `responder`.
-    ///
-    /// `responder` receives the request line (e.g. `GET /v1/models HTTP/1.1`)
-    /// so a fixture can serve a catalog and a completion differently — which is
-    /// the whole point of the credential-verification tests: a catalog that
-    /// answers 200 for a key every completion rejects.
+    /// Serve `count` sequential requests through `responder`, which receives the request
+    /// line so a fixture can answer catalog and completion differently.
     fn spawn_fake_endpoint<F>(
         label: &str,
         count: usize,
@@ -2980,11 +4047,8 @@ mod tests {
                 if stream.set_nonblocking(false).is_err() {
                     break;
                 }
-                // Read the complete request body before closing the socket.
-                // Returning after headers races POST body writes and can
-                // produce a TCP reset when the fixture drops a socket with
-                // unread bytes, which the provider correctly reports as an
-                // unreachable endpoint.
+                // Read the complete request body before closing so POST body writes do not race
+                // headers into a TCP reset.
                 let request = read_fake_http_request(&mut stream).expect("read fake request");
                 if !delay.is_zero() {
                     thread::sleep(delay);
@@ -3064,9 +4128,7 @@ mod tests {
                             "fake endpoint accept timed out",
                         ));
                     }
-                    // Sleep rather than spin: several fixtures deliberately sit
-                    // out their second-request window, and a pure yield loop
-                    // would burn a core for the whole window doing it.
+                    // Sleep rather than spin while fixtures sit out their second-request window.
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 Err(error) => return Err(error),
@@ -3077,28 +4139,19 @@ mod tests {
     /// Catalog body the fake endpoints serve for `/models`.
     const FAKE_CATALOG_BODY: &str = r#"{"data":[{"id":"eggpool-model","name":"Eggpool Model"}]}"#;
 
-    /// Fake Eggpool endpoint that serves `count` requests, so a test can
-    /// exercise replacement (a second `/connect` against the same identity)
-    /// without the second probe hitting a dead socket.
-    ///
-    /// `count` is a *request* count, not a probe count: one probe is
-    /// [`PROBE_REQUEST_COUNT`] requests. Returns the address; the join handle
-    /// completes once every response has been written, yielding the full
-    /// request log.
+    /// Fake Eggpool endpoint serving `count` requests (a probe is `PROBE_REQUEST_COUNT`).
+    /// Returns the address; the join handle yields the full request log.
     fn fake_eggpool_repeating(
         count: usize,
         delay: Duration,
     ) -> (String, thread::JoinHandle<String>) {
-        // The replacement case performs SQLite assertions between probes, so
-        // its fake server must outlive that legitimate gap after serving the
-        // first catalog and verification requests.
+        // Replacement performs SQLite assertions between probes, so the fake must outlive that gap.
         spawn_fake_endpoint_with_idle("eggpool", count, delay, Duration::from_secs(5), |_| {
             http_response(200, FAKE_CATALOG_BODY)
         })
     }
 
-    /// Fake endpoint that answers every request with `200` plus a one-model
-    /// catalog, for both the catalog read and the verification completion.
+    /// Fake endpoint answering 200 plus a one-model catalog for both requests.
     fn fake_eggpool(delay: Duration) -> (String, thread::JoinHandle<String>) {
         fake_eggpool_repeating(PROBE_REQUEST_COUNT, delay)
     }
@@ -3145,7 +4198,7 @@ mod tests {
             endpoint: None,
             port: None,
             tls_policy: None,
-            credential: SecretInput::new("generic-test-key").unwrap(),
+            credential: Some(SecretInput::new("generic-test-key").unwrap()),
             credential_kind: ProviderCredentialKind::ApiKey,
             display_name: None,
             scope: ProviderConnectionScope::Personal {
@@ -3155,12 +4208,919 @@ mod tests {
         }
     }
 
-    /// Fake endpoint with a configurable status/body. Mirrors `fake_eggpool`
-    /// so error-shape cases (auth, oversized) run against the same generic
-    /// service without live providers.
-    ///
-    /// Serves [`PROBE_REQUEST_COUNT`] requests, but a probe that legitimately
-    /// stops at the catalog simply leaves the fixture idle rather than failing.
+    const DECLARED_AUTH_ENV_NAME: &str = "CODEGG_DECLARED_AUTH_TEST_KEY";
+    const DECLARED_AUTH_ENV_NAMES: [&str; 6] = [
+        "CODEGG_MASTER_KEY",
+        "CODEGG_ENCRYPTION_KEY",
+        "OPENCODE_ENCRYPTION_KEY",
+        "CODEGG_MASTER_KEY_FILE",
+        "OPENAI_API_KEY",
+        DECLARED_AUTH_ENV_NAME,
+    ];
+
+    struct DeclaredAuthEnvGuard {
+        previous: [Option<String>; 6],
+        _env_lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl DeclaredAuthEnvGuard {
+        fn new(master_key: &str) -> Self {
+            let env_lock = crate::auth::test_support::lock_env();
+            let previous = DECLARED_AUTH_ENV_NAMES.map(|name| {
+                let previous = std::env::var(name).ok();
+                std::env::remove_var(name);
+                previous
+            });
+            std::env::set_var("CODEGG_MASTER_KEY", master_key);
+            Self {
+                previous,
+                _env_lock: env_lock,
+            }
+        }
+
+        fn set_credential(&self, value: &str) {
+            std::env::set_var(DECLARED_AUTH_ENV_NAME, value);
+        }
+    }
+
+    impl Drop for DeclaredAuthEnvGuard {
+        fn drop(&mut self) {
+            for (name, value) in DECLARED_AUTH_ENV_NAMES
+                .into_iter()
+                .zip(self.previous.iter_mut())
+            {
+                if let Some(value) = value.take() {
+                    std::env::set_var(name, value);
+                } else {
+                    std::env::remove_var(name);
+                }
+            }
+        }
+    }
+
+    fn declared_auth_declaration(
+        auth: ConfigAuthConfig,
+        scope: Option<ConnectionScope>,
+    ) -> ConnectionDeclaration {
+        ConnectionDeclaration {
+            provider_kind: Some("openai".to_owned()),
+            display_name: Some("declared-openai".to_owned()),
+            endpoint: Some("https://api.openai.com/v1".to_owned()),
+            tls_policy: Some(ConnectionTlsPolicy::Required),
+            scope,
+            auth: Some(auth),
+            account_id: None,
+            enabled: Some(true),
+        }
+    }
+
+    fn declared_auth_scope() -> ConnectionScope {
+        ConnectionScope {
+            kind: ConnectionScopeKind::Personal,
+            owner: Some(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID.to_owned()),
+            project_id: None,
+            deployment_id: None,
+        }
+    }
+
+    async fn assert_declared_turn_pin(
+        pool: &sqlx::SqlitePool,
+        credentials: &Arc<codegg_providers::CredentialStore>,
+        expected_secret: &str,
+    ) {
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let locators =
+            crate::core::session_selection::connection_credential_locators(&connection_store).await;
+        let Some((registration_key, locator)) =
+            locators.into_iter().find(|(key, _)| key == "openai")
+        else {
+            panic!("active declaration must produce an OpenAI turn locator");
+        };
+        assert_eq!(locator.provider_ref, "openai");
+        let credential = credentials
+            .get_credential(&locator.provider_ref, Some(&locator.account_ref))
+            .expect("read exact bound credential")
+            .expect("bound credential exists");
+        assert!(
+            credential.secret == expected_secret,
+            "bound credential matches declaration"
+        );
+
+        let mut registry = codegg_providers::ProviderRegistry::new();
+        codegg_providers::register_builtin_with_config_for_turn(
+            &mut registry,
+            &codegg_config::schema::Config::default(),
+            "openai",
+            &registration_key,
+            Some(&locator),
+            Some(credentials),
+        )
+        .expect("turn registration resolves the bound credential");
+        assert!(registry.get(&registration_key).is_some());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn declared_api_key_value_materializes_and_pins_its_credential() {
+        let _env = DeclaredAuthEnvGuard::new("declared-value-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let account_id = "declared-value";
+        credentials
+            .put(
+                "openai",
+                Some(account_id),
+                codegg_providers::CredentialKind::ApiKey,
+                "operator-stored-key",
+                None,
+                Vec::new(),
+            )
+            .expect("seed existing account credential");
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse(account_id).expect("connection id");
+        let declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: None,
+                value: Some("declared-value-key".to_owned()),
+                encrypted_value: None,
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile declaration");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let connection = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection");
+        assert_eq!(connection.state, ProviderConnectionState::Active);
+        let binding = connection.secret_binding.expect("credential binding");
+        assert_eq!(binding.account_ref, account_id);
+        assert_declared_turn_pin(&pool, &credentials, "declared-value-key").await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn declared_api_key_env_materializes_when_set() {
+        let _env = DeclaredAuthEnvGuard::new("declared-env-set-master");
+        _env.set_credential("declared-env-key");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse("declared-env-set").expect("connection id");
+        let declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: Some(DECLARED_AUTH_ENV_NAME.to_owned()),
+                value: None,
+                encrypted_value: None,
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile declaration");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let connection = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection");
+        assert_eq!(connection.state, ProviderConnectionState::Active);
+        assert_declared_turn_pin(&pool, &credentials, "declared-env-key").await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn declared_api_key_env_without_value_is_missing_and_unbound() {
+        let _env = DeclaredAuthEnvGuard::new("declared-env-missing-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse("declared-env-missing").expect("connection id");
+        let declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: Some(DECLARED_AUTH_ENV_NAME.to_owned()),
+                value: None,
+                encrypted_value: None,
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile declaration");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool);
+        let connection = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection");
+        assert_eq!(connection.state, ProviderConnectionState::CredentialMissing);
+        assert!(connection.secret_binding.is_none());
+        assert!(credentials
+            .find_record("openai", Some(id.as_str()))
+            .is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn removing_declared_env_reference_retracts_bound_credential() {
+        let _env = DeclaredAuthEnvGuard::new("declared-env-retract-master");
+        _env.set_credential("declared-env-retract-key");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse("declared-env-retract").expect("connection id");
+        let mut declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: Some(DECLARED_AUTH_ENV_NAME.to_owned()),
+                value: None,
+                encrypted_value: None,
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+        credentials
+            .put(
+                "openai",
+                Some(id.as_str()),
+                codegg_providers::CredentialKind::ApiKey,
+                "declared-env-retract-key",
+                None,
+                Vec::new(),
+            )
+            .expect("seed previously imported account");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let endpoint = Endpoint::new("https://api.openai.com/v1", TlsPolicy::Required)
+            .expect("valid endpoint");
+        let binding = SecretBindingLocator::new(
+            SecretRef::parse(id.as_str()).expect("secret ref"),
+            "openai",
+            id.as_str(),
+        )
+        .expect("secret binding");
+        connection_store
+            .materialize_declaration(
+                &id,
+                NewProviderConnection {
+                    provider_kind: ProviderKind::OpenAi,
+                    display_name: "declared-openai".to_owned(),
+                    endpoint,
+                    tls_policy: TlsPolicy::Required,
+                    scope: ProviderScope::personal(
+                        PrincipalId::parse(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID)
+                            .expect("local owner id"),
+                    ),
+                    secret_binding: Some(binding),
+                },
+                ProviderConnectionState::Active,
+            )
+            .await
+            .expect("seed config-materialized connection");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("resolve env declaration");
+        declaration.auth = Some(ConfigAuthConfig::ApiKey {
+            env: None,
+            value: None,
+            encrypted_value: None,
+        });
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("remove env reference");
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("retract unresolved credential");
+
+        assert!(
+            credentials
+                .find_record("openai", Some(id.as_str()))
+                .is_none(),
+            "credential store entry is retracted"
+        );
+        let connection = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection");
+        assert_eq!(connection.state, ProviderConnectionState::CredentialMissing);
+        assert!(connection.secret_binding.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn global_declaration_without_scope_materializes_with_local_owner() {
+        let _env = DeclaredAuthEnvGuard::new("declared-scope-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            ProviderConnectionProvisioner::with_credential_store(pool.clone(), Some(credentials));
+        let id = ProviderConnectionId::parse("declared-no-scope").expect("connection id");
+        let declaration = ConnectionDeclaration {
+            provider_kind: Some("openai".to_owned()),
+            endpoint: Some("https://api.openai.com/v1".to_owned()),
+            ..ConnectionDeclaration::default()
+        };
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile declaration");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool);
+        let connection = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection");
+        assert!(matches!(
+            connection.scope,
+            ProviderScope::Personal { owner }
+                if owner.as_str() == codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID
+        ));
+        assert_eq!(connection.state, ProviderConnectionState::CredentialMissing);
+        assert!(connection.secret_binding.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn unchanged_declared_credential_reconcile_does_not_write_store() {
+        let _env = DeclaredAuthEnvGuard::new("declared-idempotent-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse("declared-idempotent").expect("connection id");
+        let declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: None,
+                value: Some("declared-idempotent-key".to_owned()),
+                encrypted_value: None,
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("initial reconcile");
+        let first = credentials
+            .find_record("openai", Some(id.as_str()))
+            .expect("first reconcile imports credential");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let revision = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection")
+            .revision;
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("unchanged reconcile");
+        let second = credentials
+            .find_record("openai", Some(id.as_str()))
+            .expect("credential remains stored");
+        let second_revision = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection")
+            .revision;
+        assert!(
+            first.encrypted_secret == second.encrypted_secret
+                && first.updated_at == second.updated_at,
+            "unchanged reconcile does not rewrite credential record"
+        );
+        assert_eq!(revision, second_revision);
+    }
+
+    /// A row the configuration file never described (no `config:materialized` event).
+    async fn legacy_connection_row(pool: &sqlx::SqlitePool) -> ProviderConnection {
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        store
+            .create(NewProviderConnection {
+                provider_kind: ProviderKind::OpenAiCompatible,
+                display_name: "legacy-connection".to_owned(),
+                endpoint: Endpoint::new("https://legacy.example/v1", TlsPolicy::Required)
+                    .expect("legacy endpoint"),
+                tls_policy: TlsPolicy::Required,
+                scope: ProviderScope::personal(
+                    PrincipalId::parse(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID)
+                        .expect("owner id"),
+                ),
+                secret_binding: Some(
+                    SecretBindingLocator::new(
+                        SecretRef::parse("legacy-secret").expect("secret ref"),
+                        "custom".to_owned(),
+                        "legacy-account".to_owned(),
+                    )
+                    .expect("secret binding"),
+                ),
+            })
+            .await
+            .expect("seed legacy connection row")
+    }
+
+    async fn import_fixture(
+        pool: &sqlx::SqlitePool,
+    ) -> (
+        ProviderConnectionProvisioner,
+        Arc<codegg_providers::CredentialStore>,
+        ProviderConnection,
+    ) {
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        credentials
+            .put(
+                "custom",
+                Some("legacy-account"),
+                codegg_providers::CredentialKind::ApiKey,
+                "legacy-key",
+                None,
+                Vec::new(),
+            )
+            .expect("seed credential");
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let row = legacy_connection_row(pool).await;
+        (provisioner, credentials, row)
+    }
+
+    fn import_receipt_path(provisioner: &ProviderConnectionProvisioner) -> PathBuf {
+        provisioner
+            .declaration_config_path
+            .as_deref()
+            .and_then(Path::parent)
+            .expect("configuration directory")
+            .join("connection-import.json")
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_import_writes_one_declaration_per_unrecorded_row() {
+        let _env = DeclaredAuthEnvGuard::new("import-master");
+        let pool = migrated_pool().await;
+        let (provisioner, _credentials, row) = import_fixture(&pool).await;
+
+        let report = provisioner
+            .import_declarations(false)
+            .await
+            .expect("import declarations");
+
+        assert_eq!(
+            report.declarations_written,
+            vec![row.id.as_str().to_owned()]
+        );
+        assert!(report.adopted.is_empty(), "nothing was adopted");
+        assert!(report.skipped.is_empty(), "nothing was skipped");
+        assert!(!report.dry_run);
+
+        let declarations = read_global_declarations(provisioner.declaration_config_path.as_deref())
+            .expect("read declarations");
+        let declaration = declarations
+            .get(row.id.as_str())
+            .expect("the imported declaration is in the file");
+        assert_eq!(declaration.provider_kind.as_deref(), Some("custom"));
+        assert_eq!(
+            declaration.display_name.as_deref(),
+            Some("legacy-connection")
+        );
+        assert_eq!(
+            declaration.endpoint.as_deref(),
+            Some("https://legacy.example/v1")
+        );
+        assert_eq!(declaration.tls_policy, Some(ConnectionTlsPolicy::Required));
+        assert_eq!(declaration.enabled, Some(true));
+
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        assert!(
+            store
+                .is_config_materialized(&row.id)
+                .await
+                .expect("ownership marker"),
+            "the imported row is owned by the file"
+        );
+
+        let receipt = std::fs::read_to_string(import_receipt_path(&provisioner))
+            .expect("read import receipt");
+        assert!(
+            receipt.contains(row.id.as_str()),
+            "the receipt names the id"
+        );
+        assert!(
+            receipt.contains(&report.run_id),
+            "the receipt names the run"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_second_import_takes_nothing_and_leaves_the_file_alone() {
+        let _env = DeclaredAuthEnvGuard::new("import-idempotent-master");
+        let pool = migrated_pool().await;
+        let (provisioner, _credentials, _row) = import_fixture(&pool).await;
+        provisioner
+            .import_declarations(false)
+            .await
+            .expect("first import");
+        let file = std::fs::read_to_string(
+            provisioner
+                .declaration_config_path
+                .as_deref()
+                .expect("configuration path"),
+        )
+        .expect("read configuration file");
+
+        let second = provisioner
+            .import_declarations(false)
+            .await
+            .expect("second import");
+
+        assert!(
+            second.declarations_written.is_empty(),
+            "nothing was written"
+        );
+        assert!(second.adopted.is_empty(), "nothing was adopted");
+        assert!(second.skipped.is_empty(), "nothing was skipped");
+        let after = std::fs::read_to_string(
+            provisioner
+                .declaration_config_path
+                .as_deref()
+                .expect("configuration path"),
+        )
+        .expect("read configuration file");
+        assert_eq!(file, after, "a second import does not rewrite the file");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_import_adopts_a_row_the_file_already_declares() {
+        let _env = DeclaredAuthEnvGuard::new("import-adopt-master");
+        let pool = migrated_pool().await;
+        let (provisioner, _credentials, row) = import_fixture(&pool).await;
+        let hand_written = ConnectionDeclaration {
+            provider_kind: Some("custom".to_owned()),
+            display_name: Some("hand-written".to_owned()),
+            endpoint: Some("https://legacy.example/v1".to_owned()),
+            tls_policy: Some(ConnectionTlsPolicy::Required),
+            scope: Some(declared_auth_scope()),
+            auth: Some(ConfigAuthConfig::Stored {
+                account_id: Some("legacy-account".to_owned()),
+            }),
+            account_id: Some("legacy-account".to_owned()),
+            enabled: Some(true),
+        };
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &row.id,
+            &hand_written,
+        )
+        .expect("write declaration");
+
+        let report = provisioner
+            .import_declarations(false)
+            .await
+            .expect("import declarations");
+
+        assert!(
+            report.declarations_written.is_empty(),
+            "the declaration in the file is not rewritten"
+        );
+        assert_eq!(report.adopted, vec![row.id.as_str().to_owned()]);
+        let declarations = read_global_declarations(provisioner.declaration_config_path.as_deref())
+            .expect("read declarations");
+        assert_eq!(
+            declarations
+                .get(row.id.as_str())
+                .expect("the declaration is still in the file")
+                .display_name
+                .as_deref(),
+            Some("hand-written"),
+            "the file stays authoritative for the declaration"
+        );
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        assert!(
+            store
+                .is_config_materialized(&row.id)
+                .await
+                .expect("ownership marker"),
+            "the adopted row is owned by the file"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_dry_run_import_writes_nothing() {
+        let _env = DeclaredAuthEnvGuard::new("import-dry-run-master");
+        let pool = migrated_pool().await;
+        let (provisioner, _credentials, row) = import_fixture(&pool).await;
+
+        let report = provisioner
+            .import_declarations(true)
+            .await
+            .expect("dry-run import");
+
+        assert!(report.dry_run);
+        assert_eq!(
+            report.declarations_written,
+            vec![row.id.as_str().to_owned()]
+        );
+        assert!(
+            !provisioner
+                .declaration_config_path
+                .as_deref()
+                .expect("configuration path")
+                .exists(),
+            "a dry run writes no configuration file"
+        );
+        assert!(
+            !import_receipt_path(&provisioner).exists(),
+            "a dry run writes no receipt"
+        );
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        assert!(
+            !store
+                .is_config_materialized(&row.id)
+                .await
+                .expect("ownership marker"),
+            "a dry run records no ownership"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_imported_declaration_projects_onto_the_row_it_describes() {
+        let _env = DeclaredAuthEnvGuard::new("import-projection-master");
+        let pool = migrated_pool().await;
+        let (provisioner, _credentials, row) = import_fixture(&pool).await;
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let before = store
+            .get(&row.id)
+            .await
+            .expect("read connection")
+            .expect("legacy row");
+
+        provisioner
+            .import_declarations(false)
+            .await
+            .expect("import declarations");
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile the imported declaration");
+
+        let after = store
+            .get(&row.id)
+            .await
+            .expect("read connection")
+            .expect("projected row");
+        assert_eq!(
+            before.revision, after.revision,
+            "the projection of the row's own declaration does not move the revision"
+        );
+        assert_eq!(
+            before.secret_binding, after.secret_binding,
+            "the row keeps its own secret reference"
+        );
+        assert_eq!(after.state, ProviderConnectionState::Active);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn declared_api_key_encrypted_value_materializes_credential() {
+        let master_key = "declared-encrypted-master";
+        let _env = DeclaredAuthEnvGuard::new(master_key);
+        let secret = "declared-encrypted-key";
+        let encrypted = codegg_providers::crypto::encrypt_to_string(secret, master_key)
+            .expect("encrypt test credential");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse("declared-encrypted").expect("connection id");
+        let declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: None,
+                value: None,
+                encrypted_value: Some(encrypted),
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile declaration");
+        assert_declared_turn_pin(&pool, &credentials, secret).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stored_declaration_round_trips_account_without_plaintext_key() {
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(pool, None);
+        let request = generic_request("openai");
+        let spec = normalize_generic(&request, None).expect("normalize provider request");
+        let id = ProviderConnectionId::new();
+        let declaration = declaration_for_spec(&spec, "account-test");
+        let path = provisioner
+            .declaration_config_path
+            .as_deref()
+            .expect("tests use an isolated global config path");
+
+        write_global_declaration(Some(path), &id, &declaration).expect("write declaration");
+        let contents = std::fs::read_to_string(path).expect("read isolated declaration file");
+        assert!(contents.contains("account-test"));
+        assert!(!contents.contains("generic-test-key"));
+        assert_eq!(
+            read_global_declarations(Some(path))
+                .expect("read declaration")
+                .get(id.as_str()),
+            Some(&declaration)
+        );
+
+        let (materialized, state) =
+            declaration_input(&id, &declaration, None).expect("convert declaration");
+        assert_eq!(materialized.scope, spec.scope);
+        assert_eq!(state, ProviderConnectionState::CredentialMissing);
+        assert!(materialized.secret_binding.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn reconciliation_adopts_hand_edits_and_keeps_blocked_removal_pending() {
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(pool.clone(), None);
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let request = generic_request("openai");
+        let spec = normalize_generic(&request, None).expect("normalize provider request");
+        let id = ProviderConnectionId::new();
+        let mut declaration = declaration_for_spec(&spec, "hand-edit-account");
+        let path = provisioner
+            .declaration_config_path
+            .as_deref()
+            .expect("tests use an isolated global config path");
+
+        write_global_declaration(Some(path), &id, &declaration).expect("seed declaration");
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("initial materialization");
+        let first = store
+            .get(&id)
+            .await
+            .unwrap()
+            .expect("materialized connection");
+        assert_eq!(first.revision, 1);
+        assert_eq!(first.state, ProviderConnectionState::CredentialMissing);
+
+        declaration.display_name = Some("Hand-edited-name".to_owned());
+        write_global_declaration(Some(path), &id, &declaration).expect("edit declaration");
+        provisioner.reconcile_once().await.expect("adopt hand edit");
+        let edited = store.get(&id).await.unwrap().expect("edited connection");
+        assert_eq!(edited.id, id);
+        assert_eq!(edited.revision, 2);
+        assert_eq!(edited.display_name, "Hand-edited-name");
+
+        store
+            .add_reference(
+                &id,
+                codegg_core::provider_connections::ProviderConnectionReferenceKind::ProvisioningOperation,
+                "blocked-removal",
+            )
+            .await
+            .unwrap();
+        remove_global_declaration(Some(path), &id).expect("remove declaration");
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("pending removal reconciliation");
+        let tombstone = store.get(&id).await.unwrap().expect("blocked row remains");
+        assert_eq!(tombstone.state, ProviderConnectionState::Tombstoned);
+        let journal: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM provider_connection_audit_events WHERE connection_id = ?",
+        )
+        .bind(id.as_str())
+        .fetch_all(&pool)
+        .await
+        .expect("the pending removal's journal");
+        assert!(
+            journal.contains(&"transition:tombstoned".to_owned()),
+            "a pending removal must be reconstructible from the journal alone: {journal:?}"
+        );
+
+        store
+            .remove_reference(
+                &id,
+                codegg_core::provider_connections::ProviderConnectionReferenceKind::ProvisioningOperation,
+                "blocked-removal",
+            )
+            .await
+            .unwrap();
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("finish pending removal");
+        assert!(store.get(&id).await.unwrap().is_none());
+    }
+
+    /// Fake endpoint with configurable status/body, serving `PROBE_REQUEST_COUNT`.
     fn fake_status_server(
         status: u16,
         body: String,
@@ -3171,12 +5131,8 @@ mod tests {
         })
     }
 
-    /// The defect this whole fixture exists for: a catalog endpoint that serves
-    /// `200` to *any* key — including a bogus one — while every completion
-    /// rejects it.
-    ///
-    /// This is the real OpenCode Go shape, and it is why a catalog 2xx is not
-    /// credential evidence.
+    /// A catalog endpoint that serves 200 to any key while completions reject it — the
+    /// real OpenCode Go shape, showing a catalog 2xx is not credential evidence.
     fn fake_catalog_ok_completion_forbidden(
         catalog_body: String,
     ) -> (String, thread::JoinHandle<String>) {
@@ -3393,8 +5349,7 @@ mod tests {
                 .expect("credential store"),
         );
         let pool = migrated_pool().await;
-        // Two probes (the initial connect and the replacement below), each of
-        // which is a catalog request plus a verification completion.
+        // Two probes (initial connect and replacement), each catalog + verification completion.
         let (host, server) = fake_eggpool_repeating(2 * PROBE_REQUEST_COUNT, Duration::ZERO);
         let provisioner =
             EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
@@ -3423,8 +5378,7 @@ mod tests {
         assert_eq!(active, 1);
         assert_eq!(models, 1);
 
-        // Re-adding the same provider replaces the existing connection rather
-        // than refusing: re-running /connect is how a credential is rotated.
+        // Re-adding the same name replaces the connection: `/connect` is how a credential rotates.
         let first_id = result.connection.id.clone();
         let replacement = match provisioner.create(request(&host)).await {
             Ok(replacement) => replacement,
@@ -3453,10 +5407,8 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .expect("superseded state");
-        // The legacy `state` column only admits
-        // active/disabled/credential_missing; the authoritative tombstone lives
-        // in provider_connection_lifecycle, exactly as
-        // ProviderConnectionStore::delete records it.
+        // The legacy `state` column admits active/disabled/credential_missing; the tombstone
+        // lives in provider_connection_lifecycle.
         assert_eq!(
             superseded_state, "disabled",
             "the replaced connection must leave the active set"
@@ -3494,13 +5446,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn committed_provisioning_row_does_not_block_reconnecting_same_provider() {
-        // Regression: `provider_provisioning` carries UNIQUE(idempotency_key)
-        // permanently, and the pre-flight conflict check counted rows in state
-        // 'committed'. A provider that was ever connected therefore could never
-        // be connected again — the user saw every subsequent /connect attempt
-        // fail with `connection_conflict`, even for a provider they had just
-        // connected. A committed journal row must not block a *new* attempt;
-        // the active-connection check already owns duplicate detection.
+        // `provider_provisioning.idempotency_key` is permanently UNIQUE; a committed journal
+        // row must not block a new attempt (active-connection check owns duplicates).
         let _master = MasterKeyGuard::new("eggpool-readd-master");
         let directory = tempdir().expect("credential tempdir");
         let credential_store = Arc::new(
@@ -3511,7 +5458,6 @@ mod tests {
         let provisioner =
             EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
 
-        // First connect commits and leaves a 'committed' journal row.
         let (host_a, server_a) = fake_eggpool(Duration::ZERO);
         let mut first = request(&host_a);
         first.operation_id = Some("prov-readd-1".to_string());
@@ -3532,11 +5478,8 @@ mod tests {
             "first connect must leave a committed journal row"
         );
 
-        // The user removes the connection and connects again to the *same*
-        // provider endpoint — the exact /connect retry. The stale 'committed'
-        // journal row must not reject the new attempt. The probe itself will
-        // fail because the one-shot fake server is gone, but that failure must
-        // be a probe error, never a pre-flight `Conflict`.
+        // Remove and reconnect to the same endpoint: a stale committed journal row must not
+        // reject the attempt (probe failure is acceptable, pre-flight Conflict is not).
         sqlx::query("DELETE FROM provider_connections")
             .execute(&pool)
             .await
@@ -3552,9 +5495,495 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn connection_replacement_repoints_only_sessions_pinned_to_the_retired_id() {
+        let _master = MasterKeyGuard::new("eggpool-session-repoint-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+        let catalog_reads = std::sync::atomic::AtomicUsize::new(0);
+        let (host, server) = spawn_fake_endpoint(
+            "eggpool-session-repoint",
+            PROBE_REQUEST_COUNT * 3,
+            Duration::ZERO,
+            move |request_line| {
+                let body = if request_line.starts_with("GET ")
+                    && catalog_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2
+                {
+                    r#"{"data":[{"id":"eggpool-model-next","name":"Next model"}]}"#
+                } else {
+                    FAKE_CATALOG_BODY
+                };
+                http_response(200, body)
+            },
+        );
+
+        let mut first_request = request(&host);
+        first_request.display_name = Some("work".to_owned());
+        first_request.operation_id = Some("session-repoint-first".to_owned());
+        let first = provisioner
+            .create(first_request)
+            .await
+            .expect("first connection provisions");
+        let mut sibling_request = request(&host);
+        sibling_request.display_name = Some("other".to_owned());
+        sibling_request.operation_id = Some("session-repoint-sibling".to_owned());
+        let sibling = provisioner
+            .create(sibling_request)
+            .await
+            .expect("same-kind sibling provisions");
+
+        sqlx::query(
+            "INSERT INTO project (id, worktree, time_created, time_updated, sandboxes) VALUES ('eggpool-session-project', '/eggpool-session-project', 0, 0, '[]')",
+        )
+        .execute(&pool)
+        .await
+        .expect("project fixture");
+        for (session_id, connection_id, revision, catalog_revision) in [
+            (
+                "session-retired-a",
+                Some(first.connection.id.as_str()),
+                Some(7_i64),
+                Some(first.catalog_revision.as_str()),
+            ),
+            (
+                "session-retired-b",
+                Some(first.connection.id.as_str()),
+                Some(8_i64),
+                Some(first.catalog_revision.as_str()),
+            ),
+            (
+                "session-sibling",
+                Some(sibling.connection.id.as_str()),
+                Some(9_i64),
+                Some("sibling-catalog"),
+            ),
+            ("session-unpinned", None, None, None),
+        ] {
+            sqlx::query(
+                "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated, provider_connection_id, provider_connection_revision, model_catalog_revision) VALUES (?, 'eggpool-session-project', ?, '/', 'test', '1', 0, 0, ?, ?, ?)",
+            )
+            .bind(session_id)
+            .bind(session_id)
+            .bind(connection_id)
+            .bind(revision)
+            .bind(catalog_revision)
+            .execute(&pool)
+            .await
+            .expect("session fixture");
+        }
+
+        let mut replacement_request = request(&host);
+        replacement_request.display_name = Some("work".to_owned());
+        replacement_request.operation_id = Some("session-repoint-replacement".to_owned());
+        let replacement = provisioner
+            .create(replacement_request)
+            .await
+            .expect("replacement provisions");
+        server.join().expect("fake server joins");
+
+        assert_ne!(first.catalog_revision, replacement.catalog_revision);
+        // id, pinned connection, its revision, the catalog the pin was made against.
+        type SessionPinRow = (String, Option<String>, Option<i64>, Option<String>);
+        let sessions: Vec<SessionPinRow> = sqlx::query_as(
+            "SELECT id, provider_connection_id, provider_connection_revision, model_catalog_revision FROM session ORDER BY id",
+        )
+            .fetch_all(&pool)
+            .await
+            .expect("sessions after replacement");
+        assert_eq!(
+            sessions,
+            vec![
+                (
+                    "session-retired-a".to_owned(),
+                    Some(replacement.connection.id.clone()),
+                    Some(1),
+                    Some(replacement.catalog_revision.clone()),
+                ),
+                (
+                    "session-retired-b".to_owned(),
+                    Some(replacement.connection.id.clone()),
+                    Some(1),
+                    Some(replacement.catalog_revision.clone()),
+                ),
+                (
+                    "session-sibling".to_owned(),
+                    Some(sibling.connection.id),
+                    Some(9),
+                    Some("sibling-catalog".to_owned()),
+                ),
+                ("session-unpinned".to_owned(), None, None, None),
+            ],
+            "only pins on the retired connection move, and they take the new revision and catalog"
+        );
+    }
+
+    #[test]
+    fn unsafe_explicit_display_name_is_refused_with_the_allowed_character_set() {
+        let error = display_name_for(Some("unsafe name"), "default")
+            .expect_err("an explicit unaddressable name must be rejected");
+        match error {
+            EggpoolError::InvalidEndpoint(message) => assert!(
+                message.contains("letters, digits, '.', '_' or '-'"),
+                "the refusal names the permitted set: {message}"
+            ),
+            other => panic!("unexpected error for unsafe display name: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn safe_explicit_display_name_is_accepted() {
+        assert_eq!(
+            display_name_for(Some("a.b_c-1"), "unused-default").expect("safe name"),
+            "a.b_c-1"
+        );
+    }
+
+    #[test]
+    fn default_display_name_is_sanitized_and_always_usable() {
+        let sanitized = display_name_for(None, "Provider name/legacy").expect("default name");
+        assert_eq!(sanitized, "Provider-name-legacy");
+        assert!(codegg_core::session::qualified_model::is_grammar_safe_name(
+            &sanitized
+        ));
+
+        let empty = display_name_for(None, "").expect("empty defaults use a fallback");
+        assert_eq!(empty, "connection");
+        assert!(codegg_core::session::qualified_model::is_grammar_safe_name(
+            &empty
+        ));
+
+        let long_default = "x".repeat(201);
+        let bounded = display_name_for(None, &long_default).expect("long defaults are bounded");
+        assert_eq!(bounded.len(), 200);
+        assert!(codegg_core::session::qualified_model::is_grammar_safe_name(
+            &bounded
+        ));
+    }
+
+    /// The display name is the connection's identity within its provider; a second name is a second connection.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_second_name_adds_a_connection_beside_the_first() {
+        let _master = MasterKeyGuard::new("eggpool-two-names-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
+        let (host, server) = fake_eggpool_repeating(PROBE_REQUEST_COUNT * 2, Duration::ZERO);
+
+        let mut personal = request(&host);
+        personal.display_name = Some("personal".to_string());
+        personal.operation_id = Some("prov-two-names-1".to_string());
+        let first = provisioner
+            .create(personal)
+            .await
+            .expect("the first name provisions");
+
+        let mut work = request(&host);
+        work.display_name = Some("work".to_string());
+        work.operation_id = Some("prov-two-names-2".to_string());
+        let second = provisioner
+            .create(work)
+            .await
+            .expect("a second name provisions beside the first");
+        server.join().expect("fake server joins");
+
+        let active: Vec<String> = sqlx::query_scalar(
+            "SELECT display_name FROM provider_connections WHERE state = 'active' ORDER BY display_name",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("active names");
+        assert_eq!(
+            active,
+            vec!["personal".to_string(), "work".to_string()],
+            "each name keeps its own live connection"
+        );
+        let journal: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM provider_provisioning WHERE state = 'committed'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("journal rows");
+        assert_eq!(
+            journal, 2,
+            "the second name must not retire the first connection's provisioning record"
+        );
+
+        // Removing one same-kind connection leaves its sibling and credential intact.
+        let first_id = ProviderConnectionId::parse(&first.connection.id).unwrap();
+        let outcome = provisioner
+            .delete(&first_id, first.connection.revision)
+            .await
+            .expect("the first connection removes");
+        assert!(
+            matches!(
+                outcome,
+                codegg_core::provider_connections::PurgeOutcome::Purged
+            ),
+            "an unreferenced connection purges cleanly"
+        );
+        let remaining: Vec<String> = sqlx::query_scalar(
+            "SELECT display_name FROM provider_connections WHERE state = 'active' ORDER BY display_name",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("remaining active names");
+        assert_eq!(remaining, vec!["work".to_string()]);
+        assert_eq!(
+            credential_store.list().len(),
+            1,
+            "only the removed sibling's credential is dropped"
+        );
+        let survivor: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM provider_connections WHERE id = ? AND display_name = 'work' AND state = 'active'",
+        )
+        .bind(&second.connection.id)
+        .fetch_one(&pool)
+        .await
+        .expect("the sibling row");
+        assert_eq!(survivor, 1, "the sibling keeps its own identity");
+    }
+
+    /// Reusing a name rotates that connection rather than adding one.
+    #[tokio::test(flavor = "current_thread")]
+    async fn reusing_a_name_replaces_that_connection() {
+        let _master = MasterKeyGuard::new("eggpool-reuse-name-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+        let (host, server) = fake_eggpool_repeating(PROBE_REQUEST_COUNT * 2, Duration::ZERO);
+
+        for (index, operation) in ["prov-reuse-name-1", "prov-reuse-name-2"]
+            .iter()
+            .enumerate()
+        {
+            let mut reused = request(&host);
+            reused.display_name = Some("work".to_string());
+            reused.operation_id = Some((*operation).to_string());
+            provisioner.create(reused).await.unwrap_or_else(|error| {
+                panic!("attempt {index} with the same name must succeed: {error:?}")
+            });
+        }
+        server.join().expect("fake server joins");
+
+        let states: Vec<String> = sqlx::query_scalar(
+            "SELECT state FROM provider_connections WHERE display_name = 'work' ORDER BY state",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("states");
+        assert_eq!(
+            states,
+            vec!["active".to_string(), "disabled".to_string()],
+            "the same name replaces the connection it names"
+        );
+    }
+
+    /// The journal is the audit trail: `replace:superseded` for rotation, `transition:tombstoned`
+    /// for removal; reconcile reconstructs pending removals from those actions.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_journal_keeps_a_rotated_row_out_of_the_removal_set() {
+        let _master = MasterKeyGuard::new("eggpool-journal-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+        let (host, server) = fake_eggpool_repeating(PROBE_REQUEST_COUNT * 2, Duration::ZERO);
+
+        let mut first = request(&host);
+        first.display_name = Some("work".to_string());
+        first.operation_id = Some("prov-journal-1".to_owned());
+        let created = provisioner
+            .create(first)
+            .await
+            .expect("first connection provisions");
+        let mut second = request(&host);
+        second.display_name = Some("work".to_string());
+        second.operation_id = Some("prov-journal-2".to_owned());
+        let replacement = provisioner
+            .create(second)
+            .await
+            .expect("the rotation provisions");
+        server.join().expect("fake server joins");
+
+        let retired = ProviderConnectionId::parse(&created.connection.id).expect("connection id");
+        assert_ne!(
+            retired.as_str(),
+            replacement.connection.id,
+            "a rotation writes a fresh connection id"
+        );
+        let actions: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM provider_connection_audit_events WHERE connection_id = ? ORDER BY action",
+        )
+        .bind(retired.as_str())
+        .fetch_all(&pool)
+        .await
+        .expect("the retired connection's journal");
+        assert!(
+            actions.contains(&"replace:superseded".to_owned()),
+            "the rotation must be recorded in the journal: {actions:?}"
+        );
+        assert!(
+            !actions.contains(&"transition:tombstoned".to_owned()),
+            "a rotation is not an explicit removal: {actions:?}"
+        );
+
+        // A retired declaration leaves a config-materialized row with no declaration behind it.
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile after the rotation");
+        let survivor =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone())
+                .get(&retired)
+                .await
+                .expect("read the retired row")
+                .expect("a rotated row keeps its tombstone");
+        assert_eq!(
+            survivor.state,
+            ProviderConnectionState::Tombstoned,
+            "the journal must keep the rotated row out of the removal set"
+        );
+    }
+
+    /// A removed connection's credential is dropped with it; an orphaned credential makes
+    /// the turn resolver refuse the store as ambiguous.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_removal_drops_the_credential_with_the_row() {
+        let _master = MasterKeyGuard::new("eggpool-removal-credential-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let (host, server) = fake_eggpool(Duration::ZERO);
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
+        let result = provisioner
+            .create(request(&host))
+            .await
+            .expect("initial provision succeeds");
+        server.join().expect("initial fake server joins");
+        let connection_id = ProviderConnectionId::parse(&result.connection.id).unwrap();
+        assert_eq!(
+            credential_store.list().len(),
+            1,
+            "the provisioned connection holds exactly one credential"
+        );
+
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        store
+            .add_reference(
+                &connection_id,
+                codegg_core::provider_connections::ProviderConnectionReferenceKind::ProvisioningOperation,
+                "blocked-delete",
+            )
+            .await
+            .unwrap();
+        let blocked = provisioner
+            .delete(&connection_id, result.connection.revision)
+            .await
+            .expect("a blocked removal reports its blocker");
+        let codegg_core::provider_connections::PurgeOutcome::Blocked(blockers) = blocked else {
+            panic!("a referenced connection must not purge silently");
+        };
+        assert!(
+            blockers.contains(
+                &codegg_core::provider_connections::PurgeBlocker::ProvisioningOperation {
+                    operation_id: "blocked-delete".to_string(),
+                }
+            ),
+            "the blocking reference must be named: {blockers:?}"
+        );
+        assert_eq!(
+            credential_store.list().len(),
+            1,
+            "a blocked removal keeps the credential it still references"
+        );
+        let tombstone = store
+            .get(&connection_id)
+            .await
+            .unwrap()
+            .expect("a blocked removal leaves a tombstone");
+        store
+            .remove_reference(
+                &connection_id,
+                codegg_core::provider_connections::ProviderConnectionReferenceKind::ProvisioningOperation,
+                "blocked-delete",
+            )
+            .await
+            .unwrap();
+        provisioner
+            .purge(&connection_id, tombstone.revision)
+            .await
+            .expect("the removal succeeds once the blocker clears");
+
+        assert!(
+            credential_store.list().is_empty(),
+            "the credential must be dropped with the row that referenced it"
+        );
+        assert!(
+            store.get(&connection_id).await.unwrap().is_none(),
+            "the removed row must be gone"
+        );
+    }
+
+    /// One name may not address two endpoints, because `provider:name/model` resolves to one connection.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_name_may_not_address_two_endpoints() {
+        let _master = MasterKeyGuard::new("eggpool-name-taken-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+        let (host, server) = fake_eggpool(Duration::ZERO);
+
+        let mut first = request(&host);
+        first.display_name = Some("work".to_string());
+        first.operation_id = Some("prov-name-taken-1".to_string());
+        provisioner.create(first).await.expect("first endpoint");
+        server.join().expect("fake server joins");
+
+        let mut elsewhere = request("127.0.0.1");
+        elsewhere.port = Some(9);
+        elsewhere.display_name = Some("work".to_string());
+        elsewhere.operation_id = Some("prov-name-taken-2".to_string());
+        let error = provisioner
+            .create(elsewhere)
+            .await
+            .expect_err("the name is already pointing at another endpoint");
+        assert!(
+            matches!(error, EggpoolError::NameTaken(_)),
+            "a taken name must be a typed refusal, not a replacement: {error:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn concurrent_equivalent_provisioning_still_conflicts() {
-        // The duplicate guard must survive the fix above: while one attempt is
-        // genuinely in flight, a second equivalent one is still rejected.
+        // A genuinely in-flight attempt still rejects a second equivalent one.
         let _master = MasterKeyGuard::new("eggpool-readd-guard-master");
         let directory = tempdir().expect("credential tempdir");
         let credential_store = Arc::new(
@@ -3565,13 +5994,14 @@ mod tests {
         let (host, _server) = fake_eggpool(Duration::ZERO);
         let provisioner =
             EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
-        // Warm reconciliation first. `reconcile_once` deliberately fails every
-        // 'staged'/'probing' row left behind by a crashed daemon, so a row
-        // staged before the first call models a crash, not concurrency.
-        provisioner.reconcile_once().await;
+        // Warm reconciliation first; it fails rows left staged by a crashed daemon.
+        provisioner.reconcile_once().await.expect("warm reconcile");
         let submitted = request(&host);
-        let spec = normalize_generic(&CreateProviderConnectionRequest::from(submitted.clone()))
-            .expect("normalize");
+        let spec = normalize_generic(
+            &CreateProviderConnectionRequest::from(submitted.clone()),
+            None,
+        )
+        .expect("normalize");
         let key = idempotency_key(&spec);
         sqlx::query(
             "INSERT INTO provider_provisioning (operation_id, connection_id, idempotency_key, provider_kind, display_name, endpoint, tls_policy, scope_kind, scope_ref, secret_ref, secret_provider_ref, secret_account_ref, state, time_created, time_updated) VALUES ('op-inflight', 'conn-inflight', ?, ?, ?, ?, ?, ?, ?, 'sr', ?, 'acct', 'probing', 0, 0)",
@@ -3643,11 +6073,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn clean_profile_provision_bootstraps_managed_key_without_env() {
-        // M001 regression fixture: the M002 suite always used a synthetic
-        // master-key guard, so it never exercised a clean environment. A
-        // fresh local profile with all three legacy master-key variables
-        // absent must provision through the fake server by bootstrapping
-        // one managed key.
+        // A fresh local profile with legacy master-key vars absent bootstraps one managed key.
         let _clean = CleanProfileGuard::new();
         let directory = tempdir().expect("credential tempdir");
         std::env::set_var(
@@ -3671,7 +6097,6 @@ mod tests {
         assert_eq!(result.connection.endpoint, format!("{host}/v1"));
         assert_eq!(result.models.len(), 1);
         assert!(directory.path().join("master.key").exists());
-        // Restart-equivalent: the stored credential decrypts with no env.
         let account = credential_store.list()[0].account_id.clone();
         let credential = credential_store
             .get_credential("eggpool", account.as_deref())
@@ -3734,7 +6159,8 @@ mod tests {
                 ConnectionRotateChange::CredentialAndEndpoint {
                     endpoint: format!("{rotated_host}/v1"),
                     tls_policy: "disabled".to_owned(),
-                    display_name: Some("Rotated Eggpool".to_owned()),
+                    // The rotation writes the declaration it commits; the file carries an addressable name.
+                    display_name: Some("Rotated-Eggpool".to_owned()),
                 },
                 secret_ref,
                 true,
@@ -3753,16 +6179,127 @@ mod tests {
             .unwrap();
         assert_eq!(stored.revision, result.connection.revision + 1);
         assert_eq!(stored.endpoint.as_str(), format!("{rotated_host}/v1"));
-        assert_eq!(stored.display_name, "Rotated Eggpool");
+        assert_eq!(stored.display_name, "Rotated-Eggpool");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_rotation_survives_the_next_reconcile() {
+        // The file is authoritative: a rotation that changed only the row would be undone by
+        // the next reconcile, so it must write the declaration it commits.
+        let _master = MasterKeyGuard::new("eggpool-workflow-rotation-reconcile-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let (host, server) = fake_eggpool(Duration::ZERO);
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
+        let result = provisioner
+            .create(request(&host))
+            .await
+            .expect("initial provision succeeds");
+        server.join().expect("initial fake server joins");
+        let connection_id = ProviderConnectionId::parse(&result.connection.id).unwrap();
+
+        let (rotated_host, rotated_server) = fake_eggpool(Duration::ZERO);
+        let secret_ref = SecretInputRef::new("rotation-secret-handle").unwrap();
+        assert!(provisioner.register_rotation_secret(secret_ref.clone(), "rotated-key".to_owned()));
+        provisioner
+            .rotate(
+                "rotation-reconcile",
+                &connection_id,
+                result.connection.revision,
+                ConnectionRotateChange::CredentialAndEndpoint {
+                    endpoint: format!("{rotated_host}/v1"),
+                    tls_policy: "disabled".to_owned(),
+                    display_name: None,
+                },
+                secret_ref,
+                true,
+            )
+            .await
+            .expect("rotation succeeds");
+        rotated_server.join().expect("rotation fake server joins");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile after the rotation");
+        let reconciled =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone())
+                .get(&connection_id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            reconciled.endpoint.as_str(),
+            format!("{rotated_host}/v1"),
+            "the reconcile must not revert a committed rotation"
+        );
+        assert!(
+            reconciled.secret_binding.is_some(),
+            "the rotated credential must survive the reconcile"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_rotation_refuses_a_display_name_the_file_would_not_carry() {
+        // The file refuses non-addressable names; the rotation must refuse too and leave
+        // both row and file untouched.
+        let _master = MasterKeyGuard::new("eggpool-workflow-rotation-name-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let (host, server) = fake_eggpool(Duration::ZERO);
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
+        let result = provisioner
+            .create(request(&host))
+            .await
+            .expect("initial provision succeeds");
+        server.join().expect("initial fake server joins");
+        let connection_id = ProviderConnectionId::parse(&result.connection.id).unwrap();
+
+        let (rotated_host, rotated_server) = fake_eggpool(Duration::ZERO);
+        let secret_ref = SecretInputRef::new("rotation-secret-handle").unwrap();
+        assert!(provisioner.register_rotation_secret(secret_ref.clone(), "rotated-key".to_owned()));
+        let refused = provisioner
+            .rotate(
+                "rotation-unsafe-name",
+                &connection_id,
+                result.connection.revision,
+                ConnectionRotateChange::CredentialAndEndpoint {
+                    endpoint: format!("{rotated_host}/v1"),
+                    tls_policy: "disabled".to_owned(),
+                    display_name: Some("Rotated Eggpool".to_owned()),
+                },
+                secret_ref,
+                true,
+            )
+            .await;
+        rotated_server.join().expect("rotation fake server joins");
+        assert!(
+            matches!(refused, Err(RotationError::DeclarationInvalid(_))),
+            "a display name the file would refuse must not be committed"
+        );
+        let unchanged = codegg_core::provider_connections::ProviderConnectionStore::new(pool)
+            .get(&connection_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unchanged.revision, result.connection.revision);
+        assert_eq!(unchanged.endpoint.as_str(), format!("{host}/v1"));
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn rotation_never_prunes_a_credential_another_connection_still_binds() {
-        // Pruning exists so a rotation cannot leave an orphan behind, but a
-        // credential two connections share is not an orphan: deleting it
-        // would silently break the second connection. Fixture the shared
-        // binding by cloning the connection row onto a second id, which is
-        // what two connections provisioned against one account look like.
+        // Pruning removes only unreferenced credentials; a shared credential is kept, so
+        // simulate two connections sharing an account by cloning the row.
         let _master = MasterKeyGuard::new("eggpool-rotation-shared-credential-master");
         let directory = tempdir().expect("credential tempdir");
         let credential_store = Arc::new(
@@ -3785,9 +6322,7 @@ mod tests {
             .expect("provisioned connection has an account");
         let shared_provider = credential_store.list()[0].provider_id.clone();
 
-        // A second connection shares the account the rotation is about to
-        // supersede. Two connections provisioned against one account look
-        // exactly like this.
+        // A second connection shares the account the rotation supersedes.
         let other_id = ProviderConnectionId::new();
         sqlx::query(
             "INSERT INTO provider_connections (id, provider_kind, display_name, endpoint, tls_policy, scope_kind, scope_ref, secret_ref, secret_provider_ref, secret_account_ref, state, revision, time_created, time_updated) SELECT ?, provider_kind, 'Shared', endpoint, tls_policy, 'personal', 'shared-scope', 'shared-secret', ?, ?, 'active', 1, ?, ? FROM provider_connections WHERE id = ?",
@@ -3823,8 +6358,7 @@ mod tests {
         rotated_server.join().expect("rotation fake server joins");
         assert_eq!(status.state, "committed");
 
-        // The superseded account is still bound by `other_id`, so it survived
-        // and still decrypts.
+        // The superseded account is still bound by `other_id`, so it survives and decrypts.
         assert!(
             credential_store
                 .find_record(&shared_provider, Some(&shared_account))
@@ -3836,8 +6370,7 @@ mod tests {
             .expect("decrypt")
             .is_some());
 
-        // The rotation installed exactly one new record and pruned nothing
-        // else: the shared account plus the record it just claimed.
+        // The rotation installed one new record and pruned only unreferenced ones.
         let accounts: Vec<String> = credential_store
             .list()
             .into_iter()
@@ -3856,9 +6389,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn rotation_refuses_a_credential_the_endpoint_catalog_but_not_completion_rejects() {
-        // The live failure this exists for: a rotation committed, health read
-        // `verified`, and the next turn 403'd. A key that passes catalog
-        // discovery and fails a real completion must not be installable.
+        // A key passing catalog discovery but failing a real completion must not be installable.
         let _master = MasterKeyGuard::new("eggpool-rotation-credential-rejected-master");
         let directory = tempdir().expect("credential tempdir");
         let credential_store = Arc::new(
@@ -3891,9 +6422,7 @@ mod tests {
                 "rotation-dead-credential",
                 &connection_id,
                 result.connection.revision,
-                // The endpoint moves to the fixture that rejects completions;
-                // `CredentialOnly` would keep pointing at the original host,
-                // whose fake has already exited.
+                // Point the endpoint at the fixture that rejects completions.
                 ConnectionRotateChange::CredentialAndEndpoint {
                     endpoint: format!("{rotated_host}/v1"),
                     tls_policy: "disabled".to_owned(),
@@ -3942,10 +6471,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_refresh_leaves_a_verified_credential_untouched() {
-        // A cancellation is not evidence about the credential. Erasing a
-        // durable `verified` because the user hit ctrl-c — or because the
-        // network blipped — is exactly the false negative this axis must not
-        // produce.
+        // Cancellation is not credential evidence; never erase a durable `verified` on it.
         let _master = MasterKeyGuard::new("eggpool-refresh-cancel-verdict-master");
         let directory = tempdir().expect("credential tempdir");
         let credential_store = Arc::new(
@@ -4028,16 +6554,8 @@ mod tests {
             .collect()
     }
 
-    /// A refresh must not advertise a model the agent loop cannot dispatch.
-    ///
-    /// Provision discovers through `Provider::models()`, which drops every id
-    /// the shared wire profile has no reviewed mapping for. Refresh and rotate
-    /// discovered through the provider-neutral `CompatibleProbe`, which kept
-    /// them all — so the first refresh a connection ever ran replaced a correct
-    /// 30-model catalog with an unqualified 37-model one. Observed live on
-    /// OpenCode Go: `/connections` then offered 9 models that can only ever
-    /// fail closed at `wire_unresolved`, with `cat-jam-free` — alphabetically
-    /// first, and therefore the row a user lands on first — among them.
+    /// A refresh must not advertise a model the agent loop cannot dispatch; qualification
+    /// drops ids without a reviewed wire mapping.
     #[test]
     fn refresh_qualification_drops_models_with_no_reviewed_wire_mapping() {
         let qualified = kept(qualify_routable_models(
@@ -4047,11 +6565,7 @@ mod tests {
         assert_eq!(qualified, vec!["mimo-v2.6-flash".to_string()]);
     }
 
-    /// Qualification is scoped to providers the shared profile adapts.
-    ///
-    /// For every other upstream there is no reviewed contract to qualify
-    /// against. Filtering there would strip models from generic
-    /// OpenAI-compatible providers that dispatch perfectly well.
+    /// Qualification applies only to providers the shared profile adapts; others are untouched.
     #[test]
     fn unadapted_providers_keep_every_discovered_model() {
         let models = probed(&["some-model", "another-model"]);
@@ -4068,11 +6582,8 @@ mod tests {
         );
     }
 
-    /// A provider whose entire catalog is unroutable fails instead of stranding.
-    ///
-    /// Committing an empty catalog would bump the revision, write zero rows,
-    /// and leave `/connections` reporting zero models — indistinguishable from
-    /// the stranded-catalog defect. Refusing keeps the rows already held.
+    /// A wholly unroutable catalog fails the probe and keeps existing rows instead of
+    /// stranding the connection at zero models.
     #[test]
     fn a_catalog_with_nothing_routable_is_refused_not_committed_as_empty() {
         assert!(matches!(
@@ -4120,9 +6631,7 @@ mod tests {
                 .expect("provisioned connection has an account")
         );
 
-        // A second *active* connection for the same provider is a real
-        // ambiguity. Picking one would be a coin flip, so the rule yields
-        // nothing and the existing refusal stands.
+        // Two active connections of one kind yield one entry per connection, keyed by name.
         let second_id = ProviderConnectionId::new();
         sqlx::query(
             "INSERT INTO provider_connections (id, provider_kind, display_name, endpoint, tls_policy, scope_kind, scope_ref, secret_ref, secret_provider_ref, secret_account_ref, state, revision, time_created, time_updated) SELECT ?, provider_kind, 'Second', endpoint, tls_policy, 'personal', 'second-scope', 'second-secret', secret_provider_ref, secret_account_ref, 'active', 1, ?, ? FROM provider_connections WHERE id = ?",
@@ -4134,26 +6643,39 @@ mod tests {
         .execute(&pool)
         .await
         .expect("second-connection row inserts");
+        let two = crate::core::session_selection::connection_credential_locators(&store).await;
+        assert_eq!(
+            two.len(),
+            2,
+            "two active connections are two answers: not one, and not none"
+        );
+        let mut keys = two.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
+        keys.sort();
         assert!(
-            crate::core::session_selection::connection_credential_locators(&store)
-                .await
-                .is_empty(),
-            "two active connections for one provider must not be guessed between"
+            keys.iter()
+                .all(|key| key.starts_with(&format!("{provider_kind}:"))),
+            "each of two active connections registers under its own name: {keys:?}"
+        );
+        assert_ne!(
+            keys[0], keys[1],
+            "one key may never answer for two different connections"
+        );
+        assert!(
+            !keys.iter().any(|key| key == &provider_kind),
+            "the bare kind must not stay registered for a kind with two connections"
         );
 
-        // Only `active` speaks. Disabling one restores a single answer, which
-        // is what the user reaches for when they disable a duplicate.
+        // Only `active` speaks; disabling one restores a single answer.
         sqlx::query("UPDATE provider_connections SET state = 'disabled' WHERE id = ?")
             .bind(second_id.as_str())
             .execute(&pool)
             .await
             .expect("disable second connection");
+        let restored = crate::core::session_selection::connection_credential_locators(&store).await;
+        assert_eq!(restored.len(), 1, "a disabled connection is not authority");
         assert_eq!(
-            crate::core::session_selection::connection_credential_locators(&store)
-                .await
-                .len(),
-            1,
-            "a disabled connection is not authority"
+            restored[0].0, provider_kind,
+            "the surviving connection keeps the bare key it had before the sibling existed"
         );
 
         // And with none active there is nothing to say.
@@ -4169,13 +6691,8 @@ mod tests {
         );
     }
 
-    /// A catalog stranded behind a revision bump must be rebuildable.
-    ///
-    /// When the rows are absent at the current revision that assumption is
-    /// false and both branches do nothing, so the catalog stays empty through
-    /// any number of rotations and refreshes and `/connections` reports zero
-    /// models forever. Observed live: revision 16, rows stranded at 1-3, a
-    /// rotate that reported success.
+    /// A catalog stranded behind a revision bump must be rebuildable; absent rows at the
+    /// current revision count as changed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn refresh_rebuilds_a_catalog_stranded_behind_a_revision_bump() {
         let _master = MasterKeyGuard::new("eggpool-stranded-catalog-master");
@@ -4215,9 +6732,7 @@ mod tests {
             "provision seeds the catalog at the connection revision"
         );
 
-        // Stranding: rows survive only at older revisions while the connection
-        // has moved on -- the state a revision bump that forgot to carry them
-        // leaves behind.
+        // Rows surviving only at older revisions leave the catalog stranded.
         sqlx::query(
             "DELETE FROM provider_connection_models WHERE connection_id = ? AND revision >= ?",
         )
@@ -4239,8 +6754,8 @@ mod tests {
             "the catalog is now absent at the current revision"
         );
 
-        // The upstream serves the same model list, so the catalog digest is
-        // unchanged. That alone previously sent refresh down its no-op branch.
+        // An unchanged upstream model digest alone does not take the no-op branch:
+        // a missing catalog still rebuilds.
         let (refresh_host, refresh_server) = fake_eggpool(Duration::ZERO);
         sqlx::query("UPDATE provider_connections SET endpoint = ? WHERE id = ?")
             .bind(format!("{refresh_host}/v1"))
@@ -4261,6 +6776,124 @@ mod tests {
             rebuilt > 0,
             "refresh must rebuild a missing catalog even when the upstream digest is unchanged; revision {refreshed_to} holds no models"
         );
+    }
+
+    /// A config-materialized connection has no health row until a probe observes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refresh_records_health_for_a_config_materialized_connection() {
+        let _master = MasterKeyGuard::new("eggpool-materialized-health-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let connection_id = ProviderConnectionId::parse("declared-eggpool").expect("connection id");
+        credential_store
+            .put(
+                "eggpool",
+                Some(connection_id.as_str()),
+                codegg_providers::CredentialKind::ApiKey,
+                "test-key",
+                None,
+                Vec::new(),
+            )
+            .expect("seed declared credential");
+        let (host, server) = fake_eggpool(Duration::ZERO);
+        let endpoint =
+            Endpoint::new(&format!("{host}/v1"), TlsPolicy::Disabled).expect("valid endpoint");
+        let binding = SecretBindingLocator::new(
+            SecretRef::parse(connection_id.as_str()).expect("secret ref"),
+            "eggpool",
+            connection_id.as_str(),
+        )
+        .expect("secret binding");
+        store
+            .materialize_declaration(
+                &connection_id,
+                NewProviderConnection {
+                    provider_kind: ProviderKind::Eggpool,
+                    display_name: "declared-eggpool".to_owned(),
+                    endpoint,
+                    tls_policy: TlsPolicy::Disabled,
+                    scope: ProviderScope::personal(
+                        PrincipalId::parse(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID)
+                            .expect("local owner id"),
+                    ),
+                    secret_binding: Some(binding),
+                },
+                ProviderConnectionState::Active,
+            )
+            .await
+            .expect("materialize config connection");
+        let health_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM provider_connection_health WHERE connection_id = ?",
+        )
+        .bind(connection_id.as_str())
+        .fetch_one(&pool)
+        .await
+        .expect("count health rows");
+        assert_eq!(
+            health_rows, 0,
+            "materializing a declaration records no probe observation"
+        );
+
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+        let outcome = provisioner
+            .refresh_with_operation("refresh-declared", &connection_id, 1)
+            .await
+            .expect("refresh succeeds");
+        server.join().expect("refresh fake server joins");
+
+        let revision = outcome.revision.expect("refresh reports a revision");
+        let catalog_revision = outcome
+            .catalog_revision
+            .expect("refresh reports a catalog revision");
+        let (stored_revision, stored_catalog_revision, stored_credential_status): (
+            i64,
+            Option<String>,
+            String,
+        ) = sqlx::query_as(
+            "SELECT revision, catalog_revision, credential_status FROM provider_connection_health WHERE connection_id = ?",
+        )
+        .bind(connection_id.as_str())
+        .fetch_one(&pool)
+        .await
+        .expect("refresh records a health row for a config-materialized connection");
+        assert_eq!(stored_revision, revision as i64);
+        assert_eq!(
+            stored_catalog_revision.as_deref(),
+            Some(catalog_revision.as_str()),
+            "the health row carries the probe's catalog revision"
+        );
+        assert_eq!(
+            stored_credential_status,
+            CredentialVerification::Verified.code(),
+            "the first probe's credential verdict is recorded"
+        );
+        let selection_revision = codegg_core::session::selection_catalog::catalog_revision_for(
+            &store,
+            &connection_id,
+            revision,
+        )
+        .await
+        .expect("read catalog revision")
+        .expect("the selection service can read the refreshed catalog revision");
+        assert_eq!(
+            selection_revision, catalog_revision,
+            "the selection service sees the same catalog revision the dialog offers"
+        );
+        let models: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM provider_connection_models WHERE connection_id = ? AND revision = ?",
+        )
+        .bind(connection_id.as_str())
+        .bind(revision as i64)
+        .fetch_one(&pool)
+        .await
+        .expect("count models");
+        assert!(models > 0, "refresh installs the catalog at its revision");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4367,8 +7000,7 @@ mod tests {
         assert!(cancelled, "provisioning operation was not registered");
         let result = task.await.expect("provision task joins");
         assert!(matches!(result, Err(EggpoolError::Cancelled)));
-        // Wake the bounded fixture if cancellation happened before the
-        // request reached the listener, then join it deterministically.
+        // Wake the fixture if cancellation happened before the request reached the listener.
         let wake_address = host.strip_prefix("http://").unwrap_or(&host);
         let _ = std::net::TcpStream::connect(wake_address);
         let _ = server.join();
@@ -4382,8 +7014,6 @@ mod tests {
         assert!(credential_store.list().is_empty());
     }
 
-    // ── M002 generic provisioning ────────────────────────────────────
-
     #[tokio::test(flavor = "current_thread")]
     async fn generic_direct_provider_provision_succeeds_without_network() {
         let _master = MasterKeyGuard::new("generic-direct-provision-master");
@@ -4393,9 +7023,7 @@ mod tests {
                 .expect("credential store"),
         );
         let pool = migrated_pool().await;
-        // The openai definition requires live `/models` discovery, so a bare
-        // default-endpoint provision would dial the real upstream. Point the
-        // request at a local fake instead: no outside network, same probe path.
+        // Point the request at a local fake so discovery never dials a real upstream.
         let body = r#"{"data":[{"id":"model-a","name":"Model A"},{"id":"model-b","name":"Model B"},{"id":"model-c","name":"Model C"}]}"#.to_string();
         let (host, server) = fake_status_server(200, body, Duration::ZERO);
         let provisioner =
@@ -4416,8 +7044,7 @@ mod tests {
         assert_eq!(result.models.len(), 3);
         assert_eq!(result.connection.model_count, 3);
         assert!(!result.catalog_revision.is_empty());
-        // The credential is encrypted at rest and the secret never reaches
-        // SQLite rows or protocol snapshots.
+        // The credential is encrypted at rest and the secret never reaches SQLite or snapshots.
         assert_eq!(credential_store.list().len(), 1);
         assert_ne!(
             credential_store.list()[0].encrypted_secret,
@@ -4427,11 +7054,8 @@ mod tests {
         let snapshot = serde_json::to_value(&result).expect("result serializes");
         assert!(!snapshot.to_string().contains("generic-test-key"));
 
-        // Equivalent resubmission replaces the durable connection rather than
-        // refusing. Replacement is decided *before* the probe (the superseded
-        // row is only tombstoned once the replacement succeeds), so assert the
-        // durable outcome here without depending on a second live probe of a
-        // real provider endpoint.
+        // Equivalent resubmission replaces the connection rather than refusing; replacement is
+        // decided before the probe (row tombstoned only after success).
         let superseded: Option<(String, i64)> = sqlx::query_as(
             "SELECT id, revision FROM provider_connections WHERE provider_kind = ? AND endpoint = ? AND state = 'active'",
         )
@@ -4445,6 +7069,105 @@ mod tests {
             "an equivalent active connection must be treated as replaceable, \
              not as a refusal"
         );
+    }
+
+    /// A connection's endpoint belongs to the provider catalog: fixed providers reject a
+    /// caller endpoint; optional-override providers fall back to the catalog default.
+    #[test]
+    fn a_connect_derives_its_endpoint_from_the_provider_catalog() {
+        let fixed = normalize_generic(&generic_request("google"), None)
+            .expect("a fixed-endpoint provider resolves with no operator endpoint");
+        assert_eq!(
+            fixed.endpoint.as_str().trim_end_matches('/'),
+            setup_catalog::GOOGLE_ENDPOINT.trim_end_matches('/'),
+            "the endpoint is the catalog's"
+        );
+        let mut overridden = generic_request("google");
+        overridden.endpoint = Some("https://example.invalid/v1".to_owned());
+        let error = normalize_generic(&overridden, None)
+            .expect_err("a fixed-endpoint provider owns its endpoint");
+        assert!(
+            matches!(&error, EggpoolError::InvalidEndpoint(message) if message
+                .contains("managed by the provider definition")),
+            "the refusal names the reason: {error:?}"
+        );
+        let optional = normalize_generic(&generic_request("openai"), None)
+            .expect("an optional-override provider falls back to the catalog");
+        assert_eq!(
+            optional.endpoint.as_str().trim_end_matches('/'),
+            setup_catalog::OPENAI_BASE_URL.trim_end_matches('/'),
+            "the fallback endpoint is the catalog's"
+        );
+        for (provider_id, expected) in [
+            ("ollama", setup_catalog::OLLAMA_BASE_URL),
+            ("lm_studio", setup_catalog::LM_STUDIO_BASE_URL),
+        ] {
+            let mut local = generic_request(provider_id);
+            local.credential = None;
+            let spec = normalize_generic(&local, None).unwrap_or_else(|error| {
+                panic!("{provider_id} resolves without a credential: {error:?}")
+            });
+            assert_eq!(
+                spec.endpoint.as_str().trim_end_matches('/'),
+                expected.trim_end_matches('/'),
+                "{provider_id} uses its loopback default"
+            );
+            assert_eq!(
+                spec.tls_policy,
+                TlsPolicy::Disabled,
+                "{provider_id} loopback default is plain HTTP"
+            );
+            assert!(!spec.has_credential);
+        }
+        let mut local_custom = generic_request("custom");
+        local_custom.credential = None;
+        local_custom.endpoint = Some("http://127.0.0.1:9000/v1".to_string());
+        let spec = normalize_generic(&local_custom, None).expect("custom accepts no credential");
+        assert!(!spec.has_credential);
+        assert_eq!(spec.tls_policy, TlsPolicy::Disabled);
+    }
+
+    /// The declaration the connect path resolves reaches the configuration file, so the
+    /// address lives in the file the operator reads; parsing also proves it is valid.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_connect_writes_the_declaration_it_resolved_into_the_configuration_file() {
+        let _master = MasterKeyGuard::new("generic-connect-declaration-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let body = r#"{"data":[{"id":"model-a","name":"Model A"}]}"#.to_string();
+        let (host, server) = fake_status_server(200, body, Duration::ZERO);
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credential_store.clone()),
+        );
+
+        let mut request = generic_request("openai");
+        request.endpoint = Some(host.clone());
+        request.tls_policy = Some(ProviderTlsPolicy::Disabled);
+        let result = provisioner
+            .create_connection(request)
+            .await
+            .expect("connect succeeds against the local fake");
+        server.join().expect("fake server joins");
+
+        let declarations = read_global_declarations(provisioner.declaration_config_path.as_deref())
+            .expect("the connect path wrote a readable configuration file");
+        let declaration = declarations.get(&result.connection.id).unwrap_or_else(|| {
+            panic!(
+                "the configuration file names no declaration for {}",
+                result.connection.id
+            )
+        });
+        assert_eq!(
+            declaration.endpoint.as_deref(),
+            Some(result.connection.endpoint.as_str()),
+            "the file carries the endpoint the connection resolved"
+        );
+        assert_eq!(declaration.provider_kind.as_deref(), Some("openai"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -4477,14 +7200,8 @@ mod tests {
         assert!(raw_request.contains("authorization: Bearer generic-test-key"));
         assert!(!storage_rows_contain(&pool, "generic-test-key").await);
 
-        // The same host through the legacy compat adapter reaches the same row
-        // shape, proving one shared service. It is recognised as the same
-        // identity, so it is replaceable rather than refused; the single-shot
-        // fake server is already consumed by the first probe, so assert the
-        // durable precondition instead of a second live probe. Full
-        // replacement (including the tombstone swap) is covered by
-        // `reconnecting_replaces_the_active_connection` and
-        // `successful_provision_persists_redacted_connection_and_catalog`.
+        // The legacy compat adapter reaches the same row shape (one shared service); replacement
+        // details are covered by the other replacement tests.
         let superseded: Option<(String, i64)> = sqlx::query_as(
             "SELECT id, revision FROM provider_connections WHERE provider_kind = ? AND endpoint = ? AND state = 'active'",
         )
@@ -4527,6 +7244,122 @@ mod tests {
         assert_eq!(result.connection.endpoint, format!("{host}/"));
         assert_eq!(result.models.len(), 1);
         assert_eq!(result.models[0].id, "custom-model");
+
+        // Credentialless custom endpoints still provision, refresh, and record the honest verdict.
+        let (anonymous_host, anonymous_server) = spawn_fake_endpoint(
+            "credentialless-custom",
+            PROBE_REQUEST_COUNT,
+            Duration::ZERO,
+            |_| {
+                http_response(
+                    200,
+                    r#"{"data":[{"id":"local-model","name":"Local Model"}]}"#,
+                )
+            },
+        );
+        let mut anonymous = generic_request("custom");
+        anonymous.credential = None;
+        anonymous.endpoint = Some(anonymous_host.clone());
+        anonymous.tls_policy = Some(ProviderTlsPolicy::Disabled);
+        anonymous.display_name = Some("local-gateway".to_string());
+        anonymous.operation_id = Some("prov-anonymous-custom".to_string());
+        let anonymous_result = provisioner
+            .create_connection(anonymous)
+            .await
+            .expect("custom endpoint provisions without a credential");
+        assert_eq!(
+            anonymous_result.connection.provider_kind,
+            "openai_compatible"
+        );
+        assert_eq!(anonymous_result.models.len(), 1);
+        assert_eq!(anonymous_result.models[0].id, "local-model");
+        let credential_status: String = sqlx::query_scalar(
+            "SELECT credential_status FROM provider_connection_health WHERE connection_id = ?",
+        )
+        .bind(&anonymous_result.connection.id)
+        .fetch_one(&pool)
+        .await
+        .expect("health row");
+        assert_eq!(credential_status, "no_credential_required");
+        let declarations = read_global_declarations(provisioner.declaration_config_path.as_deref())
+            .expect("read declarations");
+        assert_eq!(
+            declarations
+                .get(&anonymous_result.connection.id)
+                .and_then(|declaration| declaration.auth.clone()),
+            Some(ConfigAuthConfig::None),
+            "a credentialless connection declares auth: none"
+        );
+        let anonymous_id = ProviderConnectionId::parse(&anonymous_result.connection.id).unwrap();
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile keeps a credentialless declaration active");
+        let row = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone())
+            .get(&anonymous_id)
+            .await
+            .unwrap()
+            .expect("credentialless row remains");
+        assert_eq!(row.state, ProviderConnectionState::Active);
+        let refreshed = provisioner
+            .refresh(&anonymous_id, row.revision)
+            .await
+            .expect("a credentialless connection refreshes");
+        assert_eq!(refreshed.state, "completed");
+        let raw_requests = anonymous_server
+            .join()
+            .expect("anonymous fake server joins");
+        assert!(
+            !raw_requests.to_ascii_lowercase().contains("authorization:"),
+            "a credentialless probe must not send an Authorization header: {raw_requests}"
+        );
+        assert_eq!(
+            credential_store.list().len(),
+            1,
+            "credentialless provisioning stores no credential"
+        );
+
+        // A local provider entry builds through its catalog definition without a key.
+        let (local_host, local_server) = spawn_fake_endpoint_with_idle(
+            "credentialless-ollama",
+            1,
+            Duration::ZERO,
+            Duration::ZERO,
+            |_| {
+                http_response(
+                    200,
+                    r#"{"data":[{"id":"llama-local","name":"Llama Local"}]}"#,
+                )
+            },
+        );
+        let mut local = generic_request("ollama");
+        local.credential = None;
+        local.endpoint = Some(local_host);
+        local.tls_policy = Some(ProviderTlsPolicy::Disabled);
+        local.display_name = Some("ollama-local".to_string());
+        local.operation_id = Some("prov-local-ollama".to_string());
+        let local_result = provisioner
+            .create_connection(local)
+            .await
+            .expect("local provider provisions without a credential");
+        let local_requests = local_server.join().expect("local fake server joins");
+        assert_eq!(local_result.connection.provider_kind, "ollama");
+        assert_eq!(local_result.models.len(), 1);
+        assert_eq!(local_result.models[0].id, "llama-local");
+        assert!(
+            !local_requests
+                .to_ascii_lowercase()
+                .contains("authorization:"),
+            "a credentialless local probe must not send an Authorization header: {local_requests}"
+        );
+        let local_status: String = sqlx::query_scalar(
+            "SELECT credential_status FROM provider_connection_health WHERE connection_id = ?",
+        )
+        .bind(&local_result.connection.id)
+        .fetch_one(&pool)
+        .await
+        .expect("local health row");
+        assert_eq!(local_status, "no_credential_required");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -4561,8 +7394,7 @@ mod tests {
         ));
         assert_eq!(error_code(&error), "authentication_failed");
         assert!(!error.to_string().contains("bad-key-must-not-leak"));
-        // Ownership-aware compensation removed the staged credential and left
-        // no durable connection.
+        // Ownership-aware compensation removed the staged credential and left no durable connection.
         assert!(credential_store.list().is_empty());
         let active: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM provider_connections WHERE state = 'active'")
@@ -4683,8 +7515,7 @@ mod tests {
                 .expect("credential store"),
         );
         let pool = migrated_pool().await;
-        // Simulate a crash between the staged journal write and the final
-        // transaction: a staged row plus its operation-owned credential.
+        // Simulate a crash between staged journal write and final transaction.
         credential_store
             .put(
                 "openai",
@@ -4702,11 +7533,8 @@ mod tests {
         .await
         .expect("stage stale row");
 
-        // A fresh provisioner (restart equivalent) reconciles before its own
-        // create: the staged row fails closed and its credential is removed,
-        // while the new ordinary provision succeeds. The new provision uses a
-        // local fake for `/models` discovery so it never dials the real
-        // upstream.
+        // A fresh provisioner reconciles the staged row closed and removes its credential,
+        // while a new ordinary provision succeeds against a local fake.
         let body = r#"{"data":[{"id":"model-a","name":"Model A"}]}"#.to_string();
         let (host, server) = fake_status_server(200, body, Duration::ZERO);
         let provisioner =
@@ -4740,13 +7568,13 @@ mod tests {
 
     #[test]
     fn generic_unsupported_provider_and_credential_kind_are_typed() {
-        let unknown = normalize_generic(&generic_request("no_such_provider"))
+        let unknown = normalize_generic(&generic_request("no_such_provider"), None)
             .expect_err("unknown provider must be rejected");
         assert!(matches!(unknown, EggpoolError::UnsupportedProvider(_)));
 
         let mut bearer_for_api_key_only = generic_request("openai");
         bearer_for_api_key_only.credential_kind = ProviderCredentialKind::Bearer;
-        let kind_error = normalize_generic(&bearer_for_api_key_only)
+        let kind_error = normalize_generic(&bearer_for_api_key_only, None)
             .expect_err("bearer must be rejected for an API-key-only provider");
         assert!(matches!(
             kind_error,
@@ -4756,20 +7584,35 @@ mod tests {
         let mut endpoint_for_fixed = generic_request("mistral");
         endpoint_for_fixed.endpoint = Some("https://mistral.example/v1".to_string());
         assert!(matches!(
-            normalize_generic(&endpoint_for_fixed),
+            normalize_generic(&endpoint_for_fixed, None),
             Err(EggpoolError::InvalidEndpoint(_))
         ));
 
         let mut missing_endpoint = generic_request("custom");
         missing_endpoint.tls_policy = Some(ProviderTlsPolicy::Disabled);
         assert!(matches!(
-            normalize_generic(&missing_endpoint),
+            normalize_generic(&missing_endpoint, None),
             Err(EggpoolError::InvalidEndpoint(_))
         ));
 
-        let secret_leak = normalize_generic(&generic_request("azure"))
+        let secret_leak = normalize_generic(&generic_request("azure"), None)
             .expect_err("azure without an endpoint must fail");
         assert!(!format!("{secret_leak:?}").contains("generic-test-key"));
+
+        let mut missing_credential = generic_request("openai");
+        missing_credential.credential = None;
+        assert!(matches!(
+            normalize_generic(&missing_credential, None),
+            Err(EggpoolError::CredentialRequired)
+        ));
+
+        let mut malformed_custom = generic_request("custom");
+        malformed_custom.credential = None;
+        malformed_custom.endpoint = Some("ftp://local.example/v1".to_string());
+        assert!(matches!(
+            normalize_generic(&malformed_custom, None),
+            Err(EggpoolError::InvalidEndpoint(_))
+        ));
     }
     #[test]
     fn direct_probe_error_mapping_is_bounded() {
@@ -4802,7 +7645,6 @@ mod tests {
         let provisioner =
             EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
 
-        // Provision a non-Eggpool row through the generic service.
         let body = r#"{"data":[{"id":"rot-model"}]}"#.to_string();
         let (host, server) = fake_status_server(200, body, Duration::ZERO);
         let mut create_request = generic_request("custom");
@@ -4817,9 +7659,7 @@ mod tests {
         assert_eq!(created.connection.provider_kind, "openai_compatible");
         let connection_id = ProviderConnectionId::parse(&created.connection.id).unwrap();
 
-        // Endpoint-only rotation must resolve the stored credential through
-        // the connection's own namespace (`custom`, not `eggpool`) and keep
-        // exactly one credential record there.
+        // Endpoint-only rotation resolves the stored credential in the connection's own namespace.
         let (rotated_host, rotated_server) = fake_status_server(
             200,
             r#"{"data":[{"id":"rot-model"}]}"#.to_string(),
@@ -4848,11 +7688,7 @@ mod tests {
         assert_eq!(records[0].provider_id, "custom");
     }
 
-    // ── M010 provider connection qualification semantics ────────────────────
-    //
     // Catalog reachability and credential verification are separate facts.
-    // These tests pin the separation against the real migration, the real
-    // provisioning path, and the real inference-feedback writer.
 
     /// Read the durable credential verdict for a connection revision.
     async fn credential_status_of(
@@ -4873,10 +7709,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn connection_summary_carries_a_bounded_masked_credential_tail() {
-        // Two connections can share a display name and differ only by bound
-        // key, so the picker needs a discriminator. It must be a hint, not the
-        // key: exactly four trailing characters, computed daemon-side, never
-        // crossing the wire in full and never logged.
+        // Two connections can share a display name and differ by key; a hint is at most four
+        // trailing characters, computed daemon-side and never logged.
         let _master = MasterKeyGuard::new("summary-credential-hint-master");
         let directory = tempdir().expect("credential tempdir");
         let credential_store = Arc::new(
@@ -4893,7 +7727,6 @@ mod tests {
             .expect("provision succeeds");
         server.join().expect("fake server joins");
 
-        // `request()` stages "test-key"; only its last four characters hint.
         let secret = "test-key";
         let summary = provisioner
             .list()
@@ -4935,21 +7768,24 @@ mod tests {
         let pool = migrated_pool().await;
         let (host, server) = fake_eggpool(Duration::ZERO);
         let provisioner =
-            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
         let result = provisioner
             .create(request(&host))
             .await
             .expect("provision succeeds");
         server.join().expect("fake server joins");
 
-        // `secret_ref` is NOT NULL, so "no usable binding" is modelled as a
-        // binding that resolves to nothing — the same state a purged credential
-        // leaves behind.
-        sqlx::query("UPDATE provider_connections SET secret_ref = 'ref-absent', secret_account_ref = 'account-absent' WHERE id = ?")
-            .bind(result.connection.id.as_str())
-            .execute(&pool)
-            .await
-            .unwrap();
+        // The row is a projection of the file, so model an unusable binding by removing the
+        // credential record the reconcile pass would have written.
+        let account_id = result.connection.id.to_string();
+        let record = credential_store
+            .list()
+            .into_iter()
+            .find(|record| record.account_id.as_deref() == Some(account_id.as_str()))
+            .expect("the provisioned credential is in the store");
+        credential_store
+            .remove(&record.provider_id, record.account_id.as_deref())
+            .expect("remove the credential record");
         let summary = provisioner
             .list()
             .await
@@ -4968,10 +7804,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn static_catalog_connection_is_never_reported_as_verified() {
-        // `openai` catalog discovery proves only that the catalog is usable.
-        // The M010 defect was that this also claimed the credential was valid.
-        // Discovery requires a live `/models` endpoint, so serve it from a
-        // local fake: no outside network, same `ProviderCatalog` probe path.
+        // `openai` catalog discovery proves only catalog reachability; serve it locally and
+        // assert the credential axis is unknown, never verified.
         let _master = MasterKeyGuard::new("m010-static-catalog-master");
         let directory = tempdir().expect("credential tempdir");
         let credential_store = Arc::new(
@@ -4998,9 +7832,7 @@ mod tests {
             .as_ref()
             .expect("provisioning records health");
 
-        // Catalog axis: reachable.
         assert_eq!(health.status, "healthy");
-        // Credential axis: explicitly unknown, never "verified".
         assert_eq!(
             health.credential_status.as_deref(),
             Some("unverified"),
@@ -5015,9 +7847,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn accepted_completion_is_the_only_thing_that_verifies_the_credential() {
-        // `custom` uses the strict compatible `/models` probe plus a bounded
-        // verification completion. Only the completion proves the key: the
-        // catalog 2xx on its own is worth nothing (see the sibling test).
+        // `custom` needs a bounded completion; catalog 2xx alone proves nothing.
         let _master = MasterKeyGuard::new("m010-verified-completion-master");
         let directory = tempdir().expect("credential tempdir");
         let credential_store = Arc::new(
@@ -5064,11 +7894,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_catalog_that_answers_any_key_never_verifies_the_credential() {
-        // The measured defect: the real OpenCode Go gateway answers `200` to
-        // `GET /models` even with no `Authorization` header, so a key with no
-        // active entitlement sails through catalog discovery and then fails
-        // every completion with 403. Provisioning must refuse it rather than
-        // record `verified` and let the user find out nineteen seconds later.
+        // Real OpenCode Go answers 200 to `/models` without auth; provisioning must refuse
+        // a key that fails completions rather than record `verified`.
         let _master = MasterKeyGuard::new("m010-catalog-is-not-credential-master");
         let directory = tempdir().expect("credential tempdir");
         let credential_store = Arc::new(
@@ -5121,8 +7948,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn an_empty_catalog_never_claims_a_verified_credential() {
-        // With no model there is nothing to run a verification completion on.
-        // The honest verdict is "no evidence", never `Verified`.
+        // Empty catalog has nothing to verify; honest verdict is unverified.
         let _master = MasterKeyGuard::new("m010-empty-catalog-master");
         let directory = tempdir().expect("credential tempdir");
         let credential_store = Arc::new(
@@ -5163,8 +7989,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn rejected_credential_fails_provisioning_without_a_health_row() {
-        // A typed 401 from the authenticated probe is a real rejection: it
-        // must fail, and it must not leave a durable "verified" verdict.
+        // A typed 401 from the authenticated probe must fail and leave no durable verified verdict.
         let _master = MasterKeyGuard::new("m010-rejected-credential-master");
         let directory = tempdir().expect("credential tempdir");
         let credential_store = Arc::new(
@@ -5205,8 +8030,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn inference_outcome_promotes_and_demotes_within_one_revision() {
-        // Real inference is the first authenticated signal a catalog-only
-        // provider connection produces.
+        // Real inference is the first authenticated signal a catalog-only connection produces.
         let _master = MasterKeyGuard::new("m010-inference-feedback-master");
         let pool = migrated_pool().await;
         sqlx::query(
@@ -5279,8 +8103,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn inference_outcome_for_a_stale_revision_is_discarded() {
-        // A verdict describes one credential. Once the connection rotates, a
-        // late-arriving turn must not mark the *new* credential as bad.
+        // A verdict describes one credential; a late turn must not mark a rotated credential bad.
         let _master = MasterKeyGuard::new("m010-stale-revision-master");
         let pool = migrated_pool().await;
         sqlx::query(
@@ -5330,9 +8153,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn legacy_health_rows_migrate_to_the_conservative_unverified_axis() {
-        // Additive-migration safety: a row written before the credential axis
-        // existed has no authenticated evidence, so it must land on
-        // 'unverified' — never a promotion to 'verified'.
+        // Pre-credential-axis rows have no authenticated evidence and land on `unverified`.
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")

@@ -45,6 +45,10 @@ impl SkillTool {
 
 #[async_trait]
 impl Tool for SkillTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "skill"
     }

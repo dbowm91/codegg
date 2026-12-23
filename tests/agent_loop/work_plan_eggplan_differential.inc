@@ -1,4 +1,4 @@
-//! Eggplan M002 differential qualification: legacy vs Eggplan engines.
+//! Eggplan differential qualification: legacy vs Eggplan engines.
 //!
 //! Runs both engines over the same structured cases. The hard-stop rule:
 //! for any `EggplanGit` case, `allows_completion == true` while legacy
@@ -155,6 +155,7 @@ fn subagent_payload() -> JobPayload {
         base_commit: None,
         placement: codegg_core::run_placement::RunPlacement::Auto,
         default_working_directory: None,
+        parent_approval_mode: None,
     }
 }
 

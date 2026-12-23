@@ -1,9 +1,9 @@
 //! The composer's insert transitions: `a` and `o`.
 //!
-//! M006 made `a` (insert after the caret) and `o` (open a line below) live.
+//! `a` (insert after the caret) and `o` (open a line below) are live.
 //! The caret placement each transition implies lives in the **model**, not in
 //! the app — so the tests here go through the key chain (`App::on_key`),
-//! because the dispatch is what M006 changed.
+//! because the dispatch is what the change is about.
 //!
 //! The two verbs differ in one way that matters: `a` is a **movement** (the
 //! buffer's text does not change, so there is nothing to undo), and `o` is an

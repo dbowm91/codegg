@@ -1,6 +1,6 @@
-//! M005 C005 — the daemon's process admission wiring.
+//! The daemon's process admission wiring.
 //!
-//! The C003 fence mediates the model's native writers and the C004 checkout
+//! The fence mediates the model's native writers and the checkout
 //! gate mediates CodeGG's non-broker writers. Neither can contain a
 //! **process**: a program decides at runtime what to write, so the only
 //! honest containment is a process group, and CodeGG's managed process

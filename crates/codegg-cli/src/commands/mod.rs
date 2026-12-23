@@ -1,0 +1,12 @@
+pub(crate) mod completions;
+pub(crate) mod config;
+pub(crate) mod daemon;
+pub(crate) mod doctor;
+pub(crate) mod edit;
+pub(crate) mod exec;
+pub(crate) mod launch;
+pub(crate) mod providers;
+pub(crate) mod remote_auth;
+pub(crate) mod research;
+pub(crate) mod sessions;
+pub(crate) mod tool_advisor;

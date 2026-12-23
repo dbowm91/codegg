@@ -89,6 +89,38 @@ fn plain(ch: char) -> KeyEvent {
     key(KeyCode::Char(ch), KeyModifiers::NONE)
 }
 
+/// Open the contextual space menu and read its entries, then toggle it closed.
+fn space_menu_entries(app: &mut codegg_tui::app::App) -> Vec<(String, String, bool)> {
+    app.on_key(plain(' '));
+    let view = app
+        .space_menu_view()
+        .expect("space opens the contextual menu");
+    app.on_key(plain(' '));
+    view.entries
+        .into_iter()
+        .map(|entry| (entry.key, entry.label, entry.available))
+        .collect()
+}
+
+/// Draw the app and return its painted text.
+fn render_text(app: &mut codegg_tui::app::App, width: u16, height: u16) -> String {
+    let backend = ratatui::backend::TestBackend::new(width, height);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| app.render(frame))
+        .expect("render the app");
+    let buffer = terminal.backend().buffer();
+    let area = buffer.area;
+    let mut text = String::new();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            text.push_str(buffer[(x, y)].symbol());
+        }
+        text.push('\n');
+    }
+    text
+}
+
 fn chat_message(seq: u64, author: &str, body: &str) -> ChatMessageDto {
     ChatMessageDto {
         message_id: format!("m{seq}"),
@@ -190,9 +222,7 @@ fn focus_chat(app: &mut codegg_tui::app::App) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_panel_opens_on_the_newest_message() {
-    // Regression: the panel started its cursor at index 0, so a channel with
-    // history looked empty — only the oldest messages were on screen and the
-    // newest, the ones the user came to read, were nowhere.
+    // The panel opens at the newest message when the channel already has history.
     let mut app = test_app();
     focus_chat(&mut app);
     to_normal(&mut app);
@@ -474,38 +504,40 @@ async fn sending_consumes_the_seed_so_a_second_enter_is_a_plain_send() {
 ///
 /// The name is the file-picker workstream's citation and it is kept for that
 /// reason: that workstream's contract is that an empty or unfocused panel says
-/// nothing, and this test is the vehicle for it. The *row* is not empty — the
-/// composer's own verbs are what the row is for (M007) — so the row's content
-/// is asserted alongside: the composer speaks for itself and no panel speaks
-/// through it.
+/// nothing, and this test is the vehicle for it. The contextual space menu
+/// belongs to the composer here, so it names only the composer's own verbs and
+/// no panel speaks through it.
 #[tokio::test(flavor = "current_thread")]
 async fn no_panel_focused_advertises_no_keys() {
     let mut app = test_app();
-    let hints = app
-        .composer_hint_text()
-        .expect("the composer holds the keyboard, so its own verbs are named");
-    // The row is the **composer's** row: it names the composer's own verbs —
-    // "Esc normal" while the composer is in Insert, the claimed keys plus
-    // "space help" in Normal. It does not name them with a prefix any more:
-    // the badge above the input box owns the mode and the surface name.
+    to_normal(&mut app);
+    let entries = space_menu_entries(&mut app);
     assert!(
-        hints.contains("Esc normal") || hints.contains("space help"),
-        "the row names the composer's own verbs: {hints}"
+        entries
+            .iter()
+            .any(|(key, label, _)| key == "?" && label == "help"),
+        "the composer menu names the composer's own verbs: {entries:?}"
     );
     assert!(
-        !hints.contains("COMP") && !hints.contains("NOR") && !hints.contains("INS"),
-        "the row carries keys only: the badge above the input box owns the \
-         mode and the surface name: {hints}"
+        !entries
+            .iter()
+            .any(|(key, _, _)| key == "COMP" || key == "NOR" || key == "INS"),
+        "the menu carries keys only: the badge above the input box owns the \
+         mode and the surface name: {entries:?}"
     );
-    for verb in [
-        "jk move", "r reply", "e edit", "X redact", "TERM ·", "panel",
-    ] {
+    for verb in ["reply", "edit", "redact"] {
         assert!(
-            !hints.contains(verb),
+            !entries.iter().any(|(_, label, _)| label == verb),
             "no panel advertises itself while it does not hold the keyboard: \
-             {verb} in {hints}"
+             {verb} in {entries:?}"
         );
     }
+    assert!(
+        !entries
+            .iter()
+            .any(|(key, _, _)| key == "jk" || key == "TERM" || key == "panel"),
+        "no panel keys leak into the composer menu: {entries:?}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -513,16 +545,22 @@ async fn the_focused_panel_advertises_its_own_keys() {
     let mut app = test_app();
     focus_chat(&mut app);
     to_normal(&mut app);
-    let hints = app
-        .composer_hint_text()
-        .expect("a focused panel supplies its keys");
+    let entries = space_menu_entries(&mut app);
     // The same verbs `/chat` advertises, from the same source.
-    for verb in ["jk move", "r reply", "e edit", "X redact"] {
-        assert!(hints.contains(verb), "hint line missing {verb}: {hints}");
+    for (key, label) in [
+        ("jk", "move"),
+        ("r", "reply"),
+        ("e", "edit"),
+        ("X", "redact"),
+    ] {
+        assert!(
+            entries.iter().any(|(k, l, _)| k == key && l == label),
+            "space menu missing {key} {label}: {entries:?}"
+        );
     }
     assert!(
-        hints.contains("panel"),
-        "the hint line names how to leave the panel: {hints}"
+        entries.iter().any(|(_, label, _)| label == "panel"),
+        "the menu names how to leave the panel: {entries:?}"
     );
 }
 
@@ -536,11 +574,24 @@ async fn the_session_panel_advertises_its_own_keys() {
     app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
     to_normal(&mut app);
     assert!(app.panel_host.is_focused());
-    let hints = app.composer_hint_text().expect("session panel hints");
-    assert!(hints.contains("jk move"), "{hints}");
+    let entries = space_menu_entries(&mut app);
     assert!(
-        !hints.contains("r reply"),
-        "session hints, not chat: {hints}"
+        entries
+            .iter()
+            .any(|(key, label, _)| key == "jk" && label == "move"),
+        "session menu missing navigation: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|(key, label, _)| key == "↵" && label == "open/fold"),
+        "session menu names Enter as open/fold: {entries:?}"
+    );
+    assert!(
+        !entries
+            .iter()
+            .any(|(key, label, _)| key == "r" && label == "reply"),
+        "session hints, not chat: {entries:?}"
     );
 }
 
@@ -550,14 +601,14 @@ async fn an_armed_reply_describes_the_editor_not_the_browser() {
     focus_chat(&mut app);
     to_normal(&mut app);
     app.on_key(plain('r'));
-    let hints = app.composer_hint_text().expect("seed hints");
+    let text = render_text(&mut app, 160, 40);
     assert!(
-        hints.contains("send reply"),
-        "the line must say what Enter will do: {hints}"
+        text.contains("send reply"),
+        "the footer must say what Enter will do: {text}"
     );
     assert!(
-        !hints.contains("r reply"),
-        "the panel's browser verbs are not active while composing: {hints}"
+        !text.contains("r reply"),
+        "the panel's browser verbs are not active while composing: {text}"
     );
 }
 
@@ -584,17 +635,20 @@ async fn an_unbound_panel_advertises_nothing_and_takes_no_focus() {
         !app.panel_host.is_focused(),
         "a panel with no bound project must not take the keyboard"
     );
-    let hints = app
-        .composer_hint_text()
-        .expect("the composer holds the keyboard, so its own verbs are named");
+    let entries = space_menu_entries(&mut app);
     assert!(
-        !hints.contains("r reply") && !hints.contains("jk move"),
-        "an unbound panel has nothing to offer, and the row must not offer it \
-         on the panel's behalf: {hints}"
+        !entries
+            .iter()
+            .any(|(key, label, _)| (key == "r" && label == "reply")
+                || (key == "jk" && label == "move")),
+        "an unbound panel has nothing to offer, and the menu must not offer it \
+         on the panel's behalf: {entries:?}"
     );
     assert!(
-        hints.contains("space help"),
-        "the row names the composer instead: {hints}"
+        entries
+            .iter()
+            .any(|(key, label, _)| key == "?" && label == "help"),
+        "the menu names the composer instead: {entries:?}"
     );
     assert_eq!(
         app.input_target(),

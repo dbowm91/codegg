@@ -1,7 +1,7 @@
-//! M003: the native LSP **completion read** surface (ADR-0021, Option B).
+//! The native LSP **completion read** surface (ADR-0021, Option B).
 //!
 //! One bounded, inert, warm-server-only completion read. This module owns the
-//! completion request the way `daemon_lsp.rs` owns the M006-B reads: same
+//! completion request the way `daemon_lsp.rs` owns the reads: same
 //! warm-only shape, same daemon-resolved root, same containment primitive,
 //! same `via_session + file.read` gate (the descriptor lives in
 //! `codegg-core`, the check in the daemon preamble — neither is repeated
@@ -201,7 +201,13 @@ impl CoreDaemon {
             LspReadInvalid::InvalidPath => LspReadDenial::InvalidPath,
             _ => LspReadDenial::IncoherentRequest,
         })?;
-        let root = self.lsp_workspace_root(&request.session_id).await?;
+        let root = self
+            .lsp_read_root(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
+            .await?;
         let target = Self::resolve_target(&root, &request.path)?;
         let binding = self
             .documents
@@ -245,7 +251,7 @@ impl CoreDaemon {
             ));
         }
         let service = self.lsp_service()?;
-        // Warm-only. This is the whole of ADR-0021 §2: with no client running
+        // Warm-only. This is the whole of ADR-0021: with no client running
         // for this root the answer is `NotReady` — never a create, never an
         // empty success that would read as "no suggestions". A lookup miss is
         // a first-class outcome, not a denial: cold is not forbidden. Cold

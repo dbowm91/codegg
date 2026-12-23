@@ -1,0 +1,12 @@
+[
+  {
+    "at": "2026-12-04T19:40:19.243179Z",
+    "request_index": 2,
+    "tool_name": "write",
+    "arguments": {
+      "path": "C004_TREE_143555c2.txt",
+      "content": "C004 marker written by the write tool at 2026-12-04T19:40:16.354570Z\n"
+    },
+    "wire_arguments": "{\"path\":\"C004_TREE_143555c2.txt\",\"content\":\"C004 marker written by the write tool at 2026-12-04T19:40:16.354570Z\\n\"}"
+  }
+]

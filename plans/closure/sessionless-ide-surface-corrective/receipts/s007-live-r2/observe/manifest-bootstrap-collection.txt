@@ -1,0 +1,8 @@
+label=manifest-bootstrap
+collected_at_utc=2026-12-14T18:57:08Z
+source_manifest=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/oa/Library/Application Support/codegg/tui/tab_manifest.json
+source_stat_at_capture=size=482 mtime=2026-12-14T18:57:08Z
+copy_sha256=d94b621319a2ddf6174e746ae2aee137bd9b8a4e6aa719299754288ea804ef2b
+bootstrap_tui_pid=68498
+bootstrap_tui_exit=two Ctrl+C presses; tui wait exit succeeded
+collection_method=the bootstrap action TUI displayed Ask anything in the anchor workspace (frame anchor-trust-box and anchor-launch) with its live PID recorded; two Ctrl+C presses exited through the product shutdown path, which flushed the in-memory anchor-only tab snapshot. This manifest was copied after that exit and is the bootstrap input restored by the action launch; the action launch then rewrites the live manifest in its own running process before the before capture.

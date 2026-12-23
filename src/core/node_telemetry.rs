@@ -1,4 +1,4 @@
-//! Daemon handling for the read-only node telemetry request (Eggwork M002).
+//! Daemon handling for the read-only node telemetry request.
 //!
 //! The handler is deliberately thin: it resolves the request against the
 //! daemon-owned [`NodeTelemetryService`], converts the snapshots onto the

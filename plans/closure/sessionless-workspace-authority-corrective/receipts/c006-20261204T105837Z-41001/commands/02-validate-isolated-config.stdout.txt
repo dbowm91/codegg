@@ -1,0 +1,1 @@
+Configuration is valid: /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T105837Z-41001/workspace/.codegg/codegg.jsonc

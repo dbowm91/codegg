@@ -578,7 +578,7 @@ profile is added; ADR-0030 remains proposed, not authorized:
 
 | Backend | Guarantees | Limits |
 |---|---|---|
-| landlock | deny-first allowlist, ABI 3+ write and truncate rights, ABI 2+ refer rights, `no_new_privs` privilege drop, inherited across `exec`; on an ABI 6 host, signal and abstract-AF_UNIX-socket scoping recorded as an obtained fact | no network isolation; open file descriptors inherited before the profile apply remain usable; filesystem permissions still apply; pathname AF_UNIX sockets are not mediated; the default read set grants `/proc` and `/var/run` as trees |
+| landlock | deny-first allowlist, ABI 3+ write and truncate rights, ABI 2+ refer rights, `no_new_privs` privilege drop, inherited across `exec`; on an ABI 6 host, signal and abstract-AF_UNIX-socket scoping recorded as an obtained fact | no network isolation; open file descriptors inherited before the profile apply remain usable; filesystem permissions still apply; pathname AF_UNIX sockets are not mediated; the default read set grants selected procfs and resolver paths, not the `/proc` or `/run` trees |
 | seatbelt | writes confined to workspace + scratch, credential paths denied, inherited across `exec` | no network isolation; **no `no_new_privs` equivalent**, so a setuid binary in an allowed read root may regain privilege; open file descriptors inherited before the profile apply remain usable; Apple Events / Launch Services are a cross-process channel; reads are broadly allowed — containment is write-confined, not read-allowlisted |
 
 The autonomy runner passes `CODEGG_HARNESS_PRIVATE_ROOT` to the CodeGG process
@@ -744,23 +744,19 @@ the scope, and the in-memory `BackendEnforcement::process_scope_abi` holds the
 same value. That value is never serialized to durable storage, so no wire or
 payload schema changed.
 
+The default read grants no longer include the `/proc`, `/run`, or
+`/var/run` trees. The narrower set preserves self-scoped and selected
+informational procfs entries plus the resolver files needed for developer
+tools. [Native grant qualification on the feature branch](https://github.com/dbowm91/codegg/actions/runs/47043285058)
+obtained Landlock ABI 6 and passed both the toolchain compatibility and
+other-process read denial fixtures. This is filesystem evidence, not a
+claim of private process namespaces or IPC isolation.
+
 **Not obtained, and stated as a limit rather than a guarantee:**
 
 - **Pathname AF_UNIX sockets.** Landlock does not mediate `connect(2)` on a
   pathname socket; only the protected mount view hides those. The descriptor
   never reuses the word "isolated" for this dimension.
-- **`/proc`.** The default read set still grants `/proc` as a tree, so a
-  same-uid process's `/proc/<pid>/environ` remains readable when host
-  permissions admit it. Narrowing is **pending**: the C002 work package A
-  requires a committed toolchain matrix (`/bin/sh -c true`, `git status`,
-  `cargo metadata`, a Python import, a Node import, and a name lookup) run with
-  the current grant set, with `/proc` removed, and with `/var/run` removed,
-  each removal justified by a recorded observation. The macOS authoring host
-  cannot produce that measurement, so no grant was removed on intuition and no
-  grant was widened.
-- **`/var/run`.** Still granted as a tree, so a host service socket remains
-  reachable whenever its mode admits the target's uid. Replacing it with the
-  specific files name lookup needs is pending the same matrix.
 - **Network.** Unchanged: no network isolation is claimed and loopback TCP stays
   reachable.
 
@@ -778,12 +774,12 @@ evidence.
 **Descriptor hygiene and grant-path pinning (C006).** Descriptor closure is
 part of the containment boundary on **every** contained launch, not only the
 opt-in process-isolation tier. `managed_process::configure_status_fds` runs in
-`pre_exec`, duplicates `SANDBOX_STATUS_FD` and `SANDBOX_ACK_FD` to temporary
-numbers, restores them to their fixed numbers, and only then closes what the
-launch does not hand the helper: `close_range` on Linux, a scan bounded by the
-process's own `RLIMIT_NOFILE` on macOS (Darwin has neither `close_range` nor
-`closefrom`). The hook allocates nothing, takes no lock, and logs nothing, so
-the `fork`→`exec` contract holds. The process-isolation tier keeps the closure
+`pre_exec`, duplicates the Unix-only `SANDBOX_STATUS_FD` and `SANDBOX_ACK_FD`
+to temporary numbers, restores them to their fixed numbers, and only then closes
+what the launch does not hand the helper: `close_range` on Linux, a scan bounded
+by the process's own `RLIMIT_NOFILE` on macOS (Darwin has neither `close_range`
+nor `closefrom`). The hook allocates nothing, takes no lock, and logs nothing,
+so the `fork`→`exec` contract holds. The process-isolation tier keeps the closure
 it already had; the mount-view and default Landlock tiers and macOS now get the
 same one. The evidence is
 `a_contained_child_cannot_read_an_inherited_descriptor` (fixture member in
@@ -1255,6 +1251,28 @@ fallback_to_native = true  # only for mcp backend
 | `ff00::/8` | IPv6 multicast |
 | `::ffff:x.x.x.x` | IPv4-mapped IPv6 |
 
+## Browser egress
+
+`EgressPolicy::check` in `src/browser/policy.rs` is the browser's egress gate. It
+validates the initial HTTP(S) URL, refuses metadata-address literals, and
+applies the public or local-only host policy.
+
+It is **not a network firewall**. It inspects the URL the browser is asked to
+open, not the traffic that URL produces: the module doc records that DNS
+answers and subresources are not filtered, and the check runs on the initial
+URL only, so a host that resolves to a blocked address is not caught by this
+check, and neither is a redirect target. Any claim that the browser cannot
+reach an internal address must rest on a check that exists, not on this one.
+
+`PINNED_SHELL` in `src/browser/provision.rs` pins Chrome for Testing
+`158.0.8127.107` for `mac-arm64` at SHA-256
+`9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7`.
+`install` downloads the pinned archive, verifies that digest before extraction
+and retains the archive for resolution-time verification; it refuses on any
+other platform and never downloads an unverified binary. The pin bounds which
+binary runs. It is not an egress control: the check above still does not cover
+DNS answers, redirects or subresources.
+
 ## Invariants & Gotchas
 
 1. **Sandbox is child-process-only.** `SandboxConfig::enforce()`
@@ -1484,3 +1502,10 @@ Verified 2026-10-23 against `src/security/` (all of it), `src/bin/codegg-sandbox
   both permits the rename
   (`https://github.com/landlock-lsm/linux/issues/67`). The Bubblewrap route
   still calls `apply_process_scopes()` with no prior filesystem layer.
+
+Verified 2026-12-04 for the browser egress gate against `EgressPolicy::check`
+and the module doc in `src/browser/policy.rs`, `PINNED_SHELL` and `install` in
+`src/browser/provision.rs`, `get_session`, `BrowserSession::start` and
+`egress_policy` in `src/browser/session.rs`, and the `open` arm of
+`BrowserTool::run` in `src/browser/tools.rs`, where the check runs on the
+initial URL and the navigation follows it.

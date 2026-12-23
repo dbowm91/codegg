@@ -50,7 +50,7 @@ pub struct ResolvedSchedulerConfig {
     pub resources: ResourceBudget,
     pub queue: QueueCaps,
     pub fairness: FairnessWeights,
-    /// M007: config-owned keyed quota limits.
+    /// Config-owned keyed quota limits.
     pub quota: QuotaPolicy,
     /// Per-node ceiling on concurrently admitted remote executions.
     ///
@@ -119,14 +119,14 @@ pub struct FairnessWeights {
     pub aging_secs: u64,
 }
 
-/// M007: configuration-owned keyed quota limits.
+/// Configuration-owned keyed quota limits.
 ///
 /// A limit is a *count* of weighted slots per scope. The limit belongs
 /// to the configuration, never to the request: a job may ask for slots,
 /// but it can never widen the bound it is measured against.
 ///
 /// The default is one build-class slot per workspace. That is the
-/// behaviour M007 replaced: build-class jobs previously shared the
+/// behaviour this replaces: build-class jobs previously shared the
 /// *global* `exclusive:workspace-mutation` exclusivity key, which
 /// serialized every build in every workspace — including workspaces
 /// that had nothing to do with each other.

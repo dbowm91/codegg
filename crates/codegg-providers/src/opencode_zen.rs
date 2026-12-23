@@ -179,6 +179,7 @@ impl Provider for OpencodeZenProvider {
                         supports_tools,
                         supports_vision,
                         variants: vec![],
+                        reasoning_capability: None,
                     });
                 }
             }

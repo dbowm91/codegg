@@ -1,23 +1,8 @@
-//! TUI commands for milestone 4 manifest restore.
+//! Restore persisted project tabs from the manifest and daemon state.
 //!
-//! The pipeline is implemented as a coordinator that runs on the TUI
-//! command channel. The single entry point `apply_manifest_restore`
-//! is dispatched on startup (or on explicit operator request) and
-//! drives the following sequence:
-//!
-//! 1. Load the manifest if not already loaded. Records the
-//!    `daemon_instance_hint` for diagnostic purposes.
-//! 2. If the manifest is empty/rejected, leave the TUI in its
-//!    compat single-tab mode and exit.
-//! 3. Issue bounded `ProjectGet` requests for each persisted
-//!    project in parallel (capped). Completions update an internal
-//!    daemon snapshot.
-//! 4. When all in-flight requests complete (or are cancelled), build
-//!    a [`crate::app::state::restore::RestorePlan`] and apply
-//!    it to `App::project_tabs`.
-//! 5. The plan emits at most one `pending_heavy_load` tab; the
-//!    heavy-load transaction reuses the existing milestone 3 view
-//!    switch machinery.
+//! The coordinator issues bounded parallel `ProjectGet` requests, builds a
+//! [`crate::app::state::restore::RestorePlan`], and applies it to
+//! `App::project_tabs`. At most one tab enters heavy loading.
 
 use crate::app::state::manifest::{ManifestLoadOutcome, TuiWorkspaceManifest};
 use crate::app::state::restore::{
@@ -78,6 +63,14 @@ pub(crate) fn apply_manifest_restore(app: &mut App) {
     // Record the daemon instance hint for diagnostic purposes.
     app.manifest_daemon_hint = manifest.daemon_instance_hint.clone();
 
+    if !app.manifest_editor_locator_loaded {
+        app.retained_editor_locator = manifest
+            .editor
+            .clone()
+            .filter(|locator| locator.has_safe_path());
+        app.manifest_editor_locator_loaded = true;
+    }
+
     if manifest.ordered_tabs.is_empty() {
         tracing::debug!(
             target: "codegg::tui::manifest",
@@ -118,15 +111,8 @@ pub(crate) fn apply_manifest_restore(app: &mut App) {
     apply_plan(app, plan);
 }
 
-/// Assemble the daemon lookup snapshot the restore planner needs from
-/// the catalog the TUI has cached plus every `ProjectGet` result that
-/// has landed so far.
-///
-/// The detail map lives on `App` rather than being rebuilt per call:
-/// each `ProjectGet` completion used to reconstruct the snapshot from
-/// scratch and insert only its own project, so with several persisted
-/// tabs every completion erased the evidence gathered by the previous
-/// ones and the last one to land won.
+/// Build a restore snapshot from the cached catalog and accumulated project details.
+/// Details stay on `App` so each completion contributes to later snapshots.
 fn build_daemon_snapshot(app: &App) -> DaemonLookupSnapshot {
     DaemonLookupSnapshot {
         catalog: app
@@ -231,22 +217,64 @@ fn spawn_restore_project_gets(
     }
 }
 
-/// Surface a restore that disagreed with the launch directory.
+/// Record a restore that disagreed with the launch directory.
 ///
-/// A warning, never a silent correction: the user may have *meant* to resume
-/// the older project, and silently discarding their restored tabs would be the
-/// opposite mistake. What is never acceptable is the two disagreeing invisibly.
+/// An operator diagnostic and a log line, never a toast: the user did not
+/// perform this action, the software reconciled its own restored state, and
+/// the tab bar already shows which project is active. Never silent either —
+/// the diagnostic is the record that the two disagreed.
 fn record_launch_override(app: &mut App, root: &std::path::Path) {
     let message = format!(
-        "restored tabs did not include the directory you launched in ({}); kept the launch workspace instead",
+        "restored tabs did not include the directory you launched in ({}); kept the launch project instead",
         root.display()
     );
     tracing::info!(
         target: "codegg::tui::manifest",
-        "launch workspace root not present in restore plan; launch binding preserved"
+        "launch project root not present in restore plan; launch binding preserved"
     );
     app.ui_state.diagnostics.record_restore_diagnostic(&message);
-    app.messages_state.toasts.warning(&message);
+}
+
+pub(crate) fn maybe_restore_editor(app: &mut App) {
+    let Some(locator) = app.retained_editor_locator.clone() else {
+        return;
+    };
+    let (Some(path), Some(project_id), Some(workspace_id)) = (
+        locator.path.clone(),
+        locator.project_id.clone(),
+        locator.workspace_id.clone(),
+    ) else {
+        app.retained_editor_locator = None;
+        return;
+    };
+    let Some(tab) = app.project_tabs.active() else {
+        return;
+    };
+    if tab.project_id.as_deref() != Some(project_id.as_str())
+        || tab.workspace_id.as_deref() != Some(workspace_id.as_str())
+    {
+        return;
+    }
+    if tab.workspace_root.is_none() {
+        return;
+    }
+
+    app.retained_editor_locator = None;
+    let pending = crate::app::state::EditorPendingPresentation {
+        cursor_byte: locator.cursor_byte,
+        viewport_line: locator.viewport_line,
+        view_scroll: locator.view_scroll,
+    };
+    if app.editor_state.is_open()
+        && app.editor_state.path.as_deref() == Some(path.as_str())
+        && app.editor_state.scope == codegg_protocol::document::DocumentScope::Workspace
+    {
+        app.pending_editor_presentation = Some(pending);
+        crate::commands::editor::apply_pending_editor_presentation(app);
+        return;
+    }
+    app.pending_editor_presentation = Some(pending);
+    crate::commands::editor::open_editor(app, &path);
 }
 
 /// Apply a [`RestorePlan`] to the TUI. The plan's pending heavy
@@ -289,58 +317,33 @@ fn apply_plan(app: &mut App, plan: RestorePlan) {
             record_launch_override(app, &root);
         }
     }
+    // A non-empty manifest can restore no tabs; keep the unbound fallback only without a canonical root.
+    if app.project_tabs.is_empty() {
+        app.project_tabs.close_fallback_tab();
+    }
     // The restored tab carries the user's persisted `provider/model` choice;
     // adopt it as the active model so the next catalog refresh cannot decide
     // the session's model on the frontend's behalf.
     app.adopt_persisted_tab_model();
     app.refresh_project_command_registry();
 
-    // Persist the normalized manifest. The TUI's existing save
-    // scheduling will debounce and write.
+    // Persist the normalized manifest; the existing save scheduling debounces the write.
     app.schedule_manifest_save();
 
-    // If the plan wants a heavy session view loaded, trigger it
-    // through the existing view-switch coordinator.
-    if let Some(tab_id) = heavy_target {
-        let target_session = app
-            .project_tabs
-            .get(&tab_id)
-            .and_then(|t| t.session_id.clone());
-        let target_project = app
-            .project_tabs
-            .get(&tab_id)
-            .and_then(|t| t.project_id.clone());
-        if let (Some(session_id), Some(project_id)) = (target_session, target_project) {
-            // Use the existing controlled switch transaction.
-            super::project_picker::switch_active_tab(app, &tab_id);
-            // The switch transaction will issue SnapshotSession for
-            // the bound session; we just ensure the target is
-            // active.
-            tracing::debug!(
-                target: "codegg::tui::manifest",
-                tab_id = %tab_id,
-                session_id = %session_id,
-                project_id = %project_id,
-                "queued heavy session load for restored tab"
-            );
-        }
+    maybe_restore_editor(app);
+
+    // Resolve the persisted session through the daemon before binding it.
+    if let Some(session_id) = heavy_target
+        .as_ref()
+        .and_then(|tab_id| app.project_tabs.get(tab_id))
+        .and_then(|tab| tab.session_id.clone())
+    {
+        crate::commands::sessions::start_activate_session(app, session_id);
     }
 
-    // Surface the plan in a toast so the user can see what was
-    // restored. The restore is re-driven as catalog and project
-    // details arrive, so this fires only on the first apply that
-    // actually opened a tab; later passes would otherwise repeat
-    // the same message once per round-trip.
-    let restored_count = plan.entries.iter().filter(|e| e.opens_tab()).count();
-    if restored_count > 0 && !app.manifest_restore_announced {
-        app.manifest_restore_announced = true;
-        let msg = format!(
-            "Restored {} tab{} from previous session",
-            restored_count,
-            if restored_count == 1 { "" } else { "s" }
-        );
-        app.messages_state.toasts.info(&msg);
-    }
+    // This nonempty plan has now been applied. Suppress a later catalog-driven
+    // replay even when every entry was skipped; detail completions refine it.
+    app.manifest_restore_announced = true;
 }
 
 /// Apply a `ManifestRestoreProjectGetLoaded` completion. Updates
@@ -371,7 +374,7 @@ pub(crate) fn apply_manifest_project_get_loaded(
     // coordinator must treat the session binding as unverifiable
     // rather than absent, otherwise a live session is dropped on
     // every restore. Per-session Rebound detection is owned by the
-    // SessionSelection/Milestone 3 project-correct event routing.
+    // Session-selection routing owns per-session Rebound detection.
     let archived = details.project.archived_at.is_some();
     let detail = ProjectDetailSnapshot {
         project_id: details.project.project_id.clone(),
@@ -394,10 +397,7 @@ pub(crate) fn apply_manifest_project_get_loaded(
         sessions_known: false,
     };
 
-    // Merge into the accumulated map instead of rebuilding the
-    // snapshot from scratch. Rebuilding dropped every previously
-    // fetched sibling, so only the last completion to land survived
-    // and the other tabs regressed to `project_missing`.
+    // Preserve details from earlier completions so each restore snapshot includes loaded siblings.
     app.restore_project_details
         .insert(detail.project_id.clone(), detail);
 
@@ -409,4 +409,155 @@ pub(crate) fn apply_manifest_project_get_loaded(
 
     let plan = build_daemon_snapshot(app).build_restore_plan(&manifest);
     apply_plan(app, plan);
+}
+
+#[cfg(test)]
+mod launch_override_tests {
+    use super::*;
+    use crate::app::state::manifest::{PersistedProjectTab, TuiWorkspaceManifest};
+    use crate::app::state::project_tabs::{ProjectTabId, ProjectTabState};
+
+    fn launch_override_plan() -> RestorePlan {
+        let mut snapshot = DaemonLookupSnapshot::default();
+        snapshot.catalog.push(CatalogEntry {
+            project_id: "restored-project".into(),
+            archived: false,
+        });
+        let mut manifest = TuiWorkspaceManifest::default();
+        manifest.ordered_tabs.push(PersistedProjectTab {
+            project_id: Some("restored-project".into()),
+            workspace_id: None,
+            session_id: None,
+            label_hint: None,
+            selected_model_id: None,
+            selected_agent: None,
+            order_key: None,
+        });
+        snapshot.build_restore_plan(&manifest)
+    }
+
+    fn non_opening_plan() -> RestorePlan {
+        let mut manifest = TuiWorkspaceManifest::default();
+        manifest.ordered_tabs.push(PersistedProjectTab {
+            project_id: Some("missing-project".into()),
+            workspace_id: None,
+            session_id: None,
+            label_hint: None,
+            selected_model_id: None,
+            selected_agent: None,
+            order_key: None,
+        });
+        DaemonLookupSnapshot::default().build_restore_plan(&manifest)
+    }
+
+    #[tokio::test]
+    async fn restored_active_session_starts_daemon_confirmed_activation() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.project_tabs.clear_for_restore();
+
+        let mut snapshot = DaemonLookupSnapshot::default();
+        snapshot.catalog.push(CatalogEntry {
+            project_id: "restored-project".into(),
+            archived: false,
+        });
+        let mut manifest = TuiWorkspaceManifest {
+            active_project_id: Some("restored-project".into()),
+            ..Default::default()
+        };
+        manifest.ordered_tabs.push(PersistedProjectTab {
+            project_id: Some("restored-project".into()),
+            workspace_id: Some("restored-workspace".into()),
+            session_id: Some("restored-session".into()),
+            label_hint: None,
+            selected_model_id: None,
+            selected_agent: None,
+            order_key: None,
+        });
+        let plan = snapshot.build_restore_plan(&manifest);
+        assert!(plan.pending_heavy_load.is_some());
+
+        apply_plan(&mut app, plan);
+
+        assert!(
+            app.dialog_state.session_activation_request.is_loading(),
+            "manifest restore must start daemon-confirmed activation for its active session"
+        );
+    }
+
+    #[test]
+    fn an_applied_plan_gates_catalog_replay_even_when_no_entry_opens() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let mut launch = ProjectTabState::empty(ProjectTabId::new(), "launch".into());
+        launch.project_id = Some("launch-project".into());
+        launch.workspace_root = Some(std::path::PathBuf::from("/launch"));
+        app.project_tabs.add_and_activate(launch);
+
+        let plan = non_opening_plan();
+        assert!(plan.entries.iter().all(|entry| !entry.opens_tab()));
+        apply_plan(&mut app, plan);
+
+        assert!(app.manifest_restore_announced);
+    }
+
+    #[test]
+    fn an_unbound_non_opening_restore_keeps_a_default_tab() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.project_tabs =
+            crate::app::state::project_tabs::ProjectTabs::from_compat("", None, None, None, "", "");
+
+        let plan = non_opening_plan();
+        assert!(plan.entries.iter().all(|entry| !entry.opens_tab()));
+        apply_plan(&mut app, plan);
+
+        assert_eq!(app.project_tabs.len(), 1);
+        let active = app
+            .project_tabs
+            .active()
+            .expect("fallback tab stays active");
+        assert_eq!(active.label, "default");
+        assert!(active.project_id.is_none());
+        assert!(active.workspace_id.is_none());
+        assert!(active.workspace_root.is_none());
+        assert!(active.session_id.is_none());
+    }
+
+    #[test]
+    fn a_relaunched_plan_records_its_override_without_a_toast() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let mut launch = ProjectTabState::empty(ProjectTabId::new(), "launch".into());
+        launch.project_id = Some("launch-project".into());
+        launch.workspace_root = Some(std::path::PathBuf::from("/launch"));
+        app.project_tabs.add_and_activate(launch);
+
+        let plan = launch_override_plan();
+        apply_plan(&mut app, plan.clone());
+        apply_plan(&mut app, plan);
+
+        assert_eq!(
+            app.ui_state.diagnostics.recent_restore_diagnostics.len(),
+            2,
+            "both restore passes remain visible in diagnostics"
+        );
+        assert_eq!(
+            app.messages_state.toasts.len(),
+            0,
+            "a reconciled restore plan raises no live toast"
+        );
+        assert_eq!(
+            app.messages_state.toasts.history_len(),
+            0,
+            "a reconciled restore plan never enters searchable toast history"
+        );
+
+        app.ui_state.theme = std::sync::Arc::new(crate::theme::Theme::dark());
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 45))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render a restore that raised no toast");
+        assert!(
+            app.frame_plan.toast.is_none(),
+            "a restore diagnostic plans no toast region"
+        );
+    }
 }

@@ -1,4 +1,4 @@
-//! Bounded Eggwork test node for CodeGG C001 live qualification.
+//! Bounded Eggwork test node for CodeGG live qualification.
 //!
 //! Hosts a real [`NodeServer`](eggwork_server::NodeServer) with
 //! [`LocalProcessRunner`](eggwork_runner::LocalProcessRunner) as the
@@ -130,7 +130,7 @@ async fn run() -> Result<NodeServer, String> {
         let _ = std::io::stdout().flush();
     }
     let args = Args::parse()?;
-    // Test-only startup phase markers on stdout (C002 WP3): the harness
+    // Test-only startup phase markers on stdout: the harness
     // parses stdout for `READY` and tolerates these lines; on a readiness
     // timeout the last observed phase pinpoints the stall. Stage names
     // only — never paths, identities, or key material.
@@ -166,7 +166,7 @@ async fn run() -> Result<NodeServer, String> {
     // Authorize exactly the fixed-target executor operation set. Any future
     // server operation fails closed here at compile time (no wildcard arm).
     //
-    // Eggwork M002: the host-telemetry read is granted unconditionally. It
+    // The host-telemetry read is granted unconditionally. It
     // is a read of the node's own provider state, and "no provider" is one
     // of the answers it has to be able to give — a node with no provider
     // must be able to say so. Forbidding the read when there is no provider
@@ -221,7 +221,7 @@ async fn run() -> Result<NodeServer, String> {
     let runner = Arc::new(LocalProcessRunner::new(
         TrustedLandlockSetup::discover_sibling(),
     ));
-    // Eggwork M002: the node's host telemetry is opt-in and default-off.
+    // The node's host telemetry is opt-in and default-off.
     // With `--telemetry-provider` the fixture stands up a synthetic loopback
     // Gregg provider and points the node at it; without the flag the node
     // has no provider at all, which is the honest "no telemetry" shape.

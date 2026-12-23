@@ -1,6 +1,6 @@
-//! M003 — remote resource admission and limits.
+//! Remote resource admission and limits.
 //!
-//! Boundary proof for the plan's work packages A and D:
+//! Remote resource-admission boundaries and limits:
 //!
 //! - The operator's configured ceiling is authoritative. A job may narrow
 //!   a limit; it may never widen one, never introduce a dimension the
@@ -11,7 +11,7 @@
 //!   the physical remote limits are different vocabularies. A client that
 //!   puts a scheduler token in the remote slot is refused, not silently
 //!   reinterpreted.
-//! - A job that asks for no limits keeps the pre-M003 behavior exactly.
+//! - A job that asks for no limits keeps the older behavior exactly.
 //! - Local execution is untouched by every remote gate.
 
 use codegg::core::daemon::CoreDaemon;

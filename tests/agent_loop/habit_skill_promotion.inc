@@ -1,4 +1,4 @@
-//! M007-I (work package B): the daemon-owned promotion workflow.
+//! The daemon-owned promotion workflow.
 //!
 //! The durable record moved to the daemon's session storage, keyed on the
 //! canonical `WorkspaceId`. These tests therefore exercise the **store**
@@ -307,7 +307,7 @@ async fn a_stale_candidate_revision_is_rejected() {
     let candidate = habits.load(&identity).unwrap().remove(0);
     assert!(candidate.revision > request.candidate_revision);
     // The daemon refuses the submission because the candidate it re-reads
-    // no longer matches the revision the request was staged against.
+    // differs from the revision the request was staged against.
     assert_ne!(candidate.revision, request.candidate_revision);
 }
 
@@ -626,7 +626,7 @@ async fn the_rejection_lifecycle_is_monotonic_and_the_habit_stays_ready() {
         codegg::memory::habit::HabitCandidateStatus::Ready
     );
     // The first rejection moves the record; the second is refused, because
-    // the record is no longer awaiting review.
+    // the record is not in the reviewable state.
     let mut rejected = proposal.clone();
     rejected.status = SkillProposalStatus::Rejected;
     rejected.revision = proposal.revision + 1;

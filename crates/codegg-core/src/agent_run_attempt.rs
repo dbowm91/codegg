@@ -1,6 +1,6 @@
 //! A delegated run's attempt record and its continuation authorization.
 //!
-//! ADR-0051 §4 fixes the continuation authority: the spawning principal only,
+//! ADR-0051 fixes the continuation authority: the spawning principal only,
 //! under the parent's own authority and ceiling, one continuation per terminal
 //! failure, a new attempt of the same run, and no provider entry until the
 //! recorded transcript has been read back and its redaction re-verified.

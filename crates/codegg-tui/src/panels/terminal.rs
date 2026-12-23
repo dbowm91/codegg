@@ -21,17 +21,16 @@
 //!   `x` selects the cursor's whole line and grows one line per press, `d`
 //!   deletes the selection, `space+y` yanks to the clipboard, and `C` clears.
 //!   `i` takes the PTY — or starts a shell when there is none to
-//!   take, since a terminal panel that refuses focus leaves nowhere to type
-//!   and nothing to fix it with. Esc drops a selection before it leaves. The
-//!   directional gesture is claimed by the host before it reaches here.
-//!   Selection needs a history buffer to select *from*, so the emulator keeps
+//!   take, since a terminal panel that refuses focus leaves nowhere to type.
+//!   Esc drops a selection before it leaves. The directional gesture is
+//!   claimed by the host before it reaches here. Selection needs a history
+//!   buffer to select *from*, so the emulator keeps
 //!   `TERMINAL_SCROLLBACK_LINES` rows rather than only the live screen.
 //!
 //!   The `v`/`x` split is the shared state machine's rule, not this file's:
 //!   `x` is an *action* (repeat to add a line) and `v` is a *mode* (movement
 //!   extends). `d` is an *operator* and consumes what it acted on, so a bare
-//!   `d` is a no-op rather than a fallback. `C` rather than `d` for clear is
-//!   what frees `d` to mean delete.
+//!   `d` is a no-op; `C` frees `d` to mean delete.
 //! * **INS** — the PTY owns the keyboard. Every key is mapped by
 //!   [`map_key`] and gated by `classify_focused`; `Esc` leaves, `Ctrl+]` sends
 //!   a literal escape to the child.
@@ -43,9 +42,8 @@
 //!
 //! The PTY is sized to the body rect this panel actually has, queued through
 //! `queue_resize` and drained by `flush_terminal_resize`. Sizing it from the
-//! outer terminal instead — which is what `terminal_viewport_size` does for the
-//! initial box — leaves the program wrapping to columns this column cannot
-//! show, so the reader sees the left edge of a much wider screen.
+//! outer terminal instead leaves the program wrapping to columns this column
+//! cannot show, so the reader sees the left edge of a much wider screen.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -53,7 +51,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Widget},
+    widgets::{Paragraph, Widget, Wrap},
 };
 
 use crate::app::TuiMsg;
@@ -75,12 +73,18 @@ use super::{PanelCtx, PanelHints, PanelKey, SidePanel, SidePanelId};
 #[derive(Debug, Default)]
 pub struct TerminalPanel {
     handle: Option<String>,
+    starting: bool,
 }
 
 impl TerminalPanel {
     /// Handle this panel is showing, if any.
     pub fn handle(&self) -> Option<&str> {
         self.handle.as_deref()
+    }
+
+    /// Track startup progress without giving the panel authority to spawn.
+    pub(crate) fn set_starting(&mut self, starting: bool) {
+        self.starting = starting;
     }
 
     /// Show `handle`, or the controller's active view when it is already
@@ -90,6 +94,9 @@ impl TerminalPanel {
     /// the same way the chat panel never resolves a project.
     pub fn show(&mut self, handle: Option<&str>) {
         self.handle = handle.map(str::to_string);
+        if self.handle.is_some() {
+            self.starting = false;
+        }
     }
 
     /// Forget the handle. Called when the view it names disappears, so the
@@ -119,12 +126,15 @@ impl TerminalPanel {
     /// `StartTerminal` on purpose: only the command layer can tell an exited
     /// process (replace it) from a detached one (re-attach), and the panel is
     /// not allowed to know that difference.
-    fn type_intent(&self) -> TuiMsg {
+    fn type_intent(&mut self) -> TuiMsg {
         match self.handle.as_deref() {
             Some(handle) => TuiMsg::TerminalPanelFocus {
                 handle: handle.to_string(),
             },
-            None => TuiMsg::StartTerminal,
+            None => {
+                self.starting = true;
+                TuiMsg::StartTerminal
+            }
         }
     }
 }
@@ -205,18 +215,28 @@ impl SidePanel for TerminalPanel {
         if inner.height == 0 || inner.width == 0 {
             return;
         }
+        // The three bands: header, screen, status.
         let rows = Layout::vertical([
-            Constraint::Length(1), // header
-            Constraint::Min(1),    // screen
-            Constraint::Length(1), // status
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
         ])
         .split(inner);
 
         let Some(handle) = self.handle.clone() else {
+            // The in-flight create is visible immediately; otherwise state the
+            // project condition honestly, without claiming an attachment is
+            // missing. The space menu owns any key instructions.
+            let message = if self.starting {
+                " Starting terminal for this project"
+            } else {
+                " No terminal process is running for this project"
+            };
             Paragraph::new(Line::from(Span::styled(
-                " press i for a shell",
+                message,
                 Style::default().fg(theme.muted),
             )))
+            .wrap(Wrap { trim: true })
             .render(rows[1], buf);
             return;
         };
@@ -242,9 +262,10 @@ impl SidePanel for TerminalPanel {
         {
             Some(lines) if !lines.is_empty() => Paragraph::new(lines).render(rows[1], buf),
             _ => Paragraph::new(Line::from(Span::styled(
-                " no output — press i to type",
+                " no output yet",
                 Style::default().fg(theme.muted),
             )))
+            .wrap(Wrap { trim: true })
             .render(rows[1], buf),
         }
         Paragraph::new(self.status(ctx, &theme)).render(rows[2], buf);
@@ -280,9 +301,8 @@ impl SidePanel for TerminalPanel {
                 _ => {}
             }
             // No `Esc` arm: in NOR there is no mode to leave, and the host
-            // no longer treats `Esc` as a panel exit, so `Esc` lands here as
-            // an ordinary key and is handled by the navigation seam below
-            // (or consumed). The panel keeps the keyboard and the selection;
+            // routes `Esc` through the navigation seam below (or consumes it).
+            // The panel keeps the keyboard and the selection;
             // `Shift+Q` is how the user leaves it.
             // The selection survives the blur anyway — it lives on the
             // controller, not the panel — so stepping out and back keeps the
@@ -338,7 +358,7 @@ impl SidePanel for TerminalPanel {
     ///
     /// The host drops panel focus *without consulting the controller*, so a
     /// focused terminal that declined the key left the two focus flags
-    /// disagreeing: the panel was no longer focused, but the view still read
+    /// disagreeing: the panel had lost focus, but the view still read
     /// `TerminalFocus::Focused`. Claiming the key routes it through
     /// [`Self::handle_key`], which owns the mode rule and ends in
     /// `TuiMsg::TerminalPanelBlur` — the one call that clears the view's focus.
@@ -381,28 +401,22 @@ impl SidePanel for TerminalPanel {
             .is_some_and(|handle| ctx.terminal.is_focused(handle))
     }
 
+    /// A focused PTY is a live text target: space reaches the shell instead
+    /// of opening the menu. A reading terminal toggles the menu.
+    fn claims_space_text(&self, ctx: &PanelCtx<'_>) -> bool {
+        self.claims_insert_keys(ctx)
+    }
+
     fn composer_hints(&self, hints: &PanelHints<'_>) -> Option<String> {
-        // Unfocused: `None`.
-        //
-        // Nothing is lost. The panel's own chrome still says a terminal is
-        // docked and which one, the `[TERM]` badge names the destination, and
-        // the row comes back the moment the panel takes the keyboard again.
-        // See `SidePanelHost::composer_hints` for why this panel — a *bespoke*
-        // one — declines while a hosted `/files` panel still advertises.
-        if !hints.focused {
+        // Unfocused: `None`. Nothing is lost: the panel's own chrome still
+        // says a terminal is docked and which one, and the row comes back the
+        // moment the panel takes the keyboard again. See
+        // `SidePanelHost::composer_hints` for why this bespoke panel declines
+        // while a hosted `/files` panel still advertises.
+        if !hints.focused || self.handle.is_none() {
             return None;
         }
-        Some(if self.handle.is_none() {
-            HintLine::new()
-                .push("TERM", "")
-                .push("i", "start a shell")
-                .push("v", "chars")
-                .push("x", "lines")
-                .push("d", "delete")
-                .push("space+y", "copy")
-                .push("C", "clear")
-                .render(0)
-        } else if hints.input_mode == InputMode::Insert {
+        Some(if hints.input_mode == InputMode::Insert {
             HintLine::new()
                 .push("TERM", "")
                 .push("INS typing to the shell", "")
@@ -449,12 +463,7 @@ mod tests {
         }
     }
 
-    /// The reported defect, at the seam: the row above the composer must
-    /// describe whoever holds the keyboard, and after a `Shift+←/→` swap the
-    /// terminal no longer holds it. Every branch of the old answer named
-    /// *terminal* verbs — `focus to scroll, select and type` — at a user whose
-    /// keys were going to the LLM buffer, which is the one thing that line
-    /// exists to prevent.
+    /// Composer hints follow keyboard ownership; an unfocused terminal advertises none.
     #[test]
     fn the_panel_declines_the_row_when_another_surface_holds_the_keyboard() {
         let mut panel = TerminalPanel::default();
@@ -475,11 +484,12 @@ mod tests {
     /// Both modes are claimed from here, and neither depends on the view's own
     /// focus flag — the derived mode is the answer, not `is_focused`.
     #[test]
-    fn the_panel_describes_its_verbs_while_it_holds_the_keyboard() {
+    fn the_panel_advertises_verbs_only_after_a_terminal_attaches() {
         let mut panel = TerminalPanel::default();
-        assert!(
-            panel.composer_hints(&hints(true)).is_some(),
-            "a focused panel with no terminal must still name `i`"
+        assert_eq!(
+            panel.composer_hints(&hints(true)),
+            None,
+            "selection starts shell creation, so the empty panel must not ask for a key"
         );
         panel.show(Some("t-1"));
 
@@ -569,6 +579,7 @@ mod tests {
             chat: &mut chat,
             terminal: &mut terminal,
             vim_mode: false,
+            keymap: None,
             chat_project: None,
             area: Rect::new(0, 0, 40, 10),
             focused: true,
@@ -581,9 +592,7 @@ mod tests {
         buffer
     }
 
-    /// The reported defect at the surface the user is actually looking at:
-    /// the docked caret was painted once and never changed, so a user could
-    /// not tell from the column that the PTY was live.
+    /// The docked caret visibly follows the PTY's blink phase.
     #[test]
     fn the_docked_caret_blinks_on_the_phase_the_host_grants() {
         assert_eq!(

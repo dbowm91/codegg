@@ -73,7 +73,7 @@ impl ResearchCoordinator {
         self.provider.is_some() && self.model.is_some()
     }
 
-    /// Attach an explicit runtime-owned search/MCP context (M005) to the
+    /// Attach an explicit runtime-owned search/MCP context to the
     /// eggsearch evidence adapter. The adapter is swapped (matched by its
     /// stable `"eggsearch"` adapter name) so deep-research evidence
     /// collection executes against this context instead of the deprecated
@@ -249,10 +249,9 @@ impl ResearchCoordinator {
             verify::verify_structural(&request, &sources, &evidence, &claims, &contradictions);
 
         // Enter the verifying state up front so a failure anywhere in this
-        // phase has a terminal state to fall through to. Previously the
-        // run was only ever set to `Verifying` on the semantic-failure
-        // path, immediately before returning an error — which left every
-        // semantic failure permanently recorded as `Verifying`.
+        // phase has a terminal state to fall through to. Setting `Verifying`
+        // only on the semantic-failure path immediately before returning an
+        // error would leave every semantic failure recorded as `Verifying`.
         {
             let mut status = self.store.load_run_status(&run_id).await?;
             status.status = RunStatus::Verifying;
@@ -826,9 +825,9 @@ mod tests {
 
     #[tokio::test]
     async fn network_source_content_is_extracted_instead_of_dropped() {
-        // Regression: URL sources were skipped outright ("MVP limitation"),
-        // so a run that collected web sources still produced zero evidence
-        // and therefore an empty answer.
+        // URL sources are extracted rather than skipped; skipping them left
+        // a run that collected web sources with zero evidence and an empty
+        // answer.
         let tmp = tempfile::tempdir().unwrap();
         let coordinator =
             ResearchCoordinator::new(tmp.path().to_path_buf(), tmp.path().join("artifacts"));
@@ -914,9 +913,8 @@ mod tests {
 
     #[tokio::test]
     async fn fail_run_records_a_terminal_failed_state() {
-        // Regression: a verification failure used to persist the run as
-        // `Verifying`, so failed runs were indistinguishable from
-        // in-flight ones in `list_runs`.
+        // A verification failure persists the run as `Failed`, so failed
+        // runs are distinguishable from in-flight ones in `list_runs`.
         let tmp = tempfile::tempdir().unwrap();
         let artifact_root = tmp.path().join("artifacts");
         let coordinator = ResearchCoordinator::new(tmp.path().to_path_buf(), artifact_root.clone());

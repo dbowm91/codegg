@@ -1,0 +1,28 @@
+schema_version = 1
+
+[adapter]
+id = "openscale-deepseek"
+version = 1
+priority = 10
+description = "OpenScale DeepSeek models with published reasoning-effort capability"
+
+# OpenScale publishes per-model facts in its catalog listing
+# (plans/implementation/harness-usability-and-provider-resilience/005-slow-provider-resilience.md#provider-facts,
+# checked 2026-12-16): `deepseek/deepseek-v4.1-flash` has context ~1,048,568,
+# max output 384,000 and accepts `reasoning_effort` values none/low/high/max.
+# Disable is supported (none); the budget dimension stays unestablished
+# because the listing publishes no fixed thinking-budget range.
+[[match]]
+provider = ["openscale"]
+exact_model = ["deepseek/deepseek-v4.1-flash", "deepseek-v4.1-flash"]
+
+[match.reasoning_capability]
+# Source: 2026-12-16 plans/implementation/harness-usability-and-provider-resilience/005-slow-provider-resilience.md#provider-facts
+effort_status = "supported"
+accepted_effort_labels = ["low", "high", "max"]
+disable_status = "supported"
+budget_status = "unknown"
+
+[profile]
+context_window = 1048568
+max_output_tokens = 384000

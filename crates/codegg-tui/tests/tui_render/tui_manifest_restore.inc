@@ -1,5 +1,5 @@
 //! Integration tests for the persistent manifest restore pipeline
-//! (Multi-Project TUI Milestone 004).
+//! for the project manifest restore pipeline.
 //!
 //! These tests pin down the contract that:
 //!

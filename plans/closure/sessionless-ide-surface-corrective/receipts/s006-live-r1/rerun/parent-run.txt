@@ -1,0 +1,3 @@
+parent_run_id=924397e8-cf90-4acd-9392-16fb626c69d2
+parent_status=complete
+index=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/rerun/w/rerun-project/.codegg/runs/index.jsonl

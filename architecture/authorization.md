@@ -71,7 +71,9 @@ in-memory daemons without a pool decide under the same broad policy.
 ## Scope kinds
 
 - `global` — no project data; any active principal may proceed.
-- `direct_project` — `project_id` locator in the DTO.
+- `direct_project` — `project_id` locator in the DTO. A project-scoped LSP
+  read and completion resolve here when their DTO carries one (ADR-0088), as
+  `LspDiagnosticsGet` already does.
 - `via_session` — `session_id` locator resolved through the session row
   (includes `JobSubmit`/`ScheduleCreate`/`RunRerun` when they carry a
   session). `lsp_preview_apply` uses this scope so team authorization
@@ -165,6 +167,51 @@ what makes the `file.read` requirement expressible at all: the gate lives in
 the handler runs, and the handler carries no authorization logic of its own to
 forget. A test asserts the capability directly, so folding diagnostics back
 into the generic subscribe fails rather than silently regressing the gate.
+
+
+### Historical test reruns: session locator, then recorded source (ADR-0093)
+
+`run_rerun` remains `via_session` + `agent.invoke`. The TUI never sends
+`RunRerun { session_id: None }`: it carries the validated `RunList` workspace
+from `/test history` and reuses a bound session only when that session's
+workspace id matches. With no matching session, it creates a
+`SessionOrigin::Action` locator through `CoreRequest::SessionCreate`, which has
+its own `direct_project` + `session.create` gate, then sends `RunRerun` with
+that locator id. Authorization dispatch for `RunRerun` runs before the handler:
+a denied request performs no run-store, manifest, or origin read and does not
+reveal whether the run exists.
+
+After authorization, the handler binds and checks the locator before loading
+the parent manifest: the session row must be live through the deleted-filtered
+`SessionStore::get`, `ProjectStorage::workspace_binding` and
+`ProjectStorage::session_binding` must both be `Resolved` to the selected
+workspace's project, and the bound runtime must carry the same workspace and
+project. Any missing or mismatched binding fails closed with
+`ineligible_authority_changed` before manifest lookup. When the parent manifest
+records a non-empty source session, the same live-row, canonical-binding, and
+runtime checks run for that source, which then becomes the effective validator
+and child-job session identity; an empty recorded source refuses closed and no
+recorded source falls back to the authorized locator. This is project-capability
+authority through the locator, not exact source-owner equality.
+
+The existing `run_rerun::validate` rules remain authoritative for Test-only
+kind/status, reconstructable argv, credential-redaction refusal, and canonical
+workspace/cwd. The child job is stamped with the requesting principal's
+execution policy and submitted directly to the scheduler. Immediately before
+submission the handler repeats the live-row, canonical-binding, and runtime
+check for the effective session; a deletion observed at that check refuses, but
+a deletion after it can still race with admission because deletion and
+admission are not serialized. There is no durable idempotency key and no
+automatic retry after an outcome-unknown response. No direct-project rerun path
+is added, and neither `RunSummaryDto` nor `RunRerunAccepted` carries a
+source-session id.
+
+If `SessionCreate` succeeds and the following `RunRerun` is denied, or if
+`SessionCreate` persists a row and then returns an error or unknown outcome, the
+empty unlisted Action locator is retained and reported (by id when known, or as
+an action session that may remain); it is not deleted or automatically retried.
+The TUI's `run_rerun_in_flight` reservation is in-memory only and does not
+survive restart.
 
 ## Attribution
 
@@ -466,26 +513,13 @@ scope resolvers — never a duplicated role expansion:
 Source of truth is `operation_descriptor` in
 `crates/codegg-core/src/authorization/policy.rs`, re-exported by the
 canonical `codegg_core::authorization` facade
-(`scripts/check_authorization_matrix.py` enforces coverage). Current
-rendering: **264 native operations** — 264 match arms carrying 264
-distinct operation names, covering all **270 `CoreRequest` variants**
-(244 struct-bodied + 26 unit). The three numbers are different
-things and are not interchangeable:
+(`scripts/check_authorization_matrix.py` enforces coverage). The table below
+is the exhaustive operation-name matrix from `operation_descriptor`; multiple
+`CoreRequest` variants may share one operation name. The authoritative counts
+live only in [the overview's verified-count table](overview.md#verified-counts).
 
-- **270** — `CoreRequest` variants in `crates/codegg-protocol/src/core.rs`.
-- **264** — distinct operation names, one per `operation_descriptor`
-  arm. Several variants share one operation name (for example
-  `document_read` covers `DocumentOpen`, `DocumentSnapshotGet`,
-  `DocumentStatusGet`, and `DocumentClose`), so 264 names cover 270
-  variants.
-- **250** — entries in `representative_requests()`. That list is a
-  **sample**, not the operation set: it carries one request per
-  operation for 250 of the 260 operations, and **10 operations have no
-  representative request at all** — `document_read`, `document_create`,
-  `document_delete`, `document_modify`, `document_capabilities`,
-  `project_delete`, `project_init_draft`, `project_init_publish`,
-  `user_prompt_queue_send_now`, and `workspace_directory_list`. Do not
-  read the list as a 1:1 map over the operation set.
+`representative_requests()` is a test sample, not an inventory of authorized
+operations. Check coverage against the exhaustive descriptor, not the sample.
 
 Group provenance of the rows below: repository initialization adds
 `project_init_draft` and `project_init_publish`; M004 adds
@@ -609,15 +643,16 @@ approval preferences and never project-keyed):
 | `job_retry` | via_job | `job.cancel` |
 | `job_submit` | via_session | `job.submit` |
 | `job_wait` | via_job | `session.read` |
-| `lsp_completion_get` | via_session | `file.read` |
-| `lsp_cache_status_get` | via_session | `file.read` |
+| `lsp_completion_get` | direct_project | `file.read` |
+| `lsp_cache_status_get` | direct_project | `file.read` |
 | `lsp_control` | via_session | `lsp.control` |
 | `lsp_diagnostics_get` | direct_project | `file.read` |
 | `lsp_diagnostics_subscribe` | direct_project | `file.read` |
 | `lsp_preview_apply` | via_session | `file.modify` |
-| `lsp_read_get` | via_session | `file.read` |
-| `lsp_server_status_get` | via_session | `file.read` |
-| `lsp_workflow_execute` | via_session | `file.read` |
+| `lsp_preview_read` | direct_project | `file.read` |
+| `lsp_read_get` | direct_project | `file.read` |
+| `lsp_server_status_get` | direct_project | `file.read` |
+| `lsp_workflow_execute` | direct_project | `file.read` |
 | `managed_worktree_archive` | opaque | `worktree.remove` |
 | `managed_worktree_cleanup` | opaque | `worktree.remove` |
 | `managed_worktree_get` | opaque | `git.read` |
@@ -636,6 +671,8 @@ approval preferences and never project-keyed):
 | `presence_capabilities` | global | `none` |
 | `presence_heartbeat` | direct_project | `project.observe` |
 | `presence_snapshot_get` | direct_project | `project.observe` |
+| `project_agent_trust_read` | opaque | `project.read` |
+| `project_agent_trust_record` | opaque | `project.configure` |
 | `project_archive` | direct_project | `project.configure` |
 | `project_catalog_capabilities` | global | `none` |
 | `project_delete` | direct_project | `project.configure` |
@@ -910,6 +947,40 @@ scripts/verify.sh quick
 ```
 
 ## Source verification
+
+**2026-12-15 re-verification (S006 / ADR-0093).** Checked
+`operation_descriptor` (`run_rerun` stays `via_session` + `agent.invoke`;
+`session_create` stays `direct_project` + `session.create`),
+`src/core/daemon_jobs.rs` (`CoreRequest::RunRerun` handler and
+`rerun_session_matches_workspace`), `crates/codegg-tui/src/commands/run_rerun.rs`
+(`start_run_rerun`, `create_locator_and_rerun`, `resolve_rerun_workspace`),
+`RunSummaryDto`, `RunRerunAccepted`, and the rerun tests in
+`tests/core_daemon/run_rerun.inc` and `commands/run_rerun.rs`. No
+source-owner equality, direct-project rerun path, source-session DTO field, or
+deletion/admission serialization was added.
+
+**2026-12-11 re-verification (S004 WP-D and WP-B).** Six LSP descriptors now
+state `direct_project` + `file.read`: `lsp_read_get`, `lsp_completion_get`,
+`lsp_server_status_get`, `lsp_cache_status_get`, `lsp_workflow_execute` (WP-D)
+and `lsp_preview_read` (WP-B, once its request carried the locators).
+`lsp_preview_apply` stays `via_session` + `file.modify`, and `lsp_control`'s
+mutating arm stays `via_session` + `lsp.control`. Checked at `ecf4ce8cb`
+against `operation_descriptor` in
+`crates/codegg-core/src/authorization/policy.rs` and the runtime that resolves
+each request: `resolve_authorization_project` in `src/core/daemon.rs` reads
+the direct locator, and its `session_id_for_request` boundary treats an empty
+session as no scope rather than as `Some("")`. The matrix guard verifies the
+table against the descriptor; a policy test asserts the preview pair's two
+scope kinds directly.
+
+**2026-12-10 re-verification (S002 WP-D).** Checked the trust request variants in
+`crates/codegg-protocol/src/core.rs` against `operation_descriptor` in
+`crates/codegg-core/src/authorization/policy.rs` and the `ScopeKind::Opaque`
+contract. `project_agent_trust_read` is `opaque` / `project.read`;
+`project_agent_trust_record` is `opaque` / `project.configure`. Both requests
+carry workspace scope without a project or session locator, so team-principal
+authority remains fail-closed; no project grant was added for these operations.
+The matrix guard verifies the table against the source descriptor.
 
 Verified 2026-10-23 against `crates/codegg-core/src/authorization/policy.rs`
 (`operation_descriptor`, `representative_requests`),

@@ -610,7 +610,7 @@ mod server {
                                 endpoint: Some(base_url),
                                 port: None,
                                 tls_policy: None,
-                                credential,
+                                credential: Some(credential),
                                 credential_kind: ProviderCredentialKind::ApiKey,
                                 display_name: Some("e2e-mock-openai".to_string()),
                                 scope: ProviderConnectionScope::Personal {

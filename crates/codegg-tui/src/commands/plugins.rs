@@ -25,36 +25,55 @@ pub(crate) fn start_plugin_command(
     let invocation_id = uuid::Uuid::new_v4().to_string();
     let command_name = spec.command.clone();
     let tx = app.tui_cmd_tx.clone();
+    let tab_id = app.active_tab_id().map(|id| id.as_str().to_string());
+    // The caller's session wins; the active tab is the fallback scope.
+    let session_id = session_id.or_else(|| app.active_session_id().map(str::to_string));
+    let active_view_epoch = app.view_switch.active_view_epoch;
 
-    crate::async_cmd::spawn_tui_task(tx, "plugin_command_run", async move {
-        let result = execute_via_runtime_scoped(
-            &spec,
-            &args,
-            &invocation_id,
-            session_id,
-            model,
-            workspace_root,
-        )
-        .await;
-        match result {
-            Ok(response) => Some(TuiCommand::PluginCommandFinished {
-                invocation_id,
-                command: command_name,
-                response: Some(Box::new(response)),
-                stdout: None,
-                stderr: None,
-                error: None,
-            }),
-            Err(e) => Some(TuiCommand::PluginCommandFinished {
-                invocation_id,
-                command: command_name,
-                response: None,
-                stdout: None,
-                stderr: None,
-                error: Some(e),
-            }),
-        }
-    });
+    crate::async_cmd::spawn_scoped_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        crate::task_lifecycle::TuiTaskKind::Command,
+        "plugin_command_run",
+        tab_id.clone(),
+        session_id.clone(),
+        Some(active_view_epoch),
+        async move {
+            let result = execute_via_runtime_scoped(
+                &spec,
+                &args,
+                &invocation_id,
+                session_id.clone(),
+                model,
+                workspace_root,
+            )
+            .await;
+            match result {
+                Ok(response) => Some(TuiCommand::PluginCommandFinished {
+                    invocation_id,
+                    command: command_name,
+                    tab_id,
+                    session_id,
+                    active_view_epoch,
+                    response: Some(Box::new(response)),
+                    stdout: None,
+                    stderr: None,
+                    error: None,
+                }),
+                Err(e) => Some(TuiCommand::PluginCommandFinished {
+                    invocation_id,
+                    command: command_name,
+                    tab_id,
+                    session_id,
+                    active_view_epoch,
+                    response: None,
+                    stdout: None,
+                    stderr: None,
+                    error: Some(e),
+                }),
+            }
+        },
+    );
 }
 
 /// Execute a process command through `ProcessRuntime`.
@@ -203,7 +222,7 @@ fn build_invocation(
 ///    diagnostic effects but show an error/warning toast.
 /// 4. If no structured response exists but `stdout` exists, render stdout
 ///    as chat/plain text or info dialog depending on length.
-/// 5. If only `stderr` exists, render as warning/error diagnostics.
+/// 5. If only `stderr` exists, render it as diagnostics.
 /// 6. If nothing exists, show a concise "plugin command produced no output"
 ///    warning.
 pub(crate) fn apply_plugin_command_finished(
@@ -248,7 +267,6 @@ pub(crate) fn apply_plugin_command_finished(
                 log_plugin_ui_effect_failure(app.apply_plugin_ui_effect(effect, None));
             }
         } else {
-            // Apply diagnostic effects but show error toast
             for effect in &resp.effects {
                 log_plugin_ui_effect_failure(app.apply_plugin_ui_effect(effect.clone(), None));
             }
@@ -284,9 +302,6 @@ pub(crate) fn apply_plugin_command_finished(
         if !err_out.is_empty() {
             let mut lines: Vec<String> = err_out.lines().map(|s| s.to_string()).collect();
             lines.insert(0, format!("Plugin '{command}' stderr:"));
-            app.messages_state
-                .toasts
-                .warning(&format!("Plugin '{command}' produced stderr output"));
             app.show_short_or_info(crate::components::dialogs::info::InfoType::Stats, lines);
             return;
         }
@@ -496,15 +511,15 @@ mod tests {
             None,
             None,
         );
-        let toasts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("diagnostics open the persistent info dialog");
         assert!(
-            toasts.iter().any(|t| t.contains("diag-cmd")),
-            "should show diagnostic info, got: {toasts:?}"
+            report.contains("diag-cmd"),
+            "should show diagnostic info, got: {report:?}"
         );
     }
 
@@ -557,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn stdout_fallback_short_toasts() {
+    fn stdout_fallback_short_opens_info_dialog() {
         let mut app = make_test_app();
         apply_plugin_command_finished(
             &mut app,
@@ -568,15 +583,15 @@ mod tests {
             None,
             None,
         );
-        let toasts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("short stdout opens the persistent info dialog");
         assert!(
-            toasts.iter().any(|t| t.contains("short output")),
-            "short stdout should toast, got: {toasts:?}"
+            report.contains("short output"),
+            "short stdout should open the info dialog, got: {report:?}"
         );
     }
 
@@ -610,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn stderr_fallback_shows_warning() {
+    fn stderr_fallback_surfaces_output() {
         let mut app = make_test_app();
         apply_plugin_command_finished(
             &mut app,
@@ -628,8 +643,11 @@ mod tests {
             .map(|t| t.message.clone())
             .collect();
         assert!(
-            toasts.iter().any(|t| t.contains("err-cmd")),
-            "stderr should show warning, got: {toasts:?}"
+            toasts.iter().any(|t| t.contains("some stderr"))
+                || app
+                    .focus_manager
+                    .has_component::<crate::components::dialogs::info::InfoDialog>(),
+            "stderr output should be surfaced, got: {toasts:?}"
         );
     }
 
@@ -1265,10 +1283,10 @@ mod tests {
 
     // --- EmitChat rendering tests ---
 
-    /// A short EmitChat block must toast (≤3 lines) so the user sees plugin
+    /// A short EmitChat block opens the info dialog so the user sees plugin
     /// stdout immediately.
     #[test]
-    fn emit_chat_short_block_toasts() {
+    fn emit_chat_short_block_opens_info_dialog() {
         let mut app = make_test_app();
         let result = app.apply_plugin_ui_effect(
             UiEffect::EmitChat {
@@ -1280,15 +1298,15 @@ mod tests {
             None,
         );
         assert_eq!(result, PluginUiApplyResult::ChatApplied);
-        let toast_msgs: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("short EmitChat opens the persistent info dialog");
         assert!(
-            toast_msgs.iter().any(|m| m.contains("line one")),
-            "EmitChat content should appear in toast, got: {toast_msgs:?}"
+            report.contains("line one"),
+            "EmitChat content should appear in the dialog, got: {report:?}"
         );
     }
 
@@ -1355,9 +1373,7 @@ mod tests {
         );
     }
 
-    /// A `PluginResponse` with an `EmitChat` effect (e.g. from a process
-    /// command's text stdout) must visibly render. This is the regression
-    /// test for the "EmitChat disappears into debug logs" bug.
+    /// An `EmitChat` effect from a `PluginResponse` must render visibly.
     #[test]
     fn structured_response_with_emit_chat_renders_visibly() {
         let mut app = make_test_app();
@@ -1406,10 +1422,7 @@ mod tests {
         );
     }
 
-    /// Process commands executed via `execute_via_runtime` produce a
-    /// structured response whose only effect is `EmitChat`. After applying
-    /// that response via `apply_plugin_command_finished`, the content must
-    /// appear visibly. This is the end-to-end regression test.
+    /// Applying a process command's `EmitChat` response renders its content visibly.
     #[tokio::test]
     async fn process_runtime_text_output_becomes_visible_in_tui() {
         use codegg::config::schema::CommandStdoutMode;

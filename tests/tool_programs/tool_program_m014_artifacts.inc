@@ -1,4 +1,4 @@
-//! M014 canonical artifact tests.
+//! Canonical artifact tests.
 //!
 //! Covers C-39 through C-44: call artifacts use canonical resolvable handles,
 //! child artifacts include real attempt/run identity, large output spills
@@ -29,6 +29,9 @@ struct LargeStructuredOutputTool;
 
 #[async_trait::async_trait]
 impl Tool for LargeStructuredOutputTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "large_structured_output"
     }

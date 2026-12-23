@@ -1,4 +1,4 @@
-//! Integration tests for the read-only call cache (M006).
+//! Integration tests for the read-only call cache.
 //!
 //! Validates cache correctness, TTL expiry, workspace isolation,
 //! eviction, invalidation, and broker integration.
@@ -67,6 +67,9 @@ struct MockReadTool;
 
 #[async_trait]
 impl Tool for MockReadTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "read"
     }

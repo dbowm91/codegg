@@ -47,6 +47,7 @@ fn tool_part() -> MsgPart {
         output: "42 passed; 0 failed".into(),
         status: ToolStatus::Completed,
         duration_ms: Some(1200),
+        started_at: None,
         exit_code: Some(0),
         output_lines: Some(1),
         expanded: false,

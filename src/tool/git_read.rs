@@ -1,4 +1,4 @@
-//! M003 — Operation-scoped Git read adapter for Tool Programs.
+//! Operation-scoped Git read adapter for Tool Programs.
 //!
 //! The multiplexed `git` tool mixes bounded reads (`status`, `diff`,
 //! `log`, branch listing) with mutation-capable operations (typed
@@ -19,7 +19,7 @@
 //! contract declares cache DISABLED and documents that a fresh rerun
 //! may observe different results. Ledger replay still serves the
 //! recorded execution-time result (`Idempotent` in the replay sense,
-//! exactly like the M002 `repo_search` seam).
+//! exactly like the `repo_search` seam).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -96,6 +96,10 @@ impl GitQueryTool {
 
 #[async_trait]
 impl Tool for GitQueryTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "git_query"
     }
@@ -368,6 +372,10 @@ fn truncate_display(text: String) -> (String, bool) {
 
 #[async_trait]
 impl Tool for GitReadTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "git_read"
     }
@@ -409,9 +417,9 @@ impl Tool for GitReadTool {
         false
     }
 
-    /// M003 programmatic read contract.
+    /// Programmatic read contract.
     ///
-    /// Admission rationale (M001 matrix + M003 operation scoping):
+    /// Admission rationale:
     /// explicit `ProgrammaticOnly` caller policy (the multiplexed
     /// `git` tool stays `DirectOnly`); read-side effect (`ReadOnly`);
     /// declared output schema; bounded I/O (log count clamp,

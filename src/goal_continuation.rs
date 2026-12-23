@@ -130,6 +130,8 @@ mod tests {
                 status,
                 priority: TodoPriority::Medium,
                 blocker: None,
+                plan_ref: None,
+                plan_digest: None,
             })
             .collect();
         state.revision = 7;

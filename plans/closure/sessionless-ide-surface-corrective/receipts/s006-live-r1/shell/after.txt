@@ -1,0 +1,45 @@
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐┌ Session ───────────────────█
+│  ✓ $ echo S006_SHELL_PROMOTE_OK (103ms, exit 0)                                         ┌ INFO ────────────────────────────────────────────────────┐
+│    projection: raw . exact . 22 B -> 284 B                                              │Redacted shell output staged by the session; it will be   │
+│    S006_SHELL_PROMOTE_OK                                                                │included once in the next accepted turn                   │
+│    not in model context; /shell show 1, then press i to include                         └──────────────────────────────────────────────────────────┘
+││ Shell output for `echo S006_SHELL_PROMOTE_OK`:                                                                       │–                           █
+│stdout:                                                                                                                │avg – · peak – · out –      █
+│S006_SHELL_PROMOTE_OK                                                                                                  │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│stderr:                                                                                                                │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌ Esc normal · type                                                                                                   │[project] documentation     ║
+│[INS] [build][LLM]  ❯                                                                                                  │    Keeping AGENTS.md, READ…║
+│Ask anything…                                                                                                          │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ idle   shell-project  build  default  interactive · workspace-write                                             ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║

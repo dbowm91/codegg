@@ -1,5 +1,6 @@
 use super::artifact::stable_hash_hex;
 use super::block::{ContextBlock, ContextBlockKind, Lossiness};
+use super::canonicalize_json;
 use super::tool_hash::tool_definitions_hash;
 use crate::agent::context_frame::ContextFrame;
 use crate::provider::ToolDefinition;
@@ -11,25 +12,6 @@ fn schema_hash(params: &serde_json::Value) -> String {
         full[..16].to_string()
     } else {
         full
-    }
-}
-
-fn canonicalize_json(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut sorted: Vec<_> = map.iter().collect();
-            sorted.sort_by_key(|(k, _)| (*k).clone());
-            let mut parts = Vec::new();
-            for (k, v) in sorted {
-                parts.push(format!("{}:{}", k, canonicalize_json(v)));
-            }
-            format!("{{{}}}", parts.join(","))
-        }
-        serde_json::Value::Array(arr) => {
-            let inner: Vec<_> = arr.iter().map(canonicalize_json).collect();
-            format!("[{}]", inner.join(","))
-        }
-        other => other.to_string(),
     }
 }
 
@@ -158,6 +140,21 @@ impl ContextBlockBuilder {
         ))
     }
 
+    pub fn build_plan_spine_block(&self, spine_text: &str) -> Option<ContextBlock> {
+        if spine_text.is_empty() {
+            return None;
+        }
+        Some(ContextBlock::new(
+            ContextBlockKind::PlanSpine,
+            "plan:spine",
+            spine_text.to_string(),
+            72,
+            false,
+            Lossiness::SummaryOnly,
+            None,
+        ))
+    }
+
     pub fn build_todo_reminder_block(&self, todo_text: &str) -> Option<ContextBlock> {
         if todo_text.is_empty() {
             return None;
@@ -218,6 +215,36 @@ impl ContextBlockBuilder {
         artifact_summary: Option<&str>,
         artifact_count: usize,
     ) -> Vec<ContextBlock> {
+        self.build_all_with_plan_spine(
+            system_text,
+            profile_text,
+            definitions,
+            frame,
+            goal_text,
+            memory_text,
+            None,
+            todo_text,
+            control_text,
+            artifact_summary,
+            artifact_count,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_all_with_plan_spine(
+        &self,
+        system_text: &str,
+        profile_text: &str,
+        definitions: &[ToolDefinition],
+        frame: &ContextFrame,
+        goal_text: Option<&str>,
+        memory_text: Option<&str>,
+        plan_spine_text: Option<&str>,
+        todo_text: Option<&str>,
+        control_text: Option<&str>,
+        artifact_summary: Option<&str>,
+        artifact_count: usize,
+    ) -> Vec<ContextBlock> {
         let mut blocks = Vec::new();
 
         blocks.push(self.build_system_prompt_block(system_text));
@@ -234,6 +261,11 @@ impl ContextBlockBuilder {
         }
         if let Some(text) = memory_text {
             if let Some(block) = self.build_memory_context_block(text) {
+                blocks.push(block);
+            }
+        }
+        if let Some(text) = plan_spine_text {
+            if let Some(block) = self.build_plan_spine_block(text) {
                 blocks.push(block);
             }
         }
@@ -357,6 +389,9 @@ mod tests {
         let sf = builder.build_session_frame_block(&frame).unwrap();
         assert_eq!(sf.kind.tier(), CacheClass::Volatile);
 
+        let spine = builder.build_plan_spine_block("plan spine").unwrap();
+        assert_eq!(spine.kind.tier(), CacheClass::SlowChanging);
+
         let todo = builder.build_todo_reminder_block("t").unwrap();
         assert_eq!(todo.kind.tier(), CacheClass::Volatile);
 
@@ -374,6 +409,74 @@ mod tests {
         assert!(builder.build_memory_context_block("").is_none());
         assert!(builder.build_todo_reminder_block("").is_none());
         assert!(builder.build_artifact_summary_block("", 0).is_none());
+    }
+
+    #[test]
+    fn linked_plan_spine_is_stable_and_bounded_at_maximum_item_count() {
+        let policy = crate::model_profile::types::TaskStatePolicy::explicit_todo();
+        let items = (0..crate::task_state::MAX_TODO_ITEMS)
+            .map(|index| crate::task_state::TodoItem {
+                id: format!("todo-{index}"),
+                content: format!("task {index}"),
+                status: crate::task_state::TodoStatus::Pending,
+                priority: crate::task_state::TodoPriority::Medium,
+                blocker: None,
+                plan_ref: Some(
+                    codegg_core::plan_corpus::PlanAddress::new(
+                        format!("docs/{}.md", "d".repeat(200)),
+                        "a".repeat(codegg_core::plan_corpus::MAX_PLAN_ANCHOR_CHARS),
+                    )
+                    .expect("valid bounded address"),
+                ),
+                plan_digest: Some("deadbeef".into()),
+            })
+            .collect();
+        let todo = crate::task_state::TodoState {
+            items,
+            reminder_pending: true,
+            ..Default::default()
+        };
+        let first = todo.plan_spine_projection(&policy).expect("linked spine");
+        let second = todo
+            .plan_spine_projection(&policy)
+            .expect("same linked spine");
+        assert_eq!(
+            first, second,
+            "unchanged turns produce identical spine text"
+        );
+        assert!(first.len() < crate::task_state::MAX_PLAN_SPINE_BYTES);
+
+        let builder = ContextBlockBuilder::new("session", "model");
+        let blocks = builder.build_all_with_plan_spine(
+            "system",
+            "profile",
+            &[],
+            &ContextFrame::default(),
+            None,
+            None,
+            Some(&first),
+            None,
+            None,
+            None,
+            0,
+        );
+        let spine = blocks
+            .iter()
+            .find(|block| block.kind == ContextBlockKind::PlanSpine)
+            .expect("spine block is assembled");
+        assert_eq!(spine.kind.tier(), CacheClass::SlowChanging);
+        assert_eq!(spine.text, first);
+        let indexed_item_count = first
+            .lines()
+            .filter(|line| line.starts_with("- docs/"))
+            .count();
+        let trimmed_inventory_tail =
+            crate::task_state::MAX_TODO_WINDOW_ITEMS.saturating_sub(indexed_item_count);
+        println!(
+            "P001 maximum-item spine: {} bytes; trimmed {} trailing inventory entries",
+            first.len(),
+            trimmed_inventory_tail
+        );
     }
 
     #[test]

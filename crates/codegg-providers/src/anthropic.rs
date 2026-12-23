@@ -25,7 +25,7 @@ impl AnthropicProvider {
     }
 
     pub fn with_base_url(mut self, url: String) -> Self {
-        self.base_url = url;
+        self.base_url = normalize_base_url(&url);
         self
     }
 
@@ -230,10 +230,35 @@ impl Provider for AnthropicProvider {
                     supports_tools: false,
                     supports_vision: false,
                     variants: Vec::new(),
+                    reasoning_capability: None,
                 });
             }
         }
 
         Ok(models)
+    }
+}
+
+fn normalize_base_url(url: &str) -> String {
+    let url = url.trim_end_matches('/');
+    url.strip_suffix("/v1")
+        .unwrap_or(url)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_url_normalization_builds_one_messages_version_path() {
+        for base_url in ["https://proxy/v1", "https://proxy/", "https://proxy"] {
+            let provider = AnthropicProvider::new(String::new()).with_base_url(base_url.into());
+            assert_eq!(
+                format!("{}/v1/messages", provider.base_url),
+                "https://proxy/v1/messages"
+            );
+        }
     }
 }

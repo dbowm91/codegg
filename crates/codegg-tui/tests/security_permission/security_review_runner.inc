@@ -420,8 +420,8 @@ async fn security_review_remote_mode_none_executor_is_deterministic() {
 
 #[tokio::test]
 async fn security_review_local_mode_executor_arc_is_cloned_not_borrowed() {
-    // Regression test for the async-dispatch contract: the background
-    // function must take ownership of the `Arc<LspTool>` (so the
+    // The async-dispatch contract requires the background function to own the
+    // `Arc<LspTool>` so the
     // caller can spawn it in a background task without borrowing App
     // state across an await). To observe the strong count after the
     // call, we keep a clone of the Arc on the stack and pass a

@@ -26,11 +26,16 @@ What is forbidden:
     dialog render path
 
 What is allowed:
-  * `Color::White` in `dialogs/theme.rs`, where it is a **theme-name mapping**
-    (`Color::White => "ffffff"`), not a style
   * `#[cfg(test)]` fixtures
   * `Color::Reset` / `Color::Indexed` / `Color::Named` elsewhere, which are not
     literal colours
+
+No file is exempt. The theme picker's `Color::White => "ffffff"` table was the
+last exemption, and the picker now prints no colour at all (M006): the row is the
+marker and the display name, and the swatch that needed the hex→name mapping is
+gone. The entry is removed rather than kept as a stale excuse, because a stale
+entry is invisible here — the loop below `continue`s past an exempt file, so the
+guard cannot tell an out-of-date exemption from a live one.
 
 The test fixtures are excluded through `rust_test_scan.production_mask`, never
 through a regex over raw source: a fixture's `{` cannot decide where the module
@@ -47,14 +52,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import rust_test_scan  # noqa: E402  (path is set above)
 
-DIALOGS = ROOT / "src" / "tui" / "components" / "dialogs"
+# The dialogs moved into the TUI crate when the tree was re-laid-out; this
+# path pointed at `src/tui/components/dialogs`, which no longer exists, so the
+# scan found nothing and the guard passed on a file it had never read. A guard
+# that scans no file protects nothing, so the path is pointed at the tree that
+# ships.
+DIALOGS = ROOT / "crates" / "codegg-tui" / "src" / "components" / "dialogs"
 
-# `Color::White` here is the *hex→name* table the theme picker uses to label a
-# colour, not a style. Failing on it would mean the guard rejects a non-defect,
-# which is how a guard gets disabled.
-ALLOWED_FILES = {
-    "theme.rs",  # Color::White => "ffffff", a theme-name mapping
-}
+# Deliberately empty. A file is never exempt from this rule, and the last entry
+# (`theme.rs`, for the theme picker's hex→name table) went with the swatch that
+# needed it. An entry must be added only for a *style* that is not a style, and
+# removing a stale one is this guard's own blind spot: it skips the file.
+ALLOWED_FILES: set[str] = set()
 
 # The literal colours a render path may not paint. `White` is the one this
 # milestone retired; `Black` is listed because it is the symmetric failure — an

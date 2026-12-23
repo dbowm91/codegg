@@ -1,6 +1,6 @@
-//! C008 qualification: the HTTP checkout writers are never ungated.
+//! Qualification: the HTTP checkout writers are never ungated.
 //!
-//! C004 mediated the HTTP file and workspace routes only `if let Some(daemon)`.
+//! Mediated the HTTP file and workspace routes only `if let Some(daemon)`.
 //! A server with no daemon — which `codegg server` really can be, when the
 //! project-local store or the agent resolution fails at startup — therefore
 //! wrote into a reserved checkout with **no gate at all**.
@@ -22,7 +22,7 @@ use codegg::server::routes::workspace::CreateWorkspaceRequest;
 use codegg::server::{ServerState, WsRateLimiter};
 use codegg_core::transport_auth::AuthenticatedPrincipal;
 
-/// A server state with **no daemon** — the configuration C004 left ungated.
+/// A server state with **no daemon** — the configuration left ungated.
 fn daemonless_server_state(fixture: &ReservedCheckout) -> ServerState {
     ServerState {
         pool: fixture.pool.clone(),

@@ -1,0 +1,40 @@
+┌─────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                        No messages yet. Type a prompt to begin.                         │VITALS                      │
+│                                                                                         │STATUS        background (5)│
+│                                                                                         │SESSION             b83ae65f│
+│                                                                                         │────────────────────────────│
+│                                                                                         │MODEL                       │
+│                                                                                         │MODEL            gpt-4o-mini│
+│                                                                                         │PROVIDER              openai│
+│                                                                                         │THINKING             default│
+│                                                                                         │────────────────────────────│
+│                                                                                         │                            │
+│                                                                                         │C006_BEFORE_CLOSE C006_DURI…│
+│                                                                                         │id: b83ae65f                │
+│                                                                                         │live work: loading          │
+│                                                                                         │                            │
+│                                                                                         │ Git                        │
+│                                                                                         │checking git…               │
+│                                                                                         │                            │
+│                                                                                         │ Config                     │
+│                                                                                         │agent: build                │
+│                                                                                         │provider: openai            │
+│                                                                                         │model: gpt-4o-mini          │
+│                                                                                         │                            │
+│                                                                                         │[-]  Todos (0)              │
+│                                                                                         │  No todos                  │
+│                                                                                         │                            │
+│                                                                                         │[-]  Subagents (0)          │
+│                                                                                         │  No subagents              │
+│                                                                                         │                            │
+│                                                                                         │[-]  Jobs (0)               │
+│                                                                                         │  No jobs                   │
+│                                                                                         │                            │
+│                                                                                         │ MCP Servers                │
+│                                                                                         │  MCP servers unavailable   │
+│ ▌ Esc normal · type                                                                     │                            │
+│[INS] [build][LLM]  ❯                                                                    │                            │
+│Ask anything…                                                                            │                            │
+│                                                                                         │                            │
+│ bg 8   workspace  build  default  tasks 8  messages                               ↓0 ↑0 │                            │
+└─────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

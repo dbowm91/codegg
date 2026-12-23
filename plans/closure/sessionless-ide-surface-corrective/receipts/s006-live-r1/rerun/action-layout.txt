@@ -1,0 +1,6 @@
+action_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/rerun/action-home
+seed_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/rerun/home
+seed_daemon=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/rerun/daemon
+seed_workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/rerun/w/rerun-project
+
+

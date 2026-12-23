@@ -1,9 +1,9 @@
-//! C002 (ADR-0060): the daemon compacts on a frontend's request.
+//! The daemon compacts on a frontend's request.
 //!
 //! The daemon owns compaction: a frontend's request reaches the daemon, the
 //! daemon records it against the session, and the daemon's answer names the
 //! session it compacts. The only refusal is factual — a session that cannot
-//! be resolved has nothing to compact (ADR-0060 §3).
+//! be resolved has nothing to compact (ADR-0060).
 
 use super::common;
 

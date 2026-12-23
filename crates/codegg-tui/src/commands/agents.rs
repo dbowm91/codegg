@@ -2,7 +2,6 @@
 
 use crate::app::state::agent::AgentState;
 use crate::app::App;
-use crate::app::Dialog;
 use crate::app::TuiCommand;
 use crate::async_cmd::spawn_registered_tui_task;
 use crate::commands::close_command_mode;
@@ -11,7 +10,6 @@ use codegg::agent::asset_context::{AssetContext, AssetContextBuilder, ProjectId}
 use codegg::agent::registry::{AgentRegistry, AgentSourceKind};
 #[cfg(test)]
 use codegg::agent::resolve_agents;
-use codegg::agent::AgentMode;
 use codegg::config::schema::Config;
 use codegg::protocol::core::{
     AssetRefreshReasonDto, AssetRefreshRequestDto, AssetRefreshScopeDto, CoreRequest, CoreResponse,
@@ -27,7 +25,7 @@ pub(crate) fn start_refresh_assets(app: &mut crate::app::App) {
 
 /// Why the asset registry is being refreshed.
 ///
-/// The distinction is M007-D's: the `/reload` **command** is executed by
+/// The distinction matters: the `/reload` **command** is executed by
 /// the daemon's command executor, and the editor's save is an internal
 /// effect that is not a command at all. One shared helper serves both, so
 /// the trigger travels with it.
@@ -39,41 +37,39 @@ pub(crate) enum AssetRefreshTrigger {
     Internal,
 }
 
-/// Refresh the asset registry, staying silent when nothing is bound.
-///
-/// The editor's `:wq` calls this after saving an agent config, and an editor
-/// user may have no session attached at all. Reporting that as an *error*
-/// would put a red toast on the screen after a save that actually succeeded;
-/// the refresh simply has nowhere to run. `report_unbound` is what the `/`
-/// command wants and the save path does not.
+/// Refresh assets for the active project and workspace; a session adds
+/// nothing. `/reload` reports a missing binding; the editor save stays silent.
 pub(crate) fn refresh_assets_for_session(
     app: &mut crate::app::App,
     report_unbound: bool,
     trigger: AssetRefreshTrigger,
 ) {
-    let Some(session) = app.session_state.session.as_ref() else {
-        if report_unbound {
-            app.messages_state
-                .toasts
-                .error("Cannot refresh assets without an attached session");
+    let context = match app.project_execution_context() {
+        Ok(context) => context,
+        Err(error) => {
+            if report_unbound {
+                app.messages_state.toasts.error(&error);
+            }
+            return;
         }
-        return;
     };
-    let Some(workspace_id) = session.workspace_id.clone() else {
+    let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         if report_unbound {
             app.messages_state
                 .toasts
-                .error("Asset refresh requires a canonical project/workspace binding");
+                .error("/reload requires a registered project and checkout");
         }
         return;
     };
     let core_client = app.core_client.clone();
-    // M007-D: the scope names the project, the workspace and the session
-    // the command acts on.
-    let scope = crate::command_route::scope_for(app);
+    // The scope names the project and the workspace the command acts on;
+    // the attached session, when there is one, supplies only its id.
+    let scope = codegg::protocol::core::CommandCatalogScopeDto {
+        project_id: project_id.clone(),
+        workspace_id: workspace_id.clone(),
+        session_id: crate::command_route::scope_for(app).session_id,
+    };
     let tx = app.tui_cmd_tx.clone();
-    let session_id = session.id.clone();
-    let project_id = session.project_id.clone();
     spawn_registered_tui_task(
         tx,
         &mut app.task_registry,
@@ -86,7 +82,7 @@ pub(crate) fn refresh_assets_for_session(
                     error: Some("Core unavailable — check daemon status with /doctor".to_string()),
                 });
             };
-            // M007-D: the `/reload` command is executed by the daemon's
+            // The `/reload` command is executed by the daemon's
             // command executor; the editor's save is an internal effect and
             // keeps its own request.
             let request = match trigger {
@@ -103,7 +99,7 @@ pub(crate) fn refresh_assets_for_session(
                                 workspace_id,
                             },
                             reason: AssetRefreshReasonDto::Reload,
-                            session_id: Some(session_id),
+                            session_id: None,
                         },
                     },
                 ),
@@ -195,13 +191,43 @@ fn load_registry_for_root(
     AgentRegistry::load_for_context(&config, &ctx)
 }
 
-/// Format `/agents` output: visible agents grouped by mode.
-#[allow(dead_code)]
-pub(crate) fn format_agents_list(agent_state: &AgentState, show_all: bool) -> Vec<String> {
-    format_agents_list_for_root(agent_state, show_all, std::path::Path::new("."))
+pub(crate) fn format_axes(agent: &codegg::agent::Agent) -> String {
+    let (selectable, subagent, default) = agent.resolved_axes();
+    format!(
+        "selectable={}, subagent={}, default={}",
+        selectable, subagent, default
+    )
 }
 
-pub(crate) fn format_agents_list_for_root(
+fn format_agent_source(source: &codegg::agent::registry::AgentSource) -> String {
+    let kind = match &source.kind {
+        AgentSourceKind::Builtin => "builtin",
+        AgentSourceKind::GlobalFile => "global",
+        AgentSourceKind::ProjectFile => "project",
+        AgentSourceKind::ConfigAgent => "config",
+        AgentSourceKind::ConfigMode => "mode",
+        AgentSourceKind::Session => "session",
+        AgentSourceKind::PluginFile => "plugin",
+        AgentSourceKind::WorkspaceFile => "workspace",
+    };
+    source
+        .path
+        .as_ref()
+        .map(|path| format!("{kind}: {}", path.display()))
+        .unwrap_or_else(|| format!("{kind}: generated"))
+}
+
+fn agent_index_after_reload(agents: &[codegg::agent::Agent], current_name: Option<&str>) -> usize {
+    current_name
+        .and_then(|name| agents.iter().position(|agent| agent.name == name))
+        .or_else(|| {
+            codegg::agent::file_agents::find_default_agent(agents)
+                .and_then(|default| agents.iter().position(|agent| agent.name == default.name))
+        })
+        .unwrap_or(0)
+}
+
+fn format_agents_list_for_root(
     agent_state: &AgentState,
     show_all: bool,
     workspace_root: &std::path::Path,
@@ -212,7 +238,7 @@ pub(crate) fn format_agents_list_for_root(
     };
 
     let agents: Vec<_> = if show_all {
-        registry.list().collect()
+        registry.list_managed()
     } else {
         registry.list_visible()
     };
@@ -223,11 +249,11 @@ pub(crate) fn format_agents_list_for_root(
 
     let primary: Vec<_> = agents
         .iter()
-        .filter(|ra| matches!(ra.agent.mode, AgentMode::Primary | AgentMode::All))
+        .filter(|ra| ra.agent.resolved_axes().0 && !ra.agent.hidden)
         .collect();
     let subagents: Vec<_> = agents
         .iter()
-        .filter(|ra| matches!(ra.agent.mode, AgentMode::Subagent))
+        .filter(|ra| ra.agent.resolved_axes().1 && !ra.agent.hidden)
         .collect();
 
     let mut lines = Vec::new();
@@ -246,9 +272,15 @@ pub(crate) fn format_agents_list_for_root(
                 " "
             };
             let hidden = if ra.agent.hidden { " (hidden)" } else { "" };
+            let axes = format_axes(&ra.agent);
+            let source = ra
+                .sources
+                .last()
+                .map(format_agent_source)
+                .unwrap_or_else(|| "unknown".to_string());
             lines.push(format!(
-                "  {} {:<20} {}{}",
-                marker, ra.agent.name, ra.agent.description, hidden
+                "  {} {:<20} {} [{}] source={}{}",
+                marker, ra.agent.name, ra.agent.description, axes, source, hidden
             ));
         }
     }
@@ -260,9 +292,41 @@ pub(crate) fn format_agents_list_for_root(
         lines.push("Subagents:".to_string());
         for ra in &subagents {
             let hidden = if ra.agent.hidden { " (hidden)" } else { "" };
+            let axes = format_axes(&ra.agent);
+            let source = ra
+                .sources
+                .last()
+                .map(format_agent_source)
+                .unwrap_or_else(|| "unknown".to_string());
             lines.push(format!(
-                "    {:<20} {}{}",
-                ra.agent.name, ra.agent.description, hidden
+                "    {:<20} {} [{}] source={}{}",
+                ra.agent.name, ra.agent.description, axes, source, hidden
+            ));
+        }
+    }
+
+    let other: Vec<_> = agents
+        .iter()
+        .filter(|ra| {
+            let (selectable, subagent, _) = ra.agent.resolved_axes();
+            !ra.agent.hidden && !selectable && !subagent
+        })
+        .collect();
+    if !other.is_empty() {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push("Other agents:".to_string());
+        for ra in &other {
+            let axes = format_axes(&ra.agent);
+            let source = ra
+                .sources
+                .last()
+                .map(format_agent_source)
+                .unwrap_or_else(|| "unknown".to_string());
+            lines.push(format!(
+                "    {:<20} {} [{}] source={}",
+                ra.agent.name, ra.agent.description, axes, source
             ));
         }
     }
@@ -275,21 +339,23 @@ pub(crate) fn format_agents_list_for_root(
             }
             lines.push("Hidden/system agents:".to_string());
             for ra in &hidden {
+                let source = ra
+                    .sources
+                    .last()
+                    .map(format_agent_source)
+                    .unwrap_or_else(|| "unknown".to_string());
                 lines.push(format!(
-                    "    {:<20} {} [{:?}]",
-                    ra.agent.name, ra.agent.description, ra.agent.mode
+                    "    {:<20} {} [{}] source={}",
+                    ra.agent.name,
+                    ra.agent.description,
+                    format_axes(&ra.agent),
+                    source
                 ));
             }
         }
     }
 
     lines
-}
-
-/// Format `/agents show <name>` output: resolved agent metadata.
-#[allow(dead_code)]
-pub(crate) fn format_agent_show(name: &str) -> Vec<String> {
-    format_agent_show_for_root(name, std::path::Path::new("."))
 }
 
 pub(crate) fn format_agent_show_for_root(
@@ -315,6 +381,32 @@ pub(crate) fn format_agent_show_for_root(
     }
     lines.push(format!("description: {}", agent.description));
     lines.push(format!("mode: {:?}", agent.mode));
+    lines.push("axes:".to_string());
+    for (axis, value) in [
+        (
+            codegg::agent::registry::AgentAxis::Selectable,
+            agent.resolved_axes().0,
+        ),
+        (
+            codegg::agent::registry::AgentAxis::Subagent,
+            agent.resolved_axes().1,
+        ),
+        (
+            codegg::agent::registry::AgentAxis::Default,
+            agent.resolved_axes().2,
+        ),
+    ] {
+        let source = registry
+            .axis_source(name, axis)
+            .map(format_agent_source)
+            .unwrap_or_else(|| "unrecorded".to_string());
+        lines.push(format!(
+            "  {}: {} (source: {})",
+            axis.as_str(),
+            value,
+            source
+        ));
+    }
     if let Some(ref runtime) = agent.runtime_kind {
         lines.push(format!("runtime: {runtime:?}"));
     }
@@ -352,6 +444,7 @@ pub(crate) fn format_agent_show_for_root(
             AgentSourceKind::ConfigMode => "mode",
             AgentSourceKind::Session => "session",
             AgentSourceKind::PluginFile => "plugin",
+            AgentSourceKind::WorkspaceFile => "workspace",
         };
         match &source.path {
             Some(path) => lines.push(format!("  {kind_str}: {}", path.display())),
@@ -396,12 +489,6 @@ pub(crate) fn format_agent_show_for_root(
     lines
 }
 
-/// Format `/agents diff <name>` output: overlay changes.
-#[allow(dead_code)]
-pub(crate) fn format_agent_diff(name: &str) -> Vec<String> {
-    format_agent_diff_for_root(name, std::path::Path::new("."))
-}
-
 pub(crate) fn format_agent_diff_for_root(
     name: &str,
     workspace_root: &std::path::Path,
@@ -431,6 +518,7 @@ pub(crate) fn format_agent_diff_for_root(
             AgentSourceKind::ConfigMode => "mode",
             AgentSourceKind::Session => "session",
             AgentSourceKind::PluginFile => "plugin",
+            AgentSourceKind::WorkspaceFile => "workspace",
         };
         match &source.path {
             Some(path) => lines.push(format!("  {kind_str}: {}", path.display())),
@@ -563,13 +651,6 @@ pub(crate) fn format_agent_diff_for_root(
     lines
 }
 
-/// Format `/agents validate` output: registry diagnostics.
-#[allow(dead_code)]
-pub(crate) fn format_agents_validate() -> Vec<String> {
-    let (lines, _has_errors) = format_agents_validate_inner(std::path::Path::new("."));
-    lines
-}
-
 /// Validate agents and return diagnostics with error status.
 /// Returns (lines, has_errors) for headless/CLI mode.
 pub(crate) fn format_agents_validate_inner(
@@ -581,7 +662,7 @@ pub(crate) fn format_agents_validate_inner(
     };
 
     let mut lines = Vec::new();
-    let total = registry.list().count();
+    let total = registry.list_managed().len();
     let visible = registry.list_visible().len();
     let diags = registry.diagnostics();
 
@@ -639,20 +720,12 @@ pub(crate) fn format_agents_validate_inner(
     (lines, has_errors)
 }
 
-/// Rebuild the agent registry from scratch and return new agent list + diagnostics.
-/// Unlike reload, this uses the full AgentRegistry to capture source provenance
-/// and diagnostics, then converts to plain agents.
-#[allow(dead_code)]
-pub(crate) fn rebuild_agents() -> (Vec<codegg::agent::Agent>, Vec<String>) {
-    rebuild_agents_for_root(std::path::Path::new("."))
-}
-
 pub(crate) fn rebuild_agents_for_root(
     workspace_root: &std::path::Path,
 ) -> (Vec<codegg::agent::Agent>, Vec<String>) {
     match load_registry_for_root(workspace_root) {
         Ok(registry) => {
-            let count = registry.list().count();
+            let count = registry.list_managed().len();
             let visible = registry.list_visible().len();
             let diags_count = registry.diagnostics().len();
             let errors = registry
@@ -674,63 +747,9 @@ pub(crate) fn rebuild_agents_for_root(
     }
 }
 
-/// Handle `/agent <name>`: validate and return the agent index if valid.
-pub(crate) fn validate_agent_select(name: &str, agent_state: &AgentState) -> Result<usize, String> {
-    // Find agent by name
-    let idx = agent_state
-        .agents
-        .iter()
-        .position(|a| a.name == name)
-        .ok_or_else(|| format!("Agent '{}' not found.", name))?;
-
-    let agent = &agent_state.agents[idx];
-
-    // Reject hidden/system agents
-    if agent.hidden {
-        return Err(format!(
-            "Agent '{}' is a hidden/system agent and cannot be selected as the active agent.",
-            name
-        ));
-    }
-
-    // Reject subagent-only agents
-    if matches!(agent.mode, AgentMode::Subagent) {
-        return Err(format!(
-            "Agent '{}' is a subagent-only agent and cannot be selected as the active agent. Use @{} to spawn it as a subagent.",
-            name, name
-        ));
-    }
-
-    Ok(idx)
-}
-
 pub(crate) fn dispatch_reload(app: &mut App) {
     app.enqueue_tui_command(TuiCommand::RefreshAssets);
     close_command_mode(app);
-}
-
-pub(crate) fn dispatch_agent_select(app: &mut App, argument: &str) {
-    let name = argument.to_string();
-    if name.is_empty() {
-        // No argument: open the agent selection dialog
-        app.ui_state.command_mode = false;
-        app.open_dialog(Dialog::Agent);
-        return;
-    }
-    match crate::commands::agents::validate_agent_select(&name, &app.agent_state) {
-        Ok(idx) => {
-            app.agent_state.current_agent = idx;
-            let agent = &app.agent_state.agents[idx];
-            let model = app.agent_state.current_model.clone();
-            app.messages_state.toasts.info(&format!(
-                "selected agent: {} (model: {})",
-                agent.name, model
-            ));
-        }
-        Err(e) => {
-            app.messages_state.toasts.error(&e);
-        }
-    }
 }
 
 pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
@@ -745,21 +764,19 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
     let args = argument.to_string();
 
     if args.is_empty() {
-        // Bare `/agents` opens **agents**, the same surface `/agent`
-        // opens. It used to open the panel picker instead — "where
-        // should this panel live?" — which answered a question the
-        // user did not ask: someone typing `/agents` wants to see
-        // agents, and asking them to choose a placement first made
-        // the command look broken.
+        // Bare `/agents` opens the agents **management surface** — the side
+        // panel — and does not select: selection is `Ctrl+A`, the composer's,
+        // and nothing here takes it over.
         //
-        // Panel *placement* is a real question and stays reachable
-        // through `/panels`; the two are different questions and
-        // should not share an entry point. Everything below here —
-        // `/agents show`, `--all`, `diff`, `validate`, `reload` —
-        // is unchanged, so nothing that worked before is now
-        // harder to reach.
+        // Panel *placement* stays on `/panels`, and switching on `Ctrl+A`: the
+        // three are different questions and must not share an entry point.
+        // Everything below here — `/agents show`, `--all`, `diff`, `validate`,
+        // `reload` — is unchanged, so nothing that worked before is harder to
+        // reach.
         app.ui_state.command_mode = false;
-        app.open_dialog(Dialog::Agent);
+        if let Some(error) = crate::commands::agent_editor::open_agents_box(app) {
+            app.messages_state.toasts.error(&error);
+        }
         return;
     }
 
@@ -774,33 +791,35 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
                 true,
                 &workspace_root,
             );
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, lines);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, lines);
         }
         "show" => {
             if subargs.is_empty() {
-                app.messages_state
-                    .toasts
-                    .warning("Usage: /agents show <name>");
+                app.open_info_dialog(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec!["Usage: /agents show <name>".to_string()],
+                );
                 return;
             }
             let lines =
                 crate::commands::agents::format_agent_show_for_root(subargs, &workspace_root);
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, lines);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, lines);
         }
         "diff" => {
             if subargs.is_empty() {
-                app.messages_state
-                    .toasts
-                    .warning("Usage: /agents diff <name>");
+                app.open_info_dialog(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec!["Usage: /agents diff <name>".to_string()],
+                );
                 return;
             }
             let lines =
                 crate::commands::agents::format_agent_diff_for_root(subargs, &workspace_root);
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, lines);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, lines);
         }
         "validate" => {
             let (lines, _) = crate::commands::agents::format_agents_validate_inner(&workspace_root);
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, lines);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, lines);
         }
         "reload" | "rebuild" => {
             let (new_agents, diags) =
@@ -812,49 +831,19 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
                     .agents
                     .get(app.agent_state.current_agent)
                     .map(|a| a.name.clone());
+                // A session default may be non-selectable; preserve it while present.
+                let current_index = agent_index_after_reload(&new_agents, current_name.as_deref());
                 app.agent_state.agents = new_agents;
-                if let Some(ref name) = current_name {
-                    if let Some(idx) = app.agent_state.agents.iter().position(|a| a.name == *name) {
-                        // Check if agent is still selectable (not hidden, not subagent-only)
-                        let agent = &app.agent_state.agents[idx];
-                        if !agent.hidden && !matches!(agent.mode, AgentMode::Subagent) {
-                            app.agent_state.current_agent = idx;
-                        } else {
-                            // Current agent became hidden or subagent-only, fall back
-                            if let Some(idx) = app
-                                .agent_state
-                                .agents
-                                .iter()
-                                .position(|a| a.name == "build")
-                            {
-                                app.agent_state.current_agent = idx;
-                            } else {
-                                app.agent_state.current_agent = 0;
-                            }
-                        }
-                    } else {
-                        // Current agent disappeared, fall back to default
-                        if let Some(idx) = app
-                            .agent_state
-                            .agents
-                            .iter()
-                            .position(|a| a.name == "build")
-                        {
-                            app.agent_state.current_agent = idx;
-                        } else {
-                            app.agent_state.current_agent = 0;
-                        }
-                    }
-                }
+                app.agent_state.current_agent = current_index;
             }
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, diags);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, diags);
         }
         _ => {
             // Treat unknown subcommand as agent name for convenience
             // e.g., `/agents build` shows that agent
             let lines =
                 crate::commands::agents::format_agent_show_for_root(subcmd, &workspace_root);
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, lines);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, lines);
         }
     }
 }
@@ -862,6 +851,210 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codegg::core::CoreClient;
+    use codegg::protocol::core::{CoreEvent, EventEnvelope, RequestEnvelope};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::mpsc;
+
+    struct CapturingClient {
+        payloads: Arc<Mutex<Vec<CoreRequest>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl CoreClient for CapturingClient {
+        async fn request(
+            &self,
+            request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, codegg::error::AppError> {
+            self.payloads
+                .lock()
+                .expect("the capturing client is not poisoned")
+                .push(request.payload);
+            Ok(CoreResponse::Error {
+                code: "test_refusal".to_string(),
+                message: "test daemon failure".to_string(),
+            })
+        }
+
+        fn subscribe(&self) -> mpsc::Receiver<EventEnvelope<CoreEvent>> {
+            mpsc::channel(1).1
+        }
+    }
+
+    async fn drain_refresh_completions(app: &mut App) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let command =
+                tokio::time::timeout_at(deadline, app.tui_cmd_rx.as_mut().unwrap().recv())
+                    .await
+                    .expect("asset refresh completes within the timeout")
+                    .expect("the TUI command channel stays open");
+            if matches!(command, TuiCommand::AssetRefreshFinished { .. }) {
+                return;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reload_without_a_session_refreshes_the_selected_project_scope() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let tab = app
+            .project_tabs
+            .active_mut()
+            .expect("test app has an active project tab");
+        tab.project_id = Some("project-1".to_string());
+        tab.workspace_id = Some("workspace-1".to_string());
+        assert!(
+            app.session_state.session.is_none(),
+            "the premise: no session is bound"
+        );
+        let payloads = Arc::new(Mutex::new(Vec::new()));
+        app.set_core_client(Arc::new(CapturingClient {
+            payloads: payloads.clone(),
+        }));
+        app.ensure_tui_cmd_channel();
+
+        start_refresh_assets(&mut app);
+        drain_refresh_completions(&mut app).await;
+
+        let reload_inner = {
+            let requests = payloads
+                .lock()
+                .expect("the capturing client is not poisoned");
+            let reload = requests
+                .iter()
+                .find_map(|payload| match payload {
+                    CoreRequest::CommandExecute { request } if request.command_id == "reload" => {
+                        Some(request)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!("/reload routes through command.execute, saw {requests:?}")
+                });
+            assert_eq!(reload.form, "");
+            assert_eq!(reload.argument, "");
+            assert_eq!(reload.scope.project_id, "project-1");
+            assert_eq!(reload.scope.workspace_id, "workspace-1");
+            assert_eq!(
+                reload.scope.session_id, None,
+                "/reload needs no attached session"
+            );
+            crate::command_route::inner_request_for_test(reload)
+                .expect("the daemon builds reload's inner request")
+        };
+
+        crate::commands::project_init::start_project_init_refresh(
+            &mut app,
+            "project-1".to_string(),
+            "workspace-1".to_string(),
+        );
+        drain_refresh_completions(&mut app).await;
+
+        let project_init_request = {
+            let requests = payloads
+                .lock()
+                .expect("the capturing client is not poisoned");
+            requests
+                .iter()
+                .find_map(|payload| match payload {
+                    CoreRequest::AssetRefresh { request } => Some(request.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("project_init sends AssetRefresh, saw {requests:?}"))
+        };
+        let CoreRequest::AssetRefresh {
+            request: reload_request,
+        } = reload_inner
+        else {
+            panic!("/reload unwraps to AssetRefresh, saw {reload_inner:?}");
+        };
+        assert_eq!(reload_request.session_id, None);
+        assert_eq!(reload_request.reason, AssetRefreshReasonDto::Reload);
+        assert_eq!(
+            serde_json::to_value(&reload_request).unwrap(),
+            serde_json::to_value(&project_init_request).unwrap(),
+            "/reload's refresh payload is identical to the one /init sends"
+        );
+    }
+
+    fn format_agents_list(agent_state: &AgentState, show_all: bool) -> Vec<String> {
+        format_agents_list_for_root(agent_state, show_all, std::path::Path::new("."))
+    }
+
+    fn format_agent_show(name: &str) -> Vec<String> {
+        format_agent_show_for_root(name, std::path::Path::new("."))
+    }
+
+    fn format_agent_diff(name: &str) -> Vec<String> {
+        format_agent_diff_for_root(name, std::path::Path::new("."))
+    }
+
+    fn format_agents_validate() -> Vec<String> {
+        let (lines, _has_errors) = format_agents_validate_inner(std::path::Path::new("."));
+        lines
+    }
+
+    #[test]
+    fn workspace_agent_browse_shows_axes_and_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents_dir = tmp.path().join(".codegg/agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(
+            agents_dir.join("project-selectable.toml"),
+            r#"name = "project-selectable"
+selectable = true
+subagent = false
+default = false
+"#,
+        )
+        .unwrap();
+        let state = AgentState {
+            snapshot: None,
+            agents: resolve_agents(&Config::default()).unwrap_or_default(),
+            current_agent: 0,
+            current_model: String::new(),
+            models: Vec::new(),
+            model_idx: 0,
+            durable_selection: None,
+            plan_mode: false,
+            plan_topic: None,
+        };
+
+        let output = format_agents_list_for_root(&state, false, tmp.path()).join("\n");
+        assert!(output.contains("project-selectable"));
+        assert!(output.contains("selectable=true, subagent=false, default=false"));
+        // `.codegg/agents` in a workspace root is the *workspace* layer; the
+        // text form must not disagree with the label the registry prints.
+        assert!(output.contains("source=workspace:"), "{output}");
+        assert!(output.lines().any(|line| {
+            line.contains("build")
+                && line.contains("selectable=false, subagent=false, default=true")
+                && line.contains("source=builtin: generated")
+        }));
+    }
+
+    #[test]
+    fn removed_selected_agent_falls_back_to_declared_default() {
+        let agents = vec![
+            codegg::agent::Agent {
+                name: "other".to_string(),
+                selectable: true,
+                ..Default::default()
+            },
+            codegg::agent::Agent {
+                name: "declared-default".to_string(),
+                selectable: true,
+                default: true,
+                ..Default::default()
+            },
+        ];
+
+        assert_eq!(
+            agent_index_after_reload(&agents, Some("removed-user-agent")),
+            1
+        );
+    }
 
     #[test]
     fn format_agents_list_shows_primary_and_subagents() {
@@ -872,6 +1065,7 @@ mod tests {
             current_model: String::new(),
             models: Vec::new(),
             model_idx: 0,
+            durable_selection: None,
             plan_mode: false,
             plan_topic: None,
         };
@@ -903,40 +1097,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_agent_select_rejects_subagent() {
-        let state = AgentState {
-            snapshot: None,
-            agents: resolve_agents(&Config::default()).unwrap_or_default(),
-            current_agent: 0,
-            current_model: String::new(),
-            models: Vec::new(),
-            model_idx: 0,
-            plan_mode: false,
-            plan_topic: None,
-        };
-        // "general" is a Subagent-only agent
-        let result = validate_agent_select("general", &state);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("subagent-only"));
-    }
-
-    #[test]
-    fn validate_agent_select_accepts_primary() {
-        let state = AgentState {
-            snapshot: None,
-            agents: resolve_agents(&Config::default()).unwrap_or_default(),
-            current_agent: 0,
-            current_model: String::new(),
-            models: Vec::new(),
-            model_idx: 0,
-            plan_mode: false,
-            plan_topic: None,
-        };
-        let result = validate_agent_select("build", &state);
-        assert!(result.is_ok());
-    }
-
-    #[test]
     fn format_agents_list_all_shows_hidden() {
         let state = AgentState {
             snapshot: None,
@@ -945,6 +1105,7 @@ mod tests {
             current_model: String::new(),
             models: Vec::new(),
             model_idx: 0,
+            durable_selection: None,
             plan_mode: false,
             plan_topic: None,
         };
@@ -957,34 +1118,6 @@ mod tests {
         assert!(
             text.contains("compactor") || text.contains("summary") || text.contains("title"),
             "Expected at least one hidden agent name in output"
-        );
-    }
-
-    #[test]
-    fn validate_agent_select_rejects_hidden() {
-        let hidden_agent = codegg::agent::Agent {
-            git_read_only: false,
-            name: "compaction".to_string(),
-            hidden: true,
-            mode: codegg::agent::AgentMode::Primary,
-            description: "hidden agent".to_string(),
-            ..Default::default()
-        };
-        let state = AgentState {
-            snapshot: None,
-            agents: vec![hidden_agent],
-            current_agent: 0,
-            current_model: String::new(),
-            models: Vec::new(),
-            model_idx: 0,
-            plan_mode: false,
-            plan_topic: None,
-        };
-        let result = validate_agent_select("compaction", &state);
-        assert!(result.is_err());
-        assert!(
-            result.unwrap_err().contains("hidden"),
-            "Error should mention hidden agent"
         );
     }
 

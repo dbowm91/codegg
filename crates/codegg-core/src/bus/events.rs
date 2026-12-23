@@ -77,13 +77,13 @@ pub struct WorkPlanSnapshot {
     pub assessment: String,
     /// When the plan was last updated, in epoch milliseconds.
     pub updated_at_ms: i64,
-    /// The plan's items, in the daemon's own order. M007-H (D3): the list
+    /// The plan's items, in the daemon's own order. The list
     /// is bounded, because the snapshot is what every frontend receives.
     #[serde(default)]
     pub items: Vec<WorkPlanItemSnapshot>,
 }
 
-/// One work item in the published work plan. M007-H (D3): the item's status
+/// One work item in the published work plan. The item's status
 /// is the daemon's own vocabulary, not a frontend's rendering of it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkPlanItemSnapshot {
@@ -141,7 +141,8 @@ pub enum AppEvent {
     /// Application configuration changed.
     ConfigChanged,
     /// Todo list was updated. Carries the full snapshot so the TUI can
-    /// render without re-reading from the agent loop.
+    /// render without re-reading from the agent loop. `revision` is scoped to
+    /// the current turn and does not order updates across turns.
     TodoUpdated {
         session_id: String,
         revision: u64,
@@ -179,7 +180,7 @@ pub enum AppEvent {
         evidence: String,
     },
     /// A fresh provider-visible context epoch started from authoritative
-    /// host state (long-horizon M004). The durable session history is
+    /// host state. The durable session history is
     /// unchanged; this event only carries bounded lineage (IDs, revisions,
     /// counts, reason codes) so frontends can explain why a clean context
     /// began. Never carries payload contents, user text, or secrets.
@@ -429,7 +430,7 @@ pub enum AppEvent {
         claim: codegg_protocol::projection::WorkstreamClaimProjection,
         action: String,
     },
-    /// M007: a coarse, scheduler-owned job status for same-group
+    /// A coarse, scheduler-owned job status for same-group
     /// consumers.
     ///
     /// Carries only the job identity, the typed job kind and a bounded

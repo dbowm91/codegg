@@ -1,52 +1,20 @@
-//! Typed classification of one `turn.submit` outcome (user prompt queue M001).
+//! Typed classification of one `turn.submit` outcome.
 //!
-//! The daemon already distinguishes why a submit was refused, and the frontend
-//! used to flatten every refusal into one formatted string that was handed to
-//! the same teardown as a submit that genuinely never started a turn. That is
-//! not a cosmetic difference:
-//!
-//! * [`TurnSubmitOutcome::Contended`] means a turn **is** running on the
-//!   daemon. Tearing down active-turn state there discarded the identity and
-//!   elapsed age of a live turn and stopped the spinner, so the UI asserted
-//!   the opposite of the truth at exactly the moment the user was waiting.
-//! * [`TurnSubmitOutcome::TransportFailure`] means the connection is gone. It
-//!   must never be reported as contention: the user reads the code to decide
-//!   between "wait for the turn" and "check the connection".
-//!
-//! ## Why an unknown code is a rejection, not "unexpected"
-//!
-//! [`classify`] is total: every possible result maps to exactly one variant.
-//! An error code this module has never heard of maps to
-//! [`TurnSubmitOutcome::Rejected`], deliberately, because that is the only
-//! class that keeps the user's text. The daemon adds refusal codes over time;
-//! routing an unrecognised one to a class that refuses to restore the prompt
-//! would lose the user's words the first time a new refusal reason appeared.
-//! Contention is therefore never a default — it is reached only through the
-//! explicit code table below. [`TurnSubmitOutcome::Unexpected`] is reserved
-//! for a response *shape* this frontend cannot interpret, which is a
-//! genuinely different condition: there the submit may have been accepted, so
-//! the frontend must not offer a resubmit.
-//!
-//! ## Not the same "queue"
-//!
-//! [`TurnSubmitOutcome`] is about one submission's fate. It is unrelated to
-//! the agent-loop's `drain_follow_up`, which is an agent-internal,
-//! turn-boundary prompt drain, and unrelated to any durable user prompt queue
-//! (roadmap M002+). Neither of those exists on this path yet.
+//! Contention means a turn is running and the frontend must preserve active-turn
+//! state; transport failure means the connection is gone and must not be reported
+//! as contention. An unknown daemon refusal code maps to
+//! [`TurnSubmitOutcome::Rejected`] so the prompt is restored, while an
+//! uninterpretable response maps to [`TurnSubmitOutcome::Unexpected`] because the
+//! submit may already have been accepted. This is unrelated to the agent loop's
+//! internal `drain_follow_up` prompt drain.
 
 use codegg::protocol::core::{CoreRequest, CoreResponse, RequestEnvelope};
 
-/// Daemon error codes that mean "a turn is already active for this session".
+/// Daemon error codes meaning a turn is already active for this session.
 ///
-/// `turn_already_active` is returned from two distinct places in
-/// `CoreRequest::TurnSubmit` — the in-memory active-turn collision and the
-/// durable controller-lease conflict — and the frontend cannot tell them
-/// apart. It does not need to: both mean a turn is running and this submit
-/// must not touch turn state.
-///
-/// This is a deliberate allowlist, not a prefix match. A code that merely
-/// *sounds* like contention (`turn_pending`, `busy`) is a rejection until the
-/// daemon actually documents it as contention.
+/// Deliberate allowlist, not a prefix match: both the in-memory active-turn
+/// collision and the durable controller-lease conflict report
+/// `turn_already_active`, and both require leaving turn state untouched.
 const CONTENTION_CODES: &[&str] = &["turn_already_active"];
 
 /// What the daemon (or the transport) did with one turn submission.
@@ -56,20 +24,14 @@ pub enum TurnSubmitOutcome {
     Accepted,
     /// A turn is already active for this session; this submit was refused.
     Contended { code: String, message: String },
-    /// The daemon refused for some reason other than an active turn: a bad
-    /// agent index, an unresolvable provider, a controller-lease conflict, an
-    /// expired staged promotion. Recoverable — the text comes back.
+    /// The daemon refused for another reason (bad agent index, unresolvable
+    /// provider, lease conflict, expired promotion). Recoverable: the text comes back.
     Rejected { code: String, message: String },
-    /// The request never produced a usable answer because the transport failed.
-    ///
-    /// Distinct from a refusal: the daemon may or may not have seen it, so the
-    /// report must name a connection problem rather than a daemon decision.
+    /// Transport failed before a usable answer arrived; the daemon may or may
+    /// not have seen the request, so report a connection problem, not a refusal.
     TransportFailure { message: String },
-    /// The transport succeeded but returned something this frontend cannot
-    /// interpret as a submit result.
-    ///
-    /// The submit may have been accepted, so the prompt is deliberately **not**
-    /// restored: offering a resubmit here is how one prompt becomes two turns.
+    /// The transport succeeded but returned an uninterpretable response. The
+    /// submit may have been accepted, so the prompt is deliberately not restored.
     Unexpected { detail: String },
 }
 
@@ -79,29 +41,20 @@ impl TurnSubmitOutcome {
         !matches!(self, Self::Accepted)
     }
 
-    /// Whether an in-flight turn must be left exactly as the frontend found it.
-    ///
-    /// True only for contention. Every other class either started no turn or
-    /// is too uncertain to assert that a turn exists.
+    /// Whether an in-flight turn must be left exactly as found. True only for
+    /// contention.
     pub fn preserves_active_turn(&self) -> bool {
         matches!(self, Self::Contended { .. })
     }
 
-    /// Whether the submitted prompt should be put back in the composer.
-    ///
-    /// Every class except [`TurnSubmitOutcome::Unexpected`]: an uninterpreted
-    /// response may already have started the turn.
+    /// Whether the prompt should return to the composer; every class except
+    /// [`TurnSubmitOutcome::Unexpected`].
     pub fn restores_prompt(&self) -> bool {
         !matches!(self, Self::Accepted | Self::Unexpected { .. })
     }
 
-    /// Whether this outcome is a turn failure for latched-reporting purposes.
-    ///
-    /// Contention is excluded: the turn is still running, so latching an error
-    /// on the row above the composer would replace the live turn's status with
-    /// a stale `✗` line (see `App::situational_hints`'s documented
-    /// precedence). The refusal is reported as a toast instead, which is
-    /// transient by design and is retained in `/logs`.
+    /// Whether this outcome latches as a turn failure. Contention is excluded
+    /// because the turn is still running; it is reported as a toast instead.
     pub fn reports_as_turn_failure(&self) -> bool {
         matches!(
             self,
@@ -127,10 +80,7 @@ impl TurnSubmitOutcome {
     }
 }
 
-/// Classify one submitted request's result.
-///
-/// Total over `Result<CoreResponse, AppError>`: every possible value maps to
-/// exactly one [`TurnSubmitOutcome`], and an unrecognised daemon error code
+/// Classify one submitted request's result; an unrecognised daemon error code
 /// becomes [`TurnSubmitOutcome::Rejected`] rather than contention.
 pub fn classify(result: Result<CoreResponse, codegg::error::AppError>) -> TurnSubmitOutcome {
     match result {
@@ -154,13 +104,6 @@ pub fn classify(result: Result<CoreResponse, codegg::error::AppError>) -> TurnSu
 }
 
 /// Name a response variant without dumping its payload.
-///
-/// The submit path never needs the body of an unexpected response — only
-/// enough to tell a user (and `/logs`) which shape arrived. Reading the
-/// leading token of the debug form keeps this total over a large, growing
-/// enum without listing every variant here, which is exactly what let the
-/// previous string-formatting approach report whatever it happened to be
-/// handed.
 fn response_variant_name(response: &CoreResponse) -> String {
     let rendered = format!("{response:?}");
     rendered
@@ -171,9 +114,6 @@ fn response_variant_name(response: &CoreResponse) -> String {
 }
 
 /// Submit a `turn.submit` and classify its result.
-///
-/// One entry point so the spawn site and the completion arm cannot drift: the
-/// task body below is the only place that knows how a response is read.
 pub async fn submit(
     client: std::sync::Arc<dyn codegg::core::CoreClient>,
     request: RequestEnvelope<CoreRequest>,
@@ -192,14 +132,9 @@ mod tests {
         })
     }
 
-    /// Every `CoreResponse::Error` code `CoreRequest::TurnSubmit` can return.
-    ///
-    /// Sourced from the `TurnSubmit` arm in `src/core/daemon_turns.rs` plus the
-    /// two `code()` ladders it delegates to
-    /// (`SessionTurnAdmissionError`/`SessionControlError` and
-    /// `HumanShellPromotionError`). If the daemon grows a code, this table is
-    /// where it gets classified — the `unknown_*` cases below are the safety
-    /// net for anything added without updating it.
+    /// Every `CoreResponse::Error` code `CoreRequest::TurnSubmit` can return,
+    /// sourced from the `TurnSubmit` arm in `src/core/daemon_turns.rs` and its
+    /// delegated error ladders.
     const TURN_SUBMIT_CODES: &[&str] = &[
         // TurnSubmit arm, direct.
         "turn_submission_identity_conflict",
@@ -275,8 +210,7 @@ mod tests {
 
     #[test]
     fn a_contention_sounding_code_is_not_contention_until_the_daemon_says_so() {
-        // The allowlist is exact. A future `turn_pending` code must be
-        // classified by its own decision, not by resemblance.
+        // The allowlist is exact; a contention-sounding code needs its own entry.
         let outcome = classify(err("turn_pending"));
         assert!(matches!(outcome, TurnSubmitOutcome::Rejected { .. }));
         assert!(!outcome.preserves_active_turn());
@@ -344,9 +278,7 @@ mod tests {
 
     #[test]
     fn contention_is_not_a_latched_turn_failure() {
-        // The working-strip status row gives `last_error` absolute precedence,
-        // so latching here would hide the running turn's spinner and elapsed
-        // time — the exact state corruption this milestone removes.
+        // Latching here would hide the running turn's spinner and elapsed time.
         let contended = TurnSubmitOutcome::Contended {
             code: "turn_already_active".into(),
             message: "A turn is already active for this session".into(),
@@ -390,8 +322,42 @@ mod tests {
 
     const PROMPT: &str = "run the migration and tell me what broke";
 
-    /// An app mid-turn: a live `active_turn_id`, a working clock, a running
-    /// thinking indicator, and a composer that was optimistically cleared.
+    fn notice_text(app: &App) -> String {
+        app.status_notices()
+            .iter()
+            .map(|notice| notice.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    #[test]
+    fn a_blocked_project_is_named_in_footer_notices_even_under_a_long_failure() {
+        let mut app = App::new_for_testing("/tmp".into());
+        assert!(
+            !notice_text(&app).contains("agents blocked"),
+            "an allowed project says nothing about agents"
+        );
+        app.dialog_state.project_agent_trust_state =
+            Some(codegg::protocol::core::ProjectAgentTrustState::Denied);
+        let row = notice_text(&app);
+        assert!(row.contains("agents blocked in this project"), "{row}");
+        assert!(
+            row.contains("Agent access"),
+            "the notice names where to change it: {row}"
+        );
+        app.session_state.last_error = Some(format!(
+            "agents are not permitted in /private/tmp/project: the directory may not run \
+             agents. {}",
+            "Allow agents for this project to run a turn. ".repeat(3)
+        ));
+        let row = notice_text(&app);
+        assert!(row.contains("agents blocked in this project"), "{row}");
+        assert!(
+            row.contains("not permitted"),
+            "the failure keeps its own notice beside the blocked fact: {row}"
+        );
+    }
+
     fn app_with_live_turn() -> App {
         let mut app = App::new_for_testing("/tmp".into());
         app.session_state.session = Some(codegg::session::Session {
@@ -433,7 +399,7 @@ mod tests {
 
         assert!(app.apply_turn_submission_finished("req-1", generation, contended()));
 
-        // The turn's identity and age survive — this is the substantive fix.
+        // The turn's identity and age survive.
         assert_eq!(
             app.session_state.active_turn_id.as_deref(),
             Some("turn-live"),
@@ -449,7 +415,6 @@ mod tests {
             "contention is not a turn failure; latching it would replace the \
              running turn's status line with a stale error"
         );
-        // The submit's own state is released and the text comes back.
         assert!(!app.prompt_state.pending_send);
         assert_eq!(app.prompt_state.prompt.get_text(), PROMPT);
         assert!(app.pending_turn_submission.is_none());
@@ -484,7 +449,6 @@ mod tests {
     fn a_refusal_restores_the_prompt_and_stashes_the_newer_draft() {
         let mut app = app_with_live_turn();
         let generation = begin(&mut app);
-        // The user kept typing while the submission was in flight.
         app.prompt_state
             .prompt
             .set_text("actually, also update the changelog".into());
@@ -563,7 +527,6 @@ mod tests {
             "a lost connection must not read as contention, got {error:?}"
         );
         assert!(!error.contains("already active"), "got {error:?}");
-        // Recovery is possible, so the text comes back.
         assert_eq!(app.prompt_state.prompt.get_text(), PROMPT);
     }
 
@@ -600,7 +563,6 @@ mod tests {
     fn a_superseded_completion_changes_nothing() {
         let mut app = app_with_live_turn();
         let stale = begin(&mut app);
-        // A second submit supersedes the first.
         let _current = begin(&mut app);
         app.pending_turn_submission = Some(crate::app::PendingTurnSubmission {
             session_id: "s-1".into(),
@@ -621,8 +583,7 @@ mod tests {
             "a superseded completion is dropped"
         );
 
-        // Nothing at all moved: no turn teardown, no composer release, no
-        // report, and the current submission is still the pending one.
+        // Nothing moved: no turn teardown, composer release, or report.
         assert_eq!(
             app.session_state.active_turn_id.as_deref(),
             Some("turn-live"),
@@ -667,7 +628,6 @@ mod tests {
     fn restoring_a_long_prompt_is_bounded_never_truncated() {
         let mut app = app_with_live_turn();
         let generation = begin(&mut app);
-        // Fill the stash to its bound so a further push must evict.
         app.prompt_state.stashed_prompts = (0..crate::app::state::prompt::PROMPT_STASH_BOUND)
             .map(|index| format!("draft-{index}"))
             .collect();
@@ -743,9 +703,7 @@ mod tests {
 
     #[test]
     fn an_observer_is_still_refused_before_any_submission_is_attempted() {
-        // The observer gate sits a few lines above the code this milestone
-        // changed; this is the guard against routing it back into turn state.
-        // A fresh app, so the only thing under test is the gate.
+        // A fresh app isolates the observer gate above turn state.
         let mut app = App::new_for_testing("/tmp".into());
         assert!(
             app.observer.begin_observe("proj-1", "sess-1").is_some(),
@@ -769,7 +727,7 @@ mod tests {
     #[test]
     fn a_socket_daemon_frontend_reports_a_missing_connection_without_losing_the_prompt() {
         let mut app = App::new_for_testing("/tmp".into());
-        app.session_state.session = Some(codegg::session::Session {
+        app.set_session(codegg::session::Session {
             id: "s-1".into(),
             directory: "/tmp".into(),
             ..Default::default()

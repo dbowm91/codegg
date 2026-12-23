@@ -1,4 +1,4 @@
-//! C005 (ADR-0022, accepted): daemon-owned workspace directory listing.
+//! Daemon-owned workspace directory listing.
 //!
 //! These tests drive the real daemon dispatch (`handle_request_for_client`,
 //! so server-side authorization runs exactly as in production) through the

@@ -1,44 +1,14 @@
-//! The composer's text model.
+//! Composer-local text, selection and bounded undo state.
 //!
-//! The composer is a **frontend-local string**: it is typed into, it is
-//! rendered, and it is delivered to the daemon only on submit. It is not a
-//! document, it has no revision, and nothing outside the frontend can read
-//! it while it is being written.
-//!
-//! That is why it had no model. [`crate::components::prompt::PromptWidget`]
-//! held a `String` and a `usize` and did the arithmetic itself, which was
-//! enough to type a prompt and not enough for anything else. The Helix verbs
-//! need three things the widget did not have:
-//!
-//! - a **point type** that satisfies the shared selection contract, so the
-//!   composer's `v` and `x` are the same rules as the editor's and the
-//!   terminal panel's rather than a third implementation;
-//! - a **selection state**, held by the shared state machine rather than by
-//!   the widget;
-//! - a **bounded undo history**, so `u` and `U` can mean something.
-//!
-//! ## What is deliberately not here
-//!
-//! Key handling and rendering remain in their respective input and widget
-//! layers, so this model does not become a second owner for a key.
+//! Text stays in the frontend until submit; input handling and rendering stay
+//! in their respective layers.
 
 use std::cmp::Ordering;
 
 use crate::helix_selection::{Selection, SelectionMode, SelectionPoint, SelectionState};
 use crate::text_geometry::{self, TextSource};
 
-/// A position in the composer's buffer.
-///
-/// The editor's counterpart is `EditorPoint`, and the terminal's is a
-/// viewport cell. This is the composer's own: a byte offset paired with the
-/// line it sits on, because [`SelectionPoint`] separates the line from the
-/// point so whole-line selection can answer "which lines does this span"
-/// without knowing how wide a line is.
-///
-/// The composer is a **peer** of the editor, not a subordinate of it, so it
-/// does not borrow the editor's point type. The shape is the same because the
-/// shared selection contract wants the same shape, not because one surface
-/// owns the other.
+/// Composer position ordered by line, then UTF-8 byte offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComposerPoint {
     /// UTF-8 byte offset into the composer's text.
@@ -252,11 +222,9 @@ pub struct ComposerText {
     undo: UndoHistory,
     /// Byte offsets of the text's line breaks, in order.
     ///
-    /// The index is what makes "which line is this byte on" a lookup rather
-    /// than a scan: the answer used to be counted from byte zero on every
-    /// caret change, so a buffer of *n* bytes cost *n* work per keystroke
-    /// for a question the index answers in a comparison.
+    /// Supports line lookup from a byte offset without scanning the text.
     newlines: Vec<usize>,
+    desired_column: Option<usize>,
     /// Bumped by every change to the text.
     ///
     /// The render path caches the composer's wrapped layout, and a cache
@@ -273,6 +241,7 @@ impl Default for ComposerText {
             state: SelectionState::new(ComposerPoint::new(0, 0)),
             undo: UndoHistory::default(),
             newlines: Vec::new(),
+            desired_column: None,
             revision: 0,
         }
     }
@@ -359,6 +328,7 @@ impl ComposerText {
     /// at the end of what they had.
     pub fn set_text(&mut self, text: String) {
         self.text = text;
+        self.desired_column = None;
         self.reindex_newlines();
         self.revision = self.revision.wrapping_add(1);
         self.undo.clear();
@@ -370,6 +340,7 @@ impl ComposerText {
     pub fn clear(&mut self) {
         self.text.clear();
         self.newlines.clear();
+        self.desired_column = None;
         self.revision = self.revision.wrapping_add(1);
         self.undo.clear();
         self.state = SelectionState::new(self.point_at(0));
@@ -387,6 +358,7 @@ impl ComposerText {
 
     /// Put the caret at `offset`, clamped onto a character boundary.
     pub fn set_caret(&mut self, offset: usize) {
+        self.desired_column = None;
         let offset = self.aligned(offset);
         self.state.set_cursor(self.point_at(offset));
     }
@@ -397,6 +369,7 @@ impl ComposerText {
     /// "moving the cursor extends the selection" is a rule of the shared
     /// machine, not a drawing detail.
     pub fn move_caret(&mut self, offset: usize) {
+        self.desired_column = None;
         let offset = self.aligned(offset);
         self.state.move_to(self.point_at(offset));
     }
@@ -486,15 +459,28 @@ impl ComposerText {
     /// the target line, so `j` on the last line is a no-op rather than an
     /// error.
     pub fn move_line_down(&mut self) {
-        let target = text_geometry::move_vertical(self.text.as_str(), self.caret(), 1, None);
-        self.move_caret(target);
+        self.move_vertically(1);
     }
 
     /// Move the caret one line up, keeping the column where the target line
     /// allows.
     pub fn move_line_up(&mut self) {
-        let target = text_geometry::move_vertical(self.text.as_str(), self.caret(), -1, None);
-        self.move_caret(target);
+        self.move_vertically(-1);
+    }
+
+    fn move_vertically(&mut self, delta: isize) {
+        let column = match self.desired_column {
+            Some(column) => column,
+            None => {
+                let column = text_geometry::display_column_at(self.text.as_str(), self.caret());
+                self.desired_column = Some(column);
+                column
+            }
+        };
+        let target =
+            text_geometry::move_vertical(self.text.as_str(), self.caret(), delta, Some(column));
+        let target = self.aligned(target);
+        self.state.move_to(self.point_at(target));
     }
 
     /// The start of the next word, per the shared geometry.
@@ -923,7 +909,7 @@ impl TextSource for ComposerText {
     }
 
     fn byte_at(&self, offset: usize) -> Option<u8> {
-        self.text.as_bytes().get(offset).copied()
+        self.text.get(offset..)?.as_bytes().first().copied()
     }
 }
 
@@ -935,6 +921,12 @@ mod tests {
         let mut buffer = ComposerText::new();
         buffer.insert(text);
         buffer
+    }
+
+    #[test]
+    fn byte_reader_rejects_non_boundary_offsets_like_the_string_adapter() {
+        let buffer = typed("é");
+        assert_eq!(TextSource::byte_at(&buffer, 1), TextSource::byte_at("é", 1));
     }
 
     #[test]
@@ -1229,6 +1221,16 @@ mod tests {
     }
 
     #[test]
+    fn a_vertical_run_returns_to_its_original_column_after_a_short_line() {
+        let mut buffer = typed("abcdef\nx");
+        buffer.set_caret(4);
+        buffer.move_line_down();
+        assert_eq!(buffer.caret(), 8);
+        buffer.move_line_up();
+        assert_eq!(buffer.caret(), 4);
+    }
+
+    #[test]
     fn a_motion_extends_a_held_character_selection() {
         // The point of `move_caret` rather than `set_caret`: in character mode
         // the head follows the cursor, so a motion grows the selection. A
@@ -1423,10 +1425,6 @@ mod tests {
 
     #[test]
     fn an_oversized_edit_stays_undoable() {
-        // The byte bound used to evict the **oldest** entry, and on an
-        // oversized paste the oldest entry *was* the paste — it was evicted
-        // the moment it was made, so the history was empty and the user's
-        // last action could not be undone at all.
         let mut history = UndoHistory::new(usize::MAX, 16);
         history.push(Edit {
             start: 0,
@@ -1481,8 +1479,7 @@ mod tests {
         buffer.insert("!");
         assert!(!buffer.is_selected(), "the edit kept the selection");
 
-        // Re-arm, undo, and the selection is gone again: the undo changed the
-        // buffer's length, so the offsets it named no longer mean anything.
+        // Undo invalidates selection offsets against the changed text.
         buffer.toggle_select_chars();
         assert!(buffer.is_selected());
         assert!(buffer.undo());

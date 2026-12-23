@@ -25,6 +25,10 @@ impl SecuritySearchTool {
 
 #[async_trait]
 impl Tool for SecuritySearchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "security_search"
     }
@@ -82,7 +86,7 @@ impl Tool for SecuritySearchTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: specialist advisory search is deferred; discover via `tool_search`.
+    /// Specialist advisory search is deferred; discover via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }

@@ -1,5 +1,5 @@
 //! Consolidated command intent routing and the typed git operation surface
-//! integration test family (M004).
+//! integration test family.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
 //! therefore its own Cargo test executable — N executables for N files.

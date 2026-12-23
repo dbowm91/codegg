@@ -1,4 +1,4 @@
-//! M004 transactional rollover and multi-compaction qualification.
+//! Transactional rollover and multi-compaction qualification.
 //!
 //! Deterministic integration harness forcing small effective context limits
 //! without a live provider. Covers the eight-compaction trajectory, stable
@@ -131,6 +131,8 @@ fn test_todos() -> Vec<codegg::task_state::TodoItem> {
             status: codegg::task_state::TodoStatus::InProgress,
             priority: codegg::task_state::TodoPriority::High,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         },
         codegg::task_state::TodoItem {
             id: "2".to_string(),
@@ -138,6 +140,8 @@ fn test_todos() -> Vec<codegg::task_state::TodoItem> {
             status: codegg::task_state::TodoStatus::Pending,
             priority: codegg::task_state::TodoPriority::High,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         },
         codegg::task_state::TodoItem {
             id: "3".to_string(),
@@ -145,6 +149,8 @@ fn test_todos() -> Vec<codegg::task_state::TodoItem> {
             status: codegg::task_state::TodoStatus::Blocked,
             priority: codegg::task_state::TodoPriority::Medium,
             blocker: Some("waiting on review".to_string()),
+            plan_ref: None,
+            plan_digest: None,
         },
     ]
 }
@@ -200,7 +206,7 @@ async fn seed_session(pool: &sqlx::SqlitePool, session_id: &str) {
     .expect("seed session");
 }
 
-/// Eight-compaction deterministic trajectory (M004 §6.9).
+/// Eight-compaction deterministic trajectory.
 ///
 /// Spans a large initial task/plan, goal + todos, touched files/commands,
 /// passing + failing tests, a multi-tool turn, steering after the second
@@ -1100,7 +1106,7 @@ async fn m004_restart_matrix() {
     let missing_projection = rollover::render_installed_projection(&installed, None, false);
     assert!(!missing_projection.is_empty());
 
-    // Newer goal revision than checkpoint merges with M002 precedence.
+    // Newer goal revision than checkpoint merges with precedence.
     let merged = rollover::render_installed_projection(
         &installed,
         Some((

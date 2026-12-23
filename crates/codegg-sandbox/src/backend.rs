@@ -106,7 +106,7 @@ pub const UNCONTAINED: BackendId = BackendId("uncontained");
 
 /// The inherited-descriptor channel, worded once for every tier.
 ///
-/// A launch closes the descriptors it does not hand the helper (C006), but the
+/// A launch closes the descriptors it does not hand the helper, but the
 /// helper's own descriptors — the status pipe, the acknowledgment pipe, the
 /// mount sources, the seccomp filter — cross the final `exec`. So every tier
 /// still passes a descriptor channel, and every tier's limits list must name

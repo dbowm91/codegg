@@ -153,6 +153,16 @@ This ensures existing tools work without modification.
    without synthesizing from `principal_ref`, tool input, model output,
    or grant strings. See `architecture/audit.md` "Trusted execution
    audit seam".
+9. **Remote proxy tools stay inside the pipeline (R005)**: a remote
+   `ToolRegistry` (`ToolRegistry::is_remote()`) registers `RemoteProxyTool`
+   values as ordinary tools, so caller policy, authority, contract and output
+   validation run before the node is contacted. The only broker difference is
+   that the local `ctx.cwd.is_dir()` check is skipped for a remote registry
+   (`src/tool/broker.rs`), because remote paths resolve on the node. The node
+   holds no approval, audit or session authority (ADR-0072 D5); a refused
+   per-target or must-refuse tool is a `RemoteRefusalTool` and returns
+   `ToolError::Disabled` before any node RPC. See
+   `architecture/remote-workspace.md`.
 
 ## The broker boundary guard
 
@@ -204,6 +214,11 @@ cargo test -p codegg --lib tool::contract
 - `architecture/tool_program_language.md` — Restricted-Python language spec
 
 ## Source Verification
+
+Verified 2026-12-20 for R005 remote proxy dispatch: `src/tool/broker.rs`
+skips the local `ctx.cwd.is_dir()` check only when `registry.is_remote()`, and
+`RemoteProxyTool`/`RemoteRefusalTool` in `src/tool/remote.rs` are ordinary
+`Tool` values routed through the same broker pipeline.
 
 Verified 2026-10-23 against source. Every `src/tool/broker.rs` and
 `src/tool/contract.rs` line reference in this document was re-derived.

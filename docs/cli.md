@@ -11,6 +11,7 @@ all options, run `codegg --help` or `codegg <command> --help`.
 - [Providers and credentials](#providers-and-credentials)
 - [Configuration and diagnostics](#configuration-and-diagnostics)
 - [Daemon](#daemon)
+- [SSH trust and node](#ssh-trust-and-node)
 - [Non-interactive use](#non-interactive-use)
 - [MCP, ACP and plugins](#mcp-acp-and-plugins)
 - [Research](#research)
@@ -131,6 +132,17 @@ These read your actual configuration and credentials rather than a static
 list, so the output changes with what you have configured. See
 `docs/providers.md`.
 
+When one provider has several connections, each is listed under its name and
+addressed as `provider:name/model`:
+
+```bash
+codegg models                              # every connection, by name
+codegg exec --model openai:work/gpt-4o "..."  # one named connection
+```
+
+`provider/model` keeps working while exactly one connection of that provider
+is active, and is refused as ambiguous once several are.
+
 The encrypted credential store:
 
 ```bash
@@ -142,6 +154,19 @@ codegg auth logout openai
 `auth set-key` reads the key from stdin, so it does not appear in shell
 history. On a fresh profile, the first protected write creates a managed master
 key automatically. See `docs/providers.md` for credential resolution details.
+
+### Importing connections into the configuration file
+
+```bash
+codegg connections import --dry-run   # report what would be imported
+codegg connections import             # write the declarations
+```
+
+The import migrates the connections that predate the configuration file into
+it, once. The daemon owns both the catalog and the file, so the command runs
+there; it is local-only, because it rewrites your own global configuration
+file. A dry run reports what a real run would take and writes nothing. See
+`docs/providers.md` for the candidate and shadowing rules.
 
 ## Configuration and diagnostics
 
@@ -243,6 +268,26 @@ measurement. `scratch-reclaim` names a tree by the opaque digest that
 `scratch-usage` reports; without `--apply` it is a dry run that removes
 nothing. Both commands accept `--endpoint` and `--json`.
 
+## SSH trust and node
+
+```bash
+codegg remote probe build-host --identity-file ~/.ssh/build_ed25519 --path /srv/build
+codegg remote trust build-host --identity-file ~/.ssh/build_ed25519
+codegg node --run
+codegg node --proxy
+```
+
+`remote probe` reports read-only host facts. `remote trust` is the only writer of
+the CodeGG host-key store and requires a terminal with an explicit `yes`.
+`node --run` serves the private Unix socket; `node --proxy` bridges stdio to it
+and starts a missing listener unless `--no-start` is set. Both node modes accept
+`--socket ABSOLUTE_PATH`; the default is `~/.codegg/node/node.sock`. Durable
+remote hosts are added to the daemon with the `RemoteHostAdd` request; the `/ssh`
+box is the operator surface for adding, connecting and deleting them, and `/repos`
+shows their repositories and sessions. Install the node by hand by copying a built
+`codegg` binary and its `codegg-sandbox-helper` sibling to the remote host (or set
+the host's `node_binary` to an absolute path); see `docs/remote-workspace.md`.
+
 ## Non-interactive use
 
 One-shot prompt:
@@ -322,9 +367,10 @@ credentials. Explicit deterministic denies, hard-denies, authorization, and
 sandbox enforcement remain active. Turn failures are returned as JSON-RPC
 errors, not ACP `cancelled` results.
 
-Plugins are configured through the `plugin` config key and managed from the
-TUI; there is no `codegg plugins` CLI subcommand. WASM plugin execution
-requires the `plugins` Cargo feature. See `docs/PLUGINS.md`.
+Plugins are installed from local directories and managed from the TUI with
+`/plugin-install` and the other `/plugin` commands; the `plugin` config key is
+accepted but inert, and there is no `codegg plugins` CLI subcommand. WASM
+plugin execution requires the `plugins` Cargo feature. See `docs/PLUGINS.md`.
 
 ## Research
 
@@ -384,6 +430,27 @@ equivalent is `codegg daemon attach`, which is always available.
 
 ## Source verification
 
+Verified 2026-12-20 the `/ssh` and remote `/repos` operator surfaces against
+`crates/codegg-core/src/command_catalog.rs` (`/ssh`),
+`crates/codegg-tui/src/components/dialogs/ssh.rs::{SshDialog,SshAddForm,status_glyph,trust_command}`,
+`crates/codegg-tui/src/components/dialogs/repos.rs::{ReposDialog,ReposMode::RemoteHosts,render_remote_hosts}`,
+`crates/codegg-tui/src/commands/ssh.rs`, `crates/codegg-tui/src/commands/repos.rs`,
+and the RP003 WP-A, WP-B and live receipts under
+`/Users/davidbowman/projects/screenshots/workorder5/receipts/`.
+
+Verified 2026-12-10 for the `connections import` command against the
+`Connections`/`ConnectionsCommand` clap enums and `cmd_connections_import` in
+`crates/codegg-cli/src/main.rs`, `CoreRequest::ProviderConnectionImport` in
+`crates/codegg-protocol/src/core.rs`, and `import_declarations` in
+`src/core/eggpool.rs`.
+
+Verified 2026-12-09 that `exec` and `models` accept `KIND:NAME/MODEL` against
+`ModelAddress::parse` in `crates/codegg-core/src/session/qualified_model.rs`
+and the model-string lanes recorded under
+`plans/closure/acceptance-usability-corrective/receipts/`.
+
 Checked 2026-11-23 against `crates/codegg-cli/src/main.rs`, `src/mcp/cli.rs`, `src/acp.rs`, and `crates/codegg-core/src/storage/mod.rs`. Confirmed the CLI flags and commands shown here and the project-local legacy store used by CLI session commands.
 
 Corrected: the verbose flag is spelled `-v` or `--verbose`. The daemon-backed TUI uses its project catalog rather than this legacy CLI store.
+
+Checked 2026-12-22 the plugin config-key statement against `Config::plugin` in `crates/codegg-config/src/schema.rs` and the `/plugin-install` handler in `src/tui/commands/plugin_management.rs`.

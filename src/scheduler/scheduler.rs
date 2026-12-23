@@ -1,18 +1,8 @@
 //! The global `JobScheduler`.
 //!
-//! Lifecycle invariants (enforced here, validated by tests):
-//!
-//! 1. **One executor invocation per attempt.** The scheduler records
-//!    the attempt in `Admitted` before spawning the executor task.
-//! 2. **Permits released only after executor stops.** The
-//!    `ResourcePermitGuard` is held by the executor's `JobExecutionContext`;
-//!    when the executor returns and the result is persisted, the
-//!    guard is dropped and capacity is released.
-//! 3. **No scheduler lock across executor await.** The scheduler
-//!    drops the queue/admission locks before calling the executor.
-//! 4. **No retry after executor start.** If the executor starts, the
-//!    attempt is committed; the dispatcher does not fall through to
-//!    another backend.
+//! The scheduler records admission before spawning, holds resource permits through
+//! executor completion and result persistence, releases queue/admission locks before
+//! awaiting execution, and never retries after an executor starts.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -51,24 +41,12 @@ use crate::scheduler::types::QueueRemovalReason;
 
 const EXECUTOR_CLEANUP_GRACE: Duration = Duration::from_secs(5);
 const SHUTDOWN_CLEANUP_GRACE: Duration = Duration::from_secs(5);
-/// Backstop recheck interval for `wait_for_completion`.
-///
-/// Completion and cancellation are delivered through the per-job broadcast
-/// signal in `completion_signals`, so this tick is NOT the primary delivery
-/// path and normally never fires. It remains as a durable-state backstop for
-/// transitions that bypass the scheduler's own publish helpers (for example a
-/// terminal job state written by startup recovery or an external
-/// `JobStore` writer), which would otherwise cost a waiter its entire bound.
-/// See `wait_for_completion`.
+/// Durable-state backstop for terminal transitions that publish no signal.
 const COMPLETION_RECHECK_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Upper bound on retained per-job completion signals. Entries with live
-/// receivers are never evicted, so the effective ceiling is the number of
-/// concurrently waiting callers rather than this value.
+/// Signals with live receivers are not evicted.
 const COMPLETION_SIGNAL_CAPACITY: usize = 1024;
 
-/// Wake signal sent to the scheduler's main loop. Cheap; the loop
-/// uses a `Notify` to coalesce wakes and avoid spinning.
 #[derive(Debug, Clone, Copy)]
 pub struct SchedulerWake {
     pub reason: WokeReason,
@@ -84,23 +62,15 @@ impl SchedulerWake {
     }
 }
 
-/// Drain mode for `JobScheduler::shutdown`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedulerShutdownMode {
-    /// Allow queued jobs already admitted to finish; cancel the
-    /// rest. Wait up to the supplied deadline for admitted attempts
-    /// to complete.
+    /// Finish admitted work until the deadline; cancel the rest.
     DrainQueuedUntil(Duration),
-    /// Stop accepting new dispatches; cancel queued and running
-    /// attempts.
+    /// Stop dispatch and cancel queued and running attempts.
     StopAcceptingAndCancelQueued,
-    /// Cancel everything and abort the main loop.
     ImmediateInterrupt,
 }
 
-/// Per-attempt metadata held in the scheduler's `running_attempts`
-/// map. Used for cancellation propagation and diagnostics; not
-/// exposed through the protocol.
 #[derive(Debug)]
 pub struct RunningAttempt {
     pub job_id: JobId,
@@ -144,18 +114,9 @@ impl CompletionCache {
     }
 }
 
-/// Bounded registry of per-job completion broadcast signals.
-///
-/// Each `JobId` gets its own `watch` generation counter. Publishing a terminal
-/// outcome for job X advances X's counter, which wakes **every** receiver
-/// registered for X and leaves waiters on other jobs parked. This is why the
-/// scheduler does not use its shared `Notify` for completion: `Notify` holds a
-/// single permit and `notify_one` wakes one arbitrary waiter, so with several
-/// jobs in flight the waiter whose job actually finished could be the one left
-/// asleep for the whole bound.
+/// Per-job signals wake all waiters for that job without consuming unrelated wakes.
 struct CompletionSignals {
     entries: HashMap<JobId, watch::Sender<u64>>,
-    /// Insertion order for oldest-first eviction, mirroring `CompletionCache`.
     order: BTreeMap<u64, JobId>,
     seq: u64,
     capacity: usize,
@@ -171,8 +132,6 @@ impl CompletionSignals {
         }
     }
 
-    /// Get the sender for `job_id`, creating the entry if needed. Waiters call
-    /// this exactly once, before their first completion-cache read.
     fn subscribe(&mut self, job_id: &JobId) -> watch::Receiver<u64> {
         let seq = self.seq;
         self.seq = self.seq.wrapping_add(1);
@@ -184,27 +143,14 @@ impl CompletionSignals {
         sender.subscribe()
     }
 
-    /// Advance `job_id`'s generation, waking all of its receivers.
-    ///
-    /// Deliberately does **not** create an entry for a job nobody is waiting on:
-    /// a completion published before any waiter subscribed is already covered by
-    /// the completion-cache read at the top of `wait_for_completion`, so
-    /// allocating here would only leak registry entries for every job the
-    /// daemon has ever run.
+    /// Wake current waiters; cached completion covers callers that subscribe later.
     fn advance(&mut self, job_id: &JobId) {
         if let Some(sender) = self.entries.get(job_id) {
             sender.send_modify(|generation| *generation = generation.wrapping_add(1));
         }
     }
 
-    /// Drop oldest-first entries over capacity, skipping any that still has a
-    /// live receiver. Evicting a receiver's sender makes its `changed()` return
-    /// `Err`, which the waiter treats as "signal gone" and falls back to the
-    /// durable-state tick — safe, and unreachable for a waiting job in practice
-    /// because live receivers are skipped.
-    ///
-    /// `order` is walked rather than blindly popped so a pinned entry keeps its
-    /// ordering key and stays a candidate for a later eviction attempt.
+    /// Evict oldest entries without live receivers; pinned entries retain eviction order.
     fn evict_over_capacity(&mut self) {
         if self.entries.len() <= self.capacity {
             return;
@@ -238,77 +184,41 @@ pub struct JobScheduler {
     queue: Arc<AsyncMutex<FairJobQueue>>,
     dispatch: AsyncMutex<()>,
     running: Arc<AsyncMutex<HashMap<AttemptId, RunningAttempt>>>,
-    /// Join handles for executor tasks, drained during shutdown.
     running_tasks: Arc<AsyncMutex<HashMap<AttemptId, JoinHandle<()>>>>,
-    /// Recent in-process completions let daemon clients receive the same
-    /// bounded executor projection that completed the work. Durable job and
-    /// attempt state remains authoritative across restart. Values carry the
-    /// insertion sequence so eviction is oldest-first.
+    /// Bounded completion projections; durable job/attempt state remains authoritative.
     completions: Arc<AsyncMutex<CompletionCache>>,
-    /// Monotonic insertion counter for `completions`.
     completions_seq: Arc<AtomicU64>,
-    /// Per-job completion broadcast signals backing `wait_for_completion`.
-    /// Completion delivery uses this map, never the shared `notify`, so a
-    /// terminal outcome for one job cannot consume another job's wakeup.
+    /// Per-job signals isolate completion wakeups from the run-loop `Notify`.
     completion_signals: Arc<AsyncMutex<CompletionSignals>>,
-    /// Per-workspace running attempts (denormalized for snapshot).
     running_per_workspace: Arc<AsyncMutex<HashMap<WorkspaceId, usize>>>,
-    /// Per-priority ready-window counts (denormalized).
     ready_counts: Arc<AsyncMutex<BTreeMap<String, usize>>>,
-    /// Job-kind counts for queued and running jobs, refreshed during
-    /// reconciliation so snapshots avoid a hot-path store query.
     job_kind_counts: Arc<AsyncMutex<BTreeMap<String, usize>>>,
-    /// Total running count.
     running_total: Arc<AtomicU64>,
-    /// M005 corrective C005: the daemon's process admission authority.
-    ///
-    /// Set by the daemon. `None` means the daemon has no durable
-    /// reservation authority, so no checkout is ever reserved and the
-    /// scheduler never refuses a job on this ground.
+    /// Process admission shared with daemon checkout reservations.
     process_admission:
         ParkingRwLock<Option<Arc<codegg_core::process_admission::ProcessAdmissionService>>>,
-    /// Total admit blocks recorded.
     admission_blocks: Arc<AtomicU64>,
-    /// Admit-block counters by reason label.
     admission_block_reasons: Arc<AsyncMutex<BTreeMap<String, u64>>>,
-    /// Total admit impossible.
     admission_impossible: Arc<AtomicU64>,
-    /// Total queue overflows recorded.
     queue_overflows: Arc<AtomicU64>,
-    /// Oldest queued age in seconds (refreshed on wake).
     oldest_queued_age_secs: Arc<AsyncMutex<Option<u64>>>,
-    /// Reconciliation wake signal for the main run loop only. Coalescing here
-    /// is correct because the loop is a single consumer that re-reads all state
-    /// on every iteration. `wait_for_completion` deliberately does NOT park on
-    /// this — it uses `completion_signals` instead.
+    /// Coalesced run-loop wake; completion waiters use per-job signals.
     notify: Arc<Notify>,
     shutdown: CancellationToken,
     config: Arc<ResolvedSchedulerConfig>,
     daemon_generation: DaemonGeneration,
-    /// Optional channel for emitting events. `None` when no runtime consumer
-    /// is installed, including standalone/test mode.
     event_tx: Arc<AsyncMutex<Option<mpsc::Sender<SchedulerEvent>>>>,
-    /// Durable delegated-run ownership. The scheduler updates this store
-    /// for queued cancellation and generation recovery so a run cannot
-    /// remain live after its authoritative job has become terminal.
+    /// Delegated-run state synchronized on cancellation and generation recovery.
     agent_runs: Arc<AsyncMutex<Option<Arc<dyn AgentRunStore>>>>,
-    /// Identity / audit live-execution M001: shared bounded audit
-    /// emitter injected by the daemon boundary. M001 threads the seam
-    /// only; M003 emits `job_complete` through it at the durable
-    /// terminal attempt transition. `None` in standalone/test mode.
+    /// Daemon-injected bounded audit emitter; terminal audits follow durable transitions.
     audit_emitter:
         Arc<AsyncMutex<Option<codegg_core::audit_instrumentation::ExecutionAuditEmitter>>>,
-    /// Async-background-jobs M001: durable generic job terminal notices.
-    /// Installed by the daemon boundary; `None` in standalone/test mode.
-    /// When present, every durable terminal transition attempts one
-    /// idempotent notice for explicitly subscribed background jobs only.
+    /// Daemon-injected terminal notice service for subscribed background jobs.
     job_notifications:
         Arc<AsyncMutex<Option<std::sync::Arc<super::job_notifications::JobNotificationService>>>>,
 }
 
 impl JobScheduler {
-    /// Construct a scheduler. The config is validated by
-    /// `ResolvedSchedulerConfig::validate` upstream.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: Arc<dyn JobStore>,
@@ -362,10 +272,6 @@ impl JobScheduler {
         })
     }
 
-    /// Install the daemon-owned bounded audit emitter after construction.
-    /// M003 consumes this at the durable terminal attempt transition.
-    /// The emitter shares one bounded policy with the daemon seam; the
-    /// scheduler never owns the audit store directly.
     pub async fn set_audit_emitter(
         &self,
         emitter: codegg_core::audit_instrumentation::ExecutionAuditEmitter,
@@ -373,14 +279,12 @@ impl JobScheduler {
         *self.audit_emitter.lock().await = Some(emitter);
     }
 
-    /// Snapshot the injected audit emitter, if any.
     pub async fn audit_emitter_snapshot(
         &self,
     ) -> Option<codegg_core::audit_instrumentation::ExecutionAuditEmitter> {
         self.audit_emitter.lock().await.clone()
     }
 
-    /// Install the daemon-owned generic job notification service.
     pub async fn set_job_notification_service(
         &self,
         service: std::sync::Arc<super::job_notifications::JobNotificationService>,
@@ -388,14 +292,7 @@ impl JobScheduler {
         *self.job_notifications.lock().await = Some(service);
     }
 
-    /// Synchronous install for daemon construction (which runs before the
-    /// scheduler loop is spawned). A failed `try_lock` is a wiring error.
-    /// M005 corrective C005: install the daemon's process admission
-    /// authority.
-    ///
-    /// The scheduler hands the authority to every executor's execution
-    /// context, so the final executor can refuse a process-class job whose
-    /// checkout became reserved after the job was admitted.
+    /// Inject process admission so executors can recheck reservations before spawning.
     pub fn set_process_admission(
         &self,
         service: std::sync::Arc<codegg_core::process_admission::ProcessAdmissionService>,
@@ -416,8 +313,6 @@ impl JobScheduler {
                     "scheduler notification-service install contended during construction; retrying via blocking task"
                 );
                 let slot = self.job_notifications.clone();
-                // Construction may run without a Tokio runtime in bare struct
-                // tests; fall back to a best-effort spawn when possible.
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
                     handle.spawn(async move {
                         *slot.lock().await = Some(service);
@@ -427,26 +322,13 @@ impl JobScheduler {
         }
     }
 
-    /// Snapshot the installed job notification service, if any.
     pub async fn job_notification_service_snapshot(
         &self,
     ) -> Option<std::sync::Arc<super::job_notifications::JobNotificationService>> {
         self.job_notifications.lock().await.clone()
     }
 
-    /// Backfill durable terminal notices for jobs that terminated before
-    /// their subscription landed.
-    ///
-    /// The delegated spawn path subscribes a job after it dispatches it, so a
-    /// child that terminates inside that window has no subscription to
-    /// attribute its notice to. The notification service holds such a
-    /// terminal in memory and releases it when the subscription lands; this
-    /// is the durable counterpart for the case where the daemon restarted in
-    /// between, and for a subscription that landed after the terminal was
-    /// recorded.
-    ///
-    /// Bounded (the newest terminal jobs) and best-effort: a failure here
-    /// never fails daemon recovery, and the next recovery retries.
+    /// Backfill bounded terminal notices after late subscriptions; failures are best-effort.
     pub async fn recover_missing_terminal_notices(
         &self,
     ) -> Result<usize, super::job_notifications::JobNotificationError> {
@@ -456,13 +338,7 @@ impl JobScheduler {
         service.recover_from_store(&self.store).await
     }
 
-    /// Best-effort durable terminal notice for one terminal job.
-    ///
-    /// Only explicitly subscribed background jobs produce notices; all
-    /// other jobs return silently. Notification failure never fails the
-    /// job itself (no process re-execution because inbox insertion
-    /// failed); it is logged for next-turn recovery via
-    /// `recover_from_store`.
+    /// Notify only subscribed background jobs; insertion failure never reruns the job.
     async fn notify_job_terminal(
         &self,
         terminal_job: &JobRecord,
@@ -484,9 +360,6 @@ impl JobScheduler {
         }
     }
 
-    /// Install the daemon-owned delegated-run store after construction.
-    /// Construction remains usable by focused scheduler tests that do not
-    /// build the agent runtime.
     pub async fn configure_agent_run_store(&self, store: Arc<dyn AgentRunStore>) {
         *self.agent_runs.lock().await = Some(store);
     }
@@ -523,9 +396,7 @@ impl JobScheduler {
         &self.daemon_generation
     }
 
-    /// Whether this scheduler can accept daemon-owned work. A disabled
-    /// scheduler is an introspection placeholder only; it is never a
-    /// license for callers to execute through a legacy bypass.
+    /// Disabled schedulers are introspection-only, not an execution bypass.
     pub fn is_enabled(&self) -> bool {
         self.config.enabled
     }
@@ -537,18 +408,11 @@ impl JobScheduler {
         )
     }
 
-    /// Install an event sink. The scheduler forwards
-    /// [`SchedulerEvent`]s to this sender for a runtime consumer.
     pub async fn set_event_sink(&self, tx: mpsc::Sender<SchedulerEvent>) {
         let mut g = self.event_tx.lock().await;
         *g = Some(tx);
     }
 
-    /// Synchronous event-sink setter using `try_lock`. Returns `true`
-    /// if the sink was installed successfully. Daemon construction
-    /// uses this entry point because it is invoked from a sync
-    /// `with_deps_and_identity`; runtime callers should use the async
-    /// variant.
     pub fn set_event_sink_blocking(&self, tx: mpsc::Sender<SchedulerEvent>) -> bool {
         if let Ok(mut g) = self.event_tx.try_lock() {
             *g = Some(tx);
@@ -558,7 +422,6 @@ impl JobScheduler {
         }
     }
 
-    /// Register a typed executor. Duplicate kinds are rejected.
     pub async fn register_executor(
         &self,
         exec: Arc<dyn JobExecutor>,
@@ -567,8 +430,6 @@ impl JobScheduler {
         g.register(exec)
     }
 
-    /// Bulk-register a set of executors from a synchronous construction
-    /// helper. Returns the first duplicate error, if any.
     pub async fn register_executors_blocking(
         &self,
         execs: Vec<Arc<dyn JobExecutor>>,
@@ -580,9 +441,6 @@ impl JobScheduler {
         Ok(())
     }
 
-    /// Register one executor during synchronous daemon construction. The
-    /// construction path runs before the scheduler loop is spawned, so a
-    /// failed `try_lock` is a wiring error rather than a condition to defer.
     pub fn register_executor_sync(
         &self,
         exec: Arc<dyn JobExecutor>,
@@ -594,11 +452,6 @@ impl JobScheduler {
         g.register(exec)
     }
 
-    /// Synchronous default-executor registration helper. Builds the
-    /// test/managed-argv/subagent executors with no RunStore / event
-    /// sink wiring (the daemon reconnects them at runtime) and
-    /// installs them on the registry. Used by daemon construction
-    /// when the scheduler's event loop is being spawned synchronously.
     pub fn register_default_executors_sync(
         &self,
         subagent_pool: Option<Arc<crate::agent::worker::SubAgentPool>>,
@@ -650,21 +503,10 @@ impl JobScheduler {
             None,
             Some(Arc::new(crate::test_runner::BusEventSink)),
         )))?;
-        // One typed executor owns the Build/Lint/Format family. Registering
-        // three instances under the same ExecutorKind silently discarded
-        // the latter two in the old construction path.
+        // Build/Lint/Format share one executor kind.
         registry.register(Arc::new(ManagedArgvExecutor::new("managed_argv")))?;
-        // M002: scheduler-owned admission for WorkOrder initial turns.
-        // The coordinator submits through JobSubmissionService; this
-        // executor records admission without constructing an AgentLoop.
         registry.register(Arc::new(AgentTurnExecutor))?;
-        // `JobKind::Python` is submitted by the model-facing `python_script`
-        // tool and by BashTool's python routing. This registration was
-        // missing, so every Python job was marked unschedulable ("no executor
-        // registered for job kind") and the submitting tool blocked for its
-        // entire `timeout + 30s` wait bound before failing. `None` here is
-        // correct: the executor resolves the scheduler-owned workspace
-        // RunStore from `JobExecutionContext::run_store`.
+        // Python executor resolves the workspace RunStore from its execution context.
         registry.register(Arc::new(PythonJobExecutor::new(None)))?;
         if let Some(pool) = subagent_pool {
             let executor = match agent_runs {
@@ -694,8 +536,6 @@ impl JobScheduler {
         let kinds = registry.kinds();
         let execs: Vec<Arc<dyn JobExecutor>> =
             kinds.into_iter().filter_map(|k| registry.get(k)).collect();
-        // Push them through the async bulk-register using try_lock;
-        // construction-time callers are single-writer so this is safe.
         let mut g = self
             .executors
             .try_lock()
@@ -706,15 +546,11 @@ impl JobScheduler {
         Ok(())
     }
 
-    /// Snapshot of the available executor kinds.
     pub async fn executor_kinds(&self) -> Vec<ExecutorKind> {
         let g = self.executors.lock().await;
         g.kinds()
     }
 
-    /// Construction-time variant of [`Self::executor_kinds`] for synchronous
-    /// callers such as the daemon's registration path. Returns an empty list if
-    /// the registry is momentarily locked rather than blocking a sync caller.
     pub fn executor_kinds_sync(&self) -> Vec<ExecutorKind> {
         match self.executors.try_lock() {
             Ok(g) => g.kinds(),
@@ -722,11 +558,8 @@ impl JobScheduler {
         }
     }
 
-    /// Wake the scheduler. The next reconciliation tick will run.
     pub fn wake(&self, reason: WokeReason) {
         self.notify.notify_one();
-        // Best-effort event emission; the channel may be full or
-        // closed in tests.
         let tx_clone = {
             let event_tx = self.event_tx.clone();
             let reason_clone = reason;
@@ -751,34 +584,17 @@ impl JobScheduler {
                 }
             })
         };
-        // Detach the spawned future; it self-completes.
         drop(tx_clone);
     }
 
-    /// Wake every caller currently waiting on `job_id`'s terminal outcome.
-    ///
-    /// This is the completion-delivery primitive: unlike `wake` it is scoped to
-    /// one job, so it never competes with unrelated waiters and never gets
-    /// consumed by the run loop. Call it after publishing a terminal completion
-    /// into `completions`, or after terminalizing a job without one (cancel,
-    /// unschedulable).
+    /// Wake all waiters for one job, independently of the run-loop wake.
     async fn signal_job(&self, job_id: &JobId) {
         let mut signals = self.completion_signals.lock().await;
         signals.advance(job_id);
         signals.evict_over_capacity();
     }
 
-    /// Submit a new job to the underlying `JobStore` and wake the
-    /// scheduler. The job is created in `Queued` state and the
-    /// scheduler picks it up on the next tick. If the queue is at
-    /// capacity, returns a typed error.
-    ///
-    /// WARNING: this is NOT the admission boundary. It skips every
-    /// `JobSubmissionService` check (payload validation, resource
-    /// policy, leases, idempotency, size caps) and exists for scheduler
-    /// subsystem internals and test fixtures. Production callers must
-    /// submit through `JobSubmissionService::submit`
-    /// (`scripts/check_scheduler_bypass.py` enforces this).
+    /// Internal enqueue seam only; production submissions must use `JobSubmissionService::submit`.
     pub async fn submit(
         &self,
         spec: codegg_core::jobs::NewJob,
@@ -791,10 +607,6 @@ impl JobScheduler {
         Ok(job)
     }
 
-    /// Make an already-persisted job visible to the scheduler. This is the
-    /// second half of [`JobSubmissionService`](super::submission::JobSubmissionService)'s
-    /// create/enqueue operation and intentionally does not create another
-    /// durable record.
     pub async fn enqueue_existing(&self, job: JobRecord) -> Result<(), JobSchedulerError> {
         if !self.is_enabled() {
             return Err(JobSchedulerError::SchedulerDisabled);
@@ -809,25 +621,18 @@ impl JobScheduler {
         Ok(())
     }
 
-    /// Wait for a scheduler-owned completion without executing the job in a
-    /// caller task. The timeout is a client wait bound, not the job's own
-    /// process timeout.
+    /// Wait for completion without executing in the caller task.
     pub async fn wait_for_completion(
         &self,
         job_id: &JobId,
         wait_timeout: Duration,
     ) -> Result<ExecutorCompletion, JobSchedulerError> {
         let deadline = Instant::now() + wait_timeout;
-        // Subscribe BEFORE the first completion-cache read. A publish that lands
-        // after the read is delivered by `changed()`; a publish that landed
-        // before the read is caught by the cache check itself. This ordering is
-        // what makes the wait race-free without a timeout-based fallback.
+        // Subscribe before reading the cache to close the completion race.
         let mut completion_signal = {
             let mut signals = self.completion_signals.lock().await;
             signals.subscribe(job_id)
         };
-        // Cleared if the registry evicts this job's sender, which downgrades the
-        // wait to the durable-state tick instead of spinning on a closed channel.
         let mut signal_open = true;
         loop {
             if let Some(completion) = self
@@ -875,21 +680,14 @@ impl JobScheduler {
                 )));
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            // Park on this job's own signal. It is a broadcast, so concurrent
-            // waiters on the same job all wake, and waiters on other jobs are
-            // untouched — the run loop's coalescing `Notify` is no longer a
-            // participant here at all.
-            //
-            // The tick is a durable-state backstop, not the delivery path: it
-            // covers terminal transitions that never publish a completion or
-            // call `signal_job` (startup recovery, external `JobStore` writers).
+            // Each job's signal wakes its waiters without affecting other jobs.
+            // Durable polling catches terminal transitions that publish no signal.
             let tick = tokio::time::sleep(remaining.min(COMPLETION_RECHECK_INTERVAL));
             tokio::pin!(tick);
             if signal_open {
                 tokio::select! {
                     changed = completion_signal.changed() => {
                         if changed.is_err() {
-                            // Sender evicted; fall back to the tick below.
                             signal_open = false;
                         }
                     }
@@ -907,17 +705,12 @@ impl JobScheduler {
         }
     }
 
-    /// Reconcile the in-memory queue against the durable store. Pull
-    /// queued jobs in bounded batches, deduplicate by `JobId`, and
-    /// apply aging. Idempotent.
     pub async fn reconcile(&self) -> Result<ReconcileReport, JobSchedulerError> {
         let mut added = 0;
         let mut removed = 0;
         let mut duplicates = 0;
         let limit = self.config.queue.claim_batch;
 
-        // Pull durable queued jobs (state = Queued). Filter out
-        // dependent / blocked.
         let query = codegg_core::jobs::store::JobStoreQuery {
             states: vec![JobState::Queued],
             workspace_id: None,
@@ -941,9 +734,7 @@ impl JobScheduler {
             .map(|job| (job.job_id, job.state))
             .collect();
 
-        // 1. Insert durable jobs not already in the queue.
         for job in durable {
-            // Skip if not eligible (not_before / deadline / dependencies).
             if !job_eligible(&job, &dependency_states) {
                 continue;
             }
@@ -953,16 +744,12 @@ impl JobScheduler {
                 Ok(Some(_)) => duplicates += 1,
                 Ok(None) => added += 1,
                 Err(_) => {
-                    // Overflow; record and emit event.
                     self.queue_overflows.fetch_add(1, Ordering::SeqCst);
                 }
             }
         }
 
-        // 2. Remove queue entries whose durable state is no longer
-        // Queued (cancelled, completed, etc). Entries missing from the
-        // bounded page above are confirmed via a direct store read so
-        // valid queued jobs beyond `claim_batch` are never evicted.
+        // Confirm entries outside the bounded page with direct reads before eviction.
         let candidates: Vec<JobId> = {
             let q = self.queue.lock().await;
             let mut v = Vec::new();
@@ -998,8 +785,7 @@ impl JobScheduler {
             }
         }
 
-        // 3. Update oldest-queued-age and ready-window counts without
-        // holding the queue lock while acquiring the statistics locks.
+        // Keep queue and statistics lock acquisition separate.
         let queue_snapshot = {
             let mut q = self.queue.lock().await;
             let now = Utc::now();
@@ -1029,7 +815,6 @@ impl JobScheduler {
         *self.oldest_queued_age_secs.lock().await = oldest;
         *self.ready_counts.lock().await = ready_counts;
 
-        // 4. Refresh the job-kind distribution used by snapshots.
         match self
             .store
             .count_jobs_by_kind_state(&[JobState::Queued, JobState::Running])
@@ -1041,8 +826,6 @@ impl JobScheduler {
             }
         }
 
-        // Periodic source store orphan cleanup: collect active Python job
-        // digests and clean up stale source files across workspaces.
         if let Err(e) = self.cleanup_python_source_orphans().await {
             tracing::debug!("python source orphan cleanup failed: {e}");
         }
@@ -1054,26 +837,15 @@ impl JobScheduler {
         })
     }
 
-    /// Spawn the main loop on the current Tokio runtime and return the
-    /// `JoinHandle`. The handle is held by the daemon as a tokio task;
-    /// `shutdown()` triggers a clean exit.
     pub fn spawn_run(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let me = Arc::clone(self);
         tokio::spawn(async move { me.run().await })
     }
 
-    /// Clean up orphaned Python source files across all workspaces that
-    /// have active or queued Python jobs. Queries the job store for
-    /// non-terminal Python jobs, collects their source hashes, and removes
-    /// any source files not referenced by those jobs.
     async fn cleanup_python_source_orphans(&self) -> Result<(), JobSchedulerError> {
         use codegg_core::jobs::JobKind;
 
-        // Query for the Python jobs that are not finished (the domain's own
-        // complement of terminality). An interrupted job is included on
-        // purpose: the recovery path requeues an interrupted job through the
-        // `Interrupted -> Queued` edge, so its source file is still the
-        // source of a job that may run again and must not be deleted.
+        // Retain sources for interrupted jobs because recovery can requeue them.
         let query = codegg_core::jobs::store::JobStoreQuery {
             states: JobState::non_terminal_states(),
             workspace_id: None,
@@ -1083,7 +855,6 @@ impl JobScheduler {
         };
         let jobs = self.store.list_job_records(query).await?;
 
-        // Collect active source hashes grouped by workspace root
         let mut workspace_digests: std::collections::HashMap<
             WorkspaceId,
             std::collections::HashSet<String>,
@@ -1101,7 +872,6 @@ impl JobScheduler {
             }
         }
 
-        // Clean up each workspace's source store
         for (workspace_id, digests) in &workspace_digests {
             let Some(workspace) = self.workspaces.workspaces().resolve(workspace_id).await else {
                 tracing::debug!(%workspace_id, "skipping orphan cleanup for unknown workspace");
@@ -1132,9 +902,6 @@ impl JobScheduler {
         Ok(())
     }
 
-    /// Main loop. Runs until `shutdown` is cancelled. On each
-    /// iteration: reconcile, then admit up to `max_high_priority_burst`
-    /// candidates, dispatch them, and wait for the next wake.
     pub async fn run(self: Arc<Self>) {
         let reconcile_interval = Duration::from_millis(self.config.reconcile_interval_ms);
         loop {
@@ -1143,10 +910,8 @@ impl JobScheduler {
                     break;
                 }
                 _ = tokio::time::sleep(reconcile_interval) => {
-                    // Tick
                 }
                 _ = self.notify.notified() => {
-                    // Woken
                 }
             }
             if let Err(e) = self.clone().reconcile().await {
@@ -1156,9 +921,6 @@ impl JobScheduler {
         }
     }
 
-    /// Try to admit and dispatch up to a small batch of candidates.
-    /// The batch size is bounded by remaining capacity so we never
-    /// over-admit.
     pub async fn admit_and_dispatch_batch(self: Arc<Self>) -> usize {
         let _dispatch = self.dispatch.lock().await;
         if self.shutdown.is_cancelled() {
@@ -1166,10 +928,7 @@ impl JobScheduler {
         }
         let mut dispatched = 0;
         let max_batch = 4usize; // bounded; the loop above will run again
-                                // Inspect a small candidate window instead of treating a
-                                // temporarily blocked head job as global back-pressure. This lets
-                                // an unrelated workspace make progress while the contended job is
-                                // requeued for the next reconciliation tick.
+                                // Skip a blocked head so unrelated workspaces can make progress.
         for _ in 0..(max_batch * 2) {
             if dispatched >= max_batch || self.shutdown.is_cancelled() {
                 break;
@@ -1186,12 +945,7 @@ impl JobScheduler {
         dispatched
     }
 
-    /// Pop one entry, ask the admission controller for a permit, and
-    /// dispatch to the typed executor. Returns `Ok(true)` if one
-    /// was dispatched, `Ok(false)` if the queue is empty or the
-    /// admission controller is full.
     async fn try_dispatch_next(self: Arc<Self>) -> Result<bool, JobSchedulerError> {
-        // Pop one entry from the queue.
         let entry = {
             let mut q = self.queue.lock().await;
             match q.select_next() {
@@ -1199,7 +953,6 @@ impl JobScheduler {
                 None => return Ok(false),
             }
         };
-        // Fetch the durable record.
         let Some(job) = self.store.get_job(&entry.job_id).await? else {
             return Ok(false);
         };
@@ -1207,10 +960,8 @@ impl JobScheduler {
             return Ok(false);
         }
 
-        // Build permit dimensions from job.resource_request.
         let dims = build_permit_dimensions(&job);
 
-        // Atomic admission.
         let permit = match Arc::clone(&self.admission).try_admit_arc(&dims) {
             AdmissionDecision::Admitted(p) => p,
             AdmissionDecision::TemporarilyBlocked(reason) => {
@@ -1226,7 +977,6 @@ impl JobScheduler {
                     reason: diagnostic,
                 })
                 .await;
-                // Re-insert the entry so we try again next tick.
                 let mut q = self.queue.lock().await;
                 if let Err(error) = q.insert(entry) {
                     tracing::error!(
@@ -1243,18 +993,15 @@ impl JobScheduler {
             }
             AdmissionDecision::Impossible(reason) => {
                 self.admission_impossible.fetch_add(1, Ordering::SeqCst);
-                // Mark the job Failed in durable state.
                 self.mark_unschedulable(&job, &format!("{:?}", reason))
                     .await?;
                 return Ok(false);
             }
         };
 
-        // Acquire workspace services lease.
         let lease = match self.workspaces.acquire(&job.workspace_id).await {
             Ok(l) => l,
             Err(e) => {
-                // Release permit, requeue, log.
                 drop(permit);
                 tracing::warn!(
                     "scheduler: workspace lease failed for {}: {e}",
@@ -1276,9 +1023,7 @@ impl JobScheduler {
             }
         };
 
-        // Resolve and validate the executor before creating an attempt. A
-        // missing or mismatched executor must not create a Running attempt
-        // that can never be completed.
+        // Validate the executor before creating an attempt.
         let exec = {
             let g = self.executors.lock().await;
             g.for_job(&job)
@@ -1304,14 +1049,11 @@ impl JobScheduler {
             return Ok(true);
         }
 
-        // Begin the attempt: this creates a fresh attempt in
-        // Created state.
         let attempt = self
             .store
             .begin_attempt(&job.job_id, &self.daemon_generation)
             .await?;
 
-        // Spawn the executor task. Permit is moved into the task.
         let cancellation = CancellationToken::new();
         let mut ctx = JobExecutionContext {
             job: job.clone(),
@@ -1328,14 +1070,10 @@ impl JobScheduler {
                 attempt_id: attempt.attempt_id.clone(),
             }),
             resources: permit,
-            // M005 corrective C005: the final executor's authority.
             process_admission: self.process_admission.read().clone(),
         };
 
-        // Capture at the scheduler-owned workspace boundary, before any
-        // executor side effects. The attempt store is the provenance authority.
-        // C001: one application-level helper captures the native v2 revision
-        // plus the best-effort Eggplan-compatible dirty digest.
+        // Capture workspace provenance before executor side effects.
         let (captured_subject, capture_reason) =
             crate::execution_subject_capture::capture_attempt_revision(
                 &ctx.workspace_root,
@@ -1355,9 +1093,20 @@ impl JobScheduler {
             unavailable_reason: capture_reason,
             materialization: None,
         };
-        self.store
+        if let Err(error) = self
+            .store
             .set_attempt_source_subject_started(&attempt.attempt_id, &start_provenance)
-            .await?;
+            .await
+        {
+            return Err(self
+                .interrupt_failed_admission(
+                    &job.job_id,
+                    &attempt.attempt_id,
+                    "persist source subject",
+                    error,
+                )
+                .await);
+        }
         ctx.source_subject_started = Some(start_provenance.clone());
 
         let execution_timeout = job
@@ -1365,22 +1114,34 @@ impl JobScheduler {
             .map(|deadline| (deadline - Utc::now()).to_std().unwrap_or(Duration::ZERO))
             .or(job.timeout);
 
-        self.store
+        if let Err(error) = self
+            .store
             .set_attempt_executor(&attempt.attempt_id, exec.kind().as_str())
-            .await?;
+            .await
+        {
+            return Err(self
+                .interrupt_failed_admission(
+                    &job.job_id,
+                    &attempt.attempt_id,
+                    "persist executor identity",
+                    error,
+                )
+                .await);
+        }
 
-        // Persist `Admitted` on the attempt and update job state to
-        // Running before the executor starts. This is the
-        // persisted-attempt-precedes-executor-invocation invariant.
-        // Note: `mark_attempt_running` transitions Created -> Running.
-        // For the Admitted transition we record via the in-memory
-        // state and a label; the durable attempt begins in Created
-        // and moves to Running here. The semantic of "admitted" is
-        // held by the scheduler's running map below.
-        self.store.mark_attempt_running(&attempt.attempt_id).await?;
+        // Persist the Running attempt and register it before exposing the executor.
+        if let Err(error) = self.store.mark_attempt_running(&attempt.attempt_id).await {
+            return Err(self
+                .interrupt_failed_admission(
+                    &job.job_id,
+                    &attempt.attempt_id,
+                    "mark attempt running",
+                    error,
+                )
+                .await);
+        }
 
-        // Register the attempt before exposing the executor task. This
-        // closes the admitted-before-spawn cancellation window.
+        // Register before spawn to close the admitted-before-spawn cancellation window.
         let cancel_token = cancellation;
         {
             let mut running = self.running.lock().await;
@@ -1399,10 +1160,21 @@ impl JobScheduler {
         // before the running-map insertion. Re-read durable state now that
         // request_cancel can see the running attempt, and propagate any
         // already-recorded request before the executor task is spawned.
-        if let Some(current) = self.store.get_job(&job.job_id).await? {
-            if current.cancel_requested_at.is_some() {
-                cancel_token.cancel();
+        let current = match self.store.get_job(&job.job_id).await {
+            Ok(current) => current,
+            Err(error) => {
+                return Err(self
+                    .interrupt_failed_admission(
+                        &job.job_id,
+                        &attempt.attempt_id,
+                        "re-read cancellation state",
+                        error,
+                    )
+                    .await);
             }
+        };
+        if current.is_some_and(|current| current.cancel_requested_at.is_some()) {
+            cancel_token.cancel();
         }
         // Update per-workspace running counter.
         {
@@ -1418,9 +1190,7 @@ impl JobScheduler {
         })
         .await;
 
-        // M007: the coarse, scheduler-owned status the group projection
-        // publishes. Emitted after admission — the point at which the
-        // job holds its permit and is about to execute.
+        // Coarse running status, emitted after admission when the job holds its permit.
         self.emit_event(SchedulerEvent::JobStatus {
             job_id: job.job_id.to_string(),
             attempt_id: attempt.attempt_id.clone(),
@@ -1518,7 +1288,7 @@ impl JobScheduler {
                     }
                 };
                 let subject_end = if matches!(&subject_target_for_task, ExecutionTarget::Local) {
-                    // C001: seal through the same v2 helper so an Eggplan-digest
+                    // Seal through the same v2 helper so an Eggplan-digest
                     // change between start and seal surfaces as Drifted.
                     crate::execution_subject_capture::capture_attempt_revision(
                         &subject_root_for_task,
@@ -1619,19 +1389,10 @@ impl JobScheduler {
                     let seq = completions_seq.fetch_add(1, Ordering::Relaxed);
                     completions_guard.insert(job_id_for_task.clone(), seq, completion.clone());
                 }
-                // The permit is dropped when ctx is consumed
-                // above; we no longer hold it here.
-                // Persist terminal state. M003 owns the `job_complete`
-                // live audit event at this durable terminal transition:
-                // emit only after the terminal state is durably accepted
-                // so the event describes a real transition. Replayed
-                // completions fail at the store before any emit, so no
-                // duplicate terminal rows are produced.
+                // Publish terminal events only after the store accepts the transition;
+                // replayed completions emit none.
                 match persist_completion(&store, &attempt_id, &completion).await {
                     Ok(terminal_job) => {
-                        // M007: the terminal phase, published only after
-                        // the terminal state is durably accepted — the
-                        // event must describe a real transition.
                         {
                             let guard = event_tx.lock().await;
                             if let Some(tx) = guard.as_ref() {
@@ -1651,11 +1412,8 @@ impl JobScheduler {
                                     .await;
                             }
                         }
-                        // M007: the coarse group-visible status. It
-                        // carries only the job identity, the typed kind
-                        // and the phase — never the command line, the
-                        // environment, the logs, the cache contents or
-                        // an artifact path.
+                        // Group-visible status: job identity, kind and phase only —
+                        // never the command line, environment, logs, cache or artifact paths.
                         crate::bus::global::GlobalEventBus::publish(
                             crate::bus::events::AppEvent::JobStatusObserved {
                                 session_id: terminal_job.session_id.clone().unwrap_or_default(),
@@ -1681,7 +1439,7 @@ impl JobScheduler {
                             )
                             .await;
                         }
-                        // M001: one idempotent terminal notice for explicitly
+                        // One idempotent terminal notice for explicitly
                         // subscribed background jobs only. Best-effort: never
                         // fails the job; recovery covers missed inserts.
                         if let Some(service) = job_notifications_for_task.as_ref() {
@@ -1719,7 +1477,7 @@ impl JobScheduler {
                         stats.total_failures.fetch_add(1, Ordering::Relaxed);
                     }
                 }
-                // M012-F04/C-13: Cancel active descendants when the
+                // Cancel active descendants when the
                 // parent attempt terminates (timeout, failure, cancel,
                 // interrupt). This ensures children are cleaned up
                 // independently of executor-future liveness.
@@ -1995,6 +1753,37 @@ impl JobScheduler {
         }
     }
 
+    /// Return a durable attempt to a terminal state when setup fails after
+    /// `begin_attempt` but before the executor task owns it. The caller still
+    /// receives the triggering store error; cleanup failures are surfaced too.
+    async fn interrupt_failed_admission(
+        &self,
+        job_id: &JobId,
+        attempt_id: &AttemptId,
+        stage: &str,
+        cause: JobStoreError,
+    ) -> JobSchedulerError {
+        // The cancellation re-read is the only failure point after registration,
+        // and counters are not incremented until after it succeeds.
+        self.running.lock().await.remove(attempt_id);
+        let completion = AttemptCompletion {
+            attempt_id: attempt_id.clone(),
+            state: AttemptState::Interrupted,
+            error: Some(JobErrorRecord {
+                class: FailureClass::Unknown,
+                message: format!("scheduler admission failed while trying to {stage}"),
+                transient: true,
+            }),
+            run_id: None,
+        };
+        match self.store.finish_attempt(completion).await {
+            Ok(_) => JobSchedulerError::Store(cause),
+            Err(cleanup_error) => JobSchedulerError::Internal(format!(
+                "scheduler admission failed while trying to {stage} for job {job_id}: {cause}; cleanup of attempt {attempt_id} also failed: {cleanup_error}"
+            )),
+        }
+    }
+
     async fn mark_unschedulable(
         &self,
         job: &JobRecord,
@@ -2002,7 +1791,7 @@ impl JobScheduler {
     ) -> Result<(), JobSchedulerError> {
         // The job remains in JobStore; mark the attempt as failed.
         // We use begin_attempt to create the attempt if needed.
-        // M003 owns the `job_complete` event at this durable terminal
+        // The `job_complete` event covers this durable terminal
         // transition as well (validation failure is a bounded terminal
         // outcome); emit only after the terminal state is accepted.
         let attempt = self
@@ -2103,7 +1892,7 @@ impl JobScheduler {
                     )
                     .await;
             }
-            // M003: queued `request_cancel` terminalizes the job without an
+            // Queued `request_cancel` terminalizes the job without an
             // attempt. Emit the single `job_complete` terminal (outcome
             // `cancelled`) only for this new terminal transition; running
             // cancels (`Requested`) terminalize later via the executor
@@ -2130,7 +1919,7 @@ impl JobScheduler {
                     .await;
                 }
             }
-            // M001: queued cancellation before attempt is a final terminal
+            // Queued cancellation before attempt is a final terminal
             // for subscribed background jobs (cancellation-before-start).
             if let Ok(Some(terminal_job)) = self.store.get_job(job_id).await {
                 self.notify_job_terminal(&terminal_job, reason, None).await;
@@ -2162,7 +1951,7 @@ impl JobScheduler {
             }
         }
         drop(running);
-        // M012-F04/C-13: Cancel active descendants independently of
+        // Cancel active descendants independently of
         // the executor future. This ensures children are cleaned up
         // even when the executor has already exited or the future is
         // dropped.
@@ -2314,7 +2103,7 @@ fn build_permit_dimensions(job: &JobRecord) -> PermitDimensions {
         io_weight: job.resource_request.io_weight,
         network_slots: job.resource_request.network_slots,
         exclusivity_keys: job.resource_request.exclusivity_keys.clone(),
-        // M007: the keyed quota scopes travel with the job, so a job
+        // The keyed quota scopes travel with the job, so a job
         // that was admitted under a scope releases exactly that scope.
         keyed_quotas: job.resource_request.keyed_quotas.clone(),
         // A remotely targeted job is reserved against its node, not
@@ -2381,6 +2170,331 @@ fn _silence_executor_metrics() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum AdmissionFailurePoint {
+        SourceSubject,
+        Executor,
+        MarkRunning,
+        CancellationReread,
+    }
+
+    struct FailingAdmissionStore {
+        inner: codegg_core::jobs::InMemoryJobStore,
+        failure: AdmissionFailurePoint,
+        fail_once: std::sync::atomic::AtomicBool,
+        get_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FailingAdmissionStore {
+        fn new(failure: AdmissionFailurePoint) -> Self {
+            Self {
+                inner: codegg_core::jobs::InMemoryJobStore::new(),
+                failure,
+                fail_once: std::sync::atomic::AtomicBool::new(true),
+                get_calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn injected_error() -> JobStoreError {
+            JobStoreError::Conflict("injected scheduler store failure".into())
+        }
+
+        fn should_fail(&self, point: AdmissionFailurePoint) -> bool {
+            self.failure == point
+                && self
+                    .fail_once
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl codegg_core::jobs::JobStore for FailingAdmissionStore {
+        async fn create_job(
+            &self,
+            spec: codegg_core::jobs::NewJob,
+        ) -> Result<JobRecord, JobStoreError> {
+            self.inner.create_job(spec).await
+        }
+
+        async fn get_job(&self, id: &JobId) -> Result<Option<JobRecord>, JobStoreError> {
+            let call = self
+                .get_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.failure == AdmissionFailurePoint::CancellationReread
+                && call == 1
+                && self.should_fail(AdmissionFailurePoint::CancellationReread)
+            {
+                return Err(Self::injected_error());
+            }
+            self.inner.get_job(id).await
+        }
+
+        async fn list_jobs(
+            &self,
+            query: codegg_core::jobs::JobStoreQuery,
+        ) -> Result<Vec<codegg_core::jobs::JobSummary>, JobStoreError> {
+            self.inner.list_jobs(query).await
+        }
+
+        async fn list_attempts(
+            &self,
+            job_id: &JobId,
+        ) -> Result<Vec<codegg_core::jobs::JobAttempt>, JobStoreError> {
+            self.inner.list_attempts(job_id).await
+        }
+
+        async fn enqueue(&self, id: &JobId) -> Result<JobRecord, JobStoreError> {
+            self.inner.enqueue(id).await
+        }
+
+        async fn begin_attempt(
+            &self,
+            id: &JobId,
+            generation: &codegg_core::jobs::DaemonGeneration,
+        ) -> Result<codegg_core::jobs::JobAttempt, JobStoreError> {
+            self.inner.begin_attempt(id, generation).await
+        }
+
+        async fn mark_attempt_running(
+            &self,
+            attempt_id: &codegg_core::jobs::AttemptId,
+        ) -> Result<(), JobStoreError> {
+            if self.should_fail(AdmissionFailurePoint::MarkRunning) {
+                return Err(Self::injected_error());
+            }
+            self.inner.mark_attempt_running(attempt_id).await
+        }
+
+        async fn set_attempt_source_subject_started(
+            &self,
+            attempt_id: &codegg_core::jobs::AttemptId,
+            provenance: &codegg_core::jobs::ExecutionSubjectProvenance,
+        ) -> Result<(), JobStoreError> {
+            if self.should_fail(AdmissionFailurePoint::SourceSubject) {
+                return Err(Self::injected_error());
+            }
+            self.inner
+                .set_attempt_source_subject_started(attempt_id, provenance)
+                .await
+        }
+
+        async fn set_attempt_executor(
+            &self,
+            attempt_id: &codegg_core::jobs::AttemptId,
+            executor: &str,
+        ) -> Result<(), JobStoreError> {
+            if self.should_fail(AdmissionFailurePoint::Executor) {
+                return Err(Self::injected_error());
+            }
+            self.inner.set_attempt_executor(attempt_id, executor).await
+        }
+
+        async fn record_heartbeat(
+            &self,
+            attempt_id: &codegg_core::jobs::AttemptId,
+            at: chrono::DateTime<chrono::Utc>,
+        ) -> Result<(), JobStoreError> {
+            self.inner.record_heartbeat(attempt_id, at).await
+        }
+
+        async fn finish_attempt(
+            &self,
+            completion: codegg_core::jobs::AttemptCompletion,
+        ) -> Result<JobRecord, JobStoreError> {
+            self.inner.finish_attempt(completion).await
+        }
+
+        async fn request_cancel(
+            &self,
+            id: &JobId,
+            reason: codegg_core::jobs::CancelReason,
+        ) -> Result<codegg_core::jobs::CancelResult, JobStoreError> {
+            self.inner.request_cancel(id, reason).await
+        }
+
+        async fn retry_job(
+            &self,
+            id: &JobId,
+            generation: &codegg_core::jobs::DaemonGeneration,
+            prior_attempt_id: &codegg_core::jobs::AttemptId,
+        ) -> Result<codegg_core::jobs::JobAttempt, JobStoreError> {
+            self.inner.retry_job(id, generation, prior_attempt_id).await
+        }
+
+        async fn block_job(&self, id: &JobId) -> Result<JobRecord, JobStoreError> {
+            self.inner.block_job(id).await
+        }
+
+        async fn recover_generation(
+            &self,
+            stale: &codegg_core::jobs::DaemonGeneration,
+            policy: &codegg_core::jobs::RecoveryPolicy,
+        ) -> Result<codegg_core::jobs::RecoveryReport, JobStoreError> {
+            self.inner.recover_generation(stale, policy).await
+        }
+    }
+
+    struct AdmissionTestExecutor {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::scheduler::executor::JobExecutor for AdmissionTestExecutor {
+        fn kind(&self) -> crate::scheduler::executor::ExecutorKind {
+            crate::scheduler::executor::ExecutorKind::ManagedArgv
+        }
+
+        fn supports(&self, kind: codegg_core::jobs::JobKind) -> bool {
+            kind == codegg_core::jobs::JobKind::Shell
+        }
+
+        async fn execute(
+            &self,
+            _ctx: crate::scheduler::executor::JobExecutionContext,
+        ) -> crate::scheduler::executor::ExecutorCompletion {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::scheduler::executor::ExecutorCompletion {
+                status: crate::scheduler::executor::ExecutorStatus::Completed,
+                summary: "test executor ran".into(),
+                run_id: None,
+                metrics: Default::default(),
+            }
+        }
+    }
+
+    async fn admission_failure_fixture(
+        failure: AdmissionFailurePoint,
+    ) -> (
+        Arc<JobScheduler>,
+        Arc<FailingAdmissionStore>,
+        JobRecord,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tempfile::TempDir,
+    ) {
+        let root = tempfile::tempdir().expect("workspace root");
+        let workspace_registry = codegg_core::workspace::WorkspaceRegistry::load(Arc::new(
+            codegg_core::workspace::InMemoryWorkspaceStore::new(),
+        ))
+        .await
+        .expect("workspace registry");
+        let workspace = workspace_registry
+            .get_or_register(root.path())
+            .await
+            .expect("register workspace");
+        let services = codegg_core::workspace_services::WorkspaceServiceRegistry::new(
+            workspace_registry,
+            Arc::new(codegg_core::workspace_services::ProductionWorkspaceServicesFactory),
+            codegg_core::workspace_services::WorkspaceServicePolicy::default(),
+        );
+        let store = Arc::new(FailingAdmissionStore::new(failure));
+        let store_trait: Arc<dyn codegg_core::jobs::JobStore> = store.clone();
+        let generation = codegg_core::jobs::DaemonGeneration::new_unchecked("admission-test");
+        let scheduler = JobScheduler::new(
+            store_trait,
+            services,
+            ResolvedSchedulerConfig::default(),
+            generation,
+        );
+        let executor_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        scheduler
+            .register_executor(Arc::new(AdmissionTestExecutor {
+                calls: Arc::clone(&executor_calls),
+            }))
+            .await
+            .expect("register test executor");
+        let spec = codegg_core::jobs::NewJob {
+            workspace_id: workspace.id.clone(),
+            session_id: None,
+            turn_id: None,
+            kind: codegg_core::jobs::JobKind::Shell,
+            source: codegg_core::jobs::JobSource::Interactive,
+            priority: codegg_core::jobs::JobPriority::Normal,
+            payload: codegg_core::jobs::JobPayload::Shell {
+                command: "true".into(),
+                argv: None,
+                cwd: None,
+                sandbox_profile: None,
+                network_intent: Default::default(),
+            },
+            resource_request: codegg_core::jobs::ResourceRequest::for_kind(
+                codegg_core::jobs::JobKind::Shell,
+            ),
+            timeout: None,
+            retry_policy: Default::default(),
+            idempotency: codegg_core::jobs::IdempotencyClass::SafeRepeat,
+            not_before: None,
+            deadline: None,
+            schedule_id: None,
+            depends_on: Vec::new(),
+            parent_job_id: None,
+            parent_attempt_id: None,
+            parent_call_id: None,
+            parent_program_id: None,
+            parent_instruction_sequence: None,
+            relation_kind: None,
+            target: codegg_core::jobs::ExecutionTarget::Local,
+        };
+        let created = store.create_job(spec).await.expect("create test job");
+        let job = if created.state == JobState::Queued {
+            created
+        } else {
+            store
+                .enqueue(&created.job_id)
+                .await
+                .expect("queue test job")
+        };
+        scheduler
+            .queue
+            .lock()
+            .await
+            .insert(QueueEntry::from_job(&job))
+            .expect("insert test queue entry");
+        (scheduler, store, job, executor_calls, root)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn post_begin_attempt_store_failures_interrupt_without_stranding_running_jobs() {
+        for failure in [
+            AdmissionFailurePoint::SourceSubject,
+            AdmissionFailurePoint::Executor,
+            AdmissionFailurePoint::MarkRunning,
+            AdmissionFailurePoint::CancellationReread,
+        ] {
+            let (scheduler, store, job, executor_calls, _root) =
+                admission_failure_fixture(failure).await;
+            let admitted = scheduler.clone().admit_and_dispatch_batch().await;
+            assert!(
+                !store.fail_once.load(std::sync::atomic::Ordering::SeqCst),
+                "failure injection did not fire for {failure:?}"
+            );
+            assert_eq!(
+                admitted, 0,
+                "unexpected successful admission for {failure:?}"
+            );
+
+            let persisted = store
+                .get_job(&job.job_id)
+                .await
+                .expect("read job after injected failure")
+                .expect("job remains durable");
+            assert_eq!(persisted.state, JobState::Interrupted);
+            let attempts = store
+                .list_attempts(&job.job_id)
+                .await
+                .expect("read attempt");
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0].state, AttemptState::Interrupted);
+            assert!(scheduler.running.lock().await.is_empty());
+            assert_eq!(scheduler.running_total.load(Ordering::SeqCst), 0);
+            assert!(!scheduler
+                .running_per_workspace
+                .lock()
+                .await
+                .contains_key(&job.workspace_id));
+            assert_eq!(executor_calls.load(Ordering::SeqCst), 0);
+        }
+    }
 
     fn completion() -> ExecutorCompletion {
         ExecutorCompletion {

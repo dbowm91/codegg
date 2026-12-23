@@ -17,6 +17,7 @@ use crate::tool::writer_fence::{
 use crate::tool::{Tool, ToolCategory};
 
 const MAX_INPUT_SIZE: usize = 100_000;
+const MAX_HINT_EDIT_DISTANCE_RATIO: f64 = 0.3;
 
 pub struct EditTool {
     allowed_root: PathBuf,
@@ -58,6 +59,10 @@ impl Default for EditTool {
 
 #[async_trait]
 impl Tool for EditTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "edit"
     }
@@ -139,6 +144,12 @@ impl EditTool {
                 "old_string exceeds maximum size of {} bytes",
                 MAX_INPUT_SIZE
             )));
+        }
+
+        if old_string.is_empty() {
+            return Err(ToolError::Execution(
+                "old_string must not be empty; edit replaces existing text. Use write to create or replace a file, or apply_patch mode=update to add lines.".to_string(),
+            ));
         }
 
         let new_string = input["new_string"]
@@ -316,10 +327,15 @@ impl EditTool {
             }
         }
 
-        let preview = grouped_preview(&old_content, &new_content, &path_str);
+        let preview = grouped_preview(
+            &old_content,
+            &new_content,
+            &path_str,
+            Some(self.allowed_root.as_path()),
+        );
         let preview = truncate_preview(preview, 4000);
         let mut output = format!(
-            "Edited {} via {} at lines {}-{} ({} -> {} lines)\n\n{}",
+            "Edited {} via {} (matched lines {}-{}; {} -> {} lines)\n\n{}",
             path_display,
             strategy,
             start_line,
@@ -370,6 +386,11 @@ fn exact_match_line_numbers(content: &str, old_string: &str) -> Vec<usize> {
 }
 
 fn try_edit(content: &str, old_string: &str, new_string: &str) -> Result<EditOutcome, String> {
+    if old_string.is_empty() {
+        return Err(
+            "old_string must not be empty; use write or apply_patch to insert lines".to_string(),
+        );
+    }
     if !old_string.is_empty() {
         let dup_lines = exact_match_line_numbers(content, old_string);
         if dup_lines.len() > 1 {
@@ -460,8 +481,8 @@ fn line_range_for_byte_idx(
         + 1;
     (start_line, end_line.max(start_line))
 }
-fn grouped_preview(old: &str, new: &str, path: &str) -> String {
-    crate::tool::diff::format_grouped_diff(old, new, path, None)
+fn grouped_preview(old: &str, new: &str, path: &str, workspace_root: Option<&Path>) -> String {
+    crate::tool::diff::format_grouped_diff(old, new, path, workspace_root)
 }
 fn truncate_preview(preview: String, cap: usize) -> String {
     crate::tool::diff::truncate_grouped_preview(preview, cap)
@@ -881,16 +902,21 @@ fn find_similar_block(content: &str, old_string: &str) -> String {
     let mut best_dist = usize::MAX;
     let mut best_start = 0;
     let window_size = old_lines.len().min(5);
+    let target = old_lines[..window_size].join("\n");
     for i in 0..=content_lines.len().saturating_sub(window_size) {
         let window: String = content_lines[i..i + window_size].join("\n");
-        let dist = levenshtein(
-            &window,
-            &old_lines[..window_size.min(old_lines.len())].join("\n"),
-        );
+        let dist = levenshtein(&window, &target);
         if dist < best_dist {
             best_dist = dist;
             best_start = i;
         }
+    }
+    let suggested = content_lines[best_start..best_start + window_size].join("\n");
+    let comparison_len = target.chars().count().max(suggested.chars().count());
+    if comparison_len == 0
+        || best_dist as f64 / comparison_len as f64 > MAX_HINT_EDIT_DISTANCE_RATIO
+    {
+        return String::new();
     }
     let start_line = best_start + 1;
     let end_line = best_start + window_size;
@@ -921,7 +947,8 @@ fn find_similar_block(content: &str, old_string: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{grouped_preview, try_edit};
+    use super::{grouped_preview, try_edit, EditTool};
+    use crate::tool::Tool;
 
     #[test]
     fn exact_match_replaces_only_the_first_duplicate() {
@@ -950,6 +977,28 @@ mod tests {
         assert!(err.contains("text_replace_check"), "got: {err}");
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn empty_old_string_refuses_before_reading_the_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let tool = EditTool::new().with_allowed_root(directory.path().to_path_buf());
+        let err = tool
+            .execute(serde_json::json!({
+                "path": "does-not-exist.txt",
+                "old_string": "",
+                "new_string": "prefixed\n"
+            }))
+            .await
+            .expect_err("empty old_string must be refused");
+        let msg = err.to_string();
+        assert!(msg.contains("old_string must not be empty"), "got: {msg}");
+        assert!(msg.contains("write"), "must name write: {msg}");
+        assert!(msg.contains("apply_patch"), "must name apply_patch: {msg}");
+        assert!(
+            !msg.contains("read failed"),
+            "refusal must precede the path read, got: {msg}"
+        );
+    }
+
     #[test]
     fn single_match_still_succeeds() {
         let outcome = try_edit("a\nb\nc\n", "b", "B").expect("single must succeed");
@@ -957,12 +1006,34 @@ mod tests {
         assert_eq!((outcome.start_line, outcome.end_line), (2, 2));
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn success_labels_matched_span_separately_from_line_counts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("edit.txt");
+        std::fs::write(&path, "one\nold\nmiddle\nthree\n").unwrap();
+        let tool = EditTool::new().with_allowed_root(directory.path().to_path_buf());
+
+        let output = tool
+            .execute(serde_json::json!({
+                "path": path.to_string_lossy().into_owned(),
+                "old_string": "old\nmiddle",
+                "new_string": "new"
+            }))
+            .await
+            .unwrap();
+
+        assert!(
+            output.contains("(matched lines 2-3; 2 -> 1 lines)"),
+            "{output}"
+        );
+    }
+
     #[test]
     fn success_reports_strategy_and_lines_with_grouped_preview() {
         let outcome = try_edit("a\nb\nc\n", "b", "B").expect("match should be found");
         assert_eq!(outcome.strategy, "exact_match");
         assert_eq!((outcome.start_line, outcome.end_line), (2, 2));
-        let preview = grouped_preview("a\nb\nc\n", &outcome.result, "f.txt");
+        let preview = grouped_preview("a\nb\nc\n", &outcome.result, "f.txt", None);
         assert!(preview.contains("--- a/f.txt"));
         assert!(preview.contains("+++ b/f.txt"));
         assert!(
@@ -977,7 +1048,7 @@ mod tests {
     fn grouped_preview_numbers_added_lines_from_new_side() {
         let old = "A\nB\nC\n";
         let new = "A\nINSERTED\nB\nC\n";
-        let preview = grouped_preview(old, new, "diffnum.txt");
+        let preview = grouped_preview(old, new, "diffnum.txt", None);
         assert!(preview.contains("--- a/diffnum.txt"), "got: {preview}");
         assert!(!preview.contains("[CWD]"), "got: {preview}");
         assert!(preview.contains("+"), "got: {preview}");
@@ -989,6 +1060,34 @@ mod tests {
         assert!(
             preview.contains("   3 B"),
             "B must be line 3, got: {preview}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_edit_preview_header_is_relative_to_the_workspace_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("notes.txt");
+        std::fs::write(&file, "alpha\nbeta\n").unwrap();
+        let root = std::fs::canonicalize(directory.path()).unwrap();
+        let path = std::fs::canonicalize(&file).unwrap();
+        let tool = EditTool::new().with_allowed_root(root.clone());
+
+        let output = tool
+            .execute(serde_json::json!({
+                "path": path.to_string_lossy().into_owned(),
+                "old_string": "alpha",
+                "new_string": "gamma"
+            }))
+            .await
+            .unwrap();
+
+        let header = output
+            .lines()
+            .find(|line| line.starts_with("--- a/"))
+            .expect("the preview must carry a diff header");
+        assert_eq!(
+            header, "--- a/notes.txt",
+            "the header must name the workspace-relative path, got: {output}"
         );
     }
 
@@ -1004,11 +1103,27 @@ mod tests {
     }
 
     #[test]
-    fn failure_hint_includes_snippet_strategy_and_window() {
-        let hint = super::find_similar_block("a\nb\nc\nd\ne\nf\n", "zzz");
-        assert!(hint.contains("Did you mean lines"));
-        assert!(hint.contains("closest strategy:"));
-        assert!(hint.contains("Snippet (redacted, bounded):"));
-        assert!(hint.contains("Before/after window lines"));
+    fn failure_hint_requires_a_close_match_and_keeps_context() {
+        let unrelated = try_edit(
+            "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n",
+            "completely unrelated target text",
+            "replacement",
+        )
+        .expect_err("unrelated text must not match");
+        assert!(
+            !unrelated.contains("Did you mean"),
+            "unrelated text must not produce a hint: {unrelated}"
+        );
+
+        let close = try_edit(
+            "let message = \"hello, world\";\n",
+            "let message = \"hello world\";",
+            "replacement",
+        )
+        .expect_err("near miss must not match");
+        assert!(close.contains("Did you mean lines 1-1"), "{close}");
+        assert!(close.contains("closest strategy:"), "{close}");
+        assert!(close.contains("Snippet (redacted, bounded):"), "{close}");
+        assert!(close.contains("Before/after window lines"), "{close}");
     }
 }

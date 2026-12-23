@@ -1,0 +1,22 @@
+# docs/test-portfolio.toml
+#
+# The test portfolio CEILING: the number of test functions the tree may
+# carry. It is derived from a measurement, never hand-written -- the only
+# writer is the --bank mode of scripts/check_test_portfolio.py, which
+# re-measures the tree and records the date and the baseline commit.
+#
+# The ratchet is two-directional. The tree may not exceed the ceiling, and
+# the ceiling may not sit above the tree: a reduction is re-banked DOWN in
+# the same change that retires the tests, so the freed headroom cannot be
+# spent later. Raising the ceiling is a reviewed act, not a side effect of
+# a passing run.
+
+schema_version = 1
+ceiling = 20292
+banked_on = "2026-12-23"
+banked_at = "aadb303684c69c2665c51d560b3dee1a54842c7e"
+reason = "Merge origin/main (Wasmtime update and plugin runtime work) adds one Wasm plugin runtime test in src/plugin/runtime/wasm.rs: 20,291 -> 20,292"
+
+# The measurement itself is not recorded here: it lives in
+# architecture/overview.md (the Test functions row) and is reproduced by
+# python3 scripts/measure_test_portfolio.py.

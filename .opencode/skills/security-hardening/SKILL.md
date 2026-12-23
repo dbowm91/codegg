@@ -40,6 +40,33 @@ descriptor match, and preserves drift as a conflict. Its temporary test journal
 is not the production daemon-owned storage path. Do not treat its allowed/denied
 traces as production backend or existing-workspace authority evidence.
 
+Remote SSH host trust is pin-only: only `codegg remote trust` may use
+`StrictHostKeyChecking=accept-new`, daemon channels keep strict checking, and
+a changed host key has no override. A stored SSH password lives only in
+`<data-dir>/remote/credentials.json` encrypted with the master key; the
+one-shot askpass handoff file is 0600 under `<data-dir>/remote/askpass/` and
+is unlinked on every path. A password never reaches argv, host rows, audit
+metadata, events or logs, and an unknown host key or transport failure never
+launches askpass. `scripts/check_remote_trust_policy.py` enforces the
+policy; treat it as a static check, not proof of live-host behaviour.
+
+Remote execution keeps the coordinator as the sole authority: the node holds no
+approval decision, audit authorship, session, store or scheduler authority, and
+every forwarded tool call still crosses `ToolBroker` with the same permission,
+approval and contract checks as a local call. A tool with no remote class fails
+assertion, not silently runs locally: every `Tool::remote_class` declaration is
+checked by `scripts/check_remote_tool_classification.py --self-test`, per-target
+and must-refuse tools become `RemoteRefusalTool` refusals rather than proxies,
+and a lost node invocation is a typed error, never a second execution or local
+fallback. Remote directory browse/create requests require an active connected
+host, validate a single name component on the coordinator before the node RPC,
+return typed codes without raw remote stderr, and audit create attempts with
+`remote.host_id` metadata. Remote node auto-start clears the environment and
+passes only `HOME` and a non-empty `PATH` (the proxy's path or a standard
+system path), so sandbox target resolution works without inheriting arbitrary
+SSH session variables. Treat these as bounded static and deterministic checks,
+not live-host evidence.
+
 ## See Also
 
 - `architecture/security.md` — authoritative sandbox and containment contract,
@@ -54,27 +81,4 @@ traces as production backend or existing-workspace authority evidence.
 
 ## Source verification
 
-Verified 2026-10-23 against `architecture/security.md`,
-`architecture/permission.md`, `architecture/approval_reviewer.md`,
-`src/managed_process.rs`, `src/managed_process/windows.rs`,
-`src/managed_process/windows_acl_lease.rs`, `plans/closure/windows-native-sandbox/010-status.md`,
-and `docs/security-semantics.md`.
-
-Confirmed: the Windows platform outcome — Job Object lifecycle supervision
-with **no** filesystem or network enforcement backend registered, and
-constrained requests failing before launch
-(`architecture/security.md:419-422`), which is the source of the
-"Job Object process-tree ownership is not filesystem or network containment"
-rule; the `job_object_established` cleanup diagnostic
-(`src/managed_process.rs:597,2301`); the Windows Job Objects import
-(`src/managed_process/windows.rs:27`); and the C010 ACL lease engine
-(`src/managed_process/windows_acl_lease.rs`), whose closure record
-`plans/closure/windows-native-sandbox/010-status.md` states the same
-properties this skill records — journal the original and expected DACLs before
-mutation (`:45`), restore only when path identity and descriptor state match
-and retain conflicts (`:46`), and a fixture explicitly limited to
-runner-owned disposable roots (`:32`, `:34`).
-
-No claim in this skill was contradicted by the current tree; nothing was
-changed except adding the missing `## See Also` and this note.
-
+Verified 2026-12-20 for R005 remote execution authority against `src/tool/remote.rs::{RemoteToolClass,RemoteRefusalTool,RemoteProxyTool}`, `src/tool/mod.rs::ToolRegistry::into_remote_registry`, `src/core/daemon_repos.rs::{remote_directory_list,remote_directory_create,validate_directory_name}`, and `scripts/check_remote_tool_classification.py`; earlier 2026-12-19 check covered `src/remote/launcher.rs::spawn_node_proxy`, `src/remote/askpass.rs::run_askpass_from_path`, `src/remote/credentials.rs::RemoteCredentialStore`, and `scripts/check_remote_trust_policy.py` — re-verify the symbols this skill names before relying on a line number. Also checked 2026-12-20 the auto-started node environment (`src/node/unix.rs::{node_process_environment,node_autostart_command}`): the proxy clears the environment and passes only `HOME` and a non-empty `PATH`.

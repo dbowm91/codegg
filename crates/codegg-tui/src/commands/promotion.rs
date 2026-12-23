@@ -1,4 +1,4 @@
-//! The skill-promotion commands (M007-I, work packages B and C).
+//! The skill-promotion commands.
 //!
 //! The promotion workflow is **daemon-owned**: the durable record lives in
 //! the daemon's session storage, keyed on the canonical `WorkspaceId`, and
@@ -7,7 +7,7 @@
 //! never writes a skill root — it sends the request and renders the
 //! daemon's answer.
 //!
-//! The publication is mediated by the daemon's C004 checkout reservation
+//! The publication is mediated by the daemon's checkout reservation
 //! gate, so a reserved checkout refuses the publication before its first
 //! effect and the refusal is recorded durably. The frontend reports that
 //! refusal as the daemon returned it.
@@ -21,6 +21,13 @@ use codegg::protocol::skill::{
     SkillPromotionActionDto, SkillPromotionRequestDto, SkillProposalDetailDto,
     SkillProposalSummaryDto,
 };
+
+fn show_promotion_usage(app: &mut App, message: &str) {
+    app.open_info_dialog(
+        crate::components::dialogs::info::InfoType::Usage,
+        vec![message.to_string()],
+    );
+}
 
 /// Send one promotion request to the daemon.
 pub(crate) fn start_skill_promotion(app: &mut App, request: SkillPromotionRequestDto) {
@@ -108,9 +115,10 @@ pub(crate) fn apply_skill_promotion_finished(
         SkillPromotionActionDto::List => {
             let proposals = result.proposals.unwrap_or_default();
             if proposals.is_empty() {
-                app.messages_state
-                    .toasts
-                    .info("No skill proposals yet. Use /skill promote <habit-id>.");
+                app.open_info_dialog(
+                    crate::components::dialogs::info::InfoType::MemoryResults,
+                    vec!["No skill proposals yet. Use /skill promote <habit-id>.".to_string()],
+                );
                 return;
             }
             let mut lines = vec![format!("Skill proposals ({}):", proposals.len())];
@@ -139,24 +147,19 @@ pub(crate) fn apply_skill_promotion_finished(
             );
         }
         SkillPromotionActionDto::Reject => {
-            if result.changed {
-                app.messages_state.toasts.info("Skill proposal rejected.");
-            } else {
+            if !result.changed {
                 app.messages_state
                     .toasts
                     .warning("Proposal not found or is not awaiting review.");
             }
         }
         SkillPromotionActionDto::Publish => {
-            let Some(relative_path) = result.published_relative_path else {
+            if result.published_relative_path.is_none() {
                 app.messages_state
                     .toasts
                     .warning("The daemon published no skill");
                 return;
-            };
-            app.messages_state
-                .toasts
-                .success(&format!("Published skill: {relative_path}"));
+            }
             // The existing daemon-owned refresh path is the only authority
             // allowed to publish a new runtime asset generation.
             crate::commands::agents::start_refresh_assets(app);
@@ -217,30 +220,19 @@ fn proposal_detail_lines(detail: &SkillProposalDetailDto) -> Vec<String> {
 
 pub(crate) fn dispatch_skill_promote(app: &mut App, argument: &str) {
     if app.prompt_state.pending_send {
-        app.messages_state
-            .toasts
-            .warning("Still waiting for previous prompt to finish");
         return;
     }
     let Some(habit_id) = codegg::memory::habit::HabitId::parse(argument) else {
-        app.messages_state
-            .toasts
-            .warning("Usage: /skill promote <ready habit id>");
+        show_promotion_usage(app, "Usage: /skill promote <ready habit id>");
         return;
     };
     let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
-        app.messages_state
-            .toasts
-            .warning("Start or select a session before promoting a habit");
         return;
     };
     let Some(workspace_id) = app.active_workspace_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .warning("Select a workspace before promoting a habit");
         return;
     };
-    // M007-I (work package B): the daemon owns the promotion
+    // The daemon owns the promotion
     // store, so the frontend stages nothing itself. It asks the
     // daemon, and the daemon records the request against the
     // canonical workspace.
@@ -259,15 +251,9 @@ pub(crate) fn dispatch_skill_promote(app: &mut App, argument: &str) {
 
 pub(crate) fn dispatch_skill_proposals(app: &mut App) {
     let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
-        app.messages_state
-            .toasts
-            .warning("Start or select a session before listing proposals");
         return;
     };
     let Some(workspace_id) = app.active_workspace_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .warning("Select a workspace before listing proposals");
         return;
     };
     crate::commands::promotion::start_skill_promotion(
@@ -285,15 +271,9 @@ pub(crate) fn dispatch_skill_proposals(app: &mut App) {
 
 pub(crate) fn dispatch_skill_proposal(app: &mut App, argument: &str) {
     let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
-        app.messages_state
-            .toasts
-            .warning("Start or select a session before acting on a proposal");
         return;
     };
     let Some(workspace_id) = app.active_workspace_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .warning("Select a workspace before acting on a proposal");
         return;
     };
     let mut action = codegg::protocol::skill::SkillPromotionActionDto::Preview;
@@ -301,18 +281,14 @@ pub(crate) fn dispatch_skill_proposal(app: &mut App, argument: &str) {
     let id_text = if let Some(publish_args) = argument.strip_prefix("publish") {
         let parts = publish_args.split_whitespace().collect::<Vec<_>>();
         if parts.len() != 2 {
-            app.messages_state
-                .toasts
-                .warning("Usage: /skill proposal publish <id> [project|global]");
+            show_promotion_usage(app, "Usage: /skill proposal publish <id> [project|global]");
             return;
         }
         target_scope = Some(match parts[1] {
             "project" => codegg::protocol::skill::SkillTargetScopeDto::Project,
             "global" => codegg::protocol::skill::SkillTargetScopeDto::Global,
             _ => {
-                app.messages_state
-                    .toasts
-                    .warning("Publication scope must be project or global");
+                show_promotion_usage(app, "Publication scope must be project or global");
                 return;
             }
         });
@@ -325,9 +301,10 @@ pub(crate) fn dispatch_skill_proposal(app: &mut App, argument: &str) {
         argument.trim().to_string()
     };
     if codegg::skills::promotion::SkillProposalId::parse(&id_text).is_none() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /skill proposal <id> or /skill proposal reject <id>");
+        show_promotion_usage(
+            app,
+            "Usage: /skill proposal <id> or /skill proposal reject <id>",
+        );
         return;
     }
     crate::commands::promotion::start_skill_promotion(

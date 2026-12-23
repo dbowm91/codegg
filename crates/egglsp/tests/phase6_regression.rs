@@ -1,4 +1,4 @@
-//! Regression tests for LSP Phase 6: polish, docs, and status accuracy.
+//! LSP status, context, and compatibility tests.
 
 use egglsp::context::{
     LspContextItem, LspContextItemKind, LspContextPacket, LspContextPacketMode, LspContextScore,

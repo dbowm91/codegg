@@ -475,6 +475,52 @@ Measured insert cost: 157.7 µs per attempt — the mean of 20 inserts against
 an in-memory migrated SQLite store in a debug build. It is a measurement, not
 a guarantee.
 
+**Daemon-owned snippets (v101):**
+`user_snippets` stores the global snippet corpus. `SnippetStore` owns the row
+lifecycle and the revision compare-and-set writes. The live record and
+command-byte bounds are checked inside the serialized write transaction —
+the store opens it with `crate::storage::begin_immediate` — and a create is
+idempotent through its request id: a nullable `request_id` column with a
+unique index, so the first committed create owns that id and a retry returns
+the same row unchanged. The corpus is not a projection and is not replayed.
+See ADR-0081 and [storage-catalog.md](storage-catalog.md) for the schema.
+
+**Library bounds.** A record read from a snip-it library file is refused when its `command`
+exceeds 16 KiB of UTF-8 or carries a NUL, when it carries no `id`, or when it repeats an `id` an
+earlier accepted record in the same file already carries. A `description` longer than 256 bytes is
+stored verbatim: an admission bound is not an import bound. The store's totals (1000 live records,
+4 MiB of command bytes) are checked inside the `BEGIN IMMEDIATE` transaction that writes each
+imported record, so a record over a total is refused by name while its siblings are committed.
+
+**Semantic round trip.** `crates/codegg-core/src/snippet_codec.rs` reads and writes through this
+repository's `toml 0.8`, while snip-it's root uses `toml 1.1`. An export must re-import to the
+same record set — ids, tags, folders, timestamps, device ids and tombstones — and is never
+judged by byte identity.
+
+**Strict reader.** `snp 1.3.2` answers a file that mixes `[[Snippets]]` with `[[snippets]]`, and a
+file that is not valid TOML, with exit 0 and no output. This reader refuses both with a sentence.
+`output` is preserved as data and is never interpreted as `snp run`'s stdout destination.
+
+**Model favorites (v105):**
+`model_favorites` stores one principal-scoped row (`principal_id` primary
+key, `favorites_json` bounded at 65536 bytes, `revision` non-negative,
+`updated_at`). `ModelFavoriteStore` in
+`crates/codegg-core/src/approval.rs` owns the row: `get` returns an empty list
+at revision 0 when no row exists, and a corrupt, oversized or invalid row
+decodes to an empty list rather than failing the read; `set` validates at most
+`MAX_MODEL_FAVORITES` entries, rejects duplicate
+`(connection_id, model_id, reasoning)` keys or control characters in identity
+fields, opens `crate::storage::begin_immediate`, compares `expected_revision`
+(if any) against the current revision inside that transaction, returns
+`PreferenceError::Conflict` on a stale revision without writing, otherwise
+writes the full list with `revision + 1`. The schema statements live in
+`MODEL_FAVORITE_SCHEMA_STATEMENTS` and are applied by `migrate_v105` in
+`crates/codegg-core/src/session/schema.rs`; `STORAGE_LAYOUT_VERSION` carries
+that migration's version. Favorites are global user preferences, not keyed by
+session, project or checkout, and the stored payload carries no provider
+credentials or display names. See
+[storage-catalog.md](storage-catalog.md) for the generated schema.
+
 ### Column additions to session table
 
 The `session` table gains columns across multiple migrations:
@@ -487,6 +533,45 @@ v12 adds `time_deleted`, v22 adds `workspace_id`, v27 adds
 The `SESSION_COLUMNS` constant (`session/mod.rs:64`) lists all 27
 session columns including the v27 provider connection selection fields.
 Qualified queries use `SESSION_COLUMNS_QUALIFIED` (`session/mod.rs:71`).
+
+### Session listing visibility
+
+A session records why it exists. `session.origin` (migration **v103**) is
+`explicit` or `action`, defaults to `explicit`, and is written once at
+create time — never inferred on read. `SessionOrigin` is defined in
+`crates/codegg-protocol/src/core.rs` and rides `CoreRequest::SessionCreate`
+as an additive, serde-defaulted field.
+
+The list rule (ADR-0085 §4 rule 4):
+
+- **A list shows** every `explicit` session, plus any session that holds
+  content — a message (`message.session_id`), a queued prompt
+  (`user_prompt_queue_entry.session_id`), a goal (`goal.session_id`) or a
+  share (`session_share.session_id`).
+- **It does not show** an `action` session holding none of those. Such a
+  session belongs to the window that minted it through the on-demand seam and
+  stays reachable by id.
+
+Content is **derived from those rows, never stamped**. No writer promotes a
+session, so no future content path can forget to. `listed_session(alias)` in
+`crates/codegg-core/src/session/store.rs` is the one predicate, applied before
+`LIMIT`/`OFFSET` in `list_with_offset`, `list_by_canonical_project`,
+`list_all_with_offset`, `search`, `search_all` and `find_by_tag`.
+
+Three reads deliberately do not filter:
+
+- **By-id reads** — `get`, attach, `messages_load` and `message_count(s)` —
+  must keep answering for a session the list omits, or the window holding it
+  would lose its own conversation.
+- **`list_all_sessions`** scans for legacy import; filtering it would silently
+  drop rows from the import.
+- **`list_deleted`** answers for recovery, not for reading: a soft-deleted
+  row is not a listed row.
+
+The frontend never filters this. `/sessions` paints exactly what the daemon
+lists, and the active-session exception in
+`crates/codegg-tui/src/components/dialogs/session.rs` only *keeps* a row it was
+given — it cannot fabricate one.
 
 ### Session Lifecycle
 
@@ -580,6 +665,14 @@ selected model, and bounded removed-model list. Disable, tombstone,
 missing credentials, stale health, and removed models are surfaced as
 lifecycle diagnostics and never trigger fallback to another connection.
 
+A credential rotation under an existing name does not strand a pinned session.
+`EggpoolProvisioner::finalize` re-points `provider_connection_id`,
+`provider_connection_revision` and `model_catalog_revision` for every session
+pinned to the retired row, inside the transaction that publishes the
+replacement. An update that changes the endpoint, the TLS policy or the scope
+leaves the pins untouched; such a session is refused by display name rather
+than moved to a sibling connection.
+
 ### Legacy Resolution
 
 `legacy_resolution.rs` resolves a legacy `provider/model` string
@@ -591,6 +684,13 @@ non-fallbacking, and read-only. Outcomes:
 - `AmbiguousLegacyProvider` — multiple matches
 - `DisabledLegacyConnection` — match is disabled/tombstoned/error
 - `MissingCredentialLegacyConnection` — match lacks credential
+
+`qualified_model.rs` adds the `KIND:NAME/MODEL` grammar beside it. An
+unqualified string still resolves through `resolve_legacy_model_string`, so
+`provider/model` keeps exactly the behaviour above; a qualified string
+resolves its name against the same catalog and reports
+`UnknownConnectionName`, `NotSelectable` or `NameNotUnique` without ever
+substituting a connection.
 
 ## Key Types & APIs
 
@@ -628,6 +728,17 @@ pub struct Session {
     pub time_deleted: Option<i64>,
 }
 ```
+
+### Session runtime remote target (R005)
+
+`SessionRuntime` (`src/core/session_runtime.rs`) carries the bound
+`WorkspaceTarget` and keeps `workspace_root` empty for a remote workspace.
+`is_remote()` reports a non-local target, `local_workspace_root()` returns
+`None` whenever the target is remote so callers never join or scan a local
+path, and `display_directory()` returns the remote root text for an SSH target
+(the local root for local targets). Turn admission resolves the remote binding
+from the workspace record; see `architecture/remote-workspace.md` and
+`architecture/agent.md`.
 
 ### SessionStore (`session/store.rs:63`)
 
@@ -833,6 +944,32 @@ pub struct MessageData {
 **ToolStatus** (`session/message.rs:78`):
 `Pending` (default), `Running`, `Completed`, `Error`
 
+**A completed turn's tool part is written terminal, not pending.** The durable
+transcript is projected once per run from that run's `ChatEvent` vector
+(`src/agent/transcript.rs::build_turn_transcript_with_media`), so the vector
+has to carry the outcome as well as the call. `src/agent/loop.rs` pushes a
+`ChatEvent::ToolResult` for each delivered result at the point the result is
+retained and published, on both the main loop and the follow-up path, and
+`build_turn_transcript_with_media` fills the existing
+`PartData::ToolCall { output, status }` it recorded for that call id rather
+than appending a second part. A call with no result in the vector stays
+`Pending`, which is truthful: the run ended without an outcome.
+
+A provider response is a part boundary, and the loop does not request a
+response it does not need. The builder closes its open text buffer on every
+`ChatEvent::Finish`, so a run that makes a second provider request after a
+completed tool cycle stores each reply as its own `PartData::Text` rather
+than one concatenated string. The post-tool recovery request is gated on
+`src/agent/tool_inspect.rs::post_tool_stop_is_unanswered`: a soft stop with
+visible text is the answer, so only a response that said nothing at all after
+tool results earns the extra request. Treating every `stop` as a recovery
+candidate asked the provider again after each finished tool turn, and the
+model's repeat is what a reload then showed twice.
+
+The output written is the bounded, redacted text the same path retains and
+publishes, so a reload shows what the model was given rather than an
+unbounded tool payload.
+
 **SessionAnalytics** (`session/models.rs:160`):
 ```rust
 pub struct SessionAnalytics {
@@ -933,6 +1070,22 @@ re-resolved enforcement.
 
 ## Source verification
 
+Verified 2026-12-20 for R005 remote session runtime targets against
+`src/core/session_runtime.rs` (`SessionRuntime::target`, `is_remote`,
+`local_workspace_root`, `display_directory`) and
+`src/core/daemon_turns.rs` (remote binding admission).
+
+Verified 2026-12-11 for the listing rule against `listed_session`,
+`list_with_offset`, `list_by_canonical_project`, `list_all_with_offset`,
+`search`, `search_all`, `find_by_tag` and `list_all_sessions` in
+`crates/codegg-core/src/session/store.rs`, `migrate_v103` in
+`crates/codegg-core/src/session/schema.rs`, and `SessionOrigin` in
+`crates/codegg-protocol/src/core.rs`.
+
+Verified 2026-12-09 for the rotation re-point against
+`EggpoolProvisioner::finalize` and `display_name_for` in `src/core/eggpool.rs`,
+and `classify_durable_model_selection` in `src/core/session_selection.rs`.
+
 Verified 2026-10-23 against `crates/codegg-core/src/session/*.rs` and
 `crates/codegg-core/src/session/schema.rs`.
 
@@ -977,3 +1130,31 @@ the `ORDER BY time_created ASC, id ASC` ordering, the `fork` newest-5000
 rule, the `append_batch` ordering contract, the queue C002 transaction
 narrative, and every test target named in the Testing section (all seven
 resolve to real test paths).
+
+Verified 2026-12-04 for the v101 snippet migration against
+`crates/codegg-core/src/session/schema.rs::migrate_v101` (the `user_snippets`
+table and its `user_snippets_request_id_unique` index),
+`crates/codegg-core/src/snippets/mod.rs::SnippetStore::upsert`,
+`SnippetStore::import_record` and the `crate::storage::begin_immediate`
+transaction each opens, `crates/codegg-core/src/storage/mod.rs::STORAGE_LAYOUT_VERSION`,
+`docs/storage-table-owners.toml` and the generated
+`architecture/storage-catalog.md`. The v100 reopen test
+(`crates/codegg-core/src/session/schema.rs`) was not re-run for this note; the
+layout version and the owner row were re-checked in source.
+
+Verified 2026-12-04 for the snippet library bounds and the strict reader against
+`crates/codegg-core/src/snippet_codec.rs` (`MAX_COMMAND_BYTES`, `RefusalReason`,
+`read_library_str`), `crates/codegg-core/src/snippets/interop.rs` (`import_library`,
+`export_library`, `refuse_inside_checkout`) and
+`crates/codegg-core/src/snippets/mod.rs` (`SnippetStore::import_record`,
+`validate_input`, `MAX_SNIPPETS`, `MAX_TOTAL_COMMAND_BYTES`,
+`MAX_DESCRIPTION_BYTES`). The two TOML versions were read from the root `Cargo.toml`
+and from the pinned snip-it checkout's manifest.
+
+Verified 2026-12-16 for the v105 model-favorites migration against
+`crates/codegg-core/src/session/schema.rs::migrate_v105` and the `migrate`
+version gate, `crates/codegg-core/src/approval.rs::{MODEL_FAVORITE_SCHEMA_STATEMENTS,
+ModelFavoriteStore,decode_model_favorites,validate_model_favorites}`,
+`crates/codegg-core/src/storage/mod.rs::STORAGE_LAYOUT_VERSION`,
+`docs/storage-table-owners.toml`, and the generated
+`architecture/storage-catalog.md`.

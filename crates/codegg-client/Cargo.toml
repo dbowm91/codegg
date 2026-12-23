@@ -34,3 +34,7 @@ windows-sys = { version = "0.61.2", features = [
 
 [lints]
 workspace = true
+
+[[test]]
+name = "client_surface"
+path = "tests/client_surface/mod.rs"

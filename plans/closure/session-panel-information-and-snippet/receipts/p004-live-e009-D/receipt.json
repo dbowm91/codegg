@@ -1,0 +1,225 @@
+{
+  "observed_date": "2026-12-05",
+  "binary": {
+    "path": "target/release/codegg",
+    "size_bytes": 122092336,
+    "mtime_utc": "2026-12-05T18:15:27+0000",
+    "build_commit_sha_inferred": "612a575c162730f7691a4a58b499d799638d00c2",
+    "build_commit_basis": "last Git commit timestamp at or before binary mtime; no verifiable source SHA is embedded in the executable",
+    "built_from_sha_exactness": "inferred, not independently proven",
+    "rebuilt": false
+  },
+  "prior_gates": [
+    {
+      "gate": "A",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-A/unanswered-retry-150x45.png; plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-A/verified-empty-150x45.png"
+    },
+    {
+      "gate": "B",
+      "result": "not met",
+      "finding": "Old daemon reported Protocol: v2, but after /snippet the box stayed reading snippets… and the panel stayed Loading snippets…; expect text snippets unavailable timed out at 10 s.",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-B/old-daemon-150x45.png"
+    },
+    {
+      "gate": "C",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-C/A-stale-title-pending.png; plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-C/B-surviving-record.png"
+    }
+  ],
+  "lane": "p004-live-e009-D",
+  "result": "met",
+  "environment": {
+    "session": "e009d-D",
+    "sizes": [
+      "150x45",
+      "240x45"
+    ],
+    "home": "/private/tmp/codegg-e009d/home",
+    "xdg_config": "/private/tmp/codegg-e009d/xdg-config",
+    "xdg_data": "/private/tmp/codegg-e009d/xdg-data",
+    "xdg_cache": "/private/tmp/codegg-e009d/xdg-cache",
+    "daemon_home": "/private/tmp/codegg-e009d/daemon",
+    "cwd": "/private/tmp/codegg-e009d/repo"
+  },
+  "observations": {
+    "150x45": {
+      "focus": [
+        "title",
+        "body",
+        "title"
+      ],
+      "empty_body_refusal": "a snippet needs a body",
+      "over_bound_refusal": "the body may be at most 16384 bytes",
+      "typed_body_bytes": 16385,
+      "retained_body_prefix": "xxxxxxxxxxxxxxxx"
+    },
+    "240x45": {
+      "focus": [
+        "title",
+        "body",
+        "title"
+      ],
+      "empty_body_refusal": "a snippet needs a body",
+      "over_bound_refusal": "the body may be at most 16384 bytes",
+      "typed_body_bytes": 16385,
+      "retained_body_prefix": "xxxxxxxxxxxxxxxx"
+    }
+  },
+  "artifacts": [
+    "add-open-150x45.txt",
+    "add-open-150x45.png",
+    "body-150x45.txt",
+    "body-150x45.png",
+    "title-return-150x45.txt",
+    "title-return-150x45.png",
+    "empty-body-refusal-150x45.txt",
+    "empty-body-refusal-150x45.png",
+    "over-bound-refusal-150x45.txt",
+    "over-bound-refusal-150x45.png",
+    "add-open-240x45.txt",
+    "add-open-240x45.png",
+    "body-240x45.txt",
+    "body-240x45.png",
+    "title-return-240x45.txt",
+    "title-return-240x45.png",
+    "empty-body-refusal-240x45.txt",
+    "empty-body-refusal-240x45.png",
+    "over-bound-refusal-240x45.txt",
+    "over-bound-refusal-240x45.png"
+  ],
+  "commands": [
+    {
+      "command": "tui-test --session e009d-D run --backend xtermjs --cols 150 --rows 45 --cwd /private/tmp/codegg-e009d/repo -- /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/release/codegg",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-D submit \"/snippet add\"",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-D key press Enter",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-D key press Tab",
+      "occurrences": 8,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-D type \"E009-D-empty-150\"",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-D type \"E009-D-overbound-150\"",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "payload=$(python3 -c 'import sys;sys.stdout.write(\"x\"*16385)')",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-D type \"$payload\"",
+      "occurrences": 2,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-D expect text \"a snippet needs a body\"",
+      "occurrences": 2,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-D expect text \"the body may be at most 16384 bytes\"",
+      "occurrences": 2,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-D resize 240 45",
+      "occurrences": 1,
+      "exit_code": 0
+    },
+    {
+      "command": "tui-test --session e009d-D text --full > <absolute artifact path>",
+      "occurrences": 10,
+      "exit_code": 0,
+      "artifact_paths": [
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/add-open-150x45.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/body-150x45.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/title-return-150x45.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/empty-body-refusal-150x45.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/over-bound-refusal-150x45.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/add-open-240x45.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/body-240x45.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/title-return-240x45.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/empty-body-refusal-240x45.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/over-bound-refusal-240x45.txt"
+      ]
+    },
+    {
+      "command": "tui-test --session e009d-D screenshot <absolute artifact path>",
+      "occurrences": 10,
+      "exit_code": 0,
+      "artifact_paths": [
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/add-open-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/body-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/title-return-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/empty-body-refusal-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/over-bound-refusal-150x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/add-open-240x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/body-240x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/title-return-240x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/empty-body-refusal-240x45.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/over-bound-refusal-240x45.png"
+      ]
+    },
+    {
+      "command": "tui-test --session e009d-D close",
+      "occurrences": 1,
+      "exit_code": 0
+    }
+  ],
+  "source_symbols": [
+    "crates/codegg-tui/src/components/dialogs/snippet.rs::SnippetDialog::handle_editor_key",
+    "crates/codegg-tui/src/components/dialogs/snippet.rs::SnippetDialog::commit_editor",
+    "crates/codegg-tui/src/commands/snippet.rs::start_upsert"
+  ],
+  "other_validation": {
+    "focused_tests": "not run",
+    "guards": "not run",
+    "release_build": "not run"
+  },
+  "all_gate_results": [
+    {
+      "gate": "A",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-A/unanswered-retry-150x45.png; plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-A/verified-empty-150x45.png"
+    },
+    {
+      "gate": "B",
+      "result": "not met",
+      "finding": "Old daemon reported Protocol: v2, but after /snippet the box stayed reading snippets… and the panel stayed Loading snippets…; expect text snippets unavailable timed out at 10 s.",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-B/old-daemon-150x45.png"
+    },
+    {
+      "gate": "C",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-C/A-stale-title-pending.png; plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-C/B-surviving-record.png"
+    },
+    {
+      "gate": "D",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/receipt.json"
+    },
+    {
+      "gate": "E",
+      "result": "met",
+      "evidence": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-E/receipt.json"
+    }
+  ]
+}

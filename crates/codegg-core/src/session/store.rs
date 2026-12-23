@@ -10,8 +10,8 @@ use uuid::Uuid;
 use super::import::{validate_import_size, SessionImport};
 use super::message;
 use super::models::{
-    CreateSession, PermissionEntry, Session, SessionAnalytics, TodoItem, TodoItemInput,
-    UpdateSession, UsageRecord,
+    CreateSession, PermissionEntry, Session, SessionAnalytics, SessionOrigin, TodoItem,
+    TodoItemInput, UpdateSession, UsageRecord,
 };
 use super::row::{MessageRow, PartRow, SessionRow, TodoRow};
 use super::{
@@ -24,6 +24,19 @@ use codegg_config::schema::SessionTemplate;
 /// Row type returned by usage queries (id, session_id, provider, model,
 /// input_tokens, output_tokens, cached_tokens, cost_usd, timestamp).
 type UsageRow = (String, String, String, String, i64, i64, i64, f64, i64);
+type TodoInsertValues = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+    i64,
+    i64,
+);
 
 /// How many of the most recent messages a forked session inherits.
 ///
@@ -36,6 +49,92 @@ pub fn escape_sql_like(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+fn listed_session(alias: &str) -> String {
+    format!(
+        "({alias}.origin <> 'action' \
+         OR EXISTS (SELECT 1 FROM message WHERE message.session_id = {alias}.id) \
+         OR EXISTS (SELECT 1 FROM user_prompt_queue_entry \
+                    WHERE user_prompt_queue_entry.session_id = {alias}.id) \
+         OR EXISTS (SELECT 1 FROM goal WHERE goal.session_id = {alias}.id) \
+         OR EXISTS (SELECT 1 FROM session_share WHERE session_share.session_id = {alias}.id))"
+    )
+}
+
+/// Archive causes persisted on the session row (ADR-0103 D3/D4).
+///
+/// `user` is the default for legacy rows and ordinary user archives;
+/// `project_removal` identifies sessions hidden by removing a repository
+/// from the repos panel, which a later repository re-add restores.
+pub const ARCHIVE_CAUSE_USER: &str = "user";
+pub const ARCHIVE_CAUSE_PROJECT_REMOVAL: &str = "project_removal";
+
+pub fn normalize_archive_cause(cause: &str) -> &'static str {
+    if cause == ARCHIVE_CAUSE_PROJECT_REMOVAL {
+        ARCHIVE_CAUSE_PROJECT_REMOVAL
+    } else {
+        ARCHIVE_CAUSE_USER
+    }
+}
+
+/// One ordered pin row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionPinRecord {
+    pub session_id: String,
+    pub pin_order: i64,
+    pub pinned_at: i64,
+}
+
+/// Result of toggling one session pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionPinState {
+    pub pinned: bool,
+    pub pin_order: Option<i64>,
+}
+
+/// Choose the first unused incrementing fork title for a project.
+///
+/// The candidate is `<trimmed parent title> <n>` starting at `n = 1`, skipping
+/// any title already used by a non-deleted session in the same project
+/// (archived sessions included, ADR-0103 D5).
+pub fn allocate_fork_title(parent_title: &str, existing_titles: &[String]) -> String {
+    let base = parent_title.trim();
+    let base = if base.is_empty() { "Session" } else { base };
+    let mut n: u64 = 1;
+    loop {
+        let candidate = format!("{base} {n}");
+        if !existing_titles.iter().any(|title| title == &candidate) {
+            return candidate;
+        }
+        n = n.saturating_add(1);
+    }
+}
+
+/// Remove one pin and compact the later pins inside an open transaction.
+async fn remove_pin_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    session_id: &str,
+) -> Result<(), StorageError> {
+    let current: Option<i64> =
+        sqlx::query_scalar("SELECT pin_order FROM session_pin WHERE session_id = ?")
+            .bind(session_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    if let Some(order) = current {
+        sqlx::query("DELETE FROM session_pin WHERE session_id = ?")
+            .bind(session_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+        sqlx::query("UPDATE session_pin SET pin_order = pin_order - 1 WHERE pin_order > ?")
+            .bind(order)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    }
+    Ok(())
 }
 
 pub fn generate_slug(title: &Option<String>) -> String {
@@ -81,8 +180,17 @@ impl SessionStore {
     }
 
     pub async fn create(&self, input: CreateSession) -> Result<Session, StorageError> {
+        self.create_with_origin(input, SessionOrigin::Explicit)
+            .await
+    }
+
+    pub async fn create_with_origin(
+        &self,
+        input: CreateSession,
+        origin: SessionOrigin,
+    ) -> Result<Session, StorageError> {
         let id = Uuid::new_v4().to_string();
-        self.create_with_id(&id, input).await
+        self.create_with_id_and_origin(&id, input, origin).await
     }
 
     /// Create a session with a caller-supplied stable ID for compatibility
@@ -91,6 +199,16 @@ impl SessionStore {
         &self,
         id: &str,
         input: CreateSession,
+    ) -> Result<Session, StorageError> {
+        self.create_with_id_and_origin(id, input, SessionOrigin::Explicit)
+            .await
+    }
+
+    pub async fn create_with_id_and_origin(
+        &self,
+        id: &str,
+        input: CreateSession,
+        origin: SessionOrigin,
     ) -> Result<Session, StorageError> {
         let slug = generate_slug(&input.title);
         let title = input.title.unwrap_or_else(|| "Untitled".to_string());
@@ -122,9 +240,9 @@ impl SessionStore {
                 title, version, tags,
                 provider_connection_id, provider_connection_revision,
                 model_catalog_revision, selected_model_id,
-                agent, model,
+                agent, model, origin,
                 time_created, time_updated
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(id)
@@ -142,6 +260,7 @@ impl SessionStore {
         .bind(input.selected_model_id.as_deref())
         .bind(input.agent.as_deref())
         .bind(input.model.as_deref())
+        .bind(origin.as_str())
         .bind(now)
         .bind(now)
         .execute(&self.pool)
@@ -164,6 +283,7 @@ impl SessionStore {
             selected_model_id: input.selected_model_id,
             agent: input.agent,
             model: input.model,
+            origin,
             time_created: now,
             time_updated: now,
             time_archived: None,
@@ -189,6 +309,7 @@ impl SessionStore {
         project_id: &crate::identity::ProjectId,
         workspace_id: &crate::workspace::WorkspaceId,
         source: &str,
+        origin: SessionOrigin,
     ) -> Result<Session, StorageError> {
         if source.is_empty() || source.len() > 512 || source.chars().any(char::is_control) {
             return Err(StorageError::Database(
@@ -245,8 +366,8 @@ impl SessionStore {
                 id, project_id, workspace_id, parent_id, slug, directory,
                 title, version, tags, provider_connection_id,
                 provider_connection_revision, model_catalog_revision,
-                selected_model_id, agent, model, time_created, time_updated
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+                selected_model_id, agent, model, origin, time_created, time_updated
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
         )
         .bind(&id)
         .bind(project_id.as_str())
@@ -263,6 +384,7 @@ impl SessionStore {
         .bind(input.selected_model_id.as_deref())
         .bind(input.agent.as_deref())
         .bind(input.model.as_deref())
+        .bind(origin.as_str())
         .bind(now)
         .bind(now)
         .execute(&mut *tx)
@@ -308,6 +430,7 @@ impl SessionStore {
             selected_model_id: input.selected_model_id,
             agent: input.agent,
             model: input.model,
+            origin,
             time_created: now,
             time_updated: now,
             time_compacting: None,
@@ -364,8 +487,9 @@ impl SessionStore {
         limit: Option<usize>,
     ) -> Result<Vec<Session>, StorageError> {
         let mut sql = format!(
-            "SELECT {} FROM session s INNER JOIN session_project_binding b ON b.session_id = s.id WHERE b.project_id = ? AND b.status = 'resolved' AND s.time_deleted IS NULL",
-            SESSION_COLUMNS_QUALIFIED
+            "SELECT {} FROM session s INNER JOIN session_project_binding b ON b.session_id = s.id WHERE b.project_id = ? AND b.status = 'resolved' AND s.time_deleted IS NULL AND {}",
+            SESSION_COLUMNS_QUALIFIED,
+            listed_session("s")
         );
         if limit.is_some() {
             sql.push_str(" AND s.time_archived IS NULL");
@@ -391,8 +515,9 @@ impl SessionStore {
         offset: usize,
     ) -> Result<Vec<Session>, StorageError> {
         sqlx::query_as::<_, SessionRow>(&format!(
-            "SELECT {} FROM session WHERE project_id = ? AND time_archived IS NULL AND time_deleted IS NULL ORDER BY time_updated DESC LIMIT ? OFFSET ?",
-            SESSION_COLUMNS
+            "SELECT {} FROM session WHERE project_id = ? AND time_archived IS NULL AND time_deleted IS NULL AND {} ORDER BY time_updated DESC LIMIT ? OFFSET ?",
+            SESSION_COLUMNS,
+            listed_session("session")
         ))
         .bind(project_id)
         .bind(limit as i64)
@@ -490,8 +615,9 @@ impl SessionStore {
             .map(|l| l as i64)
             .unwrap_or(DEFAULT_SESSION_QUERY_LIMIT);
         let sql = format!(
-            "SELECT {} FROM session WHERE project_id = ? AND time_deleted IS NULL ORDER BY time_updated DESC LIMIT ? OFFSET ?",
-            SESSION_COLUMNS
+            "SELECT {} FROM session WHERE project_id = ? AND time_deleted IS NULL AND {} ORDER BY time_updated DESC LIMIT ? OFFSET ?",
+            SESSION_COLUMNS,
+            listed_session("session")
         );
         sqlx::query_as::<_, SessionRow>(&sql)
             .bind(project_id)
@@ -511,8 +637,9 @@ impl SessionStore {
         let escaped = escape_sql_like(query);
         let pattern = format!("%{}%", escaped);
         sqlx::query_as::<_, SessionRow>(&format!(
-            "SELECT {} FROM session WHERE project_id = ? AND (title LIKE ? OR slug LIKE ? OR directory LIKE ?) AND time_archived IS NULL AND time_deleted IS NULL ORDER BY time_updated DESC LIMIT ?",
-            SESSION_COLUMNS
+            "SELECT {} FROM session WHERE project_id = ? AND (title LIKE ? OR slug LIKE ? OR directory LIKE ?) AND time_archived IS NULL AND time_deleted IS NULL AND {} ORDER BY time_updated DESC LIMIT ?",
+            SESSION_COLUMNS,
+            listed_session("session")
         ))
         .bind(project_id)
         .bind(&pattern)
@@ -533,8 +660,9 @@ impl SessionStore {
         let escaped = escape_sql_like(query);
         let pattern = format!("%{}%", escaped);
         sqlx::query_as::<_, SessionRow>(&format!(
-            "SELECT DISTINCT {} FROM session s LEFT JOIN message m ON s.id = m.session_id WHERE s.project_id = ? AND (s.title LIKE ? OR s.slug LIKE ? OR s.directory LIKE ? OR m.data LIKE ?) AND s.time_archived IS NULL AND s.time_deleted IS NULL ORDER BY s.time_updated DESC LIMIT ?",
-            SESSION_COLUMNS_QUALIFIED
+            "SELECT DISTINCT {} FROM session s LEFT JOIN message m ON s.id = m.session_id WHERE s.project_id = ? AND (s.title LIKE ? OR s.slug LIKE ? OR s.directory LIKE ? OR m.data LIKE ?) AND s.time_archived IS NULL AND s.time_deleted IS NULL AND {} ORDER BY s.time_updated DESC LIMIT ?",
+            SESSION_COLUMNS_QUALIFIED,
+            listed_session("s")
         ))
         .bind(project_id)
         .bind(&pattern)
@@ -556,8 +684,9 @@ impl SessionStore {
         let escaped = escape_sql_like(tag);
         let pattern = format!("%\"{}%\"", escaped);
         sqlx::query_as::<_, SessionRow>(&format!(
-            "SELECT {} FROM session WHERE project_id = ? AND tags LIKE ? AND time_archived IS NULL AND time_deleted IS NULL ORDER BY time_updated DESC LIMIT ?",
-            SESSION_COLUMNS
+            "SELECT {} FROM session WHERE project_id = ? AND tags LIKE ? AND time_archived IS NULL AND time_deleted IS NULL AND {} ORDER BY time_updated DESC LIMIT ?",
+            SESSION_COLUMNS,
+            listed_session("session")
         ))
         .bind(project_id)
         .bind(&pattern)
@@ -626,7 +755,7 @@ impl SessionStore {
 
         let todos = sqlx::query_as::<_, TodoRow>(
             r#"
-            SELECT session_id, content, status, priority, position,
+            SELECT session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position,
                    time_created, time_updated
             FROM todo WHERE session_id = ?
             ORDER BY position ASC
@@ -661,9 +790,11 @@ impl SessionStore {
             "todos": todos.iter().map(|t| {
                 serde_json::json!({
                     "session_id": t.session_id,
+                    "id": t.id,
                     "content": t.content,
                     "status": t.status,
                     "priority": t.priority,
+                    "blocker": t.blocker,
                     "position": t.position,
                     "time_created": t.time_created,
                     "time_updated": t.time_updated,
@@ -835,16 +966,20 @@ impl SessionStore {
                 .map_err(db_error)?;
         }
 
-        let todo_values: Vec<(String, String, String, String, i64, i64, i64)> = import
+        let todo_values: Vec<TodoInsertValues> = import
             .todos
             .iter()
             .enumerate()
             .map(|(i, todo)| {
                 (
                     id.clone(),
+                    todo.id.clone().unwrap_or_else(|| format!("legacy-{i}")),
                     todo.content.clone(),
                     todo.status.clone(),
                     todo.priority.clone(),
+                    todo.blocker.clone(),
+                    todo.plan_ref_json.clone(),
+                    todo.plan_digest.clone(),
                     i as i64,
                     todo.time_created.unwrap_or(now),
                     todo.time_updated.unwrap_or(now),
@@ -854,16 +989,20 @@ impl SessionStore {
 
         if !todo_values.is_empty() {
             let mut todo_query: QueryBuilder<_> = QueryBuilder::new(
-                "INSERT INTO todo (session_id, content, status, priority, position, time_created, time_updated) ",
+                "INSERT INTO todo (session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position, time_created, time_updated) ",
             );
             todo_query.push_values(&todo_values, |mut b, val| {
                 b.push_bind(&val.0)
                     .push_bind(&val.1)
                     .push_bind(&val.2)
                     .push_bind(&val.3)
-                    .push_bind(val.4)
-                    .push_bind(val.5)
-                    .push_bind(val.6);
+                    .push_bind(&val.4)
+                    .push_bind(&val.5)
+                    .push_bind(&val.6)
+                    .push_bind(&val.7)
+                    .push_bind(val.8)
+                    .push_bind(val.9)
+                    .push_bind(val.10);
             });
             todo_query
                 .build()
@@ -937,6 +1076,7 @@ impl SessionStore {
             selected_model_id: None,
             agent: None,
             model: None,
+            origin: SessionOrigin::Explicit,
             time_created: now,
             time_updated: now,
             time_compacting: None,
@@ -1043,6 +1183,7 @@ impl SessionStore {
 
     pub async fn soft_delete(&self, id: &str) -> Result<Session, StorageError> {
         let now = Utc::now().timestamp_millis();
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
 
         let result = sqlx::query_as::<_, SessionRow>(
             "UPDATE session SET time_deleted = ?, time_updated = ? WHERE id = ? RETURNING *",
@@ -1050,9 +1191,14 @@ impl SessionStore {
         .bind(now)
         .bind(now)
         .bind(id)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(db_error)?;
+
+        // ADR-0103 D4: deleting a session permanently removes its pin and
+        // compacts the later pins so the stack stays dense.
+        remove_pin_in_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(db_error)?;
 
         Ok(result.into())
     }
@@ -1110,7 +1256,7 @@ impl SessionStore {
     /// one: ordering ascending before the `LIMIT` silently keeps the oldest
     /// messages and drops the recent turn a fork was made to branch from.
     ///
-    /// M006: move a session to a different workspace root.
+    /// Move a session to a different workspace root.
     ///
     /// A fork launched into a new checkout must leave the parent's
     /// workspace behind. The *canonical* binding lives in
@@ -1182,10 +1328,62 @@ impl SessionStore {
         self.fork_as(id, &child_id).await
     }
 
+    pub async fn ensure_delegated_child(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+    ) -> Result<Session, StorageError> {
+        if let Some(existing) = self.get(child_id).await? {
+            if existing.parent_id.as_deref() != Some(parent_id) {
+                return Err(StorageError::Conflict(format!(
+                    "session {child_id} already exists and is not a child of {parent_id}"
+                )));
+            }
+            return Ok(existing);
+        }
+        let parent = self
+            .get(parent_id)
+            .await?
+            .ok_or_else(|| StorageError::NotFound(format!("session {parent_id}")))?;
+        let input = CreateSession {
+            project_id: parent.project_id.clone(),
+            directory: parent.directory.clone(),
+            title: Some(format!("{} (subagent)", parent.title)),
+            parent_id: Some(parent_id.to_string()),
+            workspace_id: parent.workspace_id.clone(),
+            agent: None,
+            model: None,
+            tags: Some(parent.tags.clone()),
+            provider_connection_id: None,
+            provider_connection_revision: None,
+            model_catalog_revision: None,
+            selected_model_id: None,
+        };
+        match self
+            .create_with_id_and_origin(child_id, input, SessionOrigin::Explicit)
+            .await
+        {
+            Ok(session) => Ok(session),
+            Err(StorageError::Conflict(_)) => {
+                let existing = self.get(child_id).await?.ok_or_else(|| {
+                    StorageError::Conflict(format!("session {child_id} disappeared while created"))
+                })?;
+                if existing.parent_id.as_deref() == Some(parent_id) {
+                    Ok(existing)
+                } else {
+                    Err(StorageError::Conflict(format!(
+                        "session {child_id} already exists and is not a child of {parent_id}"
+                    )))
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Fork a session under a caller-chosen child id, converging if that
     /// child already exists.
     ///
-    /// M006: a launch derives the child's id from the launch, so a retry
+    /// A launch derives the child's id from the launch, so a retry
     /// — or a resume after a crash between the fork and the launch
     /// record's advance — finds the child the first attempt made instead
     /// of forking a second time. A child that already exists is returned
@@ -1208,12 +1406,28 @@ impl SessionStore {
             .ok_or_else(|| StorageError::NotFound(format!("session {id}")))?;
 
         let child_id = child_id.to_string();
-        let slug = generate_slug(&Some(format!("{} (fork)", parent.title)));
-        let title = format!("{} (fork)", parent.title);
         let version = "1".to_string();
         let now = Utc::now().timestamp_millis();
 
         let mut tx = self.pool.begin().await.map_err(db_error)?;
+
+        // Acquire the write lock before allocating a title so two concurrent
+        // forks against the same project serialize and pick distinct names.
+        sqlx::query("UPDATE session SET time_updated = time_updated WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+
+        let existing_titles: Vec<String> = sqlx::query_scalar(
+            "SELECT title FROM session WHERE project_id = ? AND time_deleted IS NULL",
+        )
+        .bind(&parent.project_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        let title = allocate_fork_title(&parent.title, &existing_titles);
+        let slug = generate_slug(&Some(title.clone()));
 
         sqlx::query(
             r#"
@@ -1345,7 +1559,7 @@ impl SessionStore {
 
         let todos = sqlx::query_as::<_, TodoRow>(
             r#"
-            SELECT session_id, content, status, priority, position,
+            SELECT session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position,
                    time_created, time_updated
             FROM todo WHERE session_id = ?
             ORDER BY position ASC
@@ -1356,13 +1570,17 @@ impl SessionStore {
         .await
         .map_err(db_error)?;
 
-        let mut todo_values: Vec<(String, String, String, String, i64, i64, i64)> = Vec::new();
+        let mut todo_values: Vec<TodoInsertValues> = Vec::new();
         for todo in &todos {
             todo_values.push((
                 child_id.clone(),
+                todo.id.clone(),
                 todo.content.clone(),
                 todo.status.clone(),
                 todo.priority.clone(),
+                todo.blocker.clone(),
+                todo.plan_ref_json.clone(),
+                todo.plan_digest.clone(),
                 todo.position,
                 todo.time_created,
                 todo.time_updated,
@@ -1371,16 +1589,20 @@ impl SessionStore {
 
         if !todo_values.is_empty() {
             let mut todo_query: QueryBuilder<_> = QueryBuilder::new(
-                "INSERT INTO todo (session_id, content, status, priority, position, time_created, time_updated) ",
+                "INSERT INTO todo (session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position, time_created, time_updated) ",
             );
             todo_query.push_values(&todo_values, |mut b, val| {
                 b.push_bind(&val.0)
                     .push_bind(&val.1)
                     .push_bind(&val.2)
                     .push_bind(&val.3)
-                    .push_bind(val.4)
-                    .push_bind(val.5)
-                    .push_bind(val.6);
+                    .push_bind(&val.4)
+                    .push_bind(&val.5)
+                    .push_bind(&val.6)
+                    .push_bind(&val.7)
+                    .push_bind(val.8)
+                    .push_bind(val.9)
+                    .push_bind(val.10);
             });
             todo_query
                 .build()
@@ -1414,6 +1636,7 @@ impl SessionStore {
             selected_model_id: parent.selected_model_id,
             agent: parent.agent.clone(),
             model: parent.model.clone(),
+            origin: SessionOrigin::Explicit,
             time_created: now,
             time_updated: now,
             time_compacting: None,
@@ -1423,12 +1646,21 @@ impl SessionStore {
     }
 
     pub async fn archive(&self, id: &str) -> Result<Session, StorageError> {
+        self.archive_with_cause(id, ARCHIVE_CAUSE_USER).await
+    }
+
+    /// Archive one session, recording why. A user archive and a
+    /// project-removal archive are distinct so a later repository restore
+    /// unarchives only the rows the removal hid.
+    pub async fn archive_with_cause(&self, id: &str, cause: &str) -> Result<Session, StorageError> {
         let now = Utc::now().timestamp_millis();
+        let cause = normalize_archive_cause(cause);
 
         let result = sqlx::query_as::<_, SessionRow>(
-            "UPDATE session SET time_archived = ?, time_updated = ? WHERE id = ? RETURNING *",
+            "UPDATE session SET time_archived = ?, archive_cause = ?, time_updated = ? WHERE id = ? RETURNING *",
         )
         .bind(now)
+        .bind(cause)
         .bind(now)
         .bind(id)
         .fetch_one(&self.pool)
@@ -1442,7 +1674,7 @@ impl SessionStore {
         let now = Utc::now().timestamp_millis();
 
         let result = sqlx::query_as::<_, SessionRow>(
-            "UPDATE session SET time_archived = NULL, time_updated = ? WHERE id = ? RETURNING *",
+            "UPDATE session SET time_archived = NULL, archive_cause = 'user', time_updated = ? WHERE id = ? RETURNING *",
         )
         .bind(now)
         .bind(id)
@@ -1451,6 +1683,93 @@ impl SessionStore {
         .map_err(db_error)?;
 
         Ok(result.into())
+    }
+
+    /// Read the archive cause recorded for one session. Legacy rows default to
+    /// `user`.
+    pub async fn archive_cause(&self, id: &str) -> Result<Option<String>, StorageError> {
+        sqlx::query_scalar("SELECT archive_cause FROM session WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)
+    }
+
+    /// Pin or unpin one session as a stack operation. Appending assigns the
+    /// next dense order; unpinning compacts later pins only. The transaction
+    /// serializes concurrent pin toggles.
+    pub async fn toggle_pin(&self, id: &str) -> Result<SessionPinState, StorageError> {
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM session WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        if exists.is_none() {
+            return Err(StorageError::NotFound(format!("session {id}")));
+        }
+        let current: Option<i64> =
+            sqlx::query_scalar("SELECT pin_order FROM session_pin WHERE session_id = ?")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        let state = if let Some(order) = current {
+            sqlx::query("DELETE FROM session_pin WHERE session_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            sqlx::query("UPDATE session_pin SET pin_order = pin_order - 1 WHERE pin_order > ?")
+                .bind(order)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            SessionPinState {
+                pinned: false,
+                pin_order: None,
+            }
+        } else {
+            let next: i64 =
+                sqlx::query_scalar("SELECT COALESCE(MAX(pin_order), -1) + 1 FROM session_pin")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db_error)?;
+            sqlx::query(
+                "INSERT INTO session_pin (session_id, pin_order, pinned_at) VALUES (?, ?, ?)",
+            )
+            .bind(id)
+            .bind(next)
+            .bind(Utc::now().timestamp_millis())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            SessionPinState {
+                pinned: true,
+                pin_order: Some(next),
+            }
+        };
+        tx.commit().await.map_err(db_error)?;
+        Ok(state)
+    }
+
+    /// All pin rows in stack order (including pins whose session is archived).
+    pub async fn list_pins(&self) -> Result<Vec<SessionPinRecord>, StorageError> {
+        sqlx::query_as::<_, (String, i64, i64)>(
+            "SELECT session_id, pin_order, pinned_at FROM session_pin ORDER BY pin_order ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)
+        .map(|rows| {
+            rows.into_iter()
+                .map(|(session_id, pin_order, pinned_at)| SessionPinRecord {
+                    session_id,
+                    pin_order,
+                    pinned_at,
+                })
+                .collect()
+        })
     }
 
     pub async fn set_share_url(&self, id: &str, url: &str) -> Result<Session, StorageError> {
@@ -1990,6 +2309,94 @@ impl SessionStore {
     }
 }
 
+async fn insert_todo_items(
+    connection: &mut sqlx::SqliteConnection,
+    session_id: &str,
+    items: &[TodoItemInput],
+    existing: Option<&[TodoItem]>,
+) -> Result<Vec<TodoItem>, StorageError> {
+    let now = Utc::now().timestamp_millis();
+    let rows: Vec<TodoInsertValues> = items
+        .iter()
+        .enumerate()
+        .map(|(position, item)| {
+            let id = item
+                .id
+                .clone()
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
+            let previous = existing.and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.id.as_deref() == Some(id.as_str()))
+            });
+            let unchanged = previous.is_some_and(|previous| {
+                previous.content == item.content
+                    && previous.status == item.status
+                    && previous.priority == item.priority
+                    && previous.blocker == item.blocker
+                    && previous.plan_ref_json == item.plan_ref_json
+                    && previous.plan_digest == item.plan_digest
+            });
+            (
+                session_id.to_string(),
+                id,
+                item.content.clone(),
+                item.status.clone(),
+                item.priority.clone(),
+                item.blocker.clone(),
+                item.plan_ref_json.clone(),
+                item.plan_digest.clone(),
+                position as i64,
+                previous.map_or(now, |previous| previous.time_created),
+                if unchanged {
+                    previous.map_or(now, |previous| previous.time_updated)
+                } else {
+                    now
+                },
+            )
+        })
+        .collect();
+    if !rows.is_empty() {
+        let mut query: QueryBuilder<_> = QueryBuilder::new(
+            "INSERT INTO todo (session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position, time_created, time_updated) ",
+        );
+        query.push_values(&rows, |mut builder, row| {
+            builder
+                .push_bind(&row.0)
+                .push_bind(&row.1)
+                .push_bind(&row.2)
+                .push_bind(&row.3)
+                .push_bind(&row.4)
+                .push_bind(&row.5)
+                .push_bind(&row.6)
+                .push_bind(&row.7)
+                .push_bind(row.8)
+                .push_bind(row.9)
+                .push_bind(row.10);
+        });
+        query
+            .build()
+            .execute(&mut *connection)
+            .await
+            .map_err(db_error)?;
+    }
+    Ok(rows
+        .into_iter()
+        .map(|row| TodoItem {
+            session_id: row.0,
+            id: Some(row.1),
+            content: row.2,
+            status: row.3,
+            priority: row.4,
+            blocker: row.5,
+            plan_ref_json: row.6,
+            plan_digest: row.7,
+            position: row.8,
+            time_created: row.9,
+            time_updated: row.10,
+        })
+        .collect())
+}
+
 pub struct TodoStore {
     pool: SqlitePool,
 }
@@ -2002,7 +2409,7 @@ impl TodoStore {
     pub async fn list(&self, session_id: &str) -> Result<Vec<TodoItem>, StorageError> {
         sqlx::query_as::<_, TodoRow>(
             r#"
-            SELECT session_id, content, status, priority, position,
+            SELECT session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position,
                    time_created, time_updated
             FROM todo WHERE session_id = ?
             ORDER BY position ASC
@@ -2020,67 +2427,57 @@ impl TodoStore {
         session_id: &str,
         items: Vec<TodoItemInput>,
     ) -> Result<Vec<TodoItem>, StorageError> {
-        let now = Utc::now().timestamp_millis();
-
         let mut tx = self.pool.begin().await.map_err(db_error)?;
-
         sqlx::query("DELETE FROM todo WHERE session_id = ?")
             .bind(session_id)
             .execute(&mut *tx)
             .await
             .map_err(db_error)?;
-
-        if !items.is_empty() {
-            let todo_values: Vec<(String, String, String, String, i64, i64, i64)> = items
-                .iter()
-                .enumerate()
-                .map(|(i, item)| {
-                    (
-                        session_id.to_string(),
-                        item.content.clone(),
-                        item.status.clone(),
-                        item.priority.clone(),
-                        i as i64,
-                        now,
-                        now,
-                    )
-                })
-                .collect();
-
-            let mut todo_query: QueryBuilder<_> = QueryBuilder::new(
-                "INSERT INTO todo (session_id, content, status, priority, position, time_created, time_updated) ",
-            );
-            todo_query.push_values(&todo_values, |mut b, val| {
-                b.push_bind(&val.0)
-                    .push_bind(&val.1)
-                    .push_bind(&val.2)
-                    .push_bind(&val.3)
-                    .push_bind(val.4)
-                    .push_bind(val.5)
-                    .push_bind(val.6);
-            });
-            todo_query
-                .build()
-                .execute(&mut *tx)
-                .await
-                .map_err(db_error)?;
-        }
-
+        let stored = insert_todo_items(&mut tx, session_id, &items, None).await?;
         tx.commit().await.map_err(db_error)?;
+        Ok(stored)
+    }
 
-        Ok(items
-            .into_iter()
-            .enumerate()
-            .map(|(i, item)| TodoItem {
-                session_id: session_id.to_string(),
-                content: item.content,
-                status: item.status,
-                priority: item.priority,
-                position: i as i64,
-                time_created: now,
-                time_updated: now,
-            })
-            .collect())
+    /// Apply one model operation under an immediate transaction so concurrent
+    /// read-then-write attempts serialize before observing the current list.
+    pub async fn apply(
+        &self,
+        session_id: &str,
+        operation: crate::task_state::TodoOperation,
+        policy: &crate::model_profile::types::TaskStatePolicy,
+    ) -> Result<Vec<TodoItem>, StorageError> {
+        let mut tx = begin_immediate(&self.pool).await.map_err(db_error)?;
+        let rows = sqlx::query_as::<_, TodoRow>(
+            "SELECT session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position, time_created, time_updated FROM todo WHERE session_id = ? ORDER BY position ASC",
+        )
+        .bind(session_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db_error)?;
+        let current_models: Vec<TodoItem> = rows.into_iter().map(TodoItem::from).collect();
+        let current: Vec<crate::task_state::TodoItem> = current_models
+            .iter()
+            .map(crate::task_state::TodoItem::from_session_model)
+            .collect();
+        let state = crate::task_state::TodoState {
+            items: current,
+            ..Default::default()
+        };
+        let candidate = state
+            .candidate_for_operation(operation, policy)
+            .map_err(|error| StorageError::Database(error.to_string()))?;
+        let inputs: Vec<TodoItemInput> = candidate
+            .iter()
+            .map(|item| item.to_session_input(0))
+            .collect();
+        sqlx::query("DELETE FROM todo WHERE session_id = ?")
+            .bind(session_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+        let stored = insert_todo_items(&mut tx, session_id, &inputs, Some(&current_models)).await?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(stored)
     }
 
     pub async fn add(
@@ -2090,30 +2487,38 @@ impl TodoStore {
     ) -> Result<TodoItem, StorageError> {
         let now = Utc::now().timestamp_millis();
 
-        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        let mut tx = begin_immediate(&self.pool).await.map_err(db_error)?;
+        let id = item
+            .id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
 
         let position: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(position) + 1, 0) FROM todo WHERE session_id = ?",
         )
         .bind(session_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(db_error)?;
 
         sqlx::query(
             r#"
-            INSERT INTO todo (session_id, content, status, priority, position, time_created, time_updated)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO todo (session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position, time_created, time_updated)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(session_id)
+        .bind(&id)
         .bind(&item.content)
         .bind(&item.status)
         .bind(&item.priority)
+        .bind(&item.blocker)
+        .bind(&item.plan_ref_json)
+        .bind(&item.plan_digest)
         .bind(position)
         .bind(now)
         .bind(now)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(db_error)?;
 
@@ -2121,9 +2526,13 @@ impl TodoStore {
 
         Ok(TodoItem {
             session_id: session_id.to_string(),
+            id: Some(id),
             content: item.content,
             status: item.status,
             priority: item.priority,
+            blocker: item.blocker,
+            plan_ref_json: item.plan_ref_json,
+            plan_digest: item.plan_digest,
             position,
             time_created: now,
             time_updated: now,
@@ -2140,13 +2549,17 @@ impl TodoStore {
 
         sqlx::query(
             r#"
-            UPDATE todo SET content = ?, status = ?, priority = ?, time_updated = ?
+            UPDATE todo SET id = COALESCE(?, id), content = ?, status = ?, priority = ?, blocker = COALESCE(?, blocker), plan_ref_json = ?, plan_digest = ?, time_updated = ?
             WHERE session_id = ? AND position = ?
             "#,
         )
+        .bind(item.id.as_deref())
         .bind(&item.content)
         .bind(&item.status)
         .bind(&item.priority)
+        .bind(item.blocker.as_deref())
+        .bind(&item.plan_ref_json)
+        .bind(&item.plan_digest)
         .bind(now)
         .bind(session_id)
         .bind(position)
@@ -3201,11 +3614,11 @@ mod event_store_idempotency_tests {
         assert!(error.to_string().contains("identity collision"));
     }
 
-    // ── M016 Work Package A: reconstructed notification event collision ──
+    // ── Reconstructed notification event collision ──
 
     /// A reconstructed event with a different `created_at` but identical
     /// semantic fields must be accepted as the same logical event.
-    /// This reproduces the post-M015 restart defect: process B reconstructs
+    /// This reproduces the later restart defect: process B reconstructs
     /// the notification event with a fresh timestamp after process A
     /// appended it but crashed before `mark_injected`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3414,7 +3827,7 @@ mod event_store_idempotency_tests {
         );
     }
 
-    // ── M016 hardening: cross-process recovery via fresh EventStore ──
+    // ── Hardening: cross-process recovery via fresh EventStore ──
 
     /// Process A persists the parent-session event, then process B (a
     /// fresh `EventStore` over the same pool) reconstructs the event
@@ -3483,5 +3896,231 @@ mod event_store_idempotency_tests {
             .unwrap();
         assert!(store.has_event("tp-event:inject-1").await.unwrap());
         assert!(!store.has_event("tp-event:other").await.unwrap());
+    }
+}
+
+#[cfg(test)]
+mod todo_store_tests {
+    use super::TodoStore;
+    use crate::model_profile::types::TaskStatePolicy;
+    use crate::session::models::TodoItemInput;
+    use crate::task_state::{TodoItem, TodoOperation, TodoPriority, TodoStatus};
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use sqlx::SqlitePool;
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    async fn fixture(max_connections: u32) -> (TempDir, SqlitePool, TodoStore) {
+        let directory = tempfile::tempdir().expect("todo-store fixture directory");
+        let path = directory.path().join("todo-store.db");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(max_connections)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true)
+                    .foreign_keys(true)
+                    .busy_timeout(Duration::from_secs(5)),
+            )
+            .await
+            .expect("open todo-store fixture");
+        sqlx::query("CREATE TABLE session (id TEXT PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .expect("create session parent table");
+        sqlx::query(
+            "CREATE TABLE todo (\
+                session_id TEXT NOT NULL, id TEXT, content TEXT NOT NULL, status TEXT NOT NULL,\
+                priority TEXT NOT NULL, blocker TEXT, plan_ref_json TEXT, plan_digest TEXT, position INTEGER NOT NULL,\
+                time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,\
+                PRIMARY KEY (session_id, position),\
+                FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE\
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("create todo table");
+        for session_id in ["session-1", "session-2"] {
+            sqlx::query("INSERT INTO session (id) VALUES (?)")
+                .bind(session_id)
+                .execute(&pool)
+                .await
+                .expect("seed session parent");
+        }
+        let store = TodoStore::new(pool.clone());
+        (directory, pool, store)
+    }
+
+    fn todo(id: &str, content: &str, status: TodoStatus, blocker: Option<&str>) -> TodoItem {
+        TodoItem {
+            id: id.into(),
+            content: content.into(),
+            status,
+            priority: TodoPriority::Medium,
+            blocker: blocker.map(str::to_owned),
+            plan_ref: None,
+            plan_digest: None,
+        }
+    }
+
+    fn input(item: TodoItem) -> TodoItemInput {
+        item.to_session_input(0)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn persisted_ids_and_blockers_survive_reload_and_operations_are_atomic() {
+        let (_directory, pool, store) = fixture(1).await;
+        let policy = TaskStatePolicy::explicit_todo();
+        let initial = [
+            todo("stable-a", "first", TodoStatus::Pending, None),
+            todo("stable-b", "blocked", TodoStatus::Blocked, Some("waiting")),
+        ];
+        store
+            .set("session-1", initial.iter().cloned().map(input).collect())
+            .await
+            .unwrap();
+
+        let reloaded = TodoStore::new(pool.clone())
+            .list("session-1")
+            .await
+            .unwrap();
+        assert_eq!(reloaded.len(), 2);
+        assert_eq!(reloaded[0].id.as_deref(), Some("stable-a"));
+        assert_eq!(reloaded[0].position, 0);
+        assert_eq!(reloaded[1].id.as_deref(), Some("stable-b"));
+        assert_eq!(reloaded[1].blocker.as_deref(), Some("waiting"));
+        assert_eq!(reloaded[1].position, 1);
+        assert!(TodoStore::new(pool.clone())
+            .list("session-2")
+            .await
+            .unwrap()
+            .is_empty());
+
+        let added = store
+            .apply(
+                "session-1",
+                TodoOperation::Add(todo("stable-c", "third", TodoStatus::Pending, None)),
+                &policy,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            added
+                .iter()
+                .map(|item| item.id.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["stable-a", "stable-b", "stable-c"]
+        );
+
+        let updated = store
+            .apply(
+                "session-1",
+                TodoOperation::Update {
+                    id: "stable-b".into(),
+                    content: Some("still blocked".into()),
+                    status: None,
+                    priority: Some(TodoPriority::High),
+                    blocker: None,
+                    plan_ref: None,
+                },
+                &policy,
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated[0].content, "first");
+        assert_eq!(updated[1].id.as_deref(), Some("stable-b"));
+        assert_eq!(updated[1].content, "still blocked");
+        assert_eq!(updated[1].blocker.as_deref(), Some("waiting"));
+        assert_eq!(updated[1].priority, "high");
+
+        let before_rejection = store.list("session-1").await.unwrap();
+        let error = store
+            .apply(
+                "session-1",
+                TodoOperation::Remove {
+                    id: "missing".into(),
+                },
+                &policy,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("missing"));
+        assert_eq!(
+            serde_json::to_value(store.list("session-1").await.unwrap()).unwrap(),
+            serde_json::to_value(before_rejection).unwrap()
+        );
+
+        let removed = store
+            .apply(
+                "session-1",
+                TodoOperation::Remove {
+                    id: "stable-a".into(),
+                },
+                &policy,
+            )
+            .await
+            .unwrap();
+        assert_eq!(removed.len(), 2);
+        assert_eq!(removed[0].id.as_deref(), Some("stable-b"));
+        assert_eq!(removed[0].blocker.as_deref(), Some("waiting"));
+        assert_eq!(removed[1].id.as_deref(), Some("stable-c"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_apply_transactions_return_one_complete_replace_each() {
+        let (_directory, pool, store) = fixture(4).await;
+        let policy = TaskStatePolicy::explicit_todo();
+        let left_store = TodoStore::new(pool.clone());
+        let right_store = TodoStore::new(pool.clone());
+        let left = TodoOperation::Replace(vec![todo(
+            "left",
+            "left outcome",
+            TodoStatus::Pending,
+            None,
+        )]);
+        let right = TodoOperation::Replace(vec![todo(
+            "right",
+            "right outcome",
+            TodoStatus::Pending,
+            None,
+        )]);
+
+        let (left_result, right_result) = tokio::join!(
+            left_store.apply("session-1", left, &policy),
+            right_store.apply("session-1", right, &policy),
+        );
+        let left_result = left_result.expect("first apply returns a defined result");
+        let right_result = right_result.expect("second apply returns a defined result");
+        let final_rows = serde_json::to_value(store.list("session-1").await.unwrap()).unwrap();
+        assert!(
+            final_rows == serde_json::to_value(left_result).unwrap()
+                || final_rows == serde_json::to_value(right_result).unwrap(),
+            "serialized replacement leaves one complete outcome, never a mixed list: {final_rows:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn plan_address_and_digest_survive_store_reload() {
+        let (_directory, _pool, store) = fixture(1).await;
+        let address = crate::plan_corpus::PlanAddress::new("plans/roadmap.md", "phase-one")
+            .expect("valid plan address");
+        let mut item = todo("linked", "Implement phase one", TodoStatus::Pending, None);
+        item.plan_ref = Some(address.clone());
+        item.plan_digest = Some("3f5a9c21".into());
+        store
+            .set("session-1", vec![input(item)])
+            .await
+            .expect("persist linked todo");
+
+        let reloaded = store.list("session-1").await.expect("reload linked todo");
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(
+            reloaded[0].plan_ref_json.as_deref(),
+            Some(serde_json::to_string(&address).unwrap().as_str())
+        );
+        assert_eq!(reloaded[0].plan_digest.as_deref(), Some("3f5a9c21"));
+        let domain = crate::task_state::TodoItem::from_session_model(&reloaded[0]);
+        assert_eq!(domain.plan_ref, Some(address));
+        assert_eq!(domain.plan_digest.as_deref(), Some("3f5a9c21"));
     }
 }

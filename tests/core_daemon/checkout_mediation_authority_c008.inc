@@ -1,6 +1,6 @@
-//! C008 qualification: the mediation gate's *authority* is complete.
+//! Qualification: the mediation gate's *authority* is complete.
 //!
-//! C004 proved that CodeGG's non-broker checkout writers are mediated. It did
+//! Proved that CodeGG's non-broker checkout writers are mediated. It did
 //! not prove that the gate is a real authority, and the 2026-10-23 review
 //! found five ways it was not:
 //!
@@ -87,8 +87,7 @@ async fn a_reserved_checkout_is_refused_past_the_list_cap() {
         .expect("seed an ordinary managed worktree row");
     }
 
-    // The capped list is the defect this milestone closes: it returns the
-    // oldest rows, so it cannot see the reserved checkout at all.
+    // The capped query returns only the oldest rows and can miss the reserved checkout.
     let capped: Vec<String> = sqlx::query_scalar(
         "SELECT worktree_id FROM managed_worktree WHERE state <> 'removed' \
          ORDER BY created_at LIMIT ?",
@@ -143,14 +142,9 @@ async fn a_reserved_checkout_is_refused_past_the_list_cap() {
 // ---------------------------------------------------------------------------
 
 /// An identifier the workspace registry cannot resolve is refused, not
-/// skipped.
+/// skipped by checkpoint restore or LSP apply.
 ///
-/// The gate used to resolve the workspace with a stricter rule than the
-/// effect, so an identifier the effect could resolve left the gate with no
-/// target: the write went *unmediated*. The gate now refuses instead, and it
-/// refuses on both the checkpoint-restore and the LSP-apply path.
-///
-/// M005 corrective C008 (implementation review): the refusal is an
+/// The refusal is an
 /// **unresolved target**, not an observed reservation. It carries its own
 /// error code (`checkout_target_unresolved`) and its own recovery text,
 /// because a caller whose workspace cannot be resolved has no group to wait

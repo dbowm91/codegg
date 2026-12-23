@@ -411,9 +411,7 @@ mod tests {
 
     #[test]
     fn finding_id_covers_all_categories() {
-        // Exercises the serde_json::to_string(category) path in
-        // make_finding_id/deterministic_id for every variant so a
-        // serialization regression fails `cargo test`, not production.
+        // Exercise deterministic ID serialization for every security category.
         let categories = [
             super::SecurityCategory::SecretExposure,
             super::SecurityCategory::DangerousCommand,

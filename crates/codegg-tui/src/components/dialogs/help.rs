@@ -1,22 +1,8 @@
 //! The help box.
 //!
-//! # The route, and why it is not the mode
+//! # One read-only route
 //!
-//! ADR-0042 part 7 gives the copy gesture to this box: `space` opens the
-//! composer's help, and `y` in that box copies the composer's selection to
-//! the system clipboard. The `/help` command's box does **not** carry the
-//! verb — it is opened to type a query, and `y` there is a filter character.
-//!
-//! The obvious discriminator is the **mode**, and it is not enough. A
-//! `/help` box starts in Insert and `Esc` moves it to Normal
-//! ([`HelpDialog::handle_key`]), so a mode-only rule would make `y` copy in a
-//! box that must not copy. A `space`-opened box can be switched to Insert
-//! with `Enter`, where `y` must stay a filter character. The mode is a
-//! *consequence* of the route, not a substitute for it.
-//!
-//! So the route is carried **into** the widget with the open request
-//! ([`HelpRoute`]), and the widget never infers it. One gesture, one owner:
-//! the copy verb belongs to the composer's help and to no other surface.
+//! ADR-0100: `?`, `/help` and the docked panel share one read-only box; copy stays in the composer's contextual space menu.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -74,9 +60,14 @@ impl HelpRow {
         })
     }
 
-    /// The single rendered line for this row, matching `build_help_lines`
-    /// formatting so an unfiltered row looks exactly as it used to.
+    /// Render this row with `build_help_lines` formatting.
+    ///
+    /// A row with no key is a header line (the profile banner) and renders its
+    /// action verbatim, so the filtered view matches the unfiltered one.
     fn render_line(&self) -> String {
+        if self.key.is_empty() {
+            return self.action.clone();
+        }
         let condition_note = match self.condition.as_deref() {
             Some(c) if !c.is_empty() => format!(" ({c})"),
             _ => String::new(),
@@ -94,19 +85,12 @@ pub struct HelpDialog {
     scroll: usize,
     /// Whether the filter currently has the keyboard.
     mode: InputMode,
-    /// How this box was opened.
-    ///
-    /// Carried in with the open request, because the copy gesture belongs to
-    /// the composer's help and to no other box — and the mode cannot say
-    /// which box this is. See the module docs.
+    /// How this box was opened. ADR-0100 leaves one read-only route.
     route: HelpRoute,
     /// The configuration the content was built from.
     ///
-    /// The route selects **content** as well as behaviour — the chord route's
-    /// box lists the copy gesture and the command route's box does not — so a
-    /// route change has to rebuild the content rather than only relabel it.
-    /// The two are kept so the rebuild uses the same configuration the first
-    /// build did.
+    /// The configuration the content was built from is kept so a route change
+    /// rebuilds the content rather than only relabelling it.
     vim_mode: bool,
     /// The mode the content was built around: the section listed first, and
     /// the mode the filter starts in.
@@ -160,10 +144,7 @@ impl HelpDialog {
             InputMode::Insert => HelpMode::Insert,
             InputMode::Normal => HelpMode::Normal,
         };
-        // The default route is the one that **cannot** copy, so a box built
-        // without a route — the pre-rendered constructor, the docked panel —
-        // is inert rather than armed. `with_route` rebuilds the content when
-        // the route does change.
+        // One read-only route since ADR-0100: the box never copies.
         let route = HelpRoute::Command;
         let help_lines = build_help_lines(vim_mode, active_mode, route);
         let rows = searchable_help_rows(vim_mode, active_mode, route);
@@ -180,19 +161,9 @@ impl HelpDialog {
         }
     }
 
-    /// Mark this box as the composer's help chord.
-    ///
-    /// The builder exists because the route is a property of the *open
-    /// request*, and the request is what carries it: the app's
-    /// `open_dialog(Dialog::Help(route))` has to name a route, so a call
-    /// site cannot forget one. The docked help panel and the pre-rendered
-    /// constructor are the app's help and keep the default route.
+    /// Set the box's open route (one read-only route since ADR-0100).
     pub fn with_route(mut self, route: HelpRoute) -> Self {
         self.route = route;
-        // The route selects **content** as well as behaviour: the chord
-        // route's box lists the copy gesture and the command route's box does
-        // not. Relabelling the box without rebuilding its content would leave
-        // the chord route teaching a gesture it does not have.
         self.help_lines = build_help_lines(self.vim_mode, self.active_mode, self.route);
         self.rows = searchable_help_rows(self.vim_mode, self.active_mode, self.route);
         self
@@ -201,6 +172,33 @@ impl HelpDialog {
     /// How this box was opened.
     pub fn route(&self) -> HelpRoute {
         self.route
+    }
+
+    /// Append the active resolver's configured bindings as an `Active bindings`
+    /// section, so the box describes what the user's config did rather than
+    /// only the shipped static table.
+    ///
+    /// Rows come from the active resolver (`EditorKeymap`), and carry the same
+    /// `HelpRow` shape so the filter searches them like any other row.
+    pub fn with_keymap(mut self, keymap: &crate::editor_keymap::EditorKeymap) -> Self {
+        let rows = keymap.help_rows();
+        if rows.is_empty() {
+            return self;
+        }
+        self.help_lines.push(String::new());
+        self.help_lines.push("Active bindings".to_string());
+        self.help_lines.push(String::new());
+        for (key, action, scope) in rows {
+            let row = HelpRow {
+                key,
+                action: format!("{action} ({scope})"),
+                condition: None,
+                section: "Active bindings".to_string(),
+            };
+            self.help_lines.push(row.render_line());
+            self.rows.push(row);
+        }
+        self
     }
 
     /// Rows matching the current query, or every row when the query is empty.
@@ -270,9 +268,13 @@ impl HelpDialog {
         self.scroll = 0;
     }
 
-    /// Number of rows the filter currently admits.
+    /// Number of displayed lines or rows the current view admits.
+    ///
+    /// An unfiltered structured view paints the section headers and blank
+    /// separators from `help_lines`, so its scroll space is the line count,
+    /// not the entry count. Only a filtered view paints one row per match.
     fn result_count(&self) -> usize {
-        if self.rows.is_empty() {
+        if self.rows.is_empty() || self.query.trim().is_empty() {
             self.help_lines.len()
         } else {
             self.visible_rows().len()
@@ -361,6 +363,12 @@ fn searchable_help_rows(vim_mode: bool, active_mode: HelpMode, route: HelpRoute)
     }
 
     let mut out = Vec::new();
+    out.push(HelpRow {
+        key: String::new(),
+        action: format!("Editor profile: {}", if vim_mode { "VIM" } else { "Helix" }),
+        condition: None,
+        section: "Profile".to_string(),
+    });
     for mode in order {
         let section = match mode {
             HelpMode::Insert => "Insert Mode",
@@ -381,6 +389,14 @@ fn searchable_help_rows(vim_mode: bool, active_mode: HelpMode, route: HelpRoute)
 }
 
 impl Component for HelpDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.mode == InputMode::Insert {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
+
     /// Answers the docking gesture itself, under its own mode check — in
     /// Insert, `Shift+L` is the letter `L` and must reach the filter. The
     /// host's central gate must therefore leave this dialog alone.
@@ -407,23 +423,20 @@ impl Component for HelpDialog {
             KeyCode::Down => self.scroll_by(1),
             KeyCode::PageUp => self.scroll_by(-PAGE_STEP),
             KeyCode::PageDown => self.scroll_by(PAGE_STEP),
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                self.scroll_by(-PAGE_STEP)
+            }
+            KeyCode::Char('d') if key.modifiers == KeyModifiers::CONTROL => {
+                self.scroll_by(PAGE_STEP)
+            }
             KeyCode::Home => self.scroll = 0,
             KeyCode::End => self.scroll = self.result_count().saturating_sub(1),
             KeyCode::Backspace if self.mode == InputMode::Insert => self.pop_query(),
             KeyCode::Esc => {
                 if self.mode == InputMode::Insert {
-                    // Leave Insert the way every other box here does, with
-                    // the filter intact — that is where the directional and
-                    // the `q` exit live.
                     self.mode = InputMode::Normal;
-                } else if self.query.is_empty() {
-                    return Some(TuiMsg::CloseDialog);
                 } else {
-                    // Esc clears an active filter first and closes only when
-                    // there is nothing to clear, so one Esc never discards a
-                    // query the user is midway through typing.
-                    self.query.clear();
-                    self.scroll = 0;
+                    return Some(TuiMsg::CloseDialog);
                 }
             }
             KeyCode::Enter => self.mode = InputMode::Insert,
@@ -432,21 +445,6 @@ impl Component for HelpDialog {
             }
             KeyCode::Char('i') | KeyCode::Char('a') if self.mode == InputMode::Normal => {
                 self.mode = InputMode::Insert;
-            }
-            // The copy gesture. ADR-0042 part 7: `y` in the box the `space`
-            // chord opened copies the composer's selection to the system
-            // clipboard.
-            //
-            // The **route** decides, not the mode. A `/help` box reaches
-            // Normal with `Esc` — where a mode-only rule would make `y` copy
-            // in a box that must not copy — and a `space` box reaches Insert
-            // with `Enter`, where `y` must stay a filter character.
-            //
-            // It **returns** the message rather than copying. The focused
-            // component is a clone of the dialog, and a clone cannot reach
-            // the app's composer; the app performs the copy.
-            KeyCode::Char('y') if self.mode == InputMode::Normal && self.route.owns_copy() => {
-                return Some(TuiMsg::CopyComposerSelection);
             }
             // `j`/`k` are navigation *only* in Normal. While Insert is live
             // they have to be typeable so `help` itself can be searched for.
@@ -495,8 +493,7 @@ impl HelpDialog {
         let chunks = Layout::vertical([
             Constraint::Length(3), // title
             Constraint::Length(3), // filter
-            Constraint::Min(1),    // content
-            Constraint::Length(3), // footer
+            Constraint::Min(1),    // content, whose bottom edge carries the verbs
         ])
         .split(area);
 
@@ -569,24 +566,12 @@ impl HelpDialog {
             .map(|line| Line::from(Span::styled(line, Style::default().fg(theme.foreground))))
             .collect();
 
-        let content_inner = Section::plain(theme).draw(chunks[2], buf);
-        Widget::render(Paragraph::new(visible_lines), content_inner, buf);
-
-        let mut scrollbar_state = ScrollbarState::new(total_lines).position(self.scroll);
-        StatefulWidget::render(
-            Scrollbar::default()
-                .orientation(ScrollbarOrientation::VerticalRight)
-                .style(Style::default().fg(theme.primary)),
-            chunks[2],
-            buf,
-            &mut scrollbar_state,
-        );
-
-        // ── Footer ──────────────────────────────────────────────────────
+        // The verbs are chrome, so the content box's bottom edge carries them
+        // instead of a fourth box that existed only to hold one row of text.
         // Mode-specific, because the keys that differ are exactly the ones a
-        // user reaches for and then finds do nothing.
-        // One row, one producer, and the exit leads: the footer is clipped by
-        // the box's width, and `Esc` is the key that changes the mode.
+        // user reaches for and then finds do nothing. One row, one producer,
+        // and the exit leads: the edge is clipped by the box's width, and `Esc`
+        // is the key that changes the mode.
         let mut hint = HintLine::new();
         match (self.mode, filtering) {
             (InputMode::Insert, true) => {
@@ -602,14 +587,14 @@ impl HelpDialog {
                     .push("type", "to filter");
             }
             (InputMode::Normal, true) => {
-                hint.push_required("Esc", "clear filter")
+                hint.push_required("Esc", "close")
                     .push("↑/↓", "scroll")
                     .push("PgUp/PgDn", "page")
                     .push("i", "insert")
                     .push("q", "close");
             }
             (InputMode::Normal, false) => {
-                hint.push_required("Esc", "clear filter")
+                hint.push_required("Esc", "close")
                     .push("↑/↓", "scroll")
                     .push("PgUp/PgDn", "page")
                     .push("i", "insert")
@@ -617,15 +602,20 @@ impl HelpDialog {
                     .push("q", "close");
             }
         }
-        let footer_text = hint.render(0);
-        let footer_inner = Section::plain(theme).draw(chunks[3], buf);
-        Widget::render(
-            Paragraph::new(Line::from(Span::styled(
-                footer_text,
-                Style::default().fg(theme.secondary),
-            ))),
-            footer_inner,
+        let budget = usize::from(chunks[2].width.saturating_sub(4)).max(1);
+        let content_inner = Section::plain(theme)
+            .hint(&hint.render(budget))
+            .draw(chunks[2], buf);
+        Widget::render(Paragraph::new(visible_lines), content_inner, buf);
+
+        let mut scrollbar_state = ScrollbarState::new(total_lines).position(self.scroll);
+        StatefulWidget::render(
+            Scrollbar::default()
+                .orientation(ScrollbarOrientation::VerticalRight)
+                .style(Style::default().fg(theme.primary)),
+            chunks[2],
             buf,
+            &mut scrollbar_state,
         );
     }
 }
@@ -805,9 +795,7 @@ mod tests {
 
     #[test]
     fn the_retired_switcher_chord_is_not_advertised() {
-        // `Ctrl+Alt+W` was retired in favour of `Shift+S`. Help must not
-        // keep naming a key that no longer does anything, or it teaches a
-        // binding that silently fails.
+        // Do not advertise `Ctrl+Alt+W`; `Shift+S` is the switcher binding.
         let rows: Vec<_> = [
             crate::input::HelpMode::Insert,
             crate::input::HelpMode::Normal,
@@ -873,34 +861,24 @@ mod tests {
     }
 
     #[test]
-    fn esc_leaves_insert_then_clears_the_filter_then_closes() {
+    fn esc_leaves_insert_then_closes_without_clearing_the_filter() {
         let mut d = dialog();
         for ch in "panel".chars() {
             d.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
         }
-        // Esc from Insert leaves the mode, keeping the filter — that is where
-        // the directional that docks this box lives.
-        assert!(
-            d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-                .is_none(),
-            "Esc must leave Insert, not close the dialog"
+        assert_eq!(
+            d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            None,
+            "Esc leaves Insert without closing"
         );
         assert_eq!(d.input_mode(), InputMode::Normal);
         assert_eq!(d.query(), "panel", "the filter survives the mode change");
-
-        // A second Esc clears, and must NOT close.
-        assert!(
-            d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-                .is_none(),
-            "the next Esc must clear the filter, not close the dialog"
-        );
-        assert_eq!(d.query(), "");
-
-        // A third Esc closes.
         assert_eq!(
             d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-            Some(TuiMsg::CloseDialog)
+            Some(TuiMsg::CloseDialog),
+            "one Normal-mode Esc closes even with a query"
         );
+        assert_eq!(d.query(), "panel", "closing does not clear the query first");
     }
 
     #[test]
@@ -920,8 +898,8 @@ mod tests {
     }
 
     #[test]
-    fn q_closes_from_normal_mode_only() {
-        // `q` is the Normal-mode exit, the same shape every other panel uses.
+    fn q_remains_a_normal_mode_close_alias() {
+        // `q` is an optional alias; Esc remains the primary close key.
         // In Insert it must remain a searchable letter.
         let mut d = dialog();
         assert!(d
@@ -931,7 +909,6 @@ mod tests {
         assert!(d
             .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .is_none());
-        d.query.clear();
         assert_eq!(
             d.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)),
             Some(TuiMsg::CloseDialog)
@@ -1051,58 +1028,74 @@ mod tests {
     #[test]
     fn control_modified_keys_do_not_pollute_the_query() {
         let mut d = dialog();
+        assert!(d.result_count() > PAGE_STEP as usize);
+
         d.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert_eq!(
+            d.scroll_offset(),
+            PAGE_STEP as usize,
+            "Ctrl+D must page forward"
+        );
         assert_eq!(d.query(), "", "Ctrl+D must not be typed into the filter");
+
+        d.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(d.scroll_offset(), 0, "Ctrl+U must page backward");
+        assert_eq!(d.query(), "", "Ctrl+U must not be typed into the filter");
     }
 
-    // ── The route, and the copy gesture ──────────────────────────────────
+    #[test]
+    fn control_paging_clamps_at_both_ends() {
+        let mut d = dialog();
+        let last = d.result_count().saturating_sub(1);
+        let down = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        let up = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
 
-    /// The composer's help chord, in Normal mode — where the copy verb lives.
-    fn chord_dialog(mode: InputMode) -> HelpDialog {
-        HelpDialog::new_with_mode(Arc::new(Theme::dark()), false, mode).with_route(HelpRoute::Chord)
+        for _ in 0..d.result_count() {
+            d.handle_key(up);
+        }
+        assert_eq!(
+            d.scroll_offset(),
+            0,
+            "repeated Ctrl+U clamps at the first row"
+        );
+
+        for _ in 0..d.result_count() {
+            d.handle_key(down);
+        }
+        assert_eq!(
+            d.scroll_offset(),
+            last,
+            "repeated Ctrl+D clamps at the last row"
+        );
     }
 
-    /// The app's help — the `/help` command, and the docked panel.
+    // ── The read-only help box ────────────────────────────────────────────
+
     fn command_dialog(mode: InputMode) -> HelpDialog {
         HelpDialog::new_with_mode(Arc::new(Theme::dark()), false, mode)
             .with_route(HelpRoute::Command)
     }
 
     #[test]
-    fn the_chord_route_copies_in_normal_mode() {
-        let mut d = chord_dialog(InputMode::Normal);
-        let msg = d.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-        assert!(
-            matches!(msg, Some(TuiMsg::CopyComposerSelection)),
-            "the composer's help box must offer the copy gesture"
-        );
-    }
-
-    #[test]
-    fn the_command_route_never_copies_even_in_normal_mode() {
+    fn the_help_box_never_copies_in_normal_mode() {
         let mut d = command_dialog(InputMode::Normal);
         let msg = d.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-        assert!(msg.is_none(), "the `/help` box must not copy");
+        assert!(msg.is_none(), "the help box must not copy after ADR-0100");
     }
 
     #[test]
-    fn a_command_route_box_that_esc_reaches_normal_still_does_not_copy() {
-        // The case the mode alone cannot answer: a `/help` box starts in
-        // Insert, and `Esc` moves it to Normal — where a mode-only rule
-        // would make `y` copy in a box that must not copy.
+    fn a_help_box_that_esc_reaches_normal_still_does_not_copy() {
         let mut d = command_dialog(InputMode::Insert);
         d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(d.input_mode(), InputMode::Normal);
 
         let msg = d.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-        assert!(msg.is_none(), "a `/help` box must not copy");
+        assert!(msg.is_none(), "a help box must not copy");
     }
 
     #[test]
-    fn a_chord_route_box_in_insert_mode_filters_instead_of_copying() {
-        // The mirror image: a `space`-opened box can be switched to Insert
-        // with `Enter`, and `y` there is a filter character.
-        let mut d = chord_dialog(InputMode::Insert);
+    fn a_help_box_in_insert_mode_filters_y_instead_of_copying() {
+        let mut d = command_dialog(InputMode::Insert);
         let msg = d.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
         assert!(msg.is_none(), "Insert mode filters; it does not copy");
         assert_eq!(d.query(), "y");
@@ -1110,8 +1103,6 @@ mod tests {
 
     #[test]
     fn the_default_route_never_copies() {
-        // A box built without a route — the pre-rendered constructor, or the
-        // docked panel — must not offer the copy gesture.
         let mut d = HelpDialog::new(Arc::new(Theme::dark()), vec!["a".to_string()]);
         assert_eq!(d.route(), HelpRoute::Command);
         let msg = d.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
@@ -1124,5 +1115,120 @@ mod tests {
         let d = HelpDialog::new(Arc::new(Theme::dark()), lines);
         assert!(d.rows.is_empty());
         assert_eq!(d.result_count(), 20);
+    }
+}
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn frame_rows(dialog: &mut HelpDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn control_paging_renders_the_top_and_bottom_of_the_list() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = HelpDialog::new_with_mode(Arc::clone(&theme), false, InputMode::Insert);
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let first = dialog
+            .visible_rows()
+            .first()
+            .expect("help has a first row")
+            .render_line();
+        let last = dialog
+            .visible_rows()
+            .last()
+            .expect("help has a last row")
+            .render_line();
+        let first_fragment: String = first.chars().take(12).collect();
+        let last_fragment: String = last.chars().take(12).collect();
+
+        let top = frame_rows(&mut dialog, rect, &theme).join("\n");
+        assert!(
+            top.contains(&first_fragment),
+            "the initial frame starts at the first row: {top}"
+        );
+
+        let down = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        for _ in 0..dialog.result_count() {
+            dialog.handle_key(down);
+        }
+        let bottom = frame_rows(&mut dialog, rect, &theme).join("\n");
+        assert!(
+            bottom.contains(&last_fragment),
+            "the final frame reaches the last row: {bottom}"
+        );
+    }
+
+    #[test]
+    fn the_help_verbs_ride_the_content_boxs_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = HelpDialog::new_with_mode(Arc::clone(&theme), false, InputMode::Insert);
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = frame_rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("PgUp/PgDn page"),
+            "the help verbs must be on the bottom edge: {last:?}"
+        );
+        // The content box's own scrollbar paints its arrow over the
+        // bottom-right corner, so the edge is identified by its left corner
+        // rather than by a corner this box shares with a thumb.
+        assert!(
+            last.starts_with('└') && (last.ends_with('┘') || last.ends_with('▼')),
+            "the hint row must be the content box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("PgUp/PgDn page")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
+
+        // Normal mode advertises a different row, on the same edge. This
+        // width's budget drops whole verbs from the end — `Shift+L dock` and
+        // `q close` do not fit here — so the row is checked for the mode's
+        // leading vocabulary rather than for its whole list. Dropping a verb
+        // is the designed behaviour; clipping one mid-key is not.
+        let mut normal = HelpDialog::new_with_mode(Arc::clone(&theme), false, InputMode::Normal);
+        let normal_rows = frame_rows(&mut normal, rect, &theme);
+        let last = normal_rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc close") && last.contains("i insert"),
+            "the Normal-mode verbs must reach the bottom edge: {last:?}"
+        );
+        assert!(
+            !last.contains("Esc normal"),
+            "the Normal-mode edge still teaches the Insert-mode key: {last:?}"
+        );
+        assert!(
+            normal_rows[..normal_rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Esc close")),
+            "a Normal-mode body row still carries the verbs: {normal_rows:#?}"
+        );
     }
 }

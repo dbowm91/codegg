@@ -13,7 +13,7 @@ use codegg_core::workspace::ExecutionContext;
 /// The daemon-issued connection identity used when a durable origin
 /// attribution is restored into a principal.
 ///
-/// M005 corrective C009. The attribution row carries the principal, kind,
+/// The attribution row carries the principal, kind,
 /// auth method, and transport class; it does not carry the connection that
 /// owned the binding, because the restored principal outlives that
 /// connection. A fixed daemon-owned id records that the restoration was
@@ -23,7 +23,7 @@ pub const RESTORED_ORIGIN_CLIENT_ID: &str = "codegg-daemon-origin";
 /// Restore the transport-bound principal recorded in a durable origin
 /// attribution.
 ///
-/// M005 corrective C009. The attribution row was written by the daemon at
+/// The attribution row was written by the daemon at
 /// the request admission boundary with [`codegg_core::authorization::OriginAttribution::from_authority`],
 /// from the transport-bound principal and its authorization decision. This
 /// is therefore lossless restoration of already-admitted durable
@@ -45,7 +45,7 @@ pub fn principal_from_origin_attribution(
 /// Read the durable origin attribution for a scope and restore it as a
 /// trusted execution-audit context.
 ///
-/// M005 corrective C009. The daemon writes the transport-bound principal and
+/// The daemon writes the transport-bound principal and
 /// its authorization decision into the durable origin-attribution store at
 /// the admission boundary. This reads that row back and rebuilds the trusted
 /// context from it — lossless restoration of already-admitted attribution,
@@ -127,7 +127,7 @@ pub struct SessionToolContext {
     pub lsp_service: Option<Arc<crate::lsp::service::LspService>>,
     /// Daemon-owned canonical document state used to serialize preview apply.
     pub document_service: Option<Arc<crate::document_service::DocumentService>>,
-    /// Explicit runtime-owned search/MCP context (M005). When `Some`,
+    /// Explicit runtime-owned search/MCP context. When `Some`,
     /// search/evidence wrappers execute against this context instead of
     /// any process-global slot. Turn construction bootstraps this
     /// before building the registry; when `None`, the registry falls
@@ -140,7 +140,7 @@ pub struct SessionToolContext {
     pub research_provider: Option<Arc<dyn crate::provider::Provider>>,
     /// Model id paired with [`Self::research_provider`].
     pub research_model: Option<String>,
-    /// M005 execution-reliability: resolved sandbox profile for this
+    /// Execution-reliability: resolved sandbox profile for this
     /// session/turn. `None` means the `WorkspaceWrite` default. Daemon
     /// turn construction threads the persisted principal preference here;
     /// child construction narrows it against the parent ceiling.
@@ -148,12 +148,16 @@ pub struct SessionToolContext {
     pub memory_store: Option<Arc<codegg_core::memory::MemoryStore>>,
     pub project_identity: Option<String>,
     pub extension_catalog: Option<Arc<crate::plugin::marketplace::MarketplaceService>>,
-    /// M005 corrective C005: the process admission policy for this session's
+    /// The process admission policy for this session's
     /// checkout scope.
     ///
     /// `None` leaves the session on the ordinary profile, where processes
     /// are unrestricted.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
+    /// Remote execution binding when this registry is being built for a
+    /// remote workspace session. The registry is constructed over a local
+    /// coordinator template and then converted into a remote proxy registry.
+    pub remote_execution: Option<Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
 }
 
 /// Build a session-scoped [`ToolRegistry`] with default tools, goal tools,
@@ -184,6 +188,36 @@ pub fn build_session_tool_registry(
     execution: Arc<ExecutionContext>,
     session_context: SessionToolContext,
 ) -> (ToolRegistry, Arc<dyn ContextArtifactStore>) {
+    build_session_tool_registry_with_run_store_root(
+        config,
+        pool,
+        session_id,
+        task_tool_runtime,
+        task_state_policy,
+        parent_model,
+        execution,
+        session_context,
+        None,
+    )
+}
+
+/// Build the canonical session registry with an explicit optional run-store root.
+/// The execution node uses its own disposable scratch directory; ordinary sessions
+/// retain the workspace-local default above.
+// Keep this established public wiring signature explicit; bundling its resolved inputs would
+// churn the API and callers for this lint alone.
+#[allow(clippy::too_many_arguments)]
+pub fn build_session_tool_registry_with_run_store_root(
+    config: &Config,
+    pool: Option<SqlitePool>,
+    session_id: &str,
+    task_tool_runtime: Option<&crate::agent::task_tool_runtime::TaskToolRuntime>,
+    task_state_policy: TaskStatePolicy,
+    parent_model: Option<String>,
+    execution: Arc<ExecutionContext>,
+    session_context: SessionToolContext,
+    run_store_root: Option<std::path::PathBuf>,
+) -> (ToolRegistry, Arc<dyn ContextArtifactStore>) {
     let SessionToolContext {
         working_directory,
         submission,
@@ -206,10 +240,12 @@ pub fn build_session_tool_registry(
         research_model,
         sandbox_profile,
         memory_store,
-        project_identity: _,
+        project_identity,
         extension_catalog,
         process_admission,
+        remote_execution,
     } = session_context;
+    let is_remote = remote_execution.is_some();
     let todo_state = Arc::new(tokio::sync::Mutex::new(crate::task_state::TodoState::new()));
     let preview_apply_locks = workspace_locks.clone();
     let preview_apply_lsp_service = lsp_service.clone();
@@ -227,7 +263,7 @@ pub fn build_session_tool_registry(
 
     let integrated = integrated_config::resolve_integrated_config(config);
 
-    // Explicit search/MCP runtime context (M005): prefer the
+    // Explicit search/MCP runtime context: prefer the
     // bootstrapped context threaded through `SessionToolContext`,
     // otherwise derive an isolated config-only context (no shared
     // service). Neither path reads the deprecated process-global slots.
@@ -239,12 +275,13 @@ pub fn build_session_tool_registry(
 
     // Bind run-store access to the execution workspace, never process-global cwd.
     let run_store: Option<Arc<dyn codegg_core::run_store::RunStore>> = {
-        let root = execution.workspace_root.join(".codegg").join("runs");
+        let root =
+            run_store_root.unwrap_or_else(|| execution.workspace_root.join(".codegg").join("runs"));
         let store = codegg_core::run_store::FsRunStore::new(root);
         Some(Arc::new(store) as Arc<dyn codegg_core::run_store::RunStore>)
     };
 
-    // C007: build the private index publication backend. The journal lives
+    // Build the private index publication backend. The journal lives
     // in the **daemon's** session pool, which is the same pool the startup
     // reconciler reads, so a publication recorded by a turn is resolvable by
     // the next daemon start.
@@ -285,6 +322,7 @@ pub fn build_session_tool_registry(
         document_service: document_service.clone(),
         lsp_preview_registry: None,
         tool_backends: crate::tool::ToolBackendConfig::from_config(config),
+        browser: config.browser.clone(),
         context_artifact_store: if context_read_enabled {
             Some(artifact_store.clone())
         } else {
@@ -319,89 +357,105 @@ pub fn build_session_tool_registry(
         sandbox_profile,
         memory_store,
         memory_read_scope: Some(
-            codegg_core::memory::MemoryReadScope::resolve(
-                project_id.as_ref(),
-                Some(&execution.workspace_root),
-            )
+            if is_remote {
+                codegg_core::memory::MemoryReadScope::resolve(project_id.as_ref(), None)
+            } else {
+                codegg_core::memory::MemoryReadScope::resolve(
+                    project_id.as_ref(),
+                    Some(&execution.workspace_root),
+                )
+            }
             .with_session_id(session_id),
         ),
+        project_identity,
         extension_catalog,
-        // M005 corrective C005: carry the process admission policy into the
+        // Carry the process admission policy into the
         // registry so the broker's final dispatch and every tool's
         // pre-spawn check see the same authority.
-        process_admission: process_admission.clone(),
+        process_admission: if is_remote {
+            None
+        } else {
+            process_admission.clone()
+        },
     });
+    // This refusing stub is installed only on the owning session registry.
+    // Delegated loops build an independent narrowed registry and cannot advertise it.
+    tool_registry.register(crate::advisor::AdvisorTool);
 
-    if let (Some(pool), Some(session_id), Some(root)) = (
-        pool.clone(),
-        Some(session_id.to_owned()),
-        Some(execution.workspace_root.clone()),
-    ) {
-        // M007-I (work package B): the proposal tool writes the promotion
-        // record into the daemon's own store, keyed on the canonical
-        // workspace. The rooted tool replaces the unrooted registration the
-        // base registry carries, so the tool can never record a proposal
-        // against a namespace the daemon does not own.
-        tool_registry.register(crate::tool::skill_proposal::SkillProposalTool::new(
+    if !is_remote {
+        if let (Some(pool), Some(session_id), Some(root)) = (
             pool.clone(),
-            execution.workspace_id.as_str(),
-            execution.workspace_root.clone(),
-            crate::core::daemon_skills::default_habit_root(),
-        ));
-        // M003 (harness practice adoption): `present` verifies a declared
-        // deliverable against the turn's durable edit checkpoint before the
-        // declaration is recorded. It is registered here, in the daemon's
-        // per-turn registry, and deliberately NOT in
-        // `ToolRegistry::with_defaults`: a delegated child builds its registry
-        // through `with_options`, so this is the same denial mechanism that
-        // keeps every unreviewed tool out of a child. A child's result is
-        // machine-derived from Git state; a model-authored declaration about
-        // the same work would be a second, weaker claim.
-        tool_registry.register(crate::tool::present::PresentTool::new(
-            execution.workspace_root.clone(),
-            execution.workspace_id.as_str().to_owned(),
-            session_id.clone(),
-            turn_id.clone(),
-            Some(Arc::new(
-                crate::snapshot::checkpoint::EditCheckpointManager::new(
-                    pool.clone(),
-                    execution.workspace_root.clone(),
+            Some(session_id.to_owned()),
+            Some(execution.workspace_root.clone()),
+        ) {
+            // The proposal tool writes the promotion
+            // record into the daemon's own store, keyed on the canonical
+            // workspace. The rooted tool replaces the unrooted registration the
+            // base registry carries, so the tool can never record a proposal
+            // against a namespace the daemon does not own.
+            tool_registry.register(crate::tool::skill_proposal::SkillProposalTool::new(
+                pool.clone(),
+                execution.workspace_id.as_str(),
+                execution.workspace_root.clone(),
+                crate::core::daemon_skills::default_habit_root(),
+            ));
+            // `Present` verifies a declared
+            // deliverable against the turn's durable edit checkpoint before the
+            // declaration is recorded. It is registered here, in the daemon's
+            // per-turn registry, and deliberately NOT in
+            // `ToolRegistry::with_defaults`: a delegated child builds its registry
+            // through `with_options`, so this is the same denial mechanism that
+            // keeps every unreviewed tool out of a child. A child's result is
+            // machine-derived from Git state; a model-authored declaration about
+            // the same work would be a second, weaker claim.
+            tool_registry.register(crate::tool::present::PresentTool::new(
+                execution.workspace_root.clone(),
+                execution.workspace_id.as_str().to_owned(),
+                session_id.clone(),
+                turn_id.clone(),
+                Some(Arc::new(
+                    crate::snapshot::checkpoint::EditCheckpointManager::new(
+                        pool.clone(),
+                        execution.workspace_root.clone(),
+                    ),
+                )),
+            ));
+            tool_registry.register(
+                crate::tool::session_working_directory::SessionWorkingDirectoryTool::new(
+                    pool, session_id, root,
                 ),
-            )),
-        ));
-        tool_registry.register(
-            crate::tool::session_working_directory::SessionWorkingDirectoryTool::new(
-                pool, session_id, root,
-            ),
-        );
+            );
+        }
     }
 
-    // M005: register the model-facing checked LSP apply adapter only when
+    // Register the model-facing checked LSP apply adapter only when
     // every daemon-owned dependency is present. The adapter shares the same
     // service and preview handle as `lsp`; it never reconstructs a preview
     // from model input or routes through a synthetic CoreRequest.
-    if let (
-        Some(pool_for_preview_apply),
-        Some(workspace_locks_for_preview_apply),
-        Some(lsp_service_for_preview_apply),
-        Some(preview_registry),
-    ) = (
-        pool.clone(),
-        preview_apply_locks,
-        preview_apply_lsp_service,
-        tool_registry.lsp_preview_registry(),
-    ) {
-        tool_registry.register(crate::tool::lsp_preview_apply::LspPreviewApplyTool::new(
-            pool_for_preview_apply,
-            execution.workspace_root.clone(),
-            execution.workspace_id.as_str().to_owned(),
-            session_id.to_owned(),
-            turn_id.clone(),
-            workspace_locks_for_preview_apply,
-            lsp_service_for_preview_apply,
-            document_service.clone(),
-            preview_registry,
-        ));
+    if !is_remote {
+        if let (
+            Some(pool_for_preview_apply),
+            Some(workspace_locks_for_preview_apply),
+            Some(lsp_service_for_preview_apply),
+            Some(preview_registry),
+        ) = (
+            pool.clone(),
+            preview_apply_locks,
+            preview_apply_lsp_service,
+            tool_registry.lsp_preview_registry(),
+        ) {
+            tool_registry.register(crate::tool::lsp_preview_apply::LspPreviewApplyTool::new(
+                pool_for_preview_apply,
+                execution.workspace_root.clone(),
+                execution.workspace_id.as_str().to_owned(),
+                session_id.to_owned(),
+                turn_id.clone(),
+                workspace_locks_for_preview_apply,
+                lsp_service_for_preview_apply,
+                document_service.clone(),
+                preview_registry,
+            ));
+        }
     }
 
     // Register the task/subagent tool when a runtime is available.
@@ -412,8 +466,14 @@ pub fn build_session_tool_registry(
             Some(session_id.to_string()),
             Vec::new(),
         )
+        .with_spawnable_agents(runtime.spawnable_agent_names())
         .with_parent_model(parent_model.clone())
-        .with_default_working_directory(working_directory.clone())
+        .with_default_working_directory(if is_remote {
+            None
+        } else {
+            working_directory.clone()
+        })
+        .with_remote_execution(remote_execution.clone())
         .with_orchestration_config(config.orchestration.clone())
         .with_workspace_locks(workspace_locks)
         .with_turn_owner(session_id.to_string(), turn_id.clone().unwrap_or_default())
@@ -423,15 +483,24 @@ pub fn build_session_tool_registry(
                 .as_ref()
                 .and_then(|s| s.max_depth)
                 .unwrap_or(3) as u32,
-        )
-        .with_max_wall_clock_secs(
-            config
-                .subagent
-                .as_ref()
-                .map(crate::config::schema::SubagentConfig::effective_wall_clock_timeout_secs)
-                .unwrap_or(crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS),
         );
-        let task_tool = if let Some(submission) = submission {
+        let task_tool = if let Some(seconds) = config
+            .subagent
+            .as_ref()
+            .and_then(|settings| settings.wall_clock_timeout_secs)
+        {
+            task_tool.with_max_wall_clock_secs(seconds)
+        } else {
+            task_tool
+        };
+        let task_tool = if is_remote {
+            task_tool
+                .with_agent_run_store_opt(agent_run_store.clone())
+                .with_run_control_opt(run_control.clone())
+                .with_run_group_service(run_group_service.clone())
+                .with_convergence_store(convergence_store.clone())
+                .with_project_context(project_id.clone(), repository_id.clone(), turn_id.clone())
+        } else if let Some(submission) = submission {
             task_tool
                 .with_submission(submission, execution.workspace_root.clone())
                 .with_agent_run_store_opt(agent_run_store.clone())
@@ -468,7 +537,7 @@ pub fn build_session_tool_registry(
         tool_registry.register(task_tool);
     }
 
-    // Register the agent WorkOrder tool (M006) when durability + project
+    // Register the agent WorkOrder tool when durability + project
     // scope are available. Distinct from TaskTool delegation: this creates
     // durable future sessions through the canonical WorkOrderService, never
     // live child runs. The bound project/session/turn/effective-model are

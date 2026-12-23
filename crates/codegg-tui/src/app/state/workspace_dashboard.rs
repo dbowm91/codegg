@@ -1,4 +1,4 @@
-//! Project Work Orders M004: global Workspace dashboard state.
+//! Global Workspace dashboard state.
 //!
 //! Frontend-only projection/controller state for the global Workspace
 //! dashboard. Durable truth stays daemon-side behind the single bounded
@@ -55,7 +55,7 @@ impl WorkspaceDashboardRow {
     }
 }
 
-/// M005: explicit input focus while the Workspace primary view is
+/// Explicit input focus while the Workspace primary view is
 /// active. The ordinary bottom composer stays editable in `Composer`
 /// (Session/Task input); `Chat` focuses the side-panel chat draft for
 /// the selected project. List navigation (Up/Down/PgUp/PgDn/Home/End)
@@ -72,7 +72,7 @@ pub enum WorkspaceFocus {
 /// refresh generation, return-to-prior-view identity, and one lazily
 /// fetched inline expansion for the selected project.
 ///
-/// M005: this state backs the non-modal `Route::Workspace` primary view
+/// This state backs the non-modal `Route::Workspace` primary view
 /// (not a `Dialog::WorkspaceDashboard` modal). The selected project is
 /// an explicit routing locator guarded by `generation` + `reconnect_epoch`;
 /// it never activates heavy project services and never confers authority.
@@ -88,8 +88,9 @@ pub struct WorkspaceDashboardState {
     pub truncated: bool,
     /// Cursor for the next page (last `project_id`), if any.
     pub next_cursor: Option<String>,
-    /// Refresh generation: bumped on every successful load; late
-    /// completions with an older generation are dropped.
+    /// Unique identity for this view; rejects completions from a prior instance.
+    pub view_instance_id: uuid::Uuid,
+    /// Refresh generation; late completions from an older generation are dropped.
     pub generation: u64,
     /// Reconnect epoch captured when the dashboard was opened; late
     /// completions from a prior epoch are dropped.
@@ -110,9 +111,10 @@ pub struct WorkspaceDashboardState {
     pub expanded_tasks: Vec<WorkOrderDto>,
     pub expanded_loading: bool,
     pub expanded_error: Option<String>,
-    /// Async request state for dashboard load/expand operations.
+    /// Async request state for the dashboard page refresh.
     pub request: AsyncUiRequestState,
-    /// M007-M011: the whole view's own mode, filter, tree caches, inline
+    pub expand_request: AsyncUiRequestState,
+    /// The whole view's own mode, filter, tree caches, inline
     /// detail and launch sheet. A projection of daemon answers only.
     pub view: crate::app::state::workspace_view::WorkspaceViewState,
 }
@@ -125,6 +127,7 @@ impl WorkspaceDashboardState {
             selected_row: 0,
             truncated: false,
             next_cursor: None,
+            view_instance_id: uuid::Uuid::new_v4(),
             generation: 0,
             reconnect_epoch,
             return_tab,
@@ -138,6 +141,7 @@ impl WorkspaceDashboardState {
             expanded_loading: false,
             expanded_error: None,
             request: AsyncUiRequestState::new(),
+            expand_request: AsyncUiRequestState::new(),
             view: crate::app::state::workspace_view::WorkspaceViewState::default(),
         }
     }
@@ -232,7 +236,7 @@ impl WorkspaceDashboardState {
             .and_then(|&i| self.rows.get(i))
     }
 
-    /// M005: canonical selected-project locator for composer/chat routing.
+    /// Canonical selected-project locator for composer/chat routing.
     /// `None` when no row is selected. Callers must resolve execution
     /// context through an open project tab and fail visibly when the
     /// project has no tab/root — never fall back to cwd or the hidden
@@ -241,7 +245,7 @@ impl WorkspaceDashboardState {
         self.selected().map(|row| row.summary.project_id.clone())
     }
 
-    /// M005: selected project display name for the chat side panel.
+    /// Selected project display name for the chat side panel.
     pub fn selected_display_name(&self) -> Option<String> {
         self.selected().map(|row| row.summary.display_name.clone())
     }
@@ -252,7 +256,16 @@ impl WorkspaceDashboardState {
         self.generation = self.generation.wrapping_add(1);
         self.loading = true;
         self.error = None;
+        self.expand_request.cancel();
+        self.clear_expansion();
         self.generation
+    }
+
+    fn clear_expansion(&mut self) {
+        self.expanded_project_id = None;
+        self.expanded_tasks.clear();
+        self.expanded_loading = false;
+        self.expanded_error = None;
     }
 
     /// Apply one bounded dashboard page. Returns `false` (dropped) when
@@ -286,10 +299,8 @@ impl WorkspaceDashboardState {
         }
         // Expansion references a prior generation: drop it rather than
         // show tasks for a possibly revoked project.
-        self.expanded_project_id = None;
-        self.expanded_tasks.clear();
-        self.expanded_loading = false;
-        self.expanded_error = None;
+        self.expand_request.cancel();
+        self.clear_expansion();
         true
     }
 
@@ -317,11 +328,19 @@ impl WorkspaceDashboardState {
     /// not linger after authorization is revoked.
     pub fn clear_revoked(&mut self, project_id: &str) {
         self.rows.retain(|row| row.summary.project_id != project_id);
+        self.view.workspaces.remove(project_id);
+        self.view.workspace_generations.remove(project_id);
+        self.view.project_request_ids.remove(project_id);
+        self.view.workspaces_loading.remove(project_id);
+        if self.view.detail.as_deref() == Some(project_id) {
+            self.view.detail = None;
+            self.view.detail_data = None;
+            self.view.detail_loading = false;
+            self.view.detail_error = None;
+        }
         if self.expanded_project_id.as_deref() == Some(project_id) {
-            self.expanded_project_id = None;
-            self.expanded_tasks.clear();
-            self.expanded_loading = false;
-            self.expanded_error = None;
+            self.expand_request.cancel();
+            self.clear_expansion();
         }
         let count = self.filtered_indices().len();
         if self.selected_row >= count {

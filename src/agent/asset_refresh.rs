@@ -226,11 +226,10 @@ impl AssetRefreshCoordinator {
                 Some("workspace root is not an accessible directory".to_string()),
             )
         } else {
-            // The builder is intentionally outside the publication lock. It
-            // may perform bounded filesystem discovery and can fail without
-            // disturbing the previous immutable publication.
-            match self.builder.build(&context) {
-                Ok(candidate) if !cancellation.is_cancelled() => {
+            let builder = Arc::clone(&self.builder);
+            let build_result = tokio::task::spawn_blocking(move || builder.build(&context)).await;
+            match build_result {
+                Ok(Ok(candidate)) if !cancellation.is_cancelled() => {
                     let candidate = Arc::new(candidate);
                     let generation = previous_generation.unwrap_or(0) + 1;
                     let published_at = Utc::now();
@@ -261,12 +260,19 @@ impl AssetRefreshCoordinator {
                         completed_at: published_at,
                     }
                 }
-                Ok(_) => retained_report(
+                Ok(Ok(_)) => retained_report(
                     &scope,
                     reason,
                     previous.as_ref(),
                     RefreshOutcome::Cancelled,
                     Some("refresh cancelled before publication".to_string()),
+                ),
+                Ok(Err(error)) => retained_report(
+                    &scope,
+                    reason,
+                    previous.as_ref(),
+                    RefreshOutcome::Retained,
+                    Some(error.to_string()),
                 ),
                 Err(error) => retained_report(
                     &scope,
@@ -746,22 +752,33 @@ mod tests {
         let second_service = service.clone();
         let second_scope = scope.clone();
         let second_ctx = ctx.clone();
-        let second_started = Arc::new(Notify::new());
-        let second_started_signal = second_started.clone();
+        let second_waiting = Arc::new(Notify::new());
+        let second_waiting_signal = second_waiting.clone();
         let second = tokio::spawn(async move {
-            second_started_signal.notify_one();
-            second_service
-                .refresh(second_scope, second_ctx, RefreshReason::Manual)
-                .await
+            let refresh = second_service.refresh(second_scope, second_ctx, RefreshReason::Manual);
+            tokio::pin!(refresh);
+            std::future::poll_fn(|cx| {
+                let polled = std::future::Future::poll(refresh.as_mut(), cx);
+                if polled.is_pending() {
+                    // The refresh future reached its wait on the first build's
+                    // per-scope lock before the blocking builder is released.
+                    second_waiting_signal.notify_one();
+                }
+                polled
+            })
+            .await
         });
-        second_started.notified().await;
-        for thread in threads
+        second_waiting.notified().await;
+        let runtime_thread = std::thread::current().id();
+        let build_threads = threads
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain(..)
-        {
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(build_threads.len(), 1);
+        assert_ne!(build_threads[0].id(), runtime_thread);
+        for thread in build_threads.iter() {
             thread.unpark();
         }
+        drop(build_threads);
 
         let (first, second) = tokio::join!(first, second);
         let first = first.unwrap();

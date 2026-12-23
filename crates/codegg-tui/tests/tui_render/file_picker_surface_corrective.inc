@@ -279,7 +279,7 @@ fn the_docked_panel_is_painted_from_the_authority_not_from_a_frozen_copy() {
 }
 
 #[test]
-fn the_docked_panel_repaints_after_r_refreshes_the_authority() {
+fn the_docked_panel_repaints_after_ctrl_r_refreshes_the_authority() {
     let root = workspace();
     let mut app = app_with_listing(root.path());
     bind_workspace(&mut app, root.path());
@@ -291,13 +291,13 @@ fn the_docked_panel_repaints_after_r_refreshes_the_authority() {
         "the panel lists the directory: {before:?}"
     );
 
-    // `r` re-walks. There is no daemon behind this app, so the walk fails —
-    // in the authority.
-    press(&mut app, plain('r'));
+    // `Ctrl+r` re-walks now that `r` renames. There is no daemon behind this
+    // app, so the walk fails — in the authority.
+    press(&mut app, ctrl(KeyCode::Char('r')));
     let after = panel_text(&mut app);
     assert!(
         after.contains("file-tree refresh"),
-        "`r` repaints the panel from the authority's new state: {after:?}"
+        "`Ctrl+r` repaints the panel from the authority's new state: {after:?}"
     );
     assert!(
         !after.contains("child.txt"),
@@ -463,6 +463,10 @@ fn a_stale_listing_completion_does_not_refresh_a_surface() {
 /// A surface the refresh must not reach: it is not a `/files` box.
 struct OtherSurface;
 impl codegg_tui::components::component::Component for OtherSurface {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<codegg_tui::app::TuiMsg> {
         None
     }

@@ -9,6 +9,8 @@ use ratatui::Frame;
 
 use super::super::super::theme::Theme;
 use super::super::component::{Component, DialogType};
+use super::super::list_paint::{paint_list_rows, row_budget, ListPaint, RowStyles};
+use super::super::scroll::ListCursor;
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
@@ -20,27 +22,11 @@ use codegg::security::workflow::{
 
 /// The verbs this box implements, for the panel host to reuse verbatim.
 ///
-/// `handle_key` is the implementation and this is the advertisement. Two of
-/// the old footer's tokens are deliberately absent even though the arms exist:
-///
-/// - `Esc close` means two different things in the two surfaces: it closes the
-///   modal box and it is the mode switch in a column, where
-///   [`SidePanelHost::handle_key`](crate::panels::SidePanelHost) no
-///   longer claims it at all. A hosted hint cannot promise either, so the pair
-///   below `PgUp/PgDn` in the retired footer was teaching a docked box a key
-///   whose meaning it could not fix.
-/// - `H copy hunk` cannot fire at all. `handle_key` has a real `Char('H')`
-///   arm, but `insert_panel_direction_bindings` binds **bare uppercase `H`** as
-///   `InputAction::DirectionLeft`, unmodified and shifted, so the host claims
-///   the keystroke first and the arm is unreachable from a column — dead code
-///   that reads exactly like a working key. That is the reason this hint is
-///   written next to the arms rather than next to the footer.
-///
-/// The page verb is spelled `PgUp/PgDn` because those are the keys
-/// `handle_key` answers; the hint used to say `^d/^u`, which no arm has ever
-/// seen, while the footer painted a few rows below it already named `PgUp` and
-/// `PgDn`. Two advertisements on one surface disagreeing about one verb is the
-/// defect this spelling removes.
+/// This advertises only keys available on both modal and hosted surfaces.
+/// `Esc close` is omitted because it closes a modal but switches mode in a
+/// column. `H copy hunk` is omitted because the host consumes bare uppercase
+/// `H` as left navigation before the widget sees it. Paging uses `PgUp/PgDn`,
+/// the keys `handle_key` answers.
 fn hint() -> HintLine {
     let mut hint = HintLine::new();
     hint.push("j/k", "move")
@@ -66,7 +52,11 @@ pub struct SecurityReviewDialog {
     pub receipt: Box<Option<SecurityReviewReceipt>>,
     pub all_items: Vec<SecurityReviewPanelItem>,
     pub visible_items: Vec<SecurityReviewPanelItem>,
-    pub selected_index: usize,
+    /// One cursor for the finding list. The box renders every row and lets
+    /// the list widget clip, so the window is the whole list; the cursor still
+    /// owns the index because pressure to add a window later is what produced
+    /// the hand-rolled clamps this replaces.
+    pub cursor: ListCursor,
     pub detail_scroll: u16,
     pub detail_section: SecurityReviewDetailSection,
     pub filter: SecurityReviewFilter,
@@ -78,7 +68,7 @@ impl SecurityReviewDialog {
             receipt: Box::new(None),
             all_items: Vec::new(),
             visible_items: Vec::new(),
-            selected_index: 0,
+            cursor: ListCursor::new(),
             detail_scroll: 0,
             detail_section: SecurityReviewDetailSection::Summary,
             filter: SecurityReviewFilter::All,
@@ -92,7 +82,7 @@ impl SecurityReviewDialog {
             receipt: Box::new(Some(receipt)),
             all_items,
             visible_items,
-            selected_index: 0,
+            cursor: ListCursor::new(),
             detail_scroll: 0,
             detail_section: SecurityReviewDetailSection::Summary,
             filter: SecurityReviewFilter::All,
@@ -115,28 +105,32 @@ impl SecurityReviewDialog {
 
     fn recompute_visible(&mut self) {
         self.visible_items = filter_panel_items(&self.all_items, self.filter);
-        if self.selected_index >= self.visible_items.len() {
-            self.selected_index = self.visible_items.len().saturating_sub(1);
-        }
+        self.cursor.place(
+            self.cursor.index(self.visible_items.len()),
+            self.visible_items.len(),
+            self.visible_items.len(),
+        );
         self.detail_scroll = 0;
     }
 
     pub fn selected_item(&self) -> Option<&SecurityReviewPanelItem> {
-        self.visible_items.get(self.selected_index)
+        self.visible_items.get(self.selected_index())
+    }
+
+    pub fn selected_index(&self) -> usize {
+        self.cursor.index(self.visible_items.len())
     }
 
     fn select_up(&mut self) {
-        if self.selected_index > 0 {
-            self.selected_index -= 1;
-            self.detail_scroll = 0;
-        }
+        self.cursor
+            .up(self.visible_items.len(), self.visible_items.len());
+        self.detail_scroll = 0;
     }
 
     fn select_down(&mut self) {
-        if self.selected_index + 1 < self.visible_items.len() {
-            self.selected_index += 1;
-            self.detail_scroll = 0;
-        }
+        self.cursor
+            .down(self.visible_items.len(), self.visible_items.len());
+        self.detail_scroll = 0;
     }
 
     fn cycle_filter(&mut self) {
@@ -192,12 +186,12 @@ impl SecurityReviewDialog {
         if self.visible_items.is_empty() {
             return;
         }
-        let start = self.selected_index;
+        let start = self.selected_index();
         let mut idx = start;
         loop {
             idx = (idx + 1) % self.visible_items.len();
             if self.visible_items[idx].hunk.is_some() {
-                self.selected_index = idx;
+                self.cursor.set_index(idx);
                 self.detail_scroll = 0;
                 self.detail_section = SecurityReviewDetailSection::Summary;
                 return;
@@ -213,7 +207,7 @@ impl SecurityReviewDialog {
         if self.visible_items.is_empty() {
             return;
         }
-        let start = self.selected_index;
+        let start = self.selected_index();
         let mut idx = start;
         loop {
             idx = if idx == 0 {
@@ -222,7 +216,7 @@ impl SecurityReviewDialog {
                 idx - 1
             };
             if self.visible_items[idx].hunk.is_some() {
-                self.selected_index = idx;
+                self.cursor.set_index(idx);
                 self.detail_scroll = 0;
                 self.detail_section = SecurityReviewDetailSection::Summary;
                 return;
@@ -243,6 +237,9 @@ impl SecurityReviewDialog {
 }
 
 impl Component for SecurityReviewDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     /// A plain viewer box: no composer, no live filter, no mode of its own,
     /// so the panel host may resolve `Shift+←/→/↑/↓` as the docking gesture
     /// before this dialog sees the key.
@@ -387,7 +384,6 @@ impl Component for SecurityReviewDialog {
         }
     }
 
-    /// The verbs this box owns, spelled the way this box spells them.
     fn keymap_hint_line(&self) -> Option<HintLine> {
         Some(hint())
     }
@@ -413,14 +409,27 @@ impl Component for SecurityReviewDialog {
 }
 
 impl SecurityReviewDialog {
-    /// One body routine for both render paths, including the empty-receipt
-    /// branch — which is a render path too, and the one most easily left
-    /// behind: it has its own block and would otherwise have been the one
-    /// corner of this box that still drew a box over the host's.
+    /// One body routine applies both render paths' chrome policy to every branch.
     fn render_body(&self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>, chrome: SectionFrame) {
         if area.height < 6 || area.width < 20 {
             return;
         }
+        // One hint for every branch of this box, built once: the empty-receipt
+        // branch is a render path too, and a box that drops its verbs when it
+        // has nothing to show is the one state where the reader most needs
+        // them. The edge's real width is the budget.
+        let mut hint = HintLine::new();
+        hint.push_required("Esc", "close")
+            .push("j/k", "move")
+            .push("PgUp/PgDn", "page")
+            .push("f", &format!("filter ({})", self.filter.label()))
+            .push("]/[", "hunk nav")
+            .push("h", "jump hunk")
+            .push("H", "copy hunk")
+            .push("Enter", "preview");
+        let budget = usize::from(area.width.saturating_sub(4)).max(1);
+        let hint_text = hint.render(budget);
+
         let Some(ref receipt) = *self.receipt else {
             let message = Line::from(Span::styled(
                 "No security review result available.",
@@ -429,6 +438,7 @@ impl SecurityReviewDialog {
             let inner = match chrome {
                 SectionFrame::Owned => Section::new("Security Review", theme)
                     .focused(true)
+                    .hint(&hint_text)
                     .draw(area, frame.buffer_mut()),
                 SectionFrame::Hosted => area,
             };
@@ -457,11 +467,7 @@ impl SecurityReviewDialog {
             SectionFrame::Owned => {
                 let chunks = Layout::default()
                     .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Length(3),
-                        Constraint::Min(5),
-                        Constraint::Length(3),
-                    ])
+                    .constraints([Constraint::Length(3), Constraint::Min(5)])
                     .split(area);
 
                 let header_inner = Section::new("Security Review", theme)
@@ -473,7 +479,8 @@ impl SecurityReviewDialog {
                 )));
                 frame.render_widget(header_para, header_inner);
 
-                (chunks[1], Some(chunks[2]))
+                // The panes fill below the header; the box edge carries the verbs.
+                (chunks[1], Some(chunks[1]))
             }
             SectionFrame::Hosted => {
                 // The header is a count of findings, prompts and notes, so it
@@ -500,6 +507,16 @@ impl SecurityReviewDialog {
             }
         };
 
+        // The modal's body is one box whose bottom edge is the dialog's bottom
+        // edge; the hint is rendered against that edge's real width, so a
+        // narrow frame drops whole items rather than half a key.
+        let body_area = match status_area {
+            Some(edge) => Section::plain(theme)
+                .hint(&hint_text)
+                .draw(edge, frame.buffer_mut()),
+            None => body_area,
+        };
+
         let split = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
@@ -507,25 +524,6 @@ impl SecurityReviewDialog {
 
         self.render_list(frame, split[0], theme, chrome);
         self.render_detail(frame, split[1], theme, chrome);
-
-        if let Some(status_area) = status_area {
-            let mut hint = HintLine::new();
-            hint.push_required("Esc", "close")
-                .push("j/k", "move")
-                .push("PgUp/PgDn", "page")
-                .push("f", &format!("filter ({})", self.filter.label()))
-                .push("]/[", "hunk nav")
-                .push("h", "jump hunk")
-                .push("H", "copy hunk")
-                .push("Enter", "preview");
-            let footer_inner = Section::plain(theme).draw(status_area, frame.buffer_mut());
-            let footer_text = hint.render(usize::from(footer_inner.width));
-            let footer = Paragraph::new(Line::from(Span::styled(
-                footer_text,
-                Style::default().fg(theme.muted),
-            )));
-            frame.render_widget(footer, footer_inner);
-        }
     }
 
     fn render_list(&self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>, chrome: SectionFrame) {
@@ -549,20 +547,23 @@ impl SecurityReviewDialog {
             return;
         }
 
-        let items: Vec<ListItem> = self
-            .visible_items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| {
-                let is_selected = i == self.selected_index;
-                let base_style = if is_selected {
-                    Style::default()
-                        .bg(theme.selection)
-                        .fg(theme.primary)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.foreground)
-                };
+        let mut lines: Vec<Line> = Vec::new();
+        let styles = RowStyles::new(theme).selected(
+            Style::default()
+                .bg(theme.selection)
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD),
+        );
+        paint_list_rows(
+            self.visible_items.len(),
+            ListPaint::new(
+                self.cursor.offset(),
+                self.selected_index(),
+                row_budget(inner.height, 0),
+            ),
+            &styles,
+            |i, style, out| {
+                let item = &self.visible_items[i];
                 let marker = match item.kind {
                     SecurityReviewPanelItemKind::Finding => {
                         let color = match item.severity {
@@ -594,11 +595,15 @@ impl SecurityReviewDialog {
                         Span::styled("[PREFLIGHT] ", Style::default().fg(theme.warning))
                     }
                 };
-                Line::from(vec![marker, Span::styled(item.title.clone(), base_style)])
-            })
-            .map(ListItem::new)
-            .collect();
+                out.push(Line::from(vec![
+                    marker,
+                    Span::styled(item.title.clone(), style),
+                ]));
+            },
+            &mut lines,
+        );
 
+        let items: Vec<ListItem> = lines.into_iter().map(ListItem::new).collect();
         let list = List::new(items);
         frame.render_widget(list, inner);
     }
@@ -742,8 +747,7 @@ impl SecurityReviewDialog {
     }
 }
 
-/// These constructors lost their theme parameter when the render body stopped
-/// caching one, which leaves `new()` shaped like `Default` — so it has one.
+/// `new()` is shaped like `Default`, so the type has one.
 impl Default for SecurityReviewDialog {
     fn default() -> Self {
         Self::new()
@@ -814,18 +818,146 @@ mod tests {
         );
         assert!(
             !footer_row(60, 15).contains("hunk nav"),
-            "at 58 inner columns `]/[ hunk nav` does not fit and must be dropped whole"
+            "at a 56-column budget `]/[ hunk nav` does not fit and must be dropped whole"
         );
         let wide = footer_row(100, 30);
         assert!(
             wide.contains(
-                "Esc close · j/k move · PgUp/PgDn page · f filter (all) · ]/[ hunk nav · h jump hunk · H copy hunk"
+                "Esc close · j/k move · PgUp/PgDn page · f filter (all) · ]/[ hunk nav · h jump hunk"
             ),
             "100x30 must add whole items only, got {wide:?}"
         );
         assert!(
-            !footer_row(100, 30).contains("Enter preview"),
-            "`Enter preview` is the 100th column and the inner width is 98"
+            !wide.contains("H copy hunk"),
+            "at a 96-column budget `H copy hunk` no longer fits and must be dropped whole: \
+             {wide:?}"
         );
+        assert!(
+            !wide.contains("Enter preview"),
+            "`Enter preview` is the item after the one that did not fit"
+        );
+    }
+
+    #[test]
+    fn the_verbs_ride_the_boxes_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = SecurityReviewDialog::with_receipt(receipt());
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        let rows: Vec<String> = (0..30)
+            .map(|y| {
+                (0..100)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc close · j/k move · PgUp/PgDn page"),
+            "the security review's verbs must ride the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the body box's bottom border: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Esc close")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
+    }
+
+    #[test]
+    fn render_list_paints_the_cursor_window_within_the_row_budget() {
+        let theme = Arc::new(Theme::dark());
+        let items: Vec<SecurityReviewPanelItem> = (0..14)
+            .map(|i| SecurityReviewPanelItem {
+                kind: match i % 4 {
+                    0 => SecurityReviewPanelItemKind::Finding,
+                    1 => SecurityReviewPanelItemKind::Prompt,
+                    2 => SecurityReviewPanelItemKind::Note,
+                    _ => SecurityReviewPanelItemKind::Preflight,
+                },
+                file_path: None,
+                line: None,
+                title: format!("item-{i:02}"),
+                severity: None,
+                confidence: None,
+                summary: String::new(),
+                detail: Vec::new(),
+                hunk: None,
+            })
+            .collect();
+        for (width, height, selected, expect_rows) in [
+            (30u16, 5u16, 1usize, 3usize),
+            (60u16, 10u16, 3usize, 8usize),
+        ] {
+            let mut dialog = SecurityReviewDialog::new();
+            dialog.all_items = items.clone();
+            dialog.visible_items = items.clone();
+            dialog.cursor.set_index(selected);
+            assert_eq!(dialog.selected_index(), selected);
+            assert_eq!(dialog.cursor.offset(), 0);
+
+            let mut terminal =
+                Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+            terminal
+                .draw(|frame| {
+                    dialog.render_list(frame, frame.area(), &theme, SectionFrame::Owned);
+                })
+                .expect("draw");
+            let buf = terminal.backend().buffer().clone();
+            let text_rows: Vec<String> = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buf[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect();
+            let selected_title = format!("item-{selected:02}");
+            let selected_y = text_rows
+                .iter()
+                .position(|row| row.contains(&selected_title))
+                .unwrap_or_else(|| {
+                    panic!("selected item missing at {width}x{height}: {text_rows:?}")
+                });
+            let last = expect_rows - 1;
+            assert!(
+                text_rows
+                    .iter()
+                    .any(|row| row.contains(&format!("item-{last:02}"))),
+                "the painted window must reach its budget at {width}x{height}: {text_rows:?}"
+            );
+            assert!(
+                !text_rows
+                    .iter()
+                    .any(|row| row.contains(&format!("item-{expect_rows:02}"))),
+                "a row beyond the budget must not be painted at {width}x{height}: {text_rows:?}"
+            );
+            let selected_x = text_rows[selected_y]
+                .find(&selected_title)
+                .expect("selected title column") as u16;
+            let selected_cell = buf
+                .cell((selected_x, selected_y as u16))
+                .expect("selected title cell");
+            assert_eq!(selected_cell.fg, theme.primary);
+            assert_eq!(selected_cell.bg, theme.selection);
+            assert!(selected_cell.modifier.contains(Modifier::BOLD));
+            let plain_y = text_rows
+                .iter()
+                .rposition(|row| row.contains("item-00"))
+                .expect("first item row");
+            let plain_x = text_rows[plain_y]
+                .find("item-00")
+                .expect("first item column") as u16;
+            let plain = buf
+                .cell((plain_x, plain_y as u16))
+                .expect("plain title cell");
+            assert_eq!(plain.fg, theme.foreground);
+            assert_ne!(plain.bg, theme.selection);
+        }
     }
 }

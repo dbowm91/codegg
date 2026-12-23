@@ -1,0 +1,2 @@
+note: daemon for session 'c006-first-41001' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session c006-first-41001 close` first, then retry with --verbose.
+timed out after 1s waiting for 'press ctrl+c again to exit' to be visible

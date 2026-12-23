@@ -1,14 +1,14 @@
 //! The composer's Normal-mode motion verbs.
 //!
-//! ADR-0042 gave the composer `w`, `b`, `e`, `j` and `k`, and M004 made them
-//! live. The verbs move the caret; the *point* of the milestone is that they
+//! ADR-0042 gave the composer `w`, `b`, `e`, `j` and `k`, and they are live.
+//! The verbs move the caret; the *point* is that they
 //! move it the way the shared geometry says, and that they do it through the
 //! key chain rather than through a helper the tests call directly.
 //!
 //! Every test here presses a key into [`App::on_key`] and reads the caret back
 //! out. A test that called `ComposerText::move_word_forward` directly would
 //! pass even if the claim table and the runner had drifted apart — the
-//! dispatch *is* the thing M004 changed, so the dispatch is what the test
+//! dispatch *is* the thing under test, so the dispatch is what the test
 //! exercises.
 //!
 //! The word motions answer with `codegg_tui::text_geometry`, and the

@@ -194,6 +194,7 @@ fn format_report_body(report: &TestReport) -> String {
 
     let status_str = match report.status {
         TestStatus::Passed => "Test run passed.",
+        TestStatus::NoTests => "No tests selected.",
         TestStatus::Failed => "Test run failed.",
         TestStatus::TimedOut => "Test run timed out.",
         TestStatus::Cancelled => "Test run cancelled.",
@@ -391,6 +392,18 @@ mod tests {
         assert!(result.text.starts_with("Test run passed."));
         assert!(result.text.contains("Summary:\n2 passed, 1 failed"));
         assert!(result.warnings.is_empty());
+    }
+
+    #[test]
+    fn no_tests_report_does_not_project_a_pass() {
+        let mut report = base_report(TestStatus::NoTests);
+        report.summary = "no_tests: 0 tests selected (not a pass)".into();
+        let result = test_report_to_projection(&report);
+        assert!(
+            result.text.starts_with("No tests selected."),
+            "{}",
+            result.text
+        );
     }
 
     #[test]

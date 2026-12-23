@@ -142,7 +142,7 @@ impl Default for TuiSessionState {
 const MAX_RECENT_TOOL_CALLS: usize = 50;
 
 /// Map the daemon's own work-item status into the display vocabulary the
-/// derived plan carries. M007-H (D3): the daemon's status is the authority;
+/// derived plan carries. The daemon's status is the authority;
 /// the mapping never invents an outcome the daemon did not report.
 fn work_plan_item_status(status: &str) -> super::events::PlanItemStatus {
     use super::events::PlanItemStatus;
@@ -165,7 +165,7 @@ impl TuiSessionState {
         state
     }
 
-    /// Apply the daemon's published work plan. M007-H (D3): the plan is
+    /// Apply the daemon's published work plan. The plan is
     /// the daemon's durable work-plan state, so the derived plan carries the
     /// daemon's answer and there is no second, frontend-owned copy.
     pub fn apply_work_plan(
@@ -192,7 +192,7 @@ impl TuiSessionState {
         });
     }
 
-    /// Apply the daemon's published test state. M007-H (D4): the daemon
+    /// Apply the daemon's published test state. The daemon
     /// owns the test runner, so its published state is the answer.
     pub fn apply_test_state(
         &mut self,

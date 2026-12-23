@@ -1,7 +1,7 @@
-//! M006 qualification: the session launch service against a real Git
+//! Qualification: the session launch service against a real Git
 //! repository.
 //!
-//! `crates/codegg-core/tests/session_launch.rs` covers the **store** —
+//! `crates/codegg-core/tests/core_session/session_launch.inc` covers the **store** —
 //! the idempotency contract, the stage machine, the restart
 //! reconciliation. This file covers the **service**: reserve → create →
 //! register → bind → session, against an actual Git repository with
@@ -321,6 +321,7 @@ impl Fixture {
                 &self.project_id,
                 &self.source_workspace_id,
                 "session_launch_test",
+                codegg::protocol::core::SessionOrigin::Explicit,
             )
             .await
             .expect("create a session in the source workspace")
@@ -385,6 +386,7 @@ async fn a_launch_fails_closed_when_the_managed_git_backend_is_unavailable() {
         .list(WorktreeQuery {
             workspace_id: None,
             repository_id: None,
+            project_id: None,
             owner_run_id: None,
             include_removed: false,
         })

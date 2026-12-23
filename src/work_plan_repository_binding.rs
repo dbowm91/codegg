@@ -1,29 +1,8 @@
-//! Application-layer repository Plan binding service (Eggplan M003).
-//!
-//! This is the **only** production owner of Eggplan repository state: it
-//! holds every `RepositoryStore::open`, the CodeGG-mirror projection, the
-//! subject-identity proof, repository-first cross-store ordering, terminal
-//! evidence writeback, and guarded closure. Tools, the arbiter, the
-//! scheduler, and the WorkOrder coordinator all go through it; none of them
-//! touch an Eggplan store directly (enforced by
-//! `scripts/check_work_plan_repository_binding.py`).
-//!
-//! Authority model for a bound plan:
-//!
-//! - the Eggplan repository Plan is canonical for intent, item lifecycle,
-//!   evidence, and terminal closure;
-//! - CodeGG keeps a durable runtime mirror used by the scheduler, agent,
-//!   Todo, and Goal surfaces. The mirror is never an independent source of
-//!   truth once bound;
-//! - CodeGG remains owner of session/project/workspace identity and of the
-//!   WorkOrder/session/scheduler/job/AgentRun/worktree execution surfaces.
-//!
-//! Cross-store consistency is **not** a single transaction. Eggplan's
-//! file-backed store and CodeGG's SQLite catalog cannot commit atomically, so
-//! every mutating bound path commits the repository `compare_and_swap` first
-//! and the CodeGG mirror second. A crash between the two leaves the repository
-//! ahead; the next load reconciles the mirror forward and never rolls the
-//! repository backward.
+//! Application-layer repository Plan binding service: the only production owner
+//! of Eggplan repository state. Every bound mutation commits the repository
+//! `compare_and_swap` first and the CodeGG mirror second; a crash leaves the
+//! repository ahead and the next load reconciles the mirror forward, never
+//! rolling the repository backward. See `architecture/work_plan.md`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -62,28 +41,16 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 
-/// Exact immutable Eggplan revision consumed by M003 and its C001 corrective.
-/// One reviewed revision carries the M002 assessment bridge, the M003 reverse
-/// projection, and the C001 bounded repository-ID-free subject fingerprint.
-///
-/// C001 pin `0dd33b76` adds `capture_git_subject_fingerprint`; the M003
-/// projection and assessment contracts are unchanged, and the dirty digest
-/// bytes are identical to the previous pin because Eggplan froze them in a
-/// golden matrix captured from the pre-C001 implementation.
+/// Exact immutable Eggplan revision consumed by the binding; carries the assessment
+/// bridge, reverse projection, and bounded repository-ID-free subject fingerprint.
 pub const EGGPLAN_PIN: &str = "0dd33b761e85f1364320a9208aaebd5be281c6a5";
-/// Eggplan repository the pin belongs to.
 pub const EGGPLAN_REPO: &str = "https://github.com/eggstack/eggplan.git";
-/// Repository-local administrative state root, relative to the canonical
-/// CodeGG workspace root. It is the only accepted state location; no caller
-/// ever supplies a state path, URL, or parent traversal.
+/// Repository-local administrative state root, relative to the canonical CodeGG workspace root.
 pub const EGGPLAN_STATE_DIR: &str = ".eggplan";
-/// CodeGG run-record root, matching `ProductionWorkspaceServicesFactory`.
 const CODEGG_RUN_DIR: [&str; 2] = [".codegg", "runs"];
-/// Fixed CodeGG-host evidence provider identity for repository-bound
-/// writeback. Trust is host code, never serialized plan text.
+/// Fixed CodeGG-host evidence provider identity; trust is host code, never plan text.
 pub const EGGPLAN_PROVIDER_ID: &str = "epp_codegg_host";
 const EGGPLAN_PROVIDER_CLASS: &str = "codegg-host-evidence-v1";
-/// Namespace CodeGG uses for execution-subject repository identity (M002).
 pub const CODEGG_SUBJECT_NAMESPACE_PREFIX: &str = "codegg-workspace:";
 const MAX_DETAIL_CHARS: usize = 300;
 const MAX_REASON_CHARS: usize = 500;
@@ -91,24 +58,24 @@ const MAX_TEXT_CHARS: usize = 200;
 const MAX_ARTIFACT_REFS: usize = 16;
 const MAX_OBSERVATION_ID_CHARS: usize = 96;
 
-/// Outcome of one repository reconciliation pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconcileOutcome {
-    /// Repository state already matches the mirror.
     Synced,
-    /// The repository advanced lifecycle/blocker/next-action; the mirror was
-    /// advanced to match and the observed revision recorded.
-    Reconciled { revision: u64 },
-    /// The repository closed with a valid `ClosureRecord`; the mirror was
-    /// terminalized as completed and the binding released.
-    RepositoryClosed { revision: u64 },
-    /// The repository cancelled; the mirror was terminalized and the binding
-    /// released.
-    RepositoryCancelled { revision: u64 },
+    /// Repository advanced; the mirror advanced to match and the observed revision was recorded.
+    Reconciled {
+        revision: u64,
+    },
+    /// Repository closed with a valid `ClosureRecord`; mirror terminalized and binding released.
+    RepositoryClosed {
+        revision: u64,
+    },
+    /// Repository cancelled; mirror terminalized and binding released.
+    RepositoryCancelled {
+        revision: u64,
+    },
 }
 
-/// Bounded binding failure. Every caller keeps the plan and must not treat it
-/// as complete.
+/// Bounded binding failure; callers keep the plan and must not treat it as complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingError {
     pub code: &'static str,
@@ -169,15 +136,11 @@ fn now_unix_ms() -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
-// ── State root + repository store ownership ────────────────────────────
-
-/// The single repository-local administrative root for a canonical CodeGG
-/// workspace. Only this path is ever opened.
+/// The single repository-local administrative root for a canonical CodeGG workspace.
 pub fn state_root(workspace_root: &Path) -> PathBuf {
     workspace_root.join(EGGPLAN_STATE_DIR)
 }
 
-/// The workspace's durable CodeGG run-record root.
 pub fn run_store_root(workspace_root: &Path) -> PathBuf {
     let mut root = workspace_root.to_path_buf();
     for segment in CODEGG_RUN_DIR {
@@ -186,13 +149,9 @@ pub fn run_store_root(workspace_root: &Path) -> PathBuf {
     root
 }
 
-/// Open the repository store for `workspace_root`.
-///
-/// The state root must already exist and validate. `open_read_only` is always
-/// called first precisely because the mutating `open` would *create* and
-/// initialize a missing store with a fresh `epr_*` identity; M003 never
-/// auto-initializes. A missing root is `eggplan_state_root_missing`, not an
-/// implicit initialization.
+/// Open the repository store for `workspace_root`. The state root must already exist
+/// and validate; `open_read_only` runs first so a missing store is never auto-initialized
+/// (`eggplan_state_root_missing`).
 fn open_store(workspace_root: &Path, mutating: bool) -> Result<RepositoryStore, BindingError> {
     let root = state_root(workspace_root);
     if !root.is_dir() {
@@ -206,14 +165,10 @@ fn open_store(workspace_root: &Path, mutating: bool) -> Result<RepositoryStore, 
     if !mutating {
         return Ok(validated);
     }
-    // The gate above proved the root exists and its config parses, so `open`
-    // takes the existing-config path and never initializes one.
+    // The gate proved the root exists and its config parses; `open` never initializes.
     RepositoryStore::open(&root).map_err(|error| repo_error("eggplan_store_open_failed", error))
 }
 
-// ── Identity proof (plan §5) ────────────────────────────────────────────
-
-/// The proven CodeGG-workspace <-> Eggplan-repository tuple.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentityProof {
     pub codegg_repository_id: String,
@@ -222,13 +177,10 @@ pub struct IdentityProof {
     pub eggplan_repository_id: String,
     pub revision: String,
     pub state: SubjectState,
-    /// Eggplan-owner-normalized dirty digest for the proven state.
     pub normalized_dirty_digest: Option<String>,
-    /// CodeGG-owner-normalized dirty digest for the same proven state.
     pub codegg_dirty_digest: Option<String>,
 }
 
-/// The proven CodeGG relation for one canonical session workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceRelation {
     pub workspace_id: String,
@@ -236,8 +188,7 @@ pub struct WorkspaceRelation {
     pub workspace_root: PathBuf,
 }
 
-/// Normalize a bare-hex dirty digest into Eggplan's `sha256:<hex>` form.
-/// Anything that is not exactly SHA-256 hex fails closed.
+/// Normalize a bare-hex dirty digest into `sha256:<hex>`; non-SHA-256 input fails closed.
 pub fn normalize_dirty_digest(hex: &str) -> Result<String, BindingError> {
     let is_hex = |value: &str| {
         value.len() == 64
@@ -265,46 +216,12 @@ pub fn normalize_dirty_digest(hex: &str) -> Result<String, BindingError> {
     }
 }
 
-/// Independently capture both sides of the identity proof and require them to
-/// describe the same Git state.
-///
-/// C001 sandwich (plan §7):
-///
-/// ```text
-/// E1 = Eggplan fingerprint (eggplan_repo::capture_git_subject_fingerprint)
-/// C  = CodeGG native capture excluding .eggplan
-/// E2 = Eggplan fingerprint (eggplan_repo::capture_git_subject_fingerprint, repeated)
-/// ```
-///
-/// Binding is valid only when E1 == E2 exactly, C.revision == E1.revision,
-/// and the CodeGG clean/dirty state == E1.state. The repeated Eggplan
-/// capture closes the same-HEAD/same-dirty-classification TOCTOU gap: dirty
-/// contents changing between the two owners' captures while both snapshots
-/// remain dirty now fails closed with
-/// `repository_subject_changed_during_identity_proof` instead of binding a
-/// stale digest.
-///
-/// - CodeGG side: governed `egggit` capture of the canonical workspace with
-///   the Eggplan administrative root excluded, because an untracked
-///   administrative directory is not source state and both owners must agree
-///   about it.
-/// - Eggplan side: `eggplan_repo::capture_git_subject_fingerprint`, the
-///   qualified C001 compatibility contract. It is captured from the bound
-///   repository state root with that root excluded, so it is exactly the
-///   revision/clean-dirty/dirty-digest triple Eggplan assessment will later
-///   compare against, and it fails closed if the administrative root does not
-///   resolve inside the discovered worktree. It is repository-ID-free by
-///   construction; the identity tuple comes from the store, never from the
-///   capture.
-///
-/// Equality is required on the revision OID and on clean/dirty state. The
-/// dirty *content* digests are each recorded in their own owner's canonical
-/// form; the two owners use different canonical manifest encodings, so
-/// claiming byte equality between them would assert an invariant that does
-/// not exist. For a dirty binding the E1/E2 Eggplan dirty digest is the
-/// binding's Eggplan-side proven digest; the CodeGG-native digest is
-/// diagnostics only. Disagreement on revision or dirtiness is
-/// `repository_subject_mismatch`, never a warning.
+/// Independently capture both sides of the identity proof and require the same Git
+/// state: E1 == E2 (the repeated Eggplan capture closes the dirty TOCTOU gap),
+/// C.revision == E1.revision, and matching clean/dirty state. Disagreement is
+/// `repository_subject_mismatch` or `repository_subject_changed_during_identity_proof`.
+/// Both captures exclude the Eggplan administrative root; dirty digests are
+/// recorded per owner and only the Eggplan digest is authoritative for binding.
 pub async fn prove_identity(
     relation: &WorkspaceRelation,
     store: &RepositoryStore,
@@ -326,16 +243,8 @@ pub async fn prove_identity(
     prove_identity_from_captures(relation, store.repository_id(), e1, codegg_subject, e2)
 }
 
-/// Capture the Eggplan side of the sandwich through the qualified C001
-/// fingerprint contract.
-///
-/// This is the single Eggplan capture entry point of the binding module. The
-/// repository-ID-free fingerprint is taken from the bound state root with that
-/// root excluded as the administrative root, which is the same worktree,
-/// options, and exclusion `RepositoryStore::subject_source().capture()` would
-/// use; Eggplan freezes those digest bytes and proves the two entry points
-/// agree. The fingerprint carries no repository identity, so the caller pairs
-/// it with `store.repository_id()`.
+/// Capture the Eggplan side of the sandwich through the qualified fingerprint contract
+/// (the single Eggplan capture entry point of this module).
 fn eggplan_subject_fingerprint(
     store: &RepositoryStore,
 ) -> Result<GitSubjectFingerprintV1, BindingError> {
@@ -344,12 +253,7 @@ fn eggplan_subject_fingerprint(
         .map_err(|error| subject_error("eggplan_subject_capture_failed", error))
 }
 
-/// Deterministic core of [`prove_identity`] over already-taken captures.
-///
-/// This is intentionally a private pure function, not a public authority
-/// injection API: production callers must go through [`prove_identity`],
-/// which takes the three captures itself. Tests exercise the E1/C/E2 cases
-/// through the in-module `#[cfg(test)]` suite.
+/// Deterministic core of [`prove_identity`] over already-taken captures; production callers use [`prove_identity`].
 fn prove_identity_from_captures(
     relation: &WorkspaceRelation,
     eggplan_repository_id: &str,
@@ -401,25 +305,9 @@ fn prove_identity_from_captures(
     })
 }
 
-/// The single validated historical-subject translator (plan §5.8, §21,
-/// repaired by C001).
-///
-/// A CodeGG historical subject is translated into the Eggplan repository
-/// namespace only through the durable proven binding. The revision, dirty
-/// state, and dirty digest carry through unchanged; only the repository
-/// identity is re-namespaced, and only after the binding proved both
-/// identities describe the same Git state. No other site rewrites
-/// `SubjectRevision.repository_id`.
-///
-/// C001 dirty rule: a dirty historical subject translates only through its
-/// persisted Eggplan-compatible digest (`eggplan_dirty_digest`, captured at
-/// execution time). The CodeGG-native `dirty_digest` uses a deliberately
-/// different manifest encoding and is never placed into a bound Eggplan
-/// subject. Dirty v1 provenance (or any dirty revision without the
-/// Eggplan-compatible projection) fails closed with
-/// `legacy_dirty_subject_missing_eggplan_digest`: no current-worktree
-/// recapture, no native-digest conversion, no clean relabel, no unbound or
-/// legacy fallback. Clean v1/v2 provenance translates as before.
+/// The single validated historical-subject translator: only through the durable proven
+/// binding, renaming repository identity; dirty subjects require the persisted
+/// Eggplan-compatible digest and fail closed when absent.
 pub fn translate_historical_subject(
     binding: &RepositoryPlanBinding,
     historical: &ExecutionSubjectRevision,
@@ -456,8 +344,7 @@ pub fn translate_historical_subject(
                              re-execute instead of reconstructing history",
                 )
             })?;
-            // `validate()` above already proved the form; normalize to the
-            // canonical `sha256:<hex>` spelling before translation.
+            // `validate()` proved the form; normalize to canonical `sha256:<hex>` spelling.
             (
                 SubjectState::Dirty,
                 Some(normalize_dirty_digest(eggplan_digest)?),
@@ -480,20 +367,14 @@ pub fn translate_historical_subject(
     Ok(subject)
 }
 
-// ── Supported requirement profile (plan §9) ─────────────────────────────
+// ── Supported requirement profile ───────────────────────────────────────
 
-/// Requirement kinds M003 defers because they need authority the host does
-/// not have: standalone artifact and commit/revision resolution.
+/// Requirement kinds deferred for lack of host authority (artifact, revision resolution).
 const DEFERRED_REQUIREMENT_KINDS: &[EvidenceKind] =
     &[EvidenceKind::Artifact, EvidenceKind::Revision];
 
-/// Reject live binding when a repository requirement needs a provider other
-/// than the fixed CodeGG host, a deferred evidence kind, or an execution
-/// requirement with no authoritative verification binding.
-///
-/// Provider trust is explicit host policy: Eggplan has no
-/// repository-global trusted-provider registry, and the presence of an
-/// observation file is not trust.
+/// Reject live binding when a requirement needs an unavailable provider, a deferred
+/// evidence kind, or execution verification without an authoritative binding.
 pub fn validate_requirement_profile(
     projection: &RepositoryPlanProjectionV1,
 ) -> Result<(), BindingError> {
@@ -523,9 +404,7 @@ pub fn validate_requirement_profile(
                     ));
                 }
                 if requirement.kind == EvidenceKind::HumanJudgment {
-                    // Human judgment binds and surfaces
-                    // `AwaitingUserJudgment`; CodeGG never manufactures the
-                    // observation nor auto-closes it.
+                    // Human judgment binds as `AwaitingUserJudgment`; CodeGG never manufactures or auto-closes it.
                     continue;
                 }
                 if requirement.expected_verification_digest.is_none() {
@@ -567,7 +446,6 @@ fn bound_provider_registry() -> Result<ProviderRegistry, BindingError> {
     Ok(registry)
 }
 
-/// The provider-policy entries recorded in an Eggplan closure candidate.
 fn bound_provider_policy() -> Vec<ProviderPolicyEntry> {
     vec![ProviderPolicyEntry {
         provider_id: EvidenceProviderId::new(EGGPLAN_PROVIDER_ID)
@@ -582,8 +460,6 @@ fn bound_provider_policy() -> Vec<ProviderPolicyEntry> {
         .collect(),
     }]
 }
-
-// ── Repository projection -> CodeGG mirror (plan §10) ───────────────────
 
 fn map_plan_status(status: &PlanStatus) -> WorkPlanStatus {
     match status {
@@ -617,13 +493,8 @@ fn map_item_status(status: PlanItemStatus) -> WorkItemStatus {
     }
 }
 
-/// Build the display-only CodeGG acceptance list for a mirrored item.
-///
-/// Criterion statements are preserved. `RequiresUserJudgment` appears only
-/// where the repository criterion permits human judgment; everything else is
-/// `Unmet`. `Satisfied` is never produced from a projection: acceptance
-/// satisfaction is repository/evidence authority, and CodeGG acceptance is
-/// display-only for a bound plan.
+/// Build the display-only CodeGG acceptance list: criteria preserved, judgment permitted
+/// only where allowed, `Satisfied` never produced from a projection.
 fn mirror_acceptance(item: &RepositoryItemProjectionV1) -> Vec<WorkAcceptance> {
     item.criteria
         .iter()
@@ -645,10 +516,7 @@ fn mirror_acceptance(item: &RepositoryItemProjectionV1) -> Vec<WorkAcceptance> {
         .collect()
 }
 
-// ── Bounded public status ───────────────────────────────────────────────
-
-/// Bounded, host-safe binding status for projections. It never exposes an
-/// absolute state-root path.
+/// Bounded, host-safe binding status for projections; never exposes an absolute state-root path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepositoryBindingStatus {
     pub state: &'static str,
@@ -657,14 +525,12 @@ pub struct RepositoryBindingStatus {
     pub last_seen_plan_revision: i64,
 }
 
-/// Bounded outcome of one terminal evidence sync.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct EvidenceSyncReport {
     pub appended: u32,
     pub idempotent: u32,
 }
 
-/// Canonical repository assessment for a bound plan.
 #[derive(Debug, Clone)]
 pub struct BoundAssessment {
     pub assessment: eggplan_core::PlanAssessment,
@@ -672,11 +538,7 @@ pub struct BoundAssessment {
     pub subject: SubjectRevision,
 }
 
-// ── Service ─────────────────────────────────────────────────────────────
-
-/// The repository-binding service facade. It holds no repository handle:
-/// handles are opened per operation inside the proven workspace scope and
-/// dropped at the end of the operation.
+/// Repository-binding facade; repository handles are opened per operation and dropped at the end.
 #[derive(Clone)]
 pub struct RepositoryBindingService {
     pool: SqlitePool,
@@ -701,14 +563,11 @@ impl RepositoryBindingService {
         &self.bindings
     }
 
-    /// `true` when the v68 binding tables exist. An unmigrated catalog has no
-    /// bindings, so read paths keep their pre-M003 behavior instead of
-    /// failing.
+    /// `true` when the v68 binding tables exist; an unmigrated catalog has no bindings.
     pub async fn binding_tables_available(&self) -> bool {
         RepositoryBindingStore::schema_available(&self.pool).await
     }
 
-    /// Live binding for a CodeGG plan, or `None` when the plan is unbound.
     pub async fn load_binding(
         &self,
         work_plan_id: &WorkPlanId,
@@ -716,8 +575,7 @@ impl RepositoryBindingService {
         Ok(self.bindings.live_binding(work_plan_id).await?)
     }
 
-    /// Durable reconciliation state of a plan's binding, including released
-    /// and conflicted history. `None` when the plan was never bound.
+    /// Durable reconciliation state of a plan's binding, including released/conflicted history.
     pub async fn binding_state(
         &self,
         work_plan_id: &WorkPlanId,
@@ -729,7 +587,6 @@ impl RepositoryBindingService {
             .map(|binding| binding.binding_state))
     }
 
-    /// Bounded public projection of the binding state.
     pub async fn binding_status(
         &self,
         work_plan_id: &WorkPlanId,
@@ -746,11 +603,8 @@ impl RepositoryBindingService {
             }))
     }
 
-    // ── Explicit session binding (plan §8) ─────────────────────────
-
-    /// Bind an existing, already-valid repository Plan to a session's CodeGG
-    /// runtime mirror. This is a host/user-authorized operation; no
-    /// model-selected planning tool reaches it.
+    /// Bind an existing, already-valid repository Plan to a session's CodeGG runtime
+    /// mirror; host/user-authorized only, never reached by model-selected tools.
     pub async fn bind_session_plan(
         &self,
         session_id: &str,
@@ -810,12 +664,8 @@ impl RepositoryBindingService {
         .await
     }
 
-    /// Create the CodeGG runtime mirror rows plus the durable binding and
-    /// item map in one SQLite transaction.
-    ///
-    /// Legacy `create_active` is deliberately not used: it silently cancels
-    /// another active plan, which would destroy runtime ownership of a
-    /// repository Plan this binding has not claimed.
+    /// Create the CodeGG runtime mirror rows and durable binding/item map in one SQLite
+    /// transaction; `create_active` is avoided because it would cancel another active plan.
     async fn create_mirror(
         &self,
         session_id: &str,
@@ -992,20 +842,14 @@ impl RepositoryBindingService {
         })
     }
 
-    // ── Structural drift and reconciliation (plan §11) ─────────────
-
-    /// Reconcile one bound plan against its repository.
-    ///
-    /// Called before every bound mutation and at every
-    /// assessment-completion boundary. Repository state is always re-read;
-    /// canonical state is never reconstructed from the CodeGG mirror.
+    /// Reconcile one bound plan against its repository; called before every bound
+    /// mutation and assessment boundary. Repository state is always re-read.
     pub async fn reconcile_bound_plan(
         &self,
         binding: &RepositoryPlanBinding,
         workspace_root: &Path,
     ) -> Result<ReconcileOutcome, BindingError> {
-        // Always reconcile from the durable row. A caller's in-memory copy can
-        // be stale, and a stale identity tuple must never be trusted.
+        // Always reconcile from the durable row; a caller's in-memory copy can be stale.
         let Some(binding) = self.load_binding(&binding.work_plan_id).await? else {
             return Ok(ReconcileOutcome::Synced);
         };
@@ -1047,8 +891,7 @@ impl RepositoryBindingService {
                 ));
             }
             if binding.binding_state == RepositoryBindingState::NeedsReconcile {
-                // Interrupted cross-store write: the repository already
-                // matches, so clear the flag and report Synced.
+                // Interrupted cross-store write: the repository already matches; clear the flag.
                 self.bindings
                     .record_reconcile(
                         &binding.work_plan_id,
@@ -1061,10 +904,8 @@ impl RepositoryBindingService {
             }
             return Ok(ReconcileOutcome::Synced);
         }
-        // Terminal repository lifecycles are reconciled before any projection.
-        // The Eggplan reverse projection deliberately refuses a terminal Plan,
-        // and a terminal Plan is not a structural-drift concern: the mirror is
-        // terminalized, never rebuilt.
+        // Terminal lifecycles reconcile before projection: the reverse projection refuses a
+        // terminal Plan, so the mirror is terminalized, never rebuilt.
         match repository_plan.status {
             PlanStatus::Closed => {
                 if store
@@ -1093,9 +934,7 @@ impl RepositoryBindingService {
             }
             _ => {}
         }
-        // Newer repository revision: a structural intent change fails closed
-        // instead of silently rebuilding a live mirror whose objective,
-        // dependencies, or criteria changed while jobs may be in flight.
+        // Structural intent changes fail closed rather than silently rebuilding a live mirror.
         let projection = project_repository_plan(&repository_plan).map_err(|error| {
             BindingError::new(
                 "repository_plan_invalid",
@@ -1176,9 +1015,7 @@ impl RepositoryBindingService {
         Ok(())
     }
 
-    /// Advance the CodeGG mirror lifecycle/blocker/next-action to match the
-    /// repository. Item identity never changes: the durable item map stays
-    /// the translation basis across restarts.
+    /// Advance the mirror to match the repository; item identity never changes.
     async fn sync_mirror(
         &self,
         work_plan_id: &WorkPlanId,
@@ -1208,11 +1045,8 @@ impl RepositoryBindingService {
         Ok(())
     }
 
-    /// Mirror one item's lifecycle/blocker/next-action into CodeGG. The
-    /// mirror is authoritative for display only; the repository remains the
-    /// lifecycle owner, and `Completed` is never mirrored from a projection
-    /// because item completion is evidence-gated through
-    /// [`Self::update_bound_item`].
+    /// Mirror one item's lifecycle/blocker/next-action for display only; the repository
+    /// owns lifecycle, and `Completed` is never mirrored from a projection.
     async fn apply_mirror_item(
         &self,
         work_item_id: WorkItemId,
@@ -1257,7 +1091,6 @@ impl RepositoryBindingService {
             return Ok(());
         }
         if status == WorkItemStatus::Completed {
-            // Completion arrives only through the evidence-gated mutation.
             return Ok(());
         }
         let blocker_arg = if status == WorkItemStatus::Blocked {
@@ -1278,15 +1111,8 @@ impl RepositoryBindingService {
         Ok(())
     }
 
-    // ── Cross-store mutation ordering (plan §12) ───────────────────
-
-    /// Repository-first bound item lifecycle/blocker/next-action update.
-    ///
-    /// Ordering is deliberate: validate the caller's CodeGG expected
-    /// revision, reconcile, construct the next repository revision, commit the
-    /// repository `compare_and_swap`, then update the CodeGG mirror and the
-    /// observed revision. A crash after the repository CAS is recoverable by
-    /// mirror reconciliation; the repository is never rolled back.
+    /// Repository-first bound item update: validate expected revision, reconcile, commit
+    /// repository CAS, then update mirror; a crash is recoverable, never rolled back.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_bound_item(
         &self,
@@ -1370,9 +1196,7 @@ impl RepositoryBindingService {
                 )
             })?;
         if new_status == WorkItemStatus::Completed {
-            // A model's `status=completed` request is a proposal, not
-            // evidence: sync terminal evidence and assess the canonical
-            // repository item first.
+            // `status=completed` is a proposal: sync terminal evidence and assess the repository item first.
             self.sync_terminal_evidence(&binding, workspace_root)
                 .await?;
             self.assert_repository_item_complete(
@@ -1420,8 +1244,7 @@ impl RepositoryBindingService {
             )
         })?;
         if projection.intent_digest != binding.intent_digest {
-            // Unreachable after the pre-CAS reconcile; fail closed rather
-            // than record a diverged binding.
+            // Unreachable after the pre-CAS reconcile; fail closed rather than record divergence.
             self.mark_conflict(&binding).await?;
             return Err(BindingError::new(
                 "repository_plan_structure_changed",
@@ -1456,8 +1279,7 @@ impl RepositoryBindingService {
         Ok((plan, item))
     }
 
-    /// Require that the repository assessment reports the mapped item
-    /// Complete. Missing, failed, stale, or unbound evidence fails closed.
+    /// Require the repository assessment to report the mapped item Complete; otherwise fail closed.
     async fn assert_repository_item_complete(
         &self,
         store: &RepositoryStore,
@@ -1496,9 +1318,7 @@ impl RepositoryBindingService {
                 "bound item is absent from the repository assessment",
             ));
         };
-        // Completion is gated on the item's acceptance criteria, not on its
-        // lifecycle: the item is still non-Completed in the repository until
-        // this very CAS lands.
+        // Completion is gated on acceptance criteria; the item is non-Completed until this CAS lands.
         if item_assessment.criteria.is_empty()
             || item_assessment
                 .criteria
@@ -1513,14 +1333,8 @@ impl RepositoryBindingService {
         Ok(())
     }
 
-    // ── Evidence writeback (plan §13) ───────────────────────────────
-
-    /// Bounded terminal evidence sync over the mapped CodeGG items.
-    ///
-    /// Only durable terminal observations are persisted. Transient
-    /// `InProgress` is never written under an observation id a later
-    /// terminal body would reuse. Appends are idempotent by deterministic
-    /// observation identity; the same id with different bytes is a hard error.
+    /// Bounded terminal evidence sync: only durable terminal observations persist, appends are
+    /// idempotent by observation id, and same id with different bytes is a hard error.
     pub async fn sync_terminal_evidence(
         &self,
         binding: &RepositoryPlanBinding,
@@ -1551,8 +1365,7 @@ impl RepositoryBindingService {
         let job_store = SqliteJobStore::new(self.pool.clone());
         let mut report = EvidenceSyncReport::default();
         for entry in &resolved.entries {
-            // Only refs attached to a mapped bound item are in scope; an
-            // unmapped ref belongs to no repository Plan.
+            // Only refs attached to a mapped bound item are in scope.
             if !mappings.iter().any(|mapping| {
                 items.iter().any(|item| {
                     item.id == mapping.work_item_id
@@ -1606,9 +1419,7 @@ impl RepositoryBindingService {
         Ok(report)
     }
 
-    /// Build one schema-v2 terminal observation with authoritative
-    /// verification binding, translated subject, and verified RunStore
-    /// artifact provenance.
+    /// Build one schema-v2 terminal observation with verification binding and verified artifact provenance.
     async fn build_terminal_observation(
         &self,
         binding: &RepositoryPlanBinding,
@@ -1723,12 +1534,7 @@ impl RepositoryBindingService {
         .map_err(|error| BindingError::new("evidence_observation_invalid", format!("{error:?}")))
     }
 
-    // ── Bound assessment (plan §14) ─────────────────────────────────
-
-    /// Assess a bound plan from canonical repository state.
-    ///
-    /// The CodeGG mirror is never used to reconstruct acceptance semantics.
-    /// Callers own evidence writeback; this reads repository state only.
+    /// Assess a bound plan from canonical repository state; callers own evidence writeback.
     pub async fn assess_bound_plan(
         &self,
         binding: &RepositoryPlanBinding,
@@ -1779,14 +1585,8 @@ impl RepositoryBindingService {
         })
     }
 
-    // ── Guarded closure (plan §16) ──────────────────────────────────
-
-    /// Close a bound plan only through Eggplan guarded finalization.
-    ///
-    /// The Eggplan finalizer owns its own S1/S2 capture; CodeGG never injects
-    /// a subject as finalization authority. Only after the guarded closure
-    /// succeeds is the CodeGG mirror terminalized and the binding released,
-    /// so a crash in between is repaired by restart reconciliation.
+    /// Close a bound plan only through Eggplan guarded finalization; only after closure
+    /// succeeds is the mirror terminalized and binding released (a crash is repaired on restart).
     pub async fn finalize_bound_plan(
         &self,
         binding: &RepositoryPlanBinding,
@@ -1876,11 +1676,8 @@ impl RepositoryBindingService {
         Ok(true)
     }
 
-    /// Cancel a bound plan as a canonical repository lifecycle operation.
-    ///
-    /// Repository CAS to `Cancelled` first, then mirror and release. M003 does
-    /// not expose a general "detach while active" operation: unbinding an
-    /// Active repository Plan would leave ambiguous runtime ownership.
+    /// Cancel a bound plan as a canonical repository lifecycle operation: repository CAS
+    /// to `Cancelled`, then mirror and release.
     pub async fn cancel_bound_plan(
         &self,
         binding: &RepositoryPlanBinding,
@@ -1944,13 +1741,8 @@ impl RepositoryBindingService {
         Ok(())
     }
 
-    // ── WorkOrder binding (plan §18) ────────────────────────────────
-
-    /// Record a host-authorized one-shot WorkOrder binding request.
-    ///
-    /// This is a validated request, never scheduler authority. `repeat_count`
-    /// must be exactly one: one canonical repository Plan cannot back several
-    /// occurrences.
+    /// Record a host-authorized one-shot WorkOrder binding request. `repeat_count` must
+    /// be exactly one; this is a validated request, never scheduler authority.
     pub async fn bind_work_order_plan(
         &self,
         work_order_id: &str,
@@ -1996,7 +1788,6 @@ impl RepositoryBindingService {
         Ok(self.bindings.get_work_order_binding(work_order_id).await?)
     }
 
-    /// Author a binding request for one specific repository plan.
     pub async fn bind_work_order_plan_id(
         &self,
         work_order_id: &str,
@@ -2041,12 +1832,8 @@ impl RepositoryBindingService {
         Ok(request)
     }
 
-    /// Re-validate a WorkOrder binding request against a concrete shared
-    /// workspace and materialize the occurrence session's mirror.
-    ///
-    /// Called after the coordinator resolved the shared workspace and before
-    /// the initial turn/job is submitted. Failure records occurrence
-    /// Attention; it never launches unbound.
+    /// Re-validate a WorkOrder binding request against a shared workspace and
+    /// materialize the occurrence mirror; failure records Attention, never an unbound launch.
     pub async fn materialize_work_order_binding(
         &self,
         request: &RepositoryWorkOrderBinding,
@@ -2098,9 +1885,7 @@ impl RepositoryBindingService {
         .await
     }
 
-    /// Managed worktrees do not reliably carry the repository-local
-    /// untracked `.eggplan` root, so a mutation-capable auto-isolated
-    /// occurrence moves to Attention rather than copying repository state.
+    /// Managed worktrees lack the untracked `.eggplan` root; a mutation-capable auto-isolated occurrence moves to Attention.
     pub fn require_shared_repository_state(action: &WorkspaceAction) -> Result<(), BindingError> {
         match action {
             WorkspaceAction::ShareReadOnly | WorkspaceAction::ShareSerialized => Ok(()),
@@ -2174,11 +1959,7 @@ impl RepositoryBindingService {
     }
 }
 
-// ── Free helpers ────────────────────────────────────────────────────────
-
-/// Resolve the canonical session -> project/workspace/repository relation
-/// through `ProjectStorage`. A session without a resolved workspace binding
-/// has no bindable identity; the error is never softened into a guess.
+/// Resolve the canonical session -> project/workspace/repository relation; no resolved workspace is an error.
 pub async fn session_workspace_relation(
     pool: &SqlitePool,
     session_id: &str,
@@ -2221,7 +2002,6 @@ pub async fn session_workspace_relation(
     })
 }
 
-/// Resolve a registered workspace root from the durable workspace registry.
 pub async fn resolve_workspace_root(
     pool: &SqlitePool,
     workspace_id: &WorkspaceId,
@@ -2303,13 +2083,8 @@ fn bound_observation_id(
         .expect("observation id is valid")
 }
 
-/// Verified RunStore artifact provenance for one terminal run.
-///
-/// Artifact records are read back through `RunStore` and their SHA-256
-/// digests re-verified before they become Eggplan `ArtifactRef` values. This
-/// is artifact *provenance* attached to a terminal execution observation, not
-/// standalone `EvidenceKind::Artifact` requirement authority, which stays
-/// deferred.
+/// Verified RunStore artifact provenance for one terminal run (digests re-verified); not standalone
+/// `Artifact` requirement authority.
 async fn verified_artifact_refs(
     workspace_root: &Path,
     run_id: Option<&str>,
@@ -2355,8 +2130,7 @@ async fn verified_artifact_refs(
     Ok(refs)
 }
 
-/// Verify that a CodeGG mirror is a faithful projection of the canonical
-/// repository Plan. Used by status reporting and qualification tests.
+/// Verify that a CodeGG mirror is a faithful projection of the canonical repository Plan.
 pub async fn mirror_matches_repository(
     service: &RepositoryBindingService,
     work_plan_id: &WorkPlanId,
@@ -2376,12 +2150,10 @@ pub async fn mirror_matches_repository(
         && projection.revision as i64 == binding.last_seen_plan_revision)
 }
 
-/// Identity of the immutable Eggplan revision this build consumes.
 pub fn eggplan_pin() -> &'static str {
     EGGPLAN_PIN
 }
 
-/// Stable wire name for a canonical Eggplan assessment status.
 pub fn assessment_status_str(status: &AssessmentStatus) -> &'static str {
     match status {
         AssessmentStatus::Complete => "complete",
@@ -2396,12 +2168,8 @@ pub fn assessment_status_str(status: &AssessmentStatus) -> &'static str {
     }
 }
 
-/// Project the canonical repository assessment into the existing CodeGG
-/// completion DTO.
-///
-/// The repository assessment is authoritative. The CodeGG mirror contributes
-/// only presentation detail (which item to point at, which handle to name);
-/// no acceptance satisfaction is reconstructed from it.
+/// Project the canonical repository assessment into the CodeGG completion DTO;
+/// the mirror contributes presentation only, never acceptance satisfaction.
 pub fn project_bound_completion(
     items: &[WorkItem],
     assessment: &eggplan_core::PlanAssessment,
@@ -2551,12 +2319,8 @@ pub fn project_bound_completion(
 
 #[cfg(test)]
 mod tests {
-    //! C001 §7/§8: E1/C/E2 sandwich proof and bound dirty translation.
-    //!
-    //! These run against the private pure core
-    //! [`super::prove_identity_from_captures`] and the public translator so
-    //! the TOCTOU seam is qualified without exposing a public authority
-    //! injection API.
+    //! E1/C/E2 sandwich proof and bound dirty translation: exercises the TOCTOU seam
+    //! through the private pure core without exposing a public authority API.
 
     use super::*;
 
@@ -2645,8 +2409,7 @@ mod tests {
             proof.normalized_dirty_digest.as_deref(),
             Some(EGGPLAN_DIRTY)
         );
-        // The CodeGG-native digest is diagnostics only, kept in normalized
-        // `sha256:<hex>` spelling next to the Eggplan-side proven digest.
+        // CodeGG-native digest is diagnostics only, normalized to `sha256:<hex>`.
         assert_eq!(
             proof.codegg_dirty_digest.as_deref(),
             Some(format!("sha256:{NATIVE_DIRTY}").as_str())
@@ -2670,8 +2433,7 @@ mod tests {
 
     #[test]
     fn sandwich_dirty_change_during_proof_fails_closed() {
-        // Same HEAD and still dirty, but contents changed between the two
-        // Eggplan captures: the binding must not be created.
+        // Same HEAD but dirty contents changed between captures: binding must not be created.
         let error = prove_identity_from_captures(
             &relation(),
             "epr_test",

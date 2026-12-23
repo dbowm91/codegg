@@ -53,11 +53,8 @@ fn build_is_heaviest() {
 
 #[test]
 fn mutation_kinds_have_exclusivity_keys() {
-    // M007: Build and Format no longer carry the legacy *global*
-    // `exclusive:workspace-mutation` key. It was never checkout-scoped,
-    // so it serialized every build in every workspace. They carry the
-    // counted, workspace-scoped build quota instead, which the
-    // submission boundary binds to the canonical workspace.
+    // Build and Format use the counted, workspace-scoped build quota bound at
+    // submission instead of the global `exclusive:workspace-mutation` key.
     for kind in [JobKind::Build, JobKind::Format] {
         let request = ResourceRequest::for_kind(kind);
         assert!(

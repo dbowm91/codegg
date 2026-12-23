@@ -157,8 +157,8 @@ fn draw(active: &HashMap<u64, String>) -> String {
 ///
 /// Split out from [`draw`] so the selection rule can be exercised against
 /// **every** start index rather than only the one the RNG happens to pick. A
-/// rule that is observable only through a random draw has regression evidence
-/// that is a probability, and a probability is not evidence.
+/// rule observable only through a random draw has only probabilistic
+/// evidence, and a probability is not evidence.
 ///
 /// The two passes share one start index, so they agree on the ordering and
 /// the result stays spread across the pool rather than always beginning at
@@ -288,7 +288,7 @@ impl SubagentNameLease {
     /// The descriptor has to be the entry the name was leased from, so the
     /// lookup is bound to `self.name` rather than to a name the caller passes
     /// in: a second lookup keyed on anything else is exactly the attribution
-    /// defect C001 already recorded once, where a row's name and its identity
+    /// defect already recorded once, where a row's name and its identity
     /// could come from different sources.
     ///
     /// `None` for a name that did not come from the pool is the honest answer
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn a_lease_yields_the_entry_behind_its_own_name() {
-        // C005: the publisher has no other source for a descriptor, so this is
+        // The publisher has no other source for a descriptor, so this is
         // the assertion that the descriptor a subagent row shows belongs to
         // the name that subagent was actually given.
         let registry = registry();

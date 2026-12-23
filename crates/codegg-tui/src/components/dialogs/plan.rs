@@ -57,19 +57,13 @@ impl PlanDialog {
         }
     }
 
-    /// A third, chrome-owning render path, kept exactly as it was.
-    ///
-    /// Nothing in this crate calls it — `crates/codegg-tui/src/app/modal.rs` hands the dialog
-    /// to the focus manager as a `Box<dyn Component>`, so both the modal and
-    /// the panel go through [`Component::render`] / [`Component::render_in_panel`]
-    /// and therefore both go through [`Self::render_body`]. It is left alone
-    /// rather than folded in, because folding paths is de-duplication and this
-    /// milestone only owns the chrome split.
+    /// Direct chrome-owning render path. Modal and panel rendering use the
+    /// `Component` entry points and delegate through [`Self::render_body`].
     pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
         let chunks = Layout::vertical([
             Constraint::Length(4),
             Constraint::Min(6),
-            Constraint::Length(5),
+            Constraint::Length(4),
         ])
         .split(area);
 
@@ -182,7 +176,7 @@ impl PlanDialog {
                 let chunks = Layout::vertical([
                     Constraint::Length(4),
                     Constraint::Min(6),
-                    Constraint::Length(5),
+                    Constraint::Length(4),
                 ])
                 .split(area);
 
@@ -194,16 +188,13 @@ impl PlanDialog {
                 let description_inner = Section::plain(theme).draw(chunks[1], frame.buffer_mut());
                 frame.render_widget(Paragraph::new(description_lines), description_inner);
 
-                // See `confirm.rs`: a border hint is muted when unfocused, and
-                // this surface paints no other muted text, so the keymap stays
-                // in the box's spare interior row at the colour it had as a
-                // border title.
-                let mut options = options;
-                options.push(Line::from(Span::styled(
-                    plan_footer(),
-                    Style::default().fg(theme.foreground),
-                )));
-                let options_inner = Section::plain(theme).draw(chunks[2], frame.buffer_mut());
+                // The two verbs are chrome: they ride the options box's
+                // bottom edge, which is this dialog's bottom edge, instead of
+                // costing the box a third interior row.
+                let options_hint = plan_footer();
+                let options_inner = Section::plain(theme)
+                    .hint(&options_hint)
+                    .draw(chunks[2], frame.buffer_mut());
                 frame.render_widget(Paragraph::new(options), options_inner);
             }
             SectionFrame::Hosted => {
@@ -233,13 +224,8 @@ impl PlanDialog {
     }
 }
 
-/// The legacy single-border layout, converted from
-/// `impl ratatui::widgets::Widget for &PlanDialog`.
-///
-/// A trait method cannot receive the live theme, which is the only reason this
-/// path needed a cached field in the first place. Given a parameter it renders
-/// byte-identically. Still dead code — deleting it belongs to the legacy-path
-/// cleanup — so it is given a theme rather than removed.
+/// Legacy single-border renderer used by compatibility tests.
+/// The live theme is explicit, and verbs share the frame's bottom edge.
 impl PlanDialog {
     pub fn render_legacy(
         &self,
@@ -255,8 +241,12 @@ impl PlanDialog {
             return;
         }
 
+        // Built once and handed to the edge: the same source the body row used,
+        // so moving the verbs drops none of them.
+        let verbs = plan_footer();
         let inner = Section::new("Plan Request", theme)
             .focused(true)
+            .hint(&verbs)
             .draw(area, buf);
 
         let description_lines: Vec<Line> = self
@@ -299,17 +289,15 @@ impl PlanDialog {
             width: inner.width,
             height: inner.height.saturating_sub(1),
         };
-        let mut options = options;
-        options.push(Line::from(Span::styled(
-            plan_footer(),
-            Style::default().fg(theme.foreground),
-        )));
         let options_inner = Section::plain(theme).draw(opts_area, buf);
         ratatui::widgets::Widget::render(Paragraph::new(options), options_inner, buf);
     }
 }
 
 impl Component for PlanDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     /// A plain viewer box: no composer, no live filter, no mode of its own,
     /// so the panel host may resolve `Shift+←/→/↑/↓` as the docking gesture
     /// before this dialog sees the key.
@@ -484,11 +472,7 @@ mod tests {
         );
     }
 
-    /// That options title was the worst copy of the defect in this milestone: it
-    /// is a keymap painted into chrome the host overwrites, and **both** verbs in
-    /// it are ones a column cannot deliver — `↑/↓` are host panel directions and
-    /// `Enter`'s `CloseDialog` runs against an empty modal stack. A hosted `/plan`
-    /// must therefore name neither, which leaves `j`/`k` and nothing else.
+    /// Hosted `/plan` omits keys handled by the host while preserving its choices.
     #[test]
     fn the_hosted_path_never_names_a_key_the_host_answers() {
         let mut d = dialog();
@@ -518,5 +502,101 @@ mod tests {
             );
         }
         assert_eq!(d.keymap_hint().as_deref(), Some("j/k select"));
+    }
+}
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn rows(dialog: &mut PlanDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_plan_verbs_ride_the_options_boxs_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = PlanDialog::new("plan-1".into(), "ship the thing".into());
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Enter confirm"),
+            "the plan's verbs must be on its bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the options box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter confirm")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("Cancel"))
+                && rows.iter().any(|row| row.contains("Confirm")),
+            "the two choices are still on screen: {rows:#?}"
+        );
+    }
+
+    /// Paint the legacy path into a string grid for assertions.
+    fn legacy_rows(dialog: &PlanDialog, width: u16, height: u16) -> Vec<String> {
+        let theme = Arc::new(Theme::dark());
+        let area = Rect::new(0, 0, width, height);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        dialog.render_legacy(area, &mut buffer, &theme);
+        (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    /// Direct rendering keeps the verbs on the frame edge and out of the body.
+    #[test]
+    fn the_legacy_path_puts_the_verbs_on_the_frame_edge() {
+        let dialog = PlanDialog::new("plan-1".into(), "ship the thing".into());
+        let rows = legacy_rows(&dialog, 60, 16);
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Enter confirm"),
+            "the legacy path's verbs must be on its bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('\u{2514}') && last.ends_with('\u{2518}'),
+            "the hint row must be the frame's own bottom edge: {last:?}"
+        );
+        let verb_rows = rows
+            .iter()
+            .filter(|row| row.contains("Enter confirm"))
+            .count();
+        assert_eq!(
+            verb_rows, 1,
+            "the verbs must be painted once, on the edge: {rows:#?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("> Cancel"))
+                && rows.iter().any(|row| row.contains("  Confirm")),
+            "the two choices must survive the move: {rows:#?}"
+        );
     }
 }

@@ -25,7 +25,7 @@ pub struct PermitDimensions {
     pub io_weight: u32,
     pub network_slots: u16,
     pub exclusivity_keys: Vec<String>,
-    /// M007: keyed, weighted quota scopes.
+    /// Keyed, weighted quota scopes.
     ///
     /// A counted bound scoped to a host-computed key, where an
     /// exclusivity key is a binary mutex over a name. The scopes are

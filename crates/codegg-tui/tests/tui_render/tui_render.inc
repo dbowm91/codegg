@@ -1,13 +1,9 @@
-//! TUI layout and render regression tests.
-//!
-//! Uses `ratatui::backend::TestBackend` to exercise `App::render()` across
-//! multiple terminal sizes and app states without requiring an interactive
-//! terminal. Covers pathological content, dialog states, sidebar variants,
-//! completion overlays, toasts, and component-level panic fallbacks.
+//! TUI rendering contracts exercised with `TestBackend` across terminal sizes and app states.
 
 use codegg::session::events::{AgentPlan, AgentPlanItem, PlanItemStatus};
 use codegg::session::message::ToolStatus;
 use codegg_tui::app::state::session::{ChangedFile, DiffStatsState};
+use codegg_tui::app::state::WorkspaceDashboardState;
 use codegg_tui::app::App;
 use codegg_tui::app::{CompletionType, TodoEntry};
 use codegg_tui::components::completion_overlay::{
@@ -272,11 +268,27 @@ fn app_with_sidebar() -> App {
         },
     ];
 
-    // MCP servers
-    app.session_state.mcp_servers = vec![
-        ("github".into(), "connected".into()),
-        ("filesystem".into(), "error".into()),
-    ];
+    app.sidebar
+        .set_mcp_servers(Some(codegg_protocol::core::McpServerListDto {
+            servers: vec![
+                codegg_protocol::core::McpServerDto {
+                    name: "github".into(),
+                    origin: codegg_protocol::core::McpServerOriginDto::Configured,
+                    status: codegg_protocol::core::McpServerStatusDto::Connected,
+                    tool_count: 3,
+                },
+                codegg_protocol::core::McpServerDto {
+                    name: "filesystem".into(),
+                    origin: codegg_protocol::core::McpServerOriginDto::Plugin {
+                        plugin_id: "filesystem".into(),
+                        plugin_version: "1.0.0".into(),
+                    },
+                    status: codegg_protocol::core::McpServerStatusDto::Error("timeout".into()),
+                    tool_count: 1,
+                },
+            ],
+            total_count: 2,
+        }));
 
     // Git info
     app.sidebar
@@ -423,7 +435,7 @@ fn render_empty_home_state_all_sizes() {
         );
         if w >= 100 {
             assert!(
-                buffer_contains(&buf, "Ctrl+N new session · Ctrl+L change model · ? help"),
+                buffer_contains(&buf, "/new new session · Ctrl+L change model · /help help"),
                 "the home row is not painted at {w}x{h}"
             );
         }
@@ -626,7 +638,7 @@ fn render_all_dialog_variants_small_and_normal() {
     let dialogs = [
         Dialog::Help(HelpRoute::Command),
         Dialog::Model,
-        Dialog::Agent,
+        Dialog::AgentsInfo,
         Dialog::Session,
         Dialog::Tree,
         Dialog::Theme,
@@ -794,11 +806,66 @@ fn render_toasts_contain_text() {
 }
 
 #[test]
+fn crossing_attention_toast_renders_class_phrase_and_origin_label() {
+    use codegg::protocol::core::{AttentionClass, CoreEvent};
+
+    let mut app = test_app();
+    assert!(app.apply_core_event(CoreEvent::AttentionNotification {
+        session_id: "foreign-session".into(),
+        project_id: "project-beta".into(),
+        class: AttentionClass::AgentQuestion,
+        label: "Beta Project / Beta Session".into(),
+    }));
+    let buf = assert_render_ok(&mut app, 100, 32);
+    let text = text_in_buffer(&buf);
+    assert!(
+        text.contains("Agent question"),
+        "crossing toast must paint its class phrase:\n{text}"
+    );
+    assert!(
+        text.contains("Beta Project / Beta Session"),
+        "crossing toast must paint its origin label:\n{text}"
+    );
+}
+
+/// A toast is a planned overlay; check its box from the rendered message row.
+fn assert_toast_shape(buffer: &Buffer, overlay: ratatui::layout::Rect, message: &str) {
+    let message_y = (overlay.y..overlay.y.saturating_add(overlay.height))
+        .find(|&y| text_row(buffer, y).contains(message))
+        .expect("toast message is inside its planned overlay");
+    let top_y = message_y
+        .checked_sub(1)
+        .expect("toast has a top border row");
+    let bottom_y = message_y.saturating_add(1);
+    let strip_right = overlay.x.saturating_add(overlay.width);
+    let left_x = (overlay.x..strip_right)
+        .find(|&x| buffer[(x, top_y)].symbol() == "┌")
+        .expect("toast top border has a left corner");
+    let right_x = (left_x..strip_right)
+        .find(|&x| buffer[(x, top_y)].symbol() == "┐")
+        .expect("toast top border has a right corner");
+
+    assert_eq!(buffer[(left_x, top_y)].symbol(), "┌", "top-left corner");
+    assert_eq!(buffer[(right_x, top_y)].symbol(), "┐", "top-right corner");
+    assert_eq!(
+        buffer[(left_x, bottom_y)].symbol(),
+        "└",
+        "bottom-left corner"
+    );
+    assert_eq!(
+        buffer[(right_x, bottom_y)].symbol(),
+        "┘",
+        "bottom-right corner"
+    );
+    assert_ne!(
+        buffer[(left_x, bottom_y.saturating_add(1))].symbol(),
+        "└",
+        "nothing may be drawn under the bottom border"
+    );
+}
+
+#[test]
 fn a_toast_is_only_its_message_and_a_border() {
-    // The progress bar under each toast spent a whole extra row per toast
-    // — up to three stacked toasts ate 25% of a 24-row terminal — to show
-    // a countdown the expiry already communicates. The box must be exactly
-    // `wrapped lines + 2 border rows`, with nothing under the message.
     let mut app = test_app();
     app.messages_state
         .toasts
@@ -809,35 +876,15 @@ fn a_toast_is_only_its_message_and_a_border() {
         !text.contains('█') && !text.contains('░'),
         "a toast must not draw a progress bar"
     );
-
-    // The live column starts at y=2 and occupies x 40..=99. A one-line
-    // message is therefore rows 2 (top border), 3 (message), 4 (bottom
-    // border), and nothing after that. Assert the box's own corners, not
-    // that the rows below are blank — this is an overlay, so the sidebar
-    // shows through underneath it.
-    assert_eq!(buf[(40, 2)].symbol(), "┌", "top-left corner");
-    assert_eq!(buf[(99, 2)].symbol(), "┐", "top-right corner");
-    assert!(
-        text_row(&buf, 3).contains("Build completed"),
-        "the message occupies the one interior row: {:?}",
-        text_row(&buf, 3)
-    );
-    assert_eq!(buf[(40, 4)].symbol(), "└", "bottom-left corner");
-    assert_eq!(buf[(99, 4)].symbol(), "┘", "bottom-right corner");
-    assert_ne!(
-        buf[(40, 5)].symbol(),
-        "└",
-        "the box must not extend below the bottom border (that row was the bar)"
-    );
+    let overlay = app
+        .frame_plan
+        .toast
+        .expect("toast claims a planned overlay");
+    assert_toast_shape(&buf, overlay, "Build completed successfully");
 }
 
 #[test]
-fn stacked_toasts_leave_the_live_column_less_occupied() {
-    // Two one-line toasts are three rows each plus a one-row gap: rows 2-4
-    // and 6-8, so 7 of the 10-row live column. With the progress bar each
-    // box was four rows and they ran 2-5 and 7-10 — 9 of 10 rows, with the
-    // third toast pushed off the bottom either way. The bar bought a
-    // countdown and cost two rows of the transcript behind it.
+fn stacked_toasts_share_one_overlay_above_the_composer() {
     let mut app = test_app();
     app.messages_state.toasts.info("first notification");
     app.messages_state.toasts.warning("second notification");
@@ -845,13 +892,65 @@ fn stacked_toasts_leave_the_live_column_less_occupied() {
     let text = text_in_buffer(&buf);
     assert!(text.contains("first notification"), "first toast visible");
     assert!(text.contains("second notification"), "second toast visible");
-    assert_eq!(buf[(40, 6)].symbol(), "┌", "second toast starts at row 6");
-    assert_eq!(buf[(40, 8)].symbol(), "└", "second toast closes at row 8");
-    assert_ne!(
-        buf[(40, 9)].symbol(),
-        "└",
-        "nothing may be drawn under the last box"
+    let overlay = app
+        .frame_plan
+        .toast
+        .expect("the stack has a planned overlay");
+    assert!(
+        overlay.height < 10,
+        "short stacked toasts use fewer rows than a full-screen overlay"
     );
+    assert!(
+        overlay.y + overlay.height <= app.frame_plan.prompt.y,
+        "the stack floats over the transcript, never over the composer: overlay={overlay:?}"
+    );
+    assert_toast_shape(&buf, overlay, "first notification");
+    assert_toast_shape(&buf, overlay, "second notification");
+}
+
+#[test]
+fn toast_floats_at_the_frame_top_right_at_wide_terminal_sizes() {
+    for width in [150u16, 240] {
+        let mut app = test_app();
+        app.ui_state.theme = std::sync::Arc::new(Theme::dark());
+        app.prompt_state
+            .prompt
+            .set_text("composer input remains visible".to_string());
+        app.messages_state.toasts.warning("launch override warning");
+
+        let buffer = assert_render_ok(&mut app, width, 45);
+        let plan = app.frame_plan;
+        let viewport = plan.viewport;
+        let toast = plan.toast.expect("the warning has a planned toast region");
+        let prompt = plan.prompt;
+
+        assert_eq!(
+            toast.y, viewport.y,
+            "{width}x45: the banner starts at the transcript's first row: toast={toast:?}, viewport={viewport:?}"
+        );
+        assert_eq!(
+            toast.x + toast.width,
+            width,
+            "{width}x45: the banner is flush to the frame's right edge, over any panel column: toast={toast:?}"
+        );
+        assert!(
+            toast.y + toast.height <= prompt.y,
+            "{width}x45: toast must not cover the input prompt: toast={toast:?}, prompt={prompt:?}"
+        );
+        assert!(
+            (toast.y..toast.y + toast.height)
+                .any(|y| text_row(&buffer, y).contains("launch override warning")),
+            "{width}x45: warning is painted inside its toast region"
+        );
+
+        let prompt_row = (prompt.y..prompt.y + prompt.height)
+            .find(|&y| text_row(&buffer, y).contains("composer input remains visible"))
+            .unwrap_or_else(|| panic!("{width}x45: dark composer input remains visible"));
+        assert!(
+            !text_row(&buffer, prompt_row).contains("launch override warning"),
+            "{width}x45: the toast must not splice into the composer input"
+        );
+    }
 }
 
 #[test]
@@ -1352,17 +1451,20 @@ fn render_model_dialog_populated() {
 }
 
 // ===========================================================================
-// 20. Agent dialog
+// 20. Agent management (the selector is deleted)
 // ===========================================================================
 
+/// The agent **selector** is deleted, so `DialogType::Agent`
+/// survives only as the type token shared by the Agents panel and the `/agents
+/// show` report — which must still render, or the box dies a frame after it opens.
 #[test]
-fn render_agent_dialog() {
+fn the_agents_report_renders_without_a_selector() {
     let mut app = test_app();
-    app.ui_state.dialog = Dialog::Agent;
+    app.ui_state.dialog = Dialog::AgentsInfo;
     let buf = assert_render_ok(&mut app, 100, 32);
     assert!(
         !buffer_contains(&buf, "Rendering Error"),
-        "unexpected render error with agent dialog"
+        "the /agents report must render; the selector it replaced is gone"
     );
 }
 
@@ -1721,26 +1823,64 @@ fn render_empty_messages_with_sidebar_visible() {
 }
 
 #[test]
-fn render_tool_only_messages_no_user_messages() {
-    let mut app = test_app();
-    app.messages_state.messages.add_tool_call(
-        "tc1".into(),
-        "bash".into(),
-        serde_json::json!({"command": "ls"}),
-    );
-    app.messages_state.messages.update_tool_call(
-        "tc1",
-        "file1.rs\nfile2.rs".into(),
-        ToolStatus::Completed,
-        Some(100),
-        Some(0),
-        Some(1),
-    );
-    let buf = assert_render_ok(&mut app, 80, 24);
-    assert!(
-        !buffer_contains(&buf, "Rendering Error"),
-        "unexpected render error with tool-only messages"
-    );
+fn render_tool_output_cases_do_not_error() {
+    let cases = [
+        (
+            "tool-only `ls` output file1.rs/file2.rs at 80x24; expected no Rendering Error",
+            "tc1",
+            "ls",
+            "file1.rs\nfile2.rs",
+            100,
+            0,
+            1,
+            80,
+            24,
+        ),
+        (
+            "ANSI-colored `cargo test` output at 100x32; expected no Rendering Error",
+            "ansi_tc",
+            "cargo test",
+            "running tests\n\x1b[32m  passed\x1b[0m test_auth\n\x1b[31m  FAILED\x1b[0m test_crypto\n\x1b[1;33mwarning:\x1b[0m unused import",
+            500,
+            1,
+            1,
+            100,
+            32,
+        ),
+    ];
+
+    for (
+        label,
+        call_id,
+        command,
+        output,
+        duration_ms,
+        input_tokens,
+        output_tokens,
+        width,
+        height,
+    ) in cases
+    {
+        let mut app = test_app();
+        app.messages_state.messages.add_tool_call(
+            call_id.into(),
+            "bash".into(),
+            serde_json::json!({"command": command}),
+        );
+        app.messages_state.messages.update_tool_call(
+            call_id,
+            output.into(),
+            ToolStatus::Completed,
+            Some(duration_ms),
+            Some(input_tokens),
+            Some(output_tokens),
+        );
+        let buf = assert_render_ok(&mut app, width, height);
+        assert!(
+            !buffer_contains(&buf, "Rendering Error"),
+            "case {label}: expected no Rendering Error for command {command:?} and output {output:?}"
+        );
+    }
 }
 
 #[test]
@@ -1787,7 +1927,7 @@ fn render_multiple_dialogs_sequentially() {
         Dialog::Model,
         Dialog::Tree,
         Dialog::Session,
-        Dialog::Agent,
+        Dialog::AgentsInfo,
         Dialog::Mcp,
         Dialog::Keybind,
         Dialog::Theme,
@@ -2244,30 +2384,6 @@ fn render_real_combining_marks() {
 }
 
 #[test]
-fn render_ansi_escape_in_tool_output() {
-    let mut app = test_app();
-    // Add a tool call whose output contains ANSI escape sequences
-    app.messages_state.messages.add_tool_call(
-        "ansi_tc".into(),
-        "bash".into(),
-        serde_json::json!({"command": "cargo test"}),
-    );
-    app.messages_state.messages.update_tool_call(
-        "ansi_tc",
-        "running tests\n\x1b[32m  passed\x1b[0m test_auth\n\x1b[31m  FAILED\x1b[0m test_crypto\n\x1b[1;33mwarning:\x1b[0m unused import".into(),
-        ToolStatus::Completed,
-        Some(500),
-        Some(1),
-        Some(1),
-    );
-    let buf = assert_render_ok(&mut app, 100, 32);
-    assert!(
-        !buffer_contains(&buf, "Rendering Error"),
-        "unexpected render error with ANSI escape text in tool output"
-    );
-}
-
-#[test]
 fn render_memory_and_doctor_toasts() {
     let mut app = test_app();
     // Simulate memory summary result as toast (matches apply_memory_result path)
@@ -2295,8 +2411,7 @@ fn render_memory_and_doctor_toasts() {
 }
 
 // ---------------------------------------------------------------------------
-// Regression: Bug 1 — info dialog content must update when reopened while
-// the previous instance is still mounted in the focus stack.
+// Mounted info-dialog updates
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -2370,13 +2485,7 @@ fn info_dialog_reopen_updates_focus_stack_content() {
     );
 }
 
-/// Regression: the slash-command palette sized its list at `max_h + 1` while
-/// drawing a `Borders::ALL` block, which consumes two rows. That left
-/// `max_h - 1` usable rows, so a single exact match (`max_h == 1`) rendered
-/// zero rows and the command the user had just typed vanished from the popup.
-/// The hint bar had the same off-by-one and rendered no text at all.
-/// Extract only the text rendered *above* the prompt row band, so assertions
-/// about popups cannot be satisfied by the prompt's own echoed input.
+/// A single exact match renders inside the bordered popup; the check excludes echoed prompt text.
 fn text_above_prompt(buffer: &Buffer, prompt_top: u16) -> String {
     let mut text = String::new();
     for y in 0..prompt_top.min(buffer.area.height) {
@@ -2402,8 +2511,7 @@ fn command_palette_shows_single_exact_match() {
 
     let buf = assert_render_ok(&mut app, 100, 32);
     // The premise is a popup holding **exactly one** row: the off-by-one this
-    // test was written for rendered zero rows at that height. The render pass
-    // counts the filtered rows it drew, so the count is read off the surface.
+    // test was written for rendered zero rows at that height.
     assert_eq!(
         app.completion_visible_rows, 1,
         "fixture must produce exactly one match to exercise the off-by-one"
@@ -2424,10 +2532,7 @@ fn command_palette_shows_single_exact_match() {
     );
 }
 
-/// The completion popup is the single slash-command surface now: it is driven
-/// by real typing, not by poking `CommandPalette` state directly. Poking that
-/// state no longer renders anything, because `CommandPalette` was retired as
-/// the popup renderer.
+/// Slash-command completion is driven by typed prompt input.
 #[test]
 fn command_palette_renders_navigation_hint() {
     let mut app = test_app();
@@ -2462,16 +2567,11 @@ fn command_palette_respects_small_terminals() {
     }
 }
 
-/// Regression: with inline completions open, `handle_completion_key` pushed
-/// typed characters into `completion_filter` and returned `true`, which made
-/// `on_key` return before `TuiMsg::CharInput` could reach `on_char`. The
-/// character never entered the prompt widget, so the prompt froze after the
-/// trigger character and the filter drifted away from the visible text.
+/// Typing with inline completions open still updates the prompt.
 #[test]
 fn prompt_still_accepts_characters_while_completions_are_open() {
     let mut app = test_app();
-    // `@` opens agent/file completions without entering command mode, which is
-    // the state that used to swallow every subsequent keystroke.
+    // `@` opens completions without entering command mode.
     for c in "@re".chars() {
         app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
@@ -2490,8 +2590,7 @@ fn prompt_still_accepts_characters_while_completions_are_open() {
     );
 }
 
-/// The mirror case: Backspace used to pop only the filter, desynchronising it
-/// from the prompt text and leaving both permanently out of step.
+/// Backspace keeps the completion filter synchronized with prompt text.
 #[test]
 fn backspace_updates_prompt_and_filter_together_while_completions_open() {
     let mut app = test_app();
@@ -2510,14 +2609,7 @@ fn backspace_updates_prompt_and_filter_together_while_completions_open() {
     );
 }
 
-/// The popup, keyboard navigation, mouse hit-testing, and Tab-accept each
-/// used to derive their own ordering. The popup rendered fuzzy-ranked
-/// matches, `accept_completion` resolved through a prefix filter in catalog
-/// order, and the hit-test rect was sized from the unfiltered list — so
-/// selecting a highlighted entry could insert a different command.
-///
-/// This asserts the invariant directly: whatever the popup draws first is
-/// what accepting that row inserts.
+/// Accepting or clicking a ranked completion selects the row shown by the popup.
 #[test]
 fn completion_popup_order_matches_tab_accept_order() {
     let mut app = test_app();
@@ -2562,9 +2654,7 @@ fn completion_popup_order_matches_tab_accept_order() {
     assert!(app.ui_state.command_mode, "Tab must not execute a command");
 }
 
-/// A filtered completion list must not size its click target from the
-/// unfiltered catalog: clicks landing below the drawn rows previously
-/// selected entries that were never rendered.
+/// Click targets stop at the last rendered filtered completion.
 #[test]
 fn completion_hit_rect_covers_only_drawn_rows() {
     let mut app = test_app();
@@ -2649,13 +2739,7 @@ fn slash_completion_levels_render_breadcrumbs_and_argument_hints() {
 // Outer frame corners
 // ---------------------------------------------------------------------------
 
-/// The bottom-left cell of the frame must be a corner, not the vertical bar
-/// of the left strip.
-///
-/// Regression: the lower corners were anchored on the footer's last row,
-/// which sits one row *above* the row reserved for the bottom edge. The
-/// status line therefore wore a stray `└` while the real bottom-left cell
-/// kept the left border's `│`, so the frame never closed.
+/// The bottom-left terminal cell is the frame corner, not the left strip.
 #[test]
 fn the_bottom_left_cell_is_a_corner_and_not_a_bare_vertical_bar() {
     let mut app = test_app();
@@ -2680,8 +2764,7 @@ fn the_bottom_left_cell_is_a_corner_and_not_a_bare_vertical_bar() {
 
 #[test]
 fn no_corner_is_stranded_above_the_bottom_edge() {
-    // The other half of the regression: a `└` on the status row would look
-    // like a second, unconnected corner.
+    // The other half: a `└` on the status row would look like a second, unconnected corner.
     let mut app = test_app();
     let (width, height) = (100u16, 24u16);
     let buf = render_app_to_buffer(&mut app, width, height);
@@ -2692,5 +2775,185 @@ fn no_corner_is_stranded_above_the_bottom_edge() {
             symbol, "└",
             "a bottom-left corner is stranded at row {y}, above the real bottom edge"
         );
+    }
+}
+
+fn set_observer_render_status(app: &mut App, session_id: &str, status: &str) {
+    let request_id = app
+        .observer
+        .begin_observe("project-observer", session_id)
+        .expect("valid observer target");
+    let epoch = app.observer.reconnect_epoch;
+    match status {
+        "connecting" => {}
+        "live" => assert!(app.observer.apply_subscribed(
+            request_id,
+            "project-observer",
+            session_id,
+            codegg::protocol::projection::ProjectionSubscriptionId::new("observer-subscription"),
+            codegg::protocol::projection::ProjectionCursor {
+                stream_id: codegg::protocol::projection::ProjectionStreamId::new("observer-stream")
+                    .expect("valid observer stream"),
+                event_seq: 0,
+                projection_version: 1,
+            },
+            epoch,
+        )),
+        "unavailable" => assert!(app.observer.apply_denied(request_id, session_id, epoch)),
+        "stale" => assert!(app.observer.apply_error(
+            request_id,
+            session_id,
+            "private-secret-must-not-render".to_string(),
+            false,
+            epoch,
+        )),
+        _ => panic!("unknown test observer status: {status}"),
+    }
+}
+
+#[test]
+fn observer_lifecycle_status_is_visible_on_each_route() {
+    let routes = [
+        Route::Home,
+        Route::Session("route-session".to_string()),
+        Route::Workspace,
+        Route::Editor,
+    ];
+    let statuses = [
+        ("connecting", "connecting"),
+        ("live", "live"),
+        ("unavailable", "unavailable"),
+        ("stale", "stale"),
+    ];
+
+    for (status, visible_status) in statuses {
+        for route in routes.iter().cloned() {
+            let mut app = test_app();
+            if matches!(&route, Route::Workspace) {
+                let return_tab = app.project_tabs.active_tab_id().cloned();
+                let epoch = app.routing_registry.reconnect_epoch;
+                app.dialog_state.workspace_dashboard =
+                    Some(WorkspaceDashboardState::new(return_tab, epoch));
+            }
+            set_observer_render_status(&mut app, "session-observer-target", status);
+            app.ui_state.routes.navigate_to(route.clone());
+
+            let buffer = render_app_to_buffer(&mut app, 100, 30);
+            let rows = (0..buffer.area.height)
+                .map(|y| text_row(&buffer, y))
+                .collect::<Vec<_>>();
+            let header = rows
+                .iter()
+                .find(|row| row.contains("OBS"))
+                .unwrap_or_else(|| panic!("missing observer title row on {route:?}: {rows:?}"));
+            assert!(header.contains("read-only"), "missing guard: {header:?}");
+            assert!(
+                header.contains(visible_status),
+                "missing {status} state on {route:?}: {header:?}"
+            );
+            assert!(
+                !["codegg", "PROJECTS", "editor"]
+                    .iter()
+                    .any(|route_title| header.contains(route_title)),
+                "observer header must not expose the underlying route context: {header:?}"
+            );
+            assert!(
+                !text_in_buffer(&buffer).contains("private-secret-must-not-render"),
+                "observer errors must not leak through the header"
+            );
+        }
+    }
+}
+
+#[test]
+fn observer_status_fits_a_narrow_header_without_truncating_the_guard_or_state() {
+    let mut app = test_app();
+    set_observer_render_status(
+        &mut app,
+        "session-observer-target-that-is-deliberately-long",
+        "stale",
+    );
+
+    let buffer = render_app_to_buffer(&mut app, 40, 12);
+    let rows = (0..buffer.area.height)
+        .map(|y| text_row(&buffer, y))
+        .collect::<Vec<_>>();
+    let header = rows
+        .iter()
+        .find(|row| row.contains("read-only"))
+        .unwrap_or_else(|| panic!("read-only observer title row missing: {rows:?}"));
+    assert!(
+        header.contains("read-only"),
+        "guard was clipped: {header:?}"
+    );
+    assert!(header.contains("stale"), "state was clipped: {header:?}");
+    assert!(header.contains("session-"), "locator missing: {header:?}");
+    assert!(header.contains("…"), "locator was not elided: {header:?}");
+    assert!(!text_in_buffer(&buffer).contains("private-secret-must-not-render"));
+}
+
+#[test]
+fn observer_one_row_header_preserves_its_right_corner() {
+    let mut app = test_app();
+    set_observer_render_status(&mut app, "session-observer-target", "stale");
+    app.ui_state
+        .routes
+        .navigate_to(Route::Session("route-session".to_string()));
+    let buffer = render_app_to_buffer(&mut app, 40, 12);
+    let header = app.frame_plan.header;
+    assert_eq!(header.height, 1, "the ordinary header is a single row");
+    let right_x = app.frame_plan.pane.x + app.frame_plan.pane.width - 1;
+    let corner_y = header.y + header.height - 1;
+    assert_eq!(
+        buffer[(right_x, corner_y)].symbol(),
+        "┐",
+        "the observer title must not overwrite the one-row header corner"
+    );
+    assert!(text_row(&buffer, corner_y).contains("OBS"));
+}
+
+#[test]
+fn observer_status_survives_workspace_without_dashboard_and_early_returns() {
+    let mut app = test_app();
+    set_observer_render_status(&mut app, "session-observer-target", "stale");
+    app.ui_state.routes.navigate_to(Route::Workspace);
+    let buffer = render_app_to_buffer(&mut app, 100, 12);
+    let title = text_row(&buffer, 0);
+    assert!(
+        title.contains("read-only"),
+        "observer guard missing: {title:?}"
+    );
+    assert!(title.contains("stale"), "observer state missing: {title:?}");
+    let workspace_body = text_in_buffer(&buffer);
+    assert!(
+        workspace_body.contains("Waiting for a fresh authorized projection"),
+        "observer activity should replace Workspace content: {workspace_body:?}"
+    );
+    assert!(
+        !workspace_body.contains("Project view closed"),
+        "the Workspace fallback must not render through the observer viewport"
+    );
+
+    for (width, height) in [(100, 6), (39, 12), (8, 4)] {
+        let mut app = test_app();
+        let return_tab = app.project_tabs.active_tab_id().cloned();
+        let epoch = app.routing_registry.reconnect_epoch;
+        app.dialog_state.workspace_dashboard =
+            Some(WorkspaceDashboardState::new(return_tab, epoch));
+        set_observer_render_status(&mut app, "session-observer-target", "stale");
+        app.ui_state.routes.navigate_to(Route::Workspace);
+        let buffer = render_app_to_buffer(&mut app, width, height);
+        let title = text_row(&buffer, 0);
+        assert!(
+            title.contains("stale"),
+            "observer status missing from {width}x{height} Workspace early return: {title:?}"
+        );
+        if width == 8 {
+            assert!(
+                title.contains("RO stale"),
+                "tiny status should compact: {title:?}"
+            );
+        }
+        assert!(!text_in_buffer(&buffer).contains("private-secret-must-not-render"));
     }
 }

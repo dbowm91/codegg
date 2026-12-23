@@ -1,6 +1,6 @@
 //! E1: Cross-path credential tests for the Git subsystem.
 //!
-//! Pins the closure plan's contract: every supported execution origin
+//! Pins the shared credential boundary: every supported execution origin
 //! for a `git remote add` operation must satisfy the same boundary
 //! — the credential-bearing URL reaches the git child via argv (so
 //! auth works), and every Codegg-owned observable surface
@@ -358,8 +358,7 @@ async fn origin5_shell_owned_complex_remains_raw_shell() {
 // with respect to input size. We construct large inputs (long stderr,
 // many argv tokens, many URL repetitions) and assert the wall time
 // stays within a generous constant bound. These are not micro-benchmarks
-// — they are regression guards against accidental nested scans or
-// repeated whole-string clones.
+// — they guard against nested scans and repeated whole-string clones.
 
 #[test]
 fn f2_redact_long_stderr_is_linear() {

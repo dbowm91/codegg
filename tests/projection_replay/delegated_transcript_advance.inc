@@ -1,4 +1,4 @@
-//! M002 — the body-free transcript-advanced advisory on the projection stream.
+//! The body-free transcript-advanced advisory on the projection stream.
 //!
 //! The advisory is the *signal*, not the transcript. It says a delegated
 //! run's committed recording advanced, and it says so without carrying any

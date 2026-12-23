@@ -27,7 +27,7 @@ pub fn resolve_expected_token(config: &crate::config::schema::Config) -> Option<
         .or_else(|| config.server.as_ref().and_then(|s| s.token.clone()))
 }
 
-/// M002 transport authentication and principal binding.
+/// Transport authentication and principal binding.
 ///
 /// Personal-local startup remains login-free: trusted local transports bind
 /// `LocalOwner` without a credential. Network transports fail closed and

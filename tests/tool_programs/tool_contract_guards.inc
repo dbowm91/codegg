@@ -1,4 +1,4 @@
-//! Integration tests for tool contract guard invariants (M006).
+//! Integration tests for tool contract guard invariants.
 //!
 //! Validates the security and correctness invariants for the
 //! read-only programmable tool palette.
@@ -19,6 +19,9 @@ struct ValidReadOnlyTool;
 
 #[async_trait]
 impl Tool for ValidReadOnlyTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "valid_read"
     }
@@ -49,6 +52,9 @@ struct DirectOnlyTool;
 
 #[async_trait]
 impl Tool for DirectOnlyTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "direct_only"
     }
@@ -71,6 +77,9 @@ struct NoSchemaTool;
 
 #[async_trait]
 impl Tool for NoSchemaTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "no_schema"
     }
@@ -298,7 +307,7 @@ fn tool_program_is_direct_only() {
 #[test]
 fn palette_tools_are_direct_or_programmatic() {
     let registry = ToolRegistry::with_defaults();
-    // M001 local deterministic reads plus the M002 external search seam.
+    // Local deterministic reads plus the external search seam.
     let palette = ["read", "glob", "grep", "list", "diff", "repo_search"];
     for name in &palette {
         if let Some(tool) = registry.get(name) {

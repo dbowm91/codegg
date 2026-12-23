@@ -1,4 +1,4 @@
-//! Bounded model-facing WorkPlan tools (long-horizon M003).
+//! Bounded model-facing WorkPlan tools.
 //!
 //! `work_plan_get` is the compact read surface: it defaults to the
 //! current/actionable slice and supports bounded pagination/lookup for larger
@@ -47,7 +47,7 @@ fn work_plan_snapshot(
         in_progress_count,
         assessment: assessment.reason_code().to_string(),
         updated_at_ms: plan.updated_at.timestamp_millis(),
-        // M007-H (D3): the daemon owns the plan and publishes it, so the
+        // The daemon owns the plan and publishes it, so the
         // published plan carries the items a frontend renders.
         items: items
             .iter()
@@ -108,6 +108,10 @@ impl WorkPlanGetTool {
 
 #[async_trait]
 impl Tool for WorkPlanGetTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "work_plan_get"
     }
@@ -147,16 +151,28 @@ impl Tool for WorkPlanGetTool {
                 .map_err(|error| ToolError::Execution(error.to_string()))?
                 .ok_or_else(|| ToolError::Execution("work plan not found".to_string()))?
         } else {
-            store
+            let active = store
                 .active_for_session(&self.session_id)
                 .await
-                .map_err(|error| ToolError::Execution(error.to_string()))?
-                .ok_or_else(|| {
-                    ToolError::Execution(
-                        "no active work plan for this session; use todowrite for in-turn steps"
-                            .to_string(),
-                    )
-                })?
+                .map_err(|error| ToolError::Execution(error.to_string()))?;
+            match active {
+                Some(plan) => plan,
+                None => {
+                    return Ok(serde_json::json!({
+                        "active": false,
+                        "plan_id": serde_json::Value::Null,
+                        "total_items": 0,
+                        "completed_items": 0,
+                        "actionable_count": 0,
+                        "blocked_count": 0,
+                        "in_progress_count": 0,
+                        "items": Vec::<serde_json::Value>::new(),
+                        "truncated": false,
+                        "hint": "use todowrite for in-turn steps",
+                    })
+                    .to_string());
+                }
+            }
         };
         if plan.session_id != self.session_id {
             return Err(ToolError::Execution(
@@ -172,7 +188,7 @@ impl Tool for WorkPlanGetTool {
             let lookup = WorkItemId(item_id.to_string());
             let summary = lookup_item_summary(&items, &lookup)
                 .ok_or_else(|| ToolError::Execution("work item not found".to_string()))?;
-            // M002: display reads go through engine selection; adapter
+            // Display reads go through engine selection; adapter
             // failures surface as tool errors (fail-closed display).
             let workspace_root =
                 crate::work_plan_eggplan::session_workspace_root(&self.pool, &self.session_id)
@@ -253,6 +269,10 @@ impl WorkPlanUpdateItemTool {
 
 #[async_trait]
 impl Tool for WorkPlanUpdateItemTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "work_plan_update_item"
     }
@@ -418,7 +438,7 @@ impl Tool for WorkPlanUpdateItemTool {
             }
             // A bound repository item is a canonical repository lifecycle
             // operation: the repository commits first and the CodeGG mirror
-            // follows (M003 §12/§15). Unbound items keep the M002 path.
+            // follows. Unbound items keep the path.
             let binding_service =
                 crate::work_plan_repository_binding::RepositoryBindingService::new(
                     self.pool.clone(),
@@ -531,7 +551,6 @@ impl Tool for WorkPlanUpdateItemTool {
         };
         // A bound item's blocker/next-action is repository-canonical, so it
         // routes through the same repository-first service as a status change
-        // (M003 §12: Todo feedback inherits this one-way service).
         let (updated_plan, updated_item) = if bound.is_some() {
             let workspace_root =
                 crate::work_plan_eggplan::session_workspace_root(&self.pool, &self.session_id)

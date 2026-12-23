@@ -100,8 +100,7 @@ pub async fn read_checkpoint_excerpt(
     }
 }
 
-/// Read the bounded **latest** tail of an append-only goal journal (M002
-/// §6.8).
+/// Read the bounded **latest** tail of an append-only goal journal.
 ///
 /// `read_checkpoint_excerpt` returns the first N characters, which goes
 /// stale as newer progress is appended after that prefix. Typed `Goal`

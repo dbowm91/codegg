@@ -23,7 +23,7 @@ use crate::bus::global::GlobalEventBus;
 use crate::error::ToolError;
 use crate::tool::task::TaskTool;
 
-const VERIFIER_AGENT: &str = "verifier";
+const VERIFIER_AGENT: &str = super::names::VERIFIER;
 const MAX_PRODUCERS_PER_CYCLE: usize = 3;
 /// The verifier's hard deny ceiling, applied in Rust independently of the
 /// per-agent permission map in `assets/agents/verifier.toml`.
@@ -68,6 +68,23 @@ pub struct ConvergenceCoordinator {
     verifier_model: Option<String>,
 }
 
+/// Refuse a `converge` run aimed at an agent that will not emit a verdict.
+///
+/// The rule is "accept only a declared `semantic_verifier`". The roster's roles are
+/// not reachable here -- `TaskTool` carries spawnable *names*, not declarations -- so
+/// the bound is the one name this host declares, and anything else is refused rather
+/// than spawned into a run that returns prose instead of a typed verdict.
+fn validate_verifier_agent(input: &serde_json::Value) -> Result<(), ToolError> {
+    let Some(requested) = input.get("verifier_agent").and_then(|value| value.as_str()) else {
+        return Ok(());
+    };
+    if requested == VERIFIER_AGENT {
+        return Ok(());
+    }
+    Err(ToolError::Execution(format!(
+        "converge verifier_agent must be `{VERIFIER_AGENT}`: `{requested}` is not a declared semantic verifier"
+    )))
+}
 impl ConvergenceCoordinator {
     pub fn new(store: Arc<dyn ConvergenceStore>, task_tool: TaskTool) -> Self {
         Self {
@@ -95,6 +112,7 @@ impl ConvergenceCoordinator {
         input: serde_json::Value,
         call_identity: String,
     ) -> Result<String, ToolError> {
+        validate_verifier_agent(&input)?;
         let coordinator = self.configured_verifier(&input);
         coordinator.start_inner(input, call_identity).await
     }
@@ -115,7 +133,7 @@ impl ConvergenceCoordinator {
         let producer_agent = producer
             .get("agent")
             .and_then(|value| value.as_str())
-            .unwrap_or("general");
+            .unwrap_or(super::names::GENERAL);
         let objective = input
             .get("objective")
             .and_then(|value| value.as_str())
@@ -1147,6 +1165,22 @@ impl DecisionName for ConvergenceDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn converge_refuses_a_verifier_agent_that_is_not_the_declared_verifier() {
+        assert!(
+            validate_verifier_agent(&serde_json::json!({ "verifier_agent": "build" })).is_err(),
+            "a name that will not emit a verdict must be refused, not spawned"
+        );
+        assert!(
+            validate_verifier_agent(&serde_json::json!({ "verifier_agent": "verifier" })).is_ok(),
+            "the declared verifier must be accepted"
+        );
+        assert!(
+            validate_verifier_agent(&serde_json::json!({})).is_ok(),
+            "an absent verifier_agent must keep the default"
+        );
+    }
 
     #[test]
     fn m002_verifier_ceiling_denies_mutation_and_authority_tools() {

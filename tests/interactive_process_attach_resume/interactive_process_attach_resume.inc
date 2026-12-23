@@ -1,9 +1,9 @@
-//! Integration fixtures for M002: bounded attach/resume protocol.
+//! Integration fixtures for the bounded attach/resume protocol.
 //!
 //! These tests drive the daemon-owned [`InteractiveProcessProtocol`]
 //! (attachment registry, transport-derived ownership, cursor/resync)
-//! over the real supported-host M001 PTY engine, plus the `CoreDaemon`
-//! dispatch arms. They are the M002 acceptance matrix: create/list,
+//! over the real supported-host PTY engine, plus the `CoreDaemon`
+//! dispatch arms. They are the acceptance matrix: create/list,
 //! attach/detach, input/resize/terminate/remove, spoofed IDs, two-client
 //! policy, disconnect survival, explicit kill, sequence/lag/resync,
 //! saturation bounds, writer failure, shutdown/restart gone-handles, and
@@ -997,18 +997,8 @@ async fn constrained_profile_refuses_before_pty_spawn() {
     if std::env::var_os("CODEGG_RUN_M004_PTY_NATIVE").as_deref() == Some(std::ffi::OsStr::new("1"))
         || codegg::security::sandbox::landlock::probe_process_scopes().is_ok()
     {
-        // The marker matters: a filter that selects only self-skipping tests
-        // qualifies nothing, and the run-store control has to be able to see
-        // that. A silent `return` is reported as a pass.
-        //
-        // This half asserts the shape of the refusal on a host that CANNOT
-        // reach the M004 owner. Once the native route is enabled, or once the
-        // host can probe the process scopes, the qualified half of the
-        // contract is covered by
-        // `m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant`
-        // instead, and this half self-skips so the two do not overlap.
         eprintln!(
-            "skipped: the M004 native PTY route is enabled (CODEGG_RUN_M004_PTY_NATIVE=1), or this host can probe the Landlock process scopes; the qualified half is covered by m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant"
+            "skipped: the M004 native PTY route is enabled (CODEGG_RUN_M004_PTY_NATIVE=1), or this host can probe the Landlock process scopes; the qualified half is covered by m004_live_owner_preserves_tty_and_private_process_view"
         );
         return;
     }
@@ -1032,14 +1022,11 @@ async fn constrained_profile_refuses_before_pty_spawn() {
 }
 
 #[test]
-fn m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant() {
+fn m004_daemon_human_pty_ignores_agent_profile_and_cancels_descendant() {
     if std::env::var_os("CODEGG_RUN_M004_PTY_NATIVE").as_deref() != Some(std::ffi::OsStr::new("1"))
     {
         eprintln!("skipped: set CODEGG_RUN_M004_PTY_NATIVE=1 to run the native M004 child probe");
         return;
-    }
-    if let Err(reason) = codegg::security::sandbox::landlock::probe_process_scopes() {
-        panic!("M004 daemon PTY route requires the qualified process scopes: {reason}");
     }
 
     interactive_test_runtime().block_on(async {
@@ -1089,13 +1076,12 @@ fn m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant() {
 
         let started = dir.path().join("m004-pty-descendant-started");
         let survived = dir.path().join("m004-pty-descendant-survived");
-        let host_pid = std::process::id();
         let child_script = format!(
             "import pathlib,time; time.sleep(3); pathlib.Path({:?}).write_text('survived')",
             survived.to_string_lossy()
         );
         let script = format!(
-            "import os,pathlib,subprocess,time; host={host_pid}; assert os.isatty(0) and os.isatty(1) and os.isatty(2); assert os.tcgetpgrp(0)>0; assert not os.path.exists(f'/proc/{{host}}/environ'), 'daemon PTY target can inspect host proc'; subprocess.Popen(['/usr/bin/python3','-c',{:?}]); pathlib.Path({:?}).write_text('started'); print('M004_DAEMON_PTY_READY',flush=True); time.sleep(30)",
+            "import os,pathlib,subprocess,time; assert os.isatty(0) and os.isatty(1) and os.isatty(2); assert os.tcgetpgrp(0)>0; subprocess.Popen(['/usr/bin/python3','-c',{:?}]); pathlib.Path({:?}).write_text('started'); print('M004_DAEMON_PTY_READY',flush=True); time.sleep(30)",
             child_script,
             started.to_string_lossy()
         );
@@ -1120,7 +1106,7 @@ fn m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant() {
         .await
         {
             CoreResponse::InteractiveProcessCreated { handle, .. } => handle,
-            other => panic!("principal-authorized constrained PTY should start: {other:?}"),
+            other => panic!("human IDE PTY should start: {other:?}"),
         };
         let attachment = match daemon_request(
             &daemon,
@@ -1134,7 +1120,7 @@ fn m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant() {
         .await
         {
             CoreResponse::InteractiveProcessAttached { attachment_id, .. } => attachment_id,
-            other => panic!("attach constrained PTY: {other:?}"),
+            other => panic!("attach human IDE PTY: {other:?}"),
         };
 
         tokio::time::timeout(POLL_TIMEOUT, async {
@@ -1143,7 +1129,7 @@ fn m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant() {
             }
         })
         .await
-        .expect("contained target and descendant started");
+        .expect("human terminal target and descendant started");
         match daemon_request(
             &daemon,
             client_id,
@@ -1154,14 +1140,14 @@ fn m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant() {
         .await
         {
             CoreResponse::InteractiveProcessTerminated { .. } => {}
-            other => panic!("terminate constrained PTY: {other:?}"),
+            other => panic!("terminate human IDE PTY: {other:?}"),
         }
         let snapshot = wait_for_exit(daemon.interactive_processes.service(), &handle).await;
         assert!(matches!(snapshot.state, SessionState::Exited));
         tokio::time::sleep(Duration::from_secs(4)).await;
         assert!(
             !survived.exists(),
-            "terminating the contained PTY left its descendant running"
+            "terminating the human IDE PTY left its descendant running"
         );
         match daemon_request(
             &daemon,
@@ -1173,13 +1159,13 @@ fn m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant() {
         .await
         {
             CoreResponse::InteractiveProcessRemoved { .. } => {}
-            other => panic!("remove completed constrained PTY: {other:?}"),
+            other => panic!("remove completed human IDE PTY: {other:?}"),
         }
     });
 }
 
 #[test]
-fn m004_daemon_constrained_pty_fails_closed_when_user_namespaces_restricted() {
+fn m004_daemon_human_pty_starts_when_user_namespaces_restricted() {
     if std::env::var_os("CODEGG_RUN_M004_RESTRICTED_USERNS").as_deref()
         != Some(std::ffi::OsStr::new("1"))
     {
@@ -1234,7 +1220,7 @@ fn m004_daemon_constrained_pty_fails_closed_when_user_namespaces_restricted() {
             .await
             .expect("persist principal PTY profile");
 
-        let marker = dir.path().join("m004-restricted-pty-must-not-start");
+        let marker = dir.path().join("m004-restricted-human-pty-started");
         let request = InteractiveProcessCreateRequest {
             workspace_id: workspace.id.as_str().to_string(),
             argv: vec![
@@ -1251,24 +1237,19 @@ fn m004_daemon_constrained_pty_fails_closed_when_user_namespaces_restricted() {
             rows: Some(24),
             scrollback_bytes: None,
         };
-        let event_seq_before = daemon.event_log.current_seq();
         let response = daemon_request(
             &daemon,
             client_id,
             CoreRequest::InteractiveProcessCreate { request },
         )
         .await;
-        assert!(
-            matches!(response, CoreResponse::Error { .. }),
-            "restricted user namespaces unexpectedly started a constrained PTY: {response:?}"
-        );
-        assert!(!marker.exists(), "refused constrained PTY ran its target");
-        assert_eq!(daemon.interactive_processes.service().session_count(), 0);
-        assert_eq!(
-            daemon.event_log.current_seq(),
-            event_seq_before,
-            "refused constrained PTY emitted an execution audit event"
-        );
+        let handle = match response {
+            CoreResponse::InteractiveProcessCreated { handle, .. } => handle,
+            other => panic!("human IDE PTY should not require user namespaces: {other:?}"),
+        };
+        let snapshot = wait_for_exit(daemon.interactive_processes.service(), &handle).await;
+        assert!(matches!(snapshot.state, SessionState::Exited));
+        assert!(marker.exists(), "human IDE PTY never ran its benign target");
     });
 }
 
@@ -1290,7 +1271,7 @@ async fn legacy_session_create_fixture_still_decodes() {
 
 /// Stack probe: the interactive dispatch path (capabilities + list on an
 /// empty daemon) must fit a default 2 MiB multi-thread worker stack. The
-/// dispatch match is documented near its limit, so this pins the M002
+/// dispatch match is documented near its limit, so this pins the
 /// addition against pushing worker threads over the edge.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interactive_daemon_worker_stack_probe() {

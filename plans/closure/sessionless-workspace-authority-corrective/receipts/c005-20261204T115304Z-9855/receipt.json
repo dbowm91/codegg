@@ -1,0 +1,184 @@
+{
+  "after_reopen": {
+    "capture_classification": "premature_capture_before_transcript_apply",
+    "capture_started_before_load_response": true,
+    "daemon_row_count": 2,
+    "durable_message_count": 2,
+    "empty_state_visible": true,
+    "frame_marker_visible_in_sidebar": true,
+    "frame_marker_visible_in_transcript": false,
+    "marker_expect_exit": 0,
+    "marker_visible": true,
+    "screenshot_exit": 0,
+    "text_exit": 0
+  },
+  "app_log_path": "plans/closure/sessionless-workspace-authority-corrective/receipts/c005-20261204T115304Z-9855/daemon/daemon.log",
+  "before_close": {
+    "assistant_visible": true,
+    "durable_message_count": 2,
+    "frame_marker_visible": true,
+    "messages": [
+      {
+        "data": {
+          "id": "msg_68e5e3deb58948878f65d1320511fe6c_user",
+          "messageID": "msg_68e5e3deb58948878f65d1320511fe6c_user",
+          "parts": [
+            {
+              "id": "msg_68e5e3deb58948878f65d1320511fe6c_user_0",
+              "messageID": "msg_68e5e3deb58948878f65d1320511fe6c_user",
+              "sessionID": "ff013260-7725-499a-98f8-bf9c6ca44de0",
+              "text": "Please reply with the stream content exactly.",
+              "type": "text"
+            }
+          ],
+          "role": "user",
+          "session_id": "ff013260-7725-499a-98f8-bf9c6ca44de0"
+        },
+        "id": "msg_68e5e3deb58948878f65d1320511fe6c_user",
+        "session_id": "ff013260-7725-499a-98f8-bf9c6ca44de0"
+      },
+      {
+        "data": {
+          "id": "msg_68e5e3deb58948878f65d1320511fe6c_assistant",
+          "messageID": "msg_68e5e3deb58948878f65d1320511fe6c_assistant",
+          "parts": [
+            {
+              "id": "msg_68e5e3deb58948878f65d1320511fe6c_assistant_0",
+              "messageID": "msg_68e5e3deb58948878f65d1320511fe6c_assistant",
+              "sessionID": "ff013260-7725-499a-98f8-bf9c6ca44de0",
+              "text": "C005_SAVED_TRANSCRIPT_OK",
+              "type": "text"
+            }
+          ],
+          "role": "assistant",
+          "session_id": "ff013260-7725-499a-98f8-bf9c6ca44de0"
+        },
+        "id": "msg_68e5e3deb58948878f65d1320511fe6c_assistant",
+        "session_id": "ff013260-7725-499a-98f8-bf9c6ca44de0"
+      }
+    ],
+    "screenshot_exit": 0,
+    "submit_exit": 0,
+    "text_exit": 0,
+    "turn_completed": true
+  },
+  "captured_at": "2026-12-04T11:53:07.727915+00:00",
+  "close_arm_visible": true,
+  "commands": [
+    {
+      "exit_code": 0,
+      "label": "validate-isolated-config"
+    },
+    {
+      "exit_code": 0,
+      "label": "launch-first"
+    },
+    {
+      "exit_code": 0,
+      "label": "expect-initial-prompt"
+    },
+    {
+      "exit_code": 0,
+      "label": "submit-prompt"
+    },
+    {
+      "exit_code": 0,
+      "label": "expect-before-close"
+    },
+    {
+      "exit_code": 0,
+      "label": "before-close-screenshot"
+    },
+    {
+      "exit_code": 0,
+      "label": "before-close-text"
+    },
+    {
+      "exit_code": 0,
+      "label": "escape-before-close"
+    },
+    {
+      "exit_code": 0,
+      "label": "arm-close"
+    },
+    {
+      "exit_code": 0,
+      "label": "observe-close-arm"
+    },
+    {
+      "exit_code": 0,
+      "label": "confirm-close"
+    },
+    {
+      "exit_code": 0,
+      "label": "wait-first-exit"
+    },
+    {
+      "exit_code": 0,
+      "label": "launch-second"
+    },
+    {
+      "exit_code": 0,
+      "label": "expect-resumed-transcript"
+    },
+    {
+      "exit_code": 0,
+      "label": "after-reopen-screenshot"
+    },
+    {
+      "exit_code": 0,
+      "label": "after-reopen-text"
+    },
+    {
+      "exit_code": 0,
+      "label": "close-c005-first-9855"
+    },
+    {
+      "exit_code": 0,
+      "label": "close-c005-second-9855"
+    },
+    {
+      "exit_code": 0,
+      "label": "stop-isolated-codegg-daemon"
+    }
+  ],
+  "config_validation": {
+    "exit_code": 0,
+    "stderr": ""
+  },
+  "first_process_exited": true,
+  "identity": {
+    "session_id": "ff013260-7725-499a-98f8-bf9c6ca44de0",
+    "turn": {
+      "session_id": "ff013260-7725-499a-98f8-bf9c6ca44de0",
+      "status": "completed",
+      "submission_id": "2f4eac1b-57ec-4972-baab-b9c76c585936",
+      "turn_id": "turn-840ea0b5-d0b7-40c2-bd36-75259e45de5c"
+    }
+  },
+  "launch_after": {
+    "exit_code": 0,
+    "stderr": "daemon logging to /tmp/c005h-9855/.tui-test/c005-second-9855.log\n",
+    "stdout": "{\n  \"pid\": 9944,\n  \"ready\": false,\n  \"recording\": \"\",\n  \"session\": \"c005-second-9855\",\n  \"shell_pid\": 9945\n}\n"
+  },
+  "launch_before": {
+    "exit_code": 0,
+    "initial_prompt_exit": 0,
+    "stderr": "daemon logging to /tmp/c005h-9855/.tui-test/c005-first-9855.log\n",
+    "stdout": "{\n  \"pid\": 9858,\n  \"ready\": false,\n  \"recording\": \"\",\n  \"session\": \"c005-first-9855\",\n  \"shell_pid\": 9859\n}\n"
+  },
+  "load_trace": [
+    "\u001b[2m2026-12-04T11:53:06.008759Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2mcodegg_tui::commands::sessions\u001b[0m\u001b[2m:\u001b[0m starting session transcript load \u001b[3mrequest_id\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3msession_id\u001b[0m\u001b[2m=\u001b[0mff013260-7725-499a-98f8-bf9c6ca44de0",
+    "\u001b[2m2026-12-04T11:53:06.479048Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2mcodegg_tui::commands::sessions\u001b[0m\u001b[2m:\u001b[0m daemon returned session transcript \u001b[3mrequest_id\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3msession_id\u001b[0m\u001b[2m=\u001b[0mff013260-7725-499a-98f8-bf9c6ca44de0 \u001b[3mwire_count\u001b[0m\u001b[2m=\u001b[0m0",
+    "\u001b[2m2026-12-04T11:53:06.481971Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2mcodegg_tui::commands::sessions\u001b[0m\u001b[2m:\u001b[0m applying session transcript \u001b[3mrequest_id\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3msession_id\u001b[0m\u001b[2m=\u001b[0mff013260-7725-499a-98f8-bf9c6ca44de0 \u001b[3mmessage_count\u001b[0m\u001b[2m=\u001b[0m0",
+    "\u001b[2m2026-12-04T11:53:07.341590Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2mcodegg_tui::commands::sessions\u001b[0m\u001b[2m:\u001b[0m starting session transcript load \u001b[3mrequest_id\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3msession_id\u001b[0m\u001b[2m=\u001b[0mff013260-7725-499a-98f8-bf9c6ca44de0",
+    "\u001b[2m2026-12-04T11:53:07.401379Z\u001b[0m \u001b[34mDEBUG\u001b[0m \u001b[2mcodegg_tui::commands::sessions\u001b[0m\u001b[2m:\u001b[0m daemon returned session transcript \u001b[3mrequest_id\u001b[0m\u001b[2m=\u001b[0m1 \u001b[3msession_id\u001b[0m\u001b[2m=\u001b[0mff013260-7725-499a-98f8-bf9c6ca44de0 \u001b[3mwire_count\u001b[0m\u001b[2m=\u001b[0m2"
+  ],
+  "provider": "loopback-only deterministic OpenAI-compatible stub",
+  "run_dir": "plans/closure/sessionless-workspace-authority-corrective/receipts/c005-20261204T115304Z-9855",
+  "verdict": "capture_race_invalid_success",
+  "reclassification": {
+    "kind": "capture_race_not_product_failure",
+    "evidence": "The marker expectation finished at 2026-12-04T11:53:07.369879Z by matching the sidebar auto-title. The screenshot started at 11:53:07.370045Z; the reopened request did not return two rows until 11:53:07.401379Z. The frame therefore cannot establish a dropped completion or a successful transcript render. A later stable reopen is recorded in success-receipt.json."
+  }
+}

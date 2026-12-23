@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const CONFIG_VERSION: &str = "1";
 pub const MIN_SUPPORTED_VERSION: &str = "1";
@@ -109,14 +110,9 @@ pub enum OrchestrationTier {
 
 /// The status of one reasoning-capability dimension.
 ///
-/// The vocabulary is the kernel's own (`Supported | Unsupported | Unknown |
-/// Mixed | Conflicting`), mirrored here because the kernel's type is not
-/// serializable and this record has to round-trip through adapter assets
-/// and operator configuration.
-///
-/// `Unknown` is the status of an **undeclared** dimension. It is not
-/// `Unsupported`: "nobody has published a contract for this" is not the
-/// same claim as "the model refuses this".
+/// Mirrors the kernel's `Supported | Unsupported | Unknown | Mixed |
+/// Conflicting` vocabulary because its type is not serializable. `Unknown`
+/// marks an undeclared dimension and is not `Unsupported`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningCapabilityStatus {
@@ -373,7 +369,6 @@ pub enum SubagentTodoAccess {
 #[serde(default)]
 pub struct TaskStatePolicyConfig {
     pub mode: Option<TodoMode>,
-    pub update_frequency: Option<TodoUpdateFrequency>,
     pub max_total_items: Option<usize>,
     pub expose_completed_items: Option<CompletedTodoExposure>,
     pub allow_model_todo_read: Option<bool>,
@@ -383,6 +378,7 @@ pub struct TaskStatePolicyConfig {
     pub inject_after_tool_calls: Option<usize>,
     pub inject_on_resume: Option<bool>,
     pub inject_after_compaction: Option<bool>,
+    /// Reserved for the delegation decision; checklist access remains parent-only.
     pub subagent_todo_access: Option<SubagentTodoAccess>,
 }
 
@@ -407,6 +403,8 @@ pub struct Config {
     #[serde(rename = "$schema")]
     pub schema: Option<String>,
     pub version: Option<String>,
+    /// Accepted and validated, but inert: tracing uses `-v` flags and
+    /// `RUST_LOG`, never this field.
     pub log_level: Option<String>,
     pub model: Option<String>,
     pub small_model: Option<String>,
@@ -415,6 +413,7 @@ pub struct Config {
     pub model_routers: Option<HashMap<String, ModelRouterConfig>>,
     pub default_agent: Option<String>,
     pub username: Option<String>,
+    /// Accepted and validated, but inert: no production code path reads it.
     pub share: Option<String>,
     /// Accepted and preserved for backward compatibility, but inert: no
     /// production code path reads it and nothing schedules an upgrade
@@ -426,17 +425,26 @@ pub struct Config {
     pub provider: Option<HashMap<String, ProviderConfig>>,
     /// Daemon-owned provider-connection refresh policy. Background work is
     /// disabled by default; explicit refresh remains bounded by these caps.
+    #[serde(rename = "provider_refresh", alias = "provider_connections")]
     pub provider_connections: Option<ProviderConnectionsConfig>,
+    pub connections: Option<HashMap<String, ConnectionDeclaration>>,
+    /// Provider ids excluded from registration. Deny wins when an id is
+    /// also listed in `enabled_providers`.
     pub disabled_providers: Option<Vec<String>>,
+    /// Provider-id allowlist. When present, only listed ids register from
+    /// built-ins, OAuth entries and durable connections.
     pub enabled_providers: Option<Vec<String>>,
     pub agent: Option<HashMap<String, AgentConfig>>,
     pub mcp: Option<HashMap<String, McpEntry>>,
     pub permission: Option<PermissionConfig>,
-    /// M006 automatic approval reviewer preferences (additive, all optional).
+    /// Automatic approval reviewer preferences (additive, all optional).
     /// When absent or when `model` is absent, `Automatic` escalations safely
-    /// defer to the human (M003 behavior preserved).
+    /// defer to the human.
     pub approval_reviewer: Option<ApprovalReviewerConfig>,
+    /// Optional bounded second-model consultation. It grants no tool authority.
+    pub advisor: Option<AdvisorConfig>,
     pub compaction: Option<CompactionConfig>,
+    pub execution: Option<ExecutionConfig>,
     pub subagent: Option<SubagentConfig>,
     pub skills: Option<SkillsConfig>,
     pub commands: Option<HashMap<String, CommandConfig>>,
@@ -444,14 +452,21 @@ pub struct Config {
     pub instructions: Option<Vec<String>>,
     pub layout: Option<String>,
     pub tools: Option<HashMap<String, bool>>,
+    /// Accepted for backward compatibility, but inert: no production code
+    /// path reads it or runs a configured formatter.
     pub formatter: Option<FormatterConfig>,
     pub lsp: Option<LspConfig>,
+    pub browser: Option<BrowserConfig>,
     pub lsp_process_admission: Option<LspProcessAdmissionConfig>,
     pub lsp_semantic_cache: Option<LspSemanticCacheConfig>,
     pub watcher: Option<WatcherConfig>,
     pub snapshot: Option<bool>,
     pub snapshot_config: Option<SnapshotConfig>,
+    /// Accepted for backward compatibility, but inert: plugin discovery is
+    /// directory/manifest based and entries here are not loaded.
     pub plugin: Option<Vec<PluginSpec>>,
+    /// Accepted for backward compatibility, but inert: no production code
+    /// path reads it.
     pub enterprise: Option<EnterpriseConfig>,
     pub experimental: Option<ExperimentalConfig>,
     pub mode: Option<HashMap<String, ModeConfig>>,
@@ -459,12 +474,9 @@ pub struct Config {
     pub vim_mode: Option<bool>,
     /// Saved side-panel hotkeys: digit -> panel type.
     ///
-    /// Written by the panel manager (`Ctrl+Alt+W` / `Shift+S`) when a digit
-    /// is assigned, and read back at startup so `Ctrl+1` means the same
-    /// panel in the next session. Values are the panel's config key
-    /// (`sessions`, `chat`, `terminal`, `help`); unknown values are dropped
-    /// on load rather than failing the boot, because a typo in a preference
-    /// is not worth refusing to start over.
+    /// Written by the panel manager (`Ctrl+Alt+W` / `Shift+S`) and read at
+    /// startup so `Ctrl+1` keeps its panel. Values are panel config keys
+    /// (`sessions`, `chat`, `terminal`, `help`); unknown values are dropped.
     pub panel_hotkeys: Option<HashMap<String, String>>,
     /// Which edge the side panel is docked to: `right`, `left` or `bottom`.
     ///
@@ -477,7 +489,7 @@ pub struct Config {
     pub hooks: Option<Vec<HookConfigEntry>>,
     pub notifications: Option<NotificationConfig>,
     pub daemon: Option<DaemonConfig>,
-    /// The daemon-owned scratch retention policy (M007).
+    /// The daemon-owned scratch retention policy.
     pub scratch: Option<ScratchConfig>,
     pub scheduler: Option<SchedulerConfig>,
     pub catalog: Option<CatalogConfig>,
@@ -492,10 +504,13 @@ pub struct Config {
     pub security: Option<SecurityConfig>,
     pub research: Option<ResearchConfig>,
     pub theme: Option<ThemeConfig>,
+    pub statusline: Option<StatusLineConfig>,
+    pub session_panel: Option<SessionPanelConfig>,
+    /// Optional `/repos` panel defaults (ADR-0103 D7). Every field is
+    /// optional and invalid values fall back to the documented defaults.
+    pub repos: Option<ReposConfig>,
     pub search: Option<SearchConfig>,
-    /// Per-domain tool backend selection (Phase 3 of the native tool
-    /// crates plan). Each entry is a generic selector that the
-    /// `ToolRegistry` resolves into the actual implementation.
+    /// Per-domain tool backend selection resolved by `ToolRegistry`.
     pub tool_backends: Option<ToolBackendConfigSchema>,
     /// Context ledger and artifact projection settings.
     pub context: Option<ContextConfig>,
@@ -610,11 +625,13 @@ impl OrchestrationConfig {
 #[serde(default)]
 pub struct ProviderConnectionsConfig {
     pub background_refresh: bool,
+    /// Accepted but inert: refresh concurrency is bounded by `global_refresh_cap`.
     pub max_concurrent_refreshes: usize,
     pub global_refresh_cap: usize,
     pub refresh_connect_timeout_ms: u64,
     pub refresh_read_timeout_ms: u64,
     pub refresh_overall_timeout_ms: u64,
+    /// Accepted but inert: no production code path reads it.
     pub health_stale_after_ms: u64,
     pub refresh_backoff_base_ms: u64,
 }
@@ -634,19 +651,293 @@ impl Default for ProviderConnectionsConfig {
     }
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionTlsPolicy {
+    Required,
+    Optional,
+    Disabled,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionScopeKind {
+    Personal,
+    Project,
+    Deployment,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionScope {
+    pub kind: ConnectionScopeKind,
+    pub owner: Option<String>,
+    pub project_id: Option<String>,
+    pub deployment_id: Option<String>,
+}
+
+impl ConnectionScope {
+    pub fn merge(&mut self, other: &Self) {
+        if self.kind != other.kind {
+            self.owner = None;
+            self.project_id = None;
+            self.deployment_id = None;
+        }
+        self.kind = other.kind;
+        if other.owner.is_some() {
+            self.owner.clone_from(&other.owner);
+        }
+        if other.project_id.is_some() {
+            self.project_id.clone_from(&other.project_id);
+        }
+        if other.deployment_id.is_some() {
+            self.deployment_id.clone_from(&other.deployment_id);
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectionDeclaration {
+    pub provider_kind: Option<String>,
+    pub display_name: Option<String>,
+    pub endpoint: Option<String>,
+    pub tls_policy: Option<ConnectionTlsPolicy>,
+    pub scope: Option<ConnectionScope>,
+    pub auth: Option<AuthConfig>,
+    pub account_id: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+pub fn is_grammar_safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+        })
+}
+
+fn connection_endpoint_scheme(endpoint: &str) -> Option<&str> {
+    endpoint.split_once("://").map(|(scheme, _)| scheme)
+}
+
+impl ConnectionDeclaration {
+    fn validation_errors(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        if self
+            .provider_kind
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+        {
+            errors.push("provider_kind is required".to_string());
+        }
+        let endpoint = self
+            .endpoint
+            .as_deref()
+            .filter(|value| !value.trim().is_empty());
+        match endpoint {
+            None => errors.push("endpoint is required".to_string()),
+            Some(endpoint) => {
+                let scheme = connection_endpoint_scheme(endpoint);
+                if !scheme.is_some_and(|scheme| {
+                    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+                }) {
+                    errors.push("tls_policy requires an http or https endpoint".to_string());
+                }
+            }
+        }
+        if let Some(scope) = &self.scope {
+            errors.extend(scope.validation_errors());
+        }
+        if let (
+            Some(AuthConfig::Stored {
+                account_id: Some(auth_account),
+            }),
+            Some(legacy_account),
+        ) = (self.auth.as_ref(), self.account_id.as_deref())
+        {
+            if auth_account != legacy_account {
+                errors.push("account_id conflicts with auth.stored.account_id".to_string());
+            }
+        }
+        errors
+    }
+
+    pub fn resolve(
+        &self,
+        id: &str,
+        layer: Option<crate::ConfigLayerKind>,
+        global_scope_owner: Option<&str>,
+    ) -> Result<Self, Vec<String>> {
+        let mut errors = self.validation_errors();
+        let mut resolved = self.clone();
+        let display_name = self.display_name.clone().unwrap_or_else(|| id.to_string());
+        if !is_grammar_safe_name(&display_name) {
+            errors.push("display_name must satisfy the model-name grammar".to_string());
+        }
+        resolved.display_name = Some(display_name);
+
+        resolved.tls_policy = self.tls_policy.or_else(|| {
+            self.endpoint
+                .as_deref()
+                .and_then(connection_endpoint_scheme)
+                .and_then(|scheme| {
+                    if scheme.eq_ignore_ascii_case("https") {
+                        Some(ConnectionTlsPolicy::Required)
+                    } else if scheme.eq_ignore_ascii_case("http") {
+                        Some(ConnectionTlsPolicy::Disabled)
+                    } else {
+                        None
+                    }
+                })
+        });
+
+        resolved.scope = match (&self.scope, layer) {
+            (Some(scope), _) => Some(scope.clone()),
+            (None, None) => None,
+            (None, Some(crate::ConfigLayerKind::Global)) => match global_scope_owner {
+                Some(owner) => Some(ConnectionScope {
+                    kind: ConnectionScopeKind::Personal,
+                    owner: Some(owner.to_string()),
+                    project_id: None,
+                    deployment_id: None,
+                }),
+                None => {
+                    errors.push("scope.owner is required to resolve global scope".to_string());
+                    None
+                }
+            },
+            (None, Some(_)) => {
+                errors.push("scope is required".to_string());
+                None
+            }
+        };
+        if self.scope.is_none() {
+            if let Some(scope) = &resolved.scope {
+                errors.extend(scope.validation_errors());
+            }
+        }
+
+        let mut auth = self
+            .auth
+            .clone()
+            .unwrap_or(AuthConfig::Stored { account_id: None });
+        if let AuthConfig::Stored { account_id } = &mut auth {
+            if account_id.is_none() {
+                *account_id = self.account_id.clone().or_else(|| Some(id.to_string()));
+            }
+        }
+        resolved.auth = Some(auth);
+        resolved.enabled = Some(self.enabled.unwrap_or(true));
+
+        if errors.is_empty() {
+            Ok(resolved)
+        } else {
+            Err(errors)
+        }
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        if other.provider_kind.is_some() {
+            self.provider_kind.clone_from(&other.provider_kind);
+        }
+        if other.display_name.is_some() {
+            self.display_name.clone_from(&other.display_name);
+        }
+        if other.endpoint.is_some() {
+            self.endpoint.clone_from(&other.endpoint);
+        }
+        if other.tls_policy.is_some() {
+            self.tls_policy = other.tls_policy;
+        }
+        if let Some(scope) = &other.scope {
+            match &mut self.scope {
+                Some(existing) => existing.merge(scope),
+                None => self.scope = Some(scope.clone()),
+            }
+        }
+        if other.auth.is_some() {
+            self.auth.clone_from(&other.auth);
+        }
+        if other.account_id.is_some() {
+            self.account_id.clone_from(&other.account_id);
+        }
+        if other.enabled.is_some() {
+            self.enabled = other.enabled;
+        }
+    }
+}
+
+impl ConnectionScope {
+    fn validation_errors(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        let fields = [
+            ("owner", self.owner.as_deref()),
+            ("project_id", self.project_id.as_deref()),
+            ("deployment_id", self.deployment_id.as_deref()),
+        ];
+        for (field, value) in fields {
+            if value.is_some_and(|value| value.trim().is_empty()) {
+                errors.push(format!("scope.{field} must not be empty"));
+            }
+        }
+        match self.kind {
+            ConnectionScopeKind::Personal => {
+                if self
+                    .owner
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+                {
+                    errors.push("scope.owner is required for personal scope".to_string());
+                }
+                if self.project_id.is_some() {
+                    errors.push("scope.project_id must be absent for personal scope".to_string());
+                }
+                if self.deployment_id.is_some() {
+                    errors
+                        .push("scope.deployment_id must be absent for personal scope".to_string());
+                }
+            }
+            ConnectionScopeKind::Project => {
+                if self
+                    .project_id
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+                {
+                    errors.push("scope.project_id is required for project scope".to_string());
+                }
+                if self.owner.is_some() {
+                    errors.push("scope.owner must be absent for project scope".to_string());
+                }
+                if self.deployment_id.is_some() {
+                    errors.push("scope.deployment_id must be absent for project scope".to_string());
+                }
+            }
+            ConnectionScopeKind::Deployment => {
+                if self
+                    .deployment_id
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+                {
+                    errors.push("scope.deployment_id is required for deployment scope".to_string());
+                }
+                if self.owner.is_some() {
+                    errors.push("scope.owner must be absent for deployment scope".to_string());
+                }
+                if self.project_id.is_some() {
+                    errors.push("scope.project_id must be absent for deployment scope".to_string());
+                }
+            }
+        }
+        errors
+    }
+}
+
 /// Named Eggwork node profiles for fixed-target remote execution.
 ///
-/// The daemon resolves a job's `ExecutionTarget::EggworkNode { node_id }`
-/// against this table at execution time. Jobs persist only the node id;
-/// endpoints and key material stay daemon/config-owned and are never written
-/// into job rows, diagnostics, or audit metadata.
-///
-/// Client-driven targeting is a separate, administrator-owned decision:
-/// `allowed_target_nodes` names the nodes a client may target, and the
-/// `required_*_policy` fields are the daemon-wide posture ceiling a
-/// targetable node must declare. Both default to "nothing is
-/// targetable", so a daemon that never opts in refuses every remote
-/// target at the host boundary.
+/// Jobs persist only the node id; endpoints and key material stay
+/// daemon/config-owned. `allowed_target_nodes` and the `required_*_policy`
+/// ceilings default to nothing targetable, so remote targets are refused
+/// until explicitly configured.
 /// Maximum bytes the remote node accepts for a memory limit (1 PiB).
 ///
 /// Mirrors the bound the node itself validates; a value above it is a
@@ -680,13 +971,10 @@ pub enum RemoteLimitEnforcement {
 
 /// One remote resource dimension: a value plus how strongly it must hold.
 ///
-/// The unit is carried by the *field* that holds this value, never by the
-/// value itself:
-///
-/// - `memory_bytes` — bytes of resident memory (`MemoryMax`).
-/// - `cpu_quota_milli_percent` — milli-percent of one CPU's quota
-///   (`CPUQuota`); this is **not** a CPU-time budget.
-/// - `pids` — process/thread count (`TasksMax`).
+/// The field carrying this value owns the unit: `memory_bytes` is resident
+/// bytes (`MemoryMax`), `cpu_quota_milli_percent` is milli-percent of one
+/// CPU's quota (`CPUQuota`, not CPU time), and `pids` is a task count
+/// (`TasksMax`).
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct RemoteResourceLimit {
@@ -700,7 +988,7 @@ pub struct RemoteResourceLimit {
 /// A set of remote resource limits across the three supported dimensions.
 ///
 /// An absent dimension means the dimension is *not requested* — the node
-/// applies no limit for it. This preserves the pre-M003 behavior (no
+/// applies no limit for it. This preserves the older behavior (no
 /// remote limits) unless an operator configures one.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(default)]
@@ -789,10 +1077,7 @@ pub struct EggworkRemoteRetryPolicy {
 impl EggworkRemoteRetryPolicy {
     /// Resolved wait budget with conservative defaults.
     ///
-    /// The defaults preserve prior behavior in spirit: a remote job still
-    /// runs, but a momentarily busy node no longer fails the attempt
-    /// outright. The budget is bounded in every dimension so a saturated
-    /// node cannot produce an unbounded retry loop.
+    /// The bounded retry budget allows transiently busy nodes to recover without an unbounded loop.
     pub fn resolve(&self) -> ResolvedRemoteRetryPolicy {
         ResolvedRemoteRetryPolicy {
             max_waits: self.max_waits.unwrap_or(DEFAULT_REMOTE_MAX_WAITS).min(16),
@@ -990,7 +1275,7 @@ pub struct EggworkNodeProfile {
     pub node_id: Option<String>,
     /// HTTPS endpoint of the node (no credentials, query, or fragment).
     pub endpoint: Option<String>,
-    /// PEM file holding the CA certificate used to trust the node.
+    /// CA certificate path for validating the node.
     pub ca_cert_path: Option<String>,
     /// PEM file holding the client certificate presented to the node.
     pub client_cert_path: Option<String>,
@@ -1005,7 +1290,7 @@ pub struct EggworkNodeProfile {
     pub network_policy: Option<EggworkNetworkPolicy>,
     /// Operator ceiling for the resource limits this node may be asked to
     /// enforce. Absent means "no limits configured", which preserves the
-    /// pre-M003 behavior of running remote work unconstrained.
+    /// older behavior of running remote work unconstrained.
     pub resource_limits: Option<RemoteResourceLimits>,
     /// Maximum number of remote executions CodeGG will admit for this node
     /// at once. Absent falls back to the controller's local process-slot
@@ -1324,13 +1609,10 @@ impl ContextPolicyConfig {
 
 /// Web search/fetch backend configuration.
 ///
-/// Output caps apply to both the full telemetry envelope and the compact
-/// `detail:"summary"` / `compact:true` projection (canonical_name/path/
-/// description only, mirroring `tool_search` detail). `include_local`
-/// selects eggsearch local retrieval against the daemon-authorized root;
-/// when no authorized root is bound the wrapper falls back to the
-/// invocation workspace_root with a typed reason, otherwise use
-/// list/glob on a local checkout.
+/// Output caps apply to the full envelope and the compact projection.
+/// `include_local` selects eggsearch local retrieval against the
+/// daemon-authorized root, falling back to the invocation workspace root
+/// with a typed reason when no root is bound.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct SearchConfig {
@@ -1652,8 +1934,7 @@ pub struct ProviderConfig {
     /// New typed auth descriptor. When present, takes precedence over
     /// `api_key` / `encrypted_api_key` during credential resolution.
     pub auth: Option<AuthConfig>,
-    /// Optional account id used to disambiguate multiple accounts in the
-    /// user-level credential store.
+    /// Optional credential-store account id for selecting among provider accounts.
     pub account_id: Option<String>,
 }
 
@@ -1717,17 +1998,171 @@ impl ProviderConfig {
     }
 }
 
+/// Default setup (response headers) inactivity bound in milliseconds.
+pub const DEFAULT_PROVIDER_SETUP_TIMEOUT_MS: u64 = 1_800_000;
+/// Default first-event inactivity bound in milliseconds.
+pub const DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS: u64 = 1_800_000;
+/// Default inter-event stream inactivity bound in milliseconds.
+pub const DEFAULT_PROVIDER_IDLE_TIMEOUT_MS: u64 = 1_800_000;
+/// Default total attempts for one provider inference request, including the first.
+pub const DEFAULT_PROVIDER_RETRY_ATTEMPTS: u8 = 3;
+/// Hard ceiling for configured provider retry attempts.
+pub const MAX_PROVIDER_RETRY_ATTEMPTS: u8 = 8;
+
+/// Configurable per-provider inference inactivity bounds.
+///
+/// Every bound is optional and defaults to the value above. No field accepts a
+/// total request deadline; `deny_unknown_fields` rejects a key such as
+/// `total_ms` instead of silently ignoring it.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderTimeoutPhases {
+    /// Setup (response headers) inactivity bound in milliseconds.
+    pub setup_ms: Option<u64>,
+    /// First streamed event inactivity bound in milliseconds.
+    pub first_event_ms: Option<u64>,
+    /// Inter-event stream inactivity bound in milliseconds.
+    pub idle_ms: Option<u64>,
+    /// Total attempts including the first, bounded by the retry-chain ceiling.
+    pub retry_attempts: Option<u8>,
+}
+
+impl Default for ProviderTimeoutPhases {
+    fn default() -> Self {
+        Self {
+            setup_ms: Some(DEFAULT_PROVIDER_SETUP_TIMEOUT_MS),
+            first_event_ms: Some(DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS),
+            idle_ms: Some(DEFAULT_PROVIDER_IDLE_TIMEOUT_MS),
+            retry_attempts: Some(DEFAULT_PROVIDER_RETRY_ATTEMPTS),
+        }
+    }
+}
+
+/// Fully resolved provider inference bounds. `None` means that phase has no
+/// inactivity bound (disabled); retries remain attempt-bounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedProviderTimeout {
+    pub setup: Option<Duration>,
+    pub first_event: Option<Duration>,
+    pub idle: Option<Duration>,
+    pub retry_attempts: u8,
+}
+
+impl Default for ResolvedProviderTimeout {
+    fn default() -> Self {
+        Self {
+            setup: Some(Duration::from_millis(DEFAULT_PROVIDER_SETUP_TIMEOUT_MS)),
+            first_event: Some(Duration::from_millis(
+                DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS,
+            )),
+            idle: Some(Duration::from_millis(DEFAULT_PROVIDER_IDLE_TIMEOUT_MS)),
+            retry_attempts: DEFAULT_PROVIDER_RETRY_ATTEMPTS,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum ProviderTimeout {
+    /// Legacy shape: one inactivity bound in milliseconds for setup,
+    /// first-event and inter-event waits. It is not a total deadline.
     Ms(u64),
+    /// `true` disables all inactivity bounds; `false` selects defaults.
     Disabled(bool),
+    /// Phase-specific inactivity bounds.
+    Phases(ProviderTimeoutPhases),
 }
 
 impl Default for ProviderTimeout {
     fn default() -> Self {
-        ProviderTimeout::Ms(300000)
+        ProviderTimeout::Phases(ProviderTimeoutPhases::default())
     }
+}
+
+impl ProviderTimeout {
+    /// Resolve configured bounds, applying long defaults for omitted fields.
+    /// No value maps to a total wall-clock deadline.
+    pub fn resolve(&self) -> ResolvedProviderTimeout {
+        match self {
+            Self::Ms(ms) => {
+                let bound = Some(Duration::from_millis(*ms));
+                ResolvedProviderTimeout {
+                    setup: bound,
+                    first_event: bound,
+                    idle: bound,
+                    retry_attempts: DEFAULT_PROVIDER_RETRY_ATTEMPTS,
+                }
+            }
+            Self::Disabled(true) => ResolvedProviderTimeout {
+                setup: None,
+                first_event: None,
+                idle: None,
+                retry_attempts: DEFAULT_PROVIDER_RETRY_ATTEMPTS,
+            },
+            Self::Disabled(false) => ResolvedProviderTimeout::default(),
+            Self::Phases(phases) => ResolvedProviderTimeout {
+                setup: Some(Duration::from_millis(
+                    phases.setup_ms.unwrap_or(DEFAULT_PROVIDER_SETUP_TIMEOUT_MS),
+                )),
+                first_event: Some(Duration::from_millis(
+                    phases
+                        .first_event_ms
+                        .unwrap_or(DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS),
+                )),
+                idle: Some(Duration::from_millis(
+                    phases.idle_ms.unwrap_or(DEFAULT_PROVIDER_IDLE_TIMEOUT_MS),
+                )),
+                retry_attempts: phases
+                    .retry_attempts
+                    .unwrap_or(DEFAULT_PROVIDER_RETRY_ATTEMPTS)
+                    .clamp(1, MAX_PROVIDER_RETRY_ATTEMPTS),
+            },
+        }
+    }
+
+    /// Validate configured bounds. Every bound must be positive; no field
+    /// represents a total deadline.
+    pub fn validate(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        match self {
+            Self::Ms(ms) => {
+                if *ms == 0 {
+                    errors.push("timeout must be positive".to_string());
+                }
+            }
+            Self::Disabled(_) => {}
+            Self::Phases(phases) => {
+                for (name, value) in [
+                    ("setup_ms", phases.setup_ms),
+                    ("first_event_ms", phases.first_event_ms),
+                    ("idle_ms", phases.idle_ms),
+                ] {
+                    if value == Some(0) {
+                        errors.push(format!("{name} must be positive"));
+                    }
+                }
+                if let Some(attempts) = phases.retry_attempts {
+                    if attempts == 0 {
+                        errors.push("retry_attempts must be positive".to_string());
+                    } else if attempts > MAX_PROVIDER_RETRY_ATTEMPTS {
+                        errors.push(format!(
+                            "retry_attempts must be at most {MAX_PROVIDER_RETRY_ATTEMPTS}"
+                        ));
+                    }
+                }
+            }
+        }
+        errors
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct ModelCapabilitiesConfig {
+    pub image: Option<bool>,
+    pub audio: Option<bool>,
+    pub video: Option<bool>,
+    pub document: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
@@ -1735,6 +2170,7 @@ impl Default for ProviderTimeout {
 pub struct ModelConfig {
     pub name: Option<String>,
     pub variants: Option<HashMap<String, ModelVariant>>,
+    pub capabilities: Option<ModelCapabilitiesConfig>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
@@ -1762,6 +2198,9 @@ pub struct AgentConfig {
     pub color: Option<String>,
     pub steps: Option<u32>,
     pub hidden: Option<bool>,
+    pub selectable: Option<bool>,
+    pub subagent: Option<bool>,
+    pub default: Option<bool>,
     pub disable: Option<bool>,
     pub permission: Option<HashMap<String, PermissionRule>>,
     pub tools: Option<HashMap<String, bool>>,
@@ -1854,16 +2293,12 @@ pub struct PermissionConfig {
     pub doomloop_threshold: Option<usize>,
     pub sandbox_mode: Option<String>,
     /// Seconds to wait for a human decision on an approval request before
-    /// denying it. Omit (the default) to wait indefinitely.
-    ///
-    /// Absent means the request stays pending — with its dialog up and the
-    /// turn parked — until the user answers. Set this only if unattended
-    /// runs must fail closed on their own; the turn is denied with
-    /// `timeout_deny`, which is deliberately distinct from a user deny.
+    /// denying it with `timeout_deny`. Omit to wait indefinitely; set it only
+    /// so unattended runs fail closed.
     pub approval_timeout_secs: Option<u64>,
 }
 
-/// M006 automatic approval reviewer preferences.
+/// Automatic approval reviewer preferences.
 ///
 /// All fields are optional and bounded. This config selects the fast/cheap
 /// reviewer model and its safety bounds; it never grants authority, changes
@@ -1956,6 +2391,62 @@ impl ApprovalReviewerConfig {
     }
 }
 
+/// Configuration for one bounded second-model consultation.
+///
+/// This section is intentionally separate from the local `tool_advisor`, which
+/// only ranks tool exposure. Missing `model` keeps consultation off.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct AdvisorConfig {
+    /// `provider/model`, or a bare id resolved only against the turn provider.
+    pub model: Option<String>,
+    /// Deadline in milliseconds (default 300_000, clamp 30_000..=300_000).
+    pub deadline_ms: Option<u64>,
+    /// Advice character cap (default 6_000, clamp 1_000..=16_384).
+    pub max_output_chars: Option<usize>,
+    /// Provider-scoped reasoning effort selection.
+    pub reasoning_effort: Option<String>,
+    /// Reasoning token budget selection.
+    pub thinking_budget: Option<usize>,
+}
+
+impl AdvisorConfig {
+    pub fn resolved_model(&self) -> Option<String> {
+        self.model.as_ref().and_then(|model| {
+            let model = model.trim();
+            (!model.is_empty() && model.len() <= 256 && !model.contains('\0'))
+                .then(|| model.to_owned())
+        })
+    }
+
+    pub fn resolved_deadline_ms(&self) -> u64 {
+        self.deadline_ms.unwrap_or(300_000).clamp(30_000, 300_000)
+    }
+
+    pub fn resolved_max_output_chars(&self) -> usize {
+        self.max_output_chars.unwrap_or(6_000).clamp(1_000, 16_384)
+    }
+
+    /// Merge non-absent fields from a later config layer.
+    pub fn merge(&mut self, other: &Self) {
+        if other.model.is_some() {
+            self.model.clone_from(&other.model);
+        }
+        if other.deadline_ms.is_some() {
+            self.deadline_ms = other.deadline_ms;
+        }
+        if other.max_output_chars.is_some() {
+            self.max_output_chars = other.max_output_chars;
+        }
+        if other.reasoning_effort.is_some() {
+            self.reasoning_effort.clone_from(&other.reasoning_effort);
+        }
+        if other.thinking_budget.is_some() {
+            self.thinking_budget = other.thinking_budget;
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CompactionModeConfig {
@@ -2013,15 +2504,57 @@ pub struct SubagentConfig {
     pub wall_clock_timeout_secs: Option<u64>,
 }
 
-/// Default ceiling for one delegated child attempt when the operator does not
-/// configure a different subagent timeout.
-pub const DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS: u64 = 600;
+/// Minimum explicit subagent wall-clock timeout. A shorter explicit value is
+/// refused rather than treated as a default.
+pub const MIN_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS: u64 = 1200;
 
 impl SubagentConfig {
-    pub fn effective_wall_clock_timeout_secs(&self) -> u64 {
-        self.wall_clock_timeout_secs
-            .filter(|seconds| *seconds > 0)
-            .unwrap_or(DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS)
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        if let Some(seconds) = self.wall_clock_timeout_secs {
+            if seconds < MIN_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS {
+                errors.push(format!(
+                    "subagent.wall_clock_timeout_secs must be at least {MIN_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS} (or omit it for no timeout)"
+                ));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct ExecutionConfig {
+    pub max_turns: Option<usize>,
+    pub max_tool_calls: Option<usize>,
+    pub max_tokens: Option<usize>,
+    pub wall_clock_timeout_secs: Option<u64>,
+}
+
+impl ExecutionConfig {
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        if self.max_turns == Some(0) {
+            errors.push("execution.max_turns must be greater than 0".to_string());
+        }
+        if self.max_tool_calls == Some(0) {
+            errors.push("execution.max_tool_calls must be greater than 0".to_string());
+        }
+        if self.max_tokens == Some(0) {
+            errors.push("execution.max_tokens must be greater than 0".to_string());
+        }
+        if self.wall_clock_timeout_secs == Some(0) {
+            errors.push("execution.wall_clock_timeout_secs must be greater than 0".to_string());
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
     }
 }
 
@@ -2105,6 +2638,7 @@ pub struct SessionTemplate {
     pub tags: Option<Vec<String>>,
 }
 
+/// Accepted configuration shape for the inert `formatter` key.
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum FormatterConfig {
@@ -2214,7 +2748,6 @@ pub enum LspRule {
     },
     Active {
         command: Vec<String>,
-        extensions: Option<Vec<String>>,
         disabled: Option<bool>,
         env: Option<HashMap<String, String>>,
         initialization: Option<HashMap<String, serde_json::Value>>,
@@ -2235,6 +2768,7 @@ fn default_debounce_duration_ms() -> Option<u64> {
     Some(500)
 }
 
+/// Accepted configuration shape for the inert `enterprise` key.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct EnterpriseConfig {
@@ -2279,6 +2813,8 @@ pub struct NotificationConfig {
     pub on_error: Option<bool>,
     pub audio: Option<NotificationAudioConfig>,
     pub quiet_hours: Option<QuietHoursConfig>,
+    /// Whether attention notifications from other sessions are rendered.
+    pub cross_session: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
@@ -2353,15 +2889,11 @@ impl DaemonConfig {
     }
 }
 
-/// The daemon-owned scratch retention policy (M007).
+/// The daemon-owned scratch retention policy.
 ///
-/// The daemon owns one disposable scratch tree per session. Scratch contents
-/// are disposable by contract, so the tree is reclaimed once its session has
-/// been idle for longer than the retention window. The defaults are derived
-/// from that disposal contract: they are **specified**, not measured.
-///
-/// Every field is optional so a config layer that sets one key does not
-/// reset the others: an absent field inherits the layer beneath it.
+/// One disposable scratch tree exists per session; an idle tree is reclaimed
+/// after the retention window. Every field is optional so a layer that sets
+/// one key preserves the others.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct ScratchConfig {
@@ -2466,9 +2998,7 @@ pub enum DaemonModeConfig {
     StandaloneStdio,
 }
 
-/// Phase 5: global admission control scheduler. Daemon mode defaults to
-/// enabled and mandatory; observe/active remain explicit compatibility
-/// labels for diagnostics and staged deployments.
+/// Global admission control scheduler. Daemon mode defaults to enabled and mandatory; observe and active remain explicit compatibility modes.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(default, rename_all = "snake_case")]
 pub struct SchedulerConfig {
@@ -2480,7 +3010,7 @@ pub struct SchedulerConfig {
     pub resources: Option<SchedulerResourceConfig>,
     pub queue: Option<SchedulerQueueConfig>,
     pub fairness: Option<SchedulerFairnessConfig>,
-    /// M007: keyed quota limits. The limit belongs to the
+    /// Keyed quota limits. The limit belongs to the
     /// configuration, never to the job request.
     pub quota: Option<SchedulerQuotaConfig>,
 }
@@ -2563,7 +3093,7 @@ pub struct SchedulerFairnessConfig {
     pub aging_secs: Option<u64>,
 }
 
-/// M007: keyed quota limits.
+/// Keyed quota limits.
 ///
 /// A quota is a *count* of weighted slots per scope, where the scope is
 /// a canonical workspace. The limit is configuration-owned: a job may
@@ -2575,11 +3105,11 @@ pub struct SchedulerQuotaConfig {
     /// Maximum concurrent build-class jobs per canonical workspace.
     ///
     /// Must be greater than zero. Defaults to one, which preserves the
-    /// pre-M007 behaviour of one build-class job at a time within a
+    /// older behaviour of one build-class job at a time within a
     /// workspace while letting unrelated workspaces build concurrently.
     pub max_concurrent_builds_per_workspace: Option<u32>,
     /// Optional aggregate build-class ceiling per canonical repository.
-    /// Absent disables repository-wide admission and preserves the M007 policy.
+    /// Absent disables repository-wide admission and preserves the policy.
     pub max_concurrent_builds_per_repository: Option<u32>,
 }
 
@@ -3161,7 +3691,7 @@ pub struct ToolAdvisorConfig {
     pub max_disclosure_schema_bytes: Option<usize>,
     pub training_data: Option<ToolAdvisorTrainingDataConfig>,
     pub remote: Option<ToolAdvisorRemoteConfig>,
-    /// Causal-frontier observe-mode integration (M004). Default off.
+    /// Causal-frontier observe-mode integration. Default off.
     pub causal_frontier: Option<ToolAdvisorCausalFrontierConfig>,
 }
 
@@ -3189,10 +3719,10 @@ impl Default for ToolAdvisorConfig {
 #[serde(default)]
 pub struct ToolAdvisorCausalFrontierConfig {
     /// Causal-frontier request-preparation integration: "off" (default,
-    /// behaviorally identical to main), "observe" (evaluate the M002
+    /// behaviorally identical to main), "observe" (evaluate the
     /// frontier after `ResolvedToolSurface` resolution and record bounded
     /// local diagnostics without changing provider definitions, deferral,
-    /// or authority), or "active" (opt-in M005 bounded promotion: at most
+    /// or authority), or "active" (opt-in bounded promotion: at most
     /// two causally admissible deferred tools promoted within a 16 KiB
     /// schema budget; everything else unchanged).
     pub mode: Option<String>,
@@ -3244,6 +3774,7 @@ impl Default for ToolAdvisorRemoteConfig {
     }
 }
 
+/// Accepted configuration shape for the inert `plugin` key.
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum PluginSpec {
@@ -3373,6 +3904,21 @@ impl Config {
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
 
+        if let Some(connections) = &self.connections {
+            for (id, declaration) in connections {
+                if id.contains('.') {
+                    errors.push(format!(
+                        "connections.{id}: connection id `{id}` must not contain a dot"
+                    ));
+                }
+                if let Err(problems) = declaration.resolve(id, None, None) {
+                    for problem in problems {
+                        errors.push(format!("connections.{id}: {problem}"));
+                    }
+                }
+            }
+        }
+
         if let Some(ref profiles) = self.model_profile {
             for (model, profile) in profiles {
                 let Some(capability) = &profile.reasoning_capability else {
@@ -3435,6 +3981,11 @@ impl Config {
 
         if let Some(ref providers) = self.provider {
             for (name, provider) in providers {
+                if let Some(ref timeout) = provider.timeout {
+                    for problem in timeout.validate() {
+                        errors.push(format!("provider.{name}.timeout: {problem}"));
+                    }
+                }
                 if let Some(ref models) = provider.models {
                     for (model_name, model_cfg) in models {
                         if let Some(ref variants) = model_cfg.variants {
@@ -3569,6 +4120,18 @@ impl Config {
                         ));
                     }
                 }
+            }
+        }
+
+        if let Some(ref execution) = self.execution {
+            if let Err(execution_errors) = execution.validate() {
+                errors.extend(execution_errors);
+            }
+        }
+
+        if let Some(ref subagent) = self.subagent {
+            if let Err(subagent_errors) = subagent.validate() {
+                errors.extend(subagent_errors);
             }
         }
 
@@ -4650,6 +5213,102 @@ pub struct ThemeConfig {
     pub fallback: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct BrowserConfig {
+    pub egress: Option<BrowserEgressConfig>,
+    pub allow_hosts: Option<Vec<String>>,
+    pub executable: Option<String>,
+    pub headless: Option<String>,
+    pub idle_timeout_secs: Option<u64>,
+    pub viewport: Option<String>,
+    pub review: Option<BrowserReviewConfig>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct BrowserReviewConfig {
+    pub viewports: Option<Vec<String>>,
+    pub overflow_tolerance_px: Option<f64>,
+    pub max_viewports: Option<u8>,
+    pub max_offenders: Option<u8>,
+    pub console_sample_limit: Option<u8>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserEgressConfig {
+    Public,
+    LocalOnly,
+}
+
+/// User-facing status line configuration.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct StatusLineConfig {
+    /// The ordered ids of the footer's segments. Absent means the defaults.
+    pub segments: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct SessionPanelConfig {
+    /// Ordered section ids; absent keeps the built-in selection.
+    pub sections: Option<Vec<String>>,
+}
+
+/// Optional `/repos` panel defaults (ADR-0103 D7).
+///
+/// Unknown or malformed values never fail config parsing; the accessor
+/// methods resolve the documented fallbacks instead.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct ReposConfig {
+    /// Default worktree choice in the new-session box: `new` (default) or
+    /// `local`. Any other value falls back to `new`.
+    pub new_session_worktree: Option<String>,
+    /// Preferred base branch for `New worktree` (default `main`). Absent or
+    /// blank falls back to `main`, then the repository default/current branch.
+    pub new_session_branch: Option<String>,
+    /// Optional repository selector (project id or repository label) that
+    /// pre-selects a repository in the new-session box.
+    pub default_repository: Option<String>,
+}
+
+impl ReposConfig {
+    /// Resolve the default new-session worktree kind: `new` unless the
+    /// configuration explicitly says `local`.
+    pub fn new_session_worktree_kind(&self) -> &'static str {
+        match self
+            .new_session_worktree
+            .as_deref()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("local") => "local",
+            _ => "new",
+        }
+    }
+
+    /// Resolve the configured base branch name, falling back to `main`.
+    pub fn new_session_branch_name(&self) -> String {
+        self.new_session_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| "main".to_string())
+    }
+
+    /// Resolve the optional configured repository selector; blank is absent.
+    pub fn default_repository_selector(&self) -> Option<&str> {
+        self.default_repository
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeSourceConfig {
@@ -4687,7 +5346,7 @@ static STAGING_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 
 /// Replace `path` with `content` in one step: a plain write truncates first,
 /// so two writers leave a document that parses as neither.
-fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
     use std::io::Write;
 
     let directory = path.parent().unwrap_or_else(|| std::path::Path::new("."));
@@ -4718,11 +5377,135 @@ fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn notifications_cross_session_is_additive_and_defaults_absent() {
+        let absent: Config = serde_json::from_str("{}").expect("empty config parses");
+        assert!(absent.notifications.is_none());
+
+        let empty_block: Config =
+            serde_json::from_str(r#"{"notifications":{}}"#).expect("empty block parses");
+        assert_eq!(
+            empty_block.notifications.and_then(|n| n.cross_session),
+            None
+        );
+
+        let disabled: Config = serde_json::from_str(r#"{"notifications":{"cross_session":false}}"#)
+            .expect("cross_session false parses");
+        assert_eq!(
+            disabled.notifications.and_then(|n| n.cross_session),
+            Some(false)
+        );
+
+        let enabled: Config = serde_json::from_str(r#"{"notifications":{"cross_session":true}}"#)
+            .expect("cross_session true parses");
+        assert_eq!(
+            enabled.notifications.and_then(|n| n.cross_session),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn advisor_config_is_additive_and_distinct_from_tool_advisor() {
+        let absent: Config = serde_json::from_str("{}").expect("empty config parses");
+        assert!(absent.advisor.is_none());
+
+        let defaults = AdvisorConfig::default();
+        assert_eq!(defaults.resolved_deadline_ms(), 300_000);
+        assert_eq!(defaults.resolved_max_output_chars(), 6_000);
+
+        let low = AdvisorConfig {
+            deadline_ms: Some(1),
+            max_output_chars: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(low.resolved_deadline_ms(), 30_000);
+        assert_eq!(low.resolved_max_output_chars(), 1_000);
+
+        let high = AdvisorConfig {
+            deadline_ms: Some(u64::MAX),
+            max_output_chars: Some(usize::MAX),
+            ..Default::default()
+        };
+        assert_eq!(high.resolved_deadline_ms(), 300_000);
+        assert_eq!(high.resolved_max_output_chars(), 16_384);
+
+        let legacy: Config = serde_json::from_str(
+            r#"{"advisor":{"model":"fixture/reviewer","max_consultations_per_turn":2}}"#,
+        )
+        .expect("the removed legacy count is ignored");
+        let legacy_advisor = legacy.advisor.expect("advisor block is retained");
+        assert_eq!(
+            legacy_advisor.resolved_model().as_deref(),
+            Some("fixture/reviewer")
+        );
+        assert!(serde_json::to_value(legacy_advisor)
+            .expect("advisor config serializes")
+            .get("max_consultations_per_turn")
+            .is_none());
+
+        let both: Config = serde_json::from_str(
+            r#"{"advisor":{"model":"fixture/reviewer","reasoning_effort":"high","thinking_budget":512},"tool_advisor":{"enabled":true}}"#
+        ).expect("both independent config sections parse");
+        assert_eq!(
+            both.advisor
+                .as_ref()
+                .and_then(|v| v.resolved_model())
+                .as_deref(),
+            Some("fixture/reviewer")
+        );
+        assert_eq!(
+            both.advisor
+                .as_ref()
+                .and_then(|v| v.reasoning_effort.as_deref()),
+            Some("high")
+        );
+        assert_eq!(
+            both.advisor.as_ref().and_then(|v| v.thinking_budget),
+            Some(512)
+        );
+        assert_eq!(
+            both.tool_advisor.as_ref().and_then(|v| v.enabled),
+            Some(true)
+        );
+    }
+
     fn valid_discovery_root(path: &str, id: &str) -> DiscoveryRootConfig {
         DiscoveryRootConfig {
             id: Some(id.to_string()),
             path: Some(path.to_string()),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn retired_keys_and_provider_refresh_alias_preserve_compatibility() {
+        let config: TaskStatePolicyConfig =
+            serde_json::from_str(r#"{"update_frequency":"never","subagent_todo_access":"none"}"#)
+                .expect("removed unknown config key remains backward compatible");
+
+        assert_eq!(config.subagent_todo_access, Some(SubagentTodoAccess::None));
+        assert_eq!(config.max_total_items, None);
+        {
+            const POLICY: &str = r#"{"background_refresh":true,"max_concurrent_refreshes":2,"global_refresh_cap":7,"refresh_connect_timeout_ms":1100,"refresh_read_timeout_ms":2200,"refresh_overall_timeout_ms":3300,"health_stale_after_ms":4400,"refresh_backoff_base_ms":5500}"#;
+            let legacy: Config =
+                serde_json::from_str(&format!(r#"{{"provider_connections":{POLICY}}}"#))
+                    .expect("legacy refresh key remains accepted");
+            let canonical: Config =
+                serde_json::from_str(&format!(r#"{{"provider_refresh":{POLICY}}}"#))
+                    .expect("canonical refresh key parses");
+            assert_eq!(legacy, canonical);
+            let serialized = serde_json::to_value(legacy).expect("config serializes");
+            assert_eq!(
+                serialized["provider_refresh"],
+                serde_json::from_str::<serde_json::Value>(POLICY)
+                    .expect("all eight policy values parse"),
+                "all eight legacy policy values are retained"
+            );
+            assert!(serialized.get("provider_connections").is_none());
+            assert_eq!(
+                CONFIG_VERSION, "1",
+                "this alias does not require a version bump"
+            );
         }
     }
 
@@ -4748,7 +5531,7 @@ mod tests {
                     "max_direct_children": 4,
                     "max_active_descendants": 5,
                     "max_total_child_tool_calls": 40,
-                    "wall_clock_timeout_secs": 90
+                    "wall_clock_timeout_secs": 1200
                 }
             }"#,
         )
@@ -4759,12 +5542,36 @@ mod tests {
         assert_eq!(subagent.max_direct_children, Some(4));
         assert_eq!(subagent.max_active_descendants, Some(5));
         assert_eq!(subagent.max_total_child_tool_calls, Some(40));
-        assert_eq!(subagent.wall_clock_timeout_secs, Some(90));
-        assert_eq!(subagent.effective_wall_clock_timeout_secs(), 90);
-        assert_eq!(
-            SubagentConfig::default().effective_wall_clock_timeout_secs(),
-            DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS
-        );
+        assert_eq!(subagent.wall_clock_timeout_secs, Some(1200));
+        assert!(subagent.validate().is_ok());
+        let omitted: SubagentConfig = serde_json::from_str("{}").expect("omitted config");
+        assert_eq!(omitted.wall_clock_timeout_secs, None);
+        assert!(omitted.validate().is_ok());
+    }
+
+    #[test]
+    fn subagent_wall_clock_floor_and_execution_caps_are_opt_in() {
+        let short: SubagentConfig =
+            serde_json::from_str(r#"{"wall_clock_timeout_secs": 600}"#).unwrap();
+        assert!(short
+            .validate()
+            .expect_err("a short wall clock is refused")
+            .iter()
+            .any(|error| error.contains("at least 1200")));
+
+        let config: Config = serde_json::from_str(
+            r#"{"execution":{"max_turns":3,"max_tool_calls":8,"max_tokens":99,"wall_clock_timeout_secs":1200}}"#,
+        )
+        .unwrap();
+        let execution = config.execution.expect("execution config");
+        assert_eq!(execution.max_turns, Some(3));
+        assert_eq!(execution.max_tool_calls, Some(8));
+        assert_eq!(execution.max_tokens, Some(99));
+        assert_eq!(execution.wall_clock_timeout_secs, Some(1200));
+        assert!(execution.validate().is_ok());
+
+        let unbounded: Config = serde_json::from_str("{}").unwrap();
+        assert!(unbounded.execution.is_none());
     }
 
     #[test]
@@ -4868,7 +5675,243 @@ mod tests {
     }
 
     #[test]
-    fn config_validation_includes_discovery_errors() {
+    fn connection_declaration_minimum_fields_validate() {
+        let config: Config = serde_json::from_str(
+            r#"{"connections":{"work-anthropic":{"provider_kind":"anthropic","endpoint":"https://api.anthropic.com","auth":{"type":"stored"}}}}"#,
+        )
+        .expect("minimal declaration parses");
+        config
+            .validate()
+            .unwrap_or_else(|errors| panic!("minimal declaration should validate: {errors:?}"));
+        let resolved = config.connections.as_ref().unwrap()["work-anthropic"]
+            .resolve("work-anthropic", None, None)
+            .expect("minimal declaration resolves");
+        assert_eq!(resolved.display_name.as_deref(), Some("work-anthropic"));
+        assert_eq!(resolved.tls_policy, Some(ConnectionTlsPolicy::Required));
+        assert_eq!(resolved.enabled, Some(true));
+        assert_eq!(
+            resolved.auth,
+            Some(AuthConfig::Stored {
+                account_id: Some("work-anthropic".to_string())
+            })
+        );
+    }
+
+    /// The endpoint is required in the file. A declaration that names a
+    /// provider but no address is not a connection the daemon can resolve, so
+    /// the file refuses it rather than letting the row supply one.
+    #[test]
+    fn connection_declaration_requires_an_endpoint() {
+        let config: Config = serde_json::from_str(
+            r#"{"connections":{"work-anthropic":{"provider_kind":"anthropic","auth":{"type":"stored"}}}}"#,
+        )
+        .expect("endpoint-free declaration parses");
+        let errors = config
+            .validate()
+            .expect_err("a declaration without an endpoint must be refused");
+        assert!(
+            errors.iter().any(|error| error.contains("endpoint")),
+            "the missing field is named: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn connection_declaration_scope_can_be_layer_aware() {
+        let config: Config = serde_json::from_str(
+            r#"{"connections":{"work-anthropic":{"provider_kind":"anthropic","display_name":"work-anthropic","endpoint":"https://api.anthropic.com","tls_policy":"required"}}}"#,
+        )
+        .expect("scope-free declaration parses");
+        config
+            .validate()
+            .unwrap_or_else(|errors| panic!("merged validation cannot require scope: {errors:?}"));
+        let declaration = &config.connections.as_ref().unwrap()["work-anthropic"];
+        let global = declaration
+            .resolve(
+                "work-anthropic",
+                Some(crate::ConfigLayerKind::Global),
+                Some("owner-global"),
+            )
+            .expect("global layer provides its owner");
+        assert_eq!(
+            global.scope,
+            Some(ConnectionScope {
+                kind: ConnectionScopeKind::Personal,
+                owner: Some("owner-global".to_string()),
+                project_id: None,
+                deployment_id: None,
+            })
+        );
+        let project_errors = declaration
+            .resolve(
+                "work-anthropic",
+                Some(crate::ConfigLayerKind::Project),
+                None,
+            )
+            .expect_err("project layer still requires a scope");
+        assert!(project_errors
+            .iter()
+            .any(|error| error.contains("scope is required")));
+    }
+
+    #[test]
+    fn connection_declaration_rejects_unsafe_display_names() {
+        let config: Config = serde_json::from_str(
+            r#"{"connections":{"work-anthropic":{"provider_kind":"anthropic","display_name":"Work Anthropic","endpoint":"https://api.anthropic.com","tls_policy":"required","scope":{"kind":"personal","owner":"owner-1"}}}}"#,
+        )
+        .expect("declaration parses");
+        let errors = config
+            .validate()
+            .expect_err("grammar-unsafe display name must be refused");
+        assert!(
+            errors.iter().any(|error| error.contains("display_name")),
+            "field is named: {errors:?}"
+        );
+        let defaulted: ConnectionDeclaration = serde_json::from_str(
+            r#"{"provider_kind":"anthropic","endpoint":"https://api.anthropic.com"}"#,
+        )
+        .expect("defaulted declaration parses");
+        let resolved = defaulted
+            .resolve("work-anthropic", None, None)
+            .expect("safe connection id supplies a safe display name");
+        assert_eq!(resolved.display_name.as_deref(), Some("work-anthropic"));
+        assert!(is_grammar_safe_name(
+            resolved.display_name.as_deref().unwrap()
+        ));
+        assert_eq!(
+            resolved.auth,
+            Some(AuthConfig::Stored {
+                account_id: Some("work-anthropic".to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn connection_declaration_rejects_conflicting_account_ids() {
+        let config: Config = serde_json::from_str(
+            r#"{"connections":{"work-anthropic":{"provider_kind":"anthropic","display_name":"work-anthropic","endpoint":"https://api.anthropic.com","tls_policy":"required","scope":{"kind":"personal","owner":"owner-1"},"auth":{"type":"stored","account_id":"auth-account"},"account_id":"legacy-account"}}}"#,
+        )
+        .expect("declaration parses");
+        let errors = config
+            .validate()
+            .expect_err("conflicting account ids must be refused");
+        assert!(
+            errors.iter().any(|error| error.contains("account_id")),
+            "field is named: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn connection_declaration_keeps_legacy_account_id_as_stored_auth_fallback() {
+        let declaration: ConnectionDeclaration = serde_json::from_str(
+            r#"{"provider_kind":"openai","endpoint":"https://example.invalid","auth":{"type":"stored"},"account_id":"legacy-account"}"#,
+        )
+        .expect("legacy declaration parses");
+        let resolved = declaration
+            .resolve("work-id", None, None)
+            .expect("legacy account fallback resolves");
+        assert_eq!(
+            resolved.auth,
+            Some(AuthConfig::Stored {
+                account_id: Some("legacy-account".to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn connection_declaration_defaults_http_tls_policy_and_refuses_other_schemes() {
+        let http: ConnectionDeclaration = serde_json::from_str(
+            r#"{"provider_kind":"openai","endpoint":"http://localhost:1234"}"#,
+        )
+        .expect("http declaration parses");
+        assert_eq!(
+            http.resolve("local", None, None)
+                .expect("http defaults")
+                .tls_policy,
+            Some(ConnectionTlsPolicy::Disabled)
+        );
+        let unsupported: ConnectionDeclaration = serde_json::from_str(
+            r#"{"provider_kind":"openai","endpoint":"ftp://localhost/model"}"#,
+        )
+        .expect("unsupported scheme declaration parses");
+        assert!(unsupported
+            .resolve("local", None, None)
+            .expect_err("unsupported scheme must not resolve")
+            .iter()
+            .any(|error| error.contains("tls_policy")));
+    }
+
+    #[test]
+    fn connection_scope_requires_exactly_the_matching_reference() {
+        let valid = |scope: serde_json::Value| {
+            let config: Config = serde_json::from_value(scope).expect("scope config parses");
+            config
+                .validate()
+                .expect("matching scope reference validates");
+        };
+        for (kind, reference, value) in [
+            ("personal", "owner", "owner-1"),
+            ("project", "project_id", "project-1"),
+            ("deployment", "deployment_id", "deployment-1"),
+        ] {
+            valid(serde_json::json!({
+                "connections": { "work": {
+                    "provider_kind": "openai",
+                    "display_name": "work",
+                    "endpoint": "https://example.invalid",
+                    "tls_policy": "required",
+                    "scope": { "kind": kind, reference: value }
+                }}
+            }));
+        }
+
+        for (scope, field) in [
+            (serde_json::json!({ "kind": "personal" }), "owner"),
+            (
+                serde_json::json!({ "kind": "project", "project_id": "p", "owner": "o" }),
+                "owner",
+            ),
+            (
+                serde_json::json!({ "kind": "deployment", "deployment_id": "d", "project_id": "p" }),
+                "project_id",
+            ),
+        ] {
+            let raw = serde_json::json!({
+                "connections": { "bad-id": {
+                    "provider_kind": "openai",
+                    "display_name": "work",
+                    "endpoint": "https://example.invalid",
+                    "tls_policy": "required",
+                    "scope": scope
+                }}
+            });
+            let config: Config = serde_json::from_value(raw).expect("bad references still parse");
+            let errors = config.validate().expect_err("mismatched scope refuses");
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| { error.contains("connections.bad-id") && error.contains(field) }),
+                "connection id and field are named: {errors:?}"
+            );
+        }
+
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "connections": { "bad.id": {
+                "provider_kind": "openai",
+                "display_name": "work",
+                "endpoint": "https://example.invalid",
+                "tls_policy": "required",
+                "scope": { "kind": "personal", "owner": "owner-1" }
+            }}
+        }))
+        .expect("dotted id parses as a map key");
+        let errors = config.validate().expect_err("dotted id is refused");
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("bad.id") && error.contains("dot")));
+    }
+
+    #[test]
+    fn config_validation_includes_discovery_and_connection_errors() {
         let config = Config {
             discovery: Some(DiscoveryConfig {
                 max_concurrent_scans: Some(0),
@@ -4881,6 +5924,31 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.contains("discovery.max_concurrent_scans")));
+        {
+            let config: Config = serde_json::from_str(r#"{"connections":{"work-id":{"provider_kind":"anthropic","display_name":"work","tls_policy":"required","scope":{"kind":"personal","owner":"local-user"}}}}"#)
+            .expect("partial declaration remains inspectable");
+            let errors = config
+                .validate()
+                .expect_err("missing endpoint fails validation");
+            assert_eq!(
+                errors.len(),
+                1,
+                "one diagnostic is returned per incomplete id"
+            );
+            assert!(
+                errors[0].contains("connections.work-id"),
+                "id is named: {errors:?}"
+            );
+            assert!(errors[0].contains("endpoint"), "field is named: {errors:?}");
+
+            let error =
+                serde_json::from_str::<Config>(r#"{"connections":{"bad-id":{"endpont":"typo"}}}"#)
+                    .expect_err("unknown declaration field is rejected");
+            assert!(
+                error.to_string().contains("endpont"),
+                "unknown field is named: {error}"
+            );
+        }
     }
 
     #[test]
@@ -5487,7 +6555,7 @@ mod tests {
         );
     }
 
-    /// M001: an absent allowlist approves no node. This is the
+    /// An absent allowlist approves no node. This is the
     /// fail-closed default for client-driven remote targeting.
     #[test]
     fn eggwork_target_allowlist_is_empty_by_default() {
@@ -5496,7 +6564,7 @@ mod tests {
         assert!(cfg.allowed_target_nodes.is_none());
     }
 
-    /// M001: an allowlist entry that names no configured node is a
+    /// An allowlist entry that names no configured node is a
     /// configuration error, not a silently ignored line.
     #[test]
     fn eggwork_validation_rejects_unknown_allowed_target_node() {
@@ -5518,7 +6586,7 @@ mod tests {
         );
     }
 
-    /// M001: an allowlist entry that names a configured node validates.
+    /// An allowlist entry that names a configured node validates.
     #[test]
     fn eggwork_validation_accepts_known_allowed_target_node() {
         let mut nodes = std::collections::HashMap::new();
@@ -5534,7 +6602,7 @@ mod tests {
         cfg.validate().expect("known node validates");
     }
 
-    /// M001: the targeting keys merge by whole-value replacement, so a
+    /// The targeting keys merge by whole-value replacement, so a
     /// later layer can narrow the allowlist without touching the node
     /// table.
     #[test]
@@ -5574,7 +6642,7 @@ mod tests {
         assert!(eggwork.node("node-2").is_some(), "nodes survive");
     }
 
-    // ── M003: remote resource limits ────────────────────────────────────
+    // ── Remote resource limits ──────────────────────────────────────────
 
     fn limit(value: u64, enforcement: RemoteLimitEnforcement) -> RemoteResourceLimit {
         RemoteResourceLimit { value, enforcement }
@@ -5918,5 +6986,240 @@ mod tests {
 
         let text = std::fs::read_to_string(path.as_path()).expect("read");
         serde_json::from_str::<Config>(&text).expect("one parseable document");
+    }
+}
+
+#[cfg(test)]
+mod media_capability_config_tests {
+    use super::*;
+
+    #[test]
+    fn model_capability_override_preserves_absent_and_false_axes() {
+        let config: Config = serde_json::from_str(
+            r#"{"provider":{"openai":{"models":{"gpt-4o":{"capabilities":{"image":false,"audio":true}}}}}}"#,
+        )
+        .expect("media capability config parses");
+        let capabilities = config
+            .provider
+            .as_ref()
+            .and_then(|providers| providers.get("openai"))
+            .and_then(|provider| provider.models.as_ref())
+            .and_then(|models| models.get("gpt-4o"))
+            .and_then(|model| model.capabilities.as_ref())
+            .expect("model override is present");
+        assert_eq!(capabilities.image, Some(false));
+        assert_eq!(capabilities.audio, Some(true));
+        assert_eq!(capabilities.video, None);
+        assert_eq!(capabilities.document, None);
+    }
+
+    #[test]
+    fn older_model_schema_ignores_the_additive_capabilities_field() {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct OlderConfig {
+            provider: HashMap<String, OlderProviderConfig>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct OlderProviderConfig {
+            models: HashMap<String, OlderModelConfig>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct OlderModelConfig {
+            name: Option<String>,
+            variants: Option<HashMap<String, serde_json::Value>>,
+        }
+
+        let older: OlderConfig = serde_json::from_str(
+            r#"{"provider":{"openai":{"models":{"gpt-4o":{"name":"GPT-4o","capabilities":{"image":true}}}}}}"#,
+        )
+        .expect("unknown additive field is ignored by the older shape");
+        let model = &older.provider["openai"].models["gpt-4o"];
+        assert_eq!(model.name.as_deref(), Some("GPT-4o"));
+        assert_eq!(model.variants, None);
+    }
+}
+
+#[cfg(test)]
+mod provider_timeout_config_tests {
+    use super::*;
+
+    fn timeout_for(json: &str) -> ProviderTimeout {
+        let config: Config = serde_json::from_str(&format!(
+            r#"{{"provider":{{"demo":{{"timeout":{json}}}}}}}"#
+        ))
+        .expect("provider timeout config parses");
+        config
+            .provider
+            .expect("provider map")
+            .get("demo")
+            .expect("demo provider")
+            .timeout
+            .clone()
+            .expect("timeout is present")
+    }
+
+    #[test]
+    fn phase_bounds_apply_long_defaults_and_legacy_shapes_remain_valid() {
+        let defaults = ProviderTimeout::default().resolve();
+        assert_eq!(
+            defaults.setup,
+            Some(Duration::from_millis(DEFAULT_PROVIDER_SETUP_TIMEOUT_MS))
+        );
+        assert_eq!(
+            defaults.first_event,
+            Some(Duration::from_millis(
+                DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS
+            ))
+        );
+        assert_eq!(
+            defaults.idle,
+            Some(Duration::from_millis(DEFAULT_PROVIDER_IDLE_TIMEOUT_MS))
+        );
+        assert_eq!(defaults.retry_attempts, DEFAULT_PROVIDER_RETRY_ATTEMPTS);
+        assert_eq!(defaults.setup, Some(Duration::from_secs(1800)));
+        assert_eq!(defaults.first_event, Some(Duration::from_secs(1800)));
+        assert_eq!(defaults.idle, Some(Duration::from_secs(1800)));
+        assert_eq!(defaults.retry_attempts, 3);
+
+        let partial = timeout_for(r#"{"idle_ms":2500}"#).resolve();
+        assert_eq!(partial.setup, defaults.setup);
+        assert_eq!(partial.first_event, defaults.first_event);
+        assert_eq!(partial.idle, Some(Duration::from_millis(2500)));
+        assert_eq!(partial.retry_attempts, 3);
+
+        let legacy_ms = timeout_for("5000").resolve();
+        assert_eq!(legacy_ms.setup, Some(Duration::from_millis(5000)));
+        assert_eq!(legacy_ms.first_event, Some(Duration::from_millis(5000)));
+        assert_eq!(legacy_ms.idle, Some(Duration::from_millis(5000)));
+
+        let disabled = timeout_for("true").resolve();
+        assert_eq!(disabled.setup, None);
+        assert_eq!(disabled.first_event, None);
+        assert_eq!(disabled.idle, None);
+        assert_eq!(disabled.retry_attempts, 3);
+
+        let enabled_defaults = timeout_for("false").resolve();
+        assert_eq!(enabled_defaults, defaults);
+    }
+
+    #[test]
+    fn phase_configuration_rejects_total_deadline_fields_and_non_positive_bounds() {
+        let total_deadline: Result<Config, _> =
+            serde_json::from_str(r#"{"provider":{"demo":{"timeout":{"total_ms":60000}}}}"#);
+        assert!(
+            total_deadline.is_err(),
+            "a total deadline key must be rejected, not silently ignored"
+        );
+        let unknown_phase: Result<Config, _> = serde_json::from_str(
+            r#"{"provider":{"demo":{"timeout":{"setup_ms":1000,"deadline_ms":60000}}}}"#,
+        );
+        assert!(unknown_phase.is_err());
+
+        for invalid in [
+            ProviderTimeout::Ms(0),
+            ProviderTimeout::Phases(ProviderTimeoutPhases {
+                setup_ms: Some(0),
+                ..Default::default()
+            }),
+            ProviderTimeout::Phases(ProviderTimeoutPhases {
+                first_event_ms: Some(0),
+                ..Default::default()
+            }),
+            ProviderTimeout::Phases(ProviderTimeoutPhases {
+                idle_ms: Some(0),
+                ..Default::default()
+            }),
+            ProviderTimeout::Phases(ProviderTimeoutPhases {
+                retry_attempts: Some(0),
+                ..Default::default()
+            }),
+            ProviderTimeout::Phases(ProviderTimeoutPhases {
+                retry_attempts: Some(MAX_PROVIDER_RETRY_ATTEMPTS + 1),
+                ..Default::default()
+            }),
+        ] {
+            assert!(
+                !invalid.validate().is_empty(),
+                "invalid timeout must fail validation: {invalid:?}"
+            );
+        }
+
+        let config: Config = serde_json::from_str(
+            r#"{"provider":{"demo":{"timeout":{"setup_ms":0,"idle_ms":1000}}}}"#,
+        )
+        .expect("zero bound parses so validation can report it");
+        let errors = config.validate().expect_err("zero bound is rejected");
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("provider.demo.timeout") && error.contains("setup_ms")));
+    }
+}
+
+#[cfg(test)]
+mod session_panel_config_tests {
+    use super::*;
+
+    #[test]
+    fn session_panel_config_is_optional_and_preserves_order() {
+        let absent: Config = serde_json::from_str("{}").expect("empty config parses");
+        assert!(absent.session_panel.is_none());
+
+        let config: Config =
+            serde_json::from_str(r#"{"session_panel":{"sections":["vitals","session","todos"]}}"#)
+                .expect("session panel config parses");
+        assert_eq!(
+            config.session_panel.and_then(|panel| panel.sections),
+            Some(vec![
+                "vitals".to_string(),
+                "session".to_string(),
+                "todos".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn repos_config_defaults_and_fallbacks_are_stable() {
+        let absent: Config = serde_json::from_str(r#"{}"#).expect("empty config parses");
+        assert!(absent.repos.is_none());
+        let defaults = ReposConfig::default();
+        assert_eq!(defaults.new_session_worktree_kind(), "new");
+        assert_eq!(defaults.new_session_branch_name(), "main");
+        assert_eq!(defaults.default_repository_selector(), None);
+
+        let configured: Config = serde_json::from_str(
+            r#"{"repos":{"new_session_worktree":"local","new_session_branch":" develop ","default_repository":"my-repo"}}"#,
+        )
+        .expect("repos block parses");
+        let repos = configured.repos.expect("repos block present");
+        assert_eq!(repos.new_session_worktree_kind(), "local");
+        assert_eq!(repos.new_session_branch_name(), "develop");
+        assert_eq!(repos.default_repository_selector(), Some("my-repo"));
+
+        let invalid: Config = serde_json::from_str(
+            r#"{"repos":{"new_session_worktree":"sideways","new_session_branch":"   ","default_repository":"  "}}"#,
+        )
+        .expect("invalid values are accepted and fall back");
+        let repos = invalid.repos.expect("repos block present");
+        assert_eq!(repos.new_session_worktree_kind(), "new");
+        assert_eq!(repos.new_session_branch_name(), "main");
+        assert_eq!(repos.default_repository_selector(), None);
+    }
+
+    #[test]
+    fn older_top_level_config_shape_ignores_session_panel() {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct OlderConfig {
+            version: Option<String>,
+        }
+
+        let older: OlderConfig = serde_json::from_str(
+            r#"{"version":"1","session_panel":{"sections":["vitals","todos"]}}"#,
+        )
+        .expect("older defaulting config shape accepts the unknown top-level key");
+        assert_eq!(older.version.as_deref(), Some("1"));
     }
 }

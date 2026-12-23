@@ -1,4 +1,4 @@
-//! M015 accepted-decision authority and frozen-contract convergence.
+//! Accepted-decision authority and frozen-contract convergence.
 
 use codegg::scheduler::tool_program_executor::{
     contract_snapshots_match, first_contract_divergence,

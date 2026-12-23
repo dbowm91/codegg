@@ -35,6 +35,9 @@ desktop-e2e = ["tauri-plugin-wdio-webdriver"]
 [dev-dependencies]
 async-trait = "0.1"
 codegg = { path = "../../..", features = ["lsp-test-support"] }
+# The TUI is its own crate since the extraction; the host checks below reach
+# its App and document session directly.
+codegg-tui = { path = "../../../crates/codegg-tui" }
 crossterm = "0.29"
 sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio-rustls"] }
 tempfile = "3"

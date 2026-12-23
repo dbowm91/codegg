@@ -71,6 +71,7 @@ mod tests {
         async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
             Ok(vec![ModelInfo {
                 id: format!("{}/model", self.id),
+                reasoning_capability: None,
                 name: "Test Model".to_string(),
                 provider: self.id.clone(),
                 context_window: 4096,
@@ -143,6 +144,7 @@ mod tests {
     fn create_test_agent(name: &str, model: &str, system_prompt: Option<&str>) -> Agent {
         Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: name.to_string(),
             role: None,
             description: format!("Test agent {}", name),
@@ -157,6 +159,9 @@ mod tests {
             system_prompt: system_prompt.map(|s| s.to_string()),
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -236,6 +241,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: Some(std::env::current_dir().expect("test workspace root")),
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -244,6 +250,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
 
         let created_id = create_task_and_send(&task_store, &spawner, request.clone()).await;
@@ -368,6 +375,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: Some(std::env::current_dir().expect("test workspace root")),
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -376,6 +384,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
 
         let created_id = create_task_and_send(&task_store, &spawner, request.clone()).await;
@@ -447,6 +456,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: Some(std::env::current_dir().expect("test workspace root")),
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -455,6 +465,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
 
         let created_id = create_task_and_send(&task_store, &spawner, request.clone()).await;
@@ -530,6 +541,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -538,6 +550,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
 
         let result = spawner.send_async(request.clone()).await;
@@ -579,6 +592,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -587,6 +601,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
 
         let result2 = spawner.send_async(request2).await;
@@ -645,6 +660,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -653,6 +669,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
         assert!(spawner.send_async(request.clone()).await.is_ok());
         let mut duplicate = request;
@@ -716,6 +733,7 @@ mod tests {
             async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
                 Ok(vec![ModelInfo {
                     id: "recording/model".to_string(),
+                    reasoning_capability: None,
                     name: "Recording Model".to_string(),
                     provider: "recording".to_string(),
                     context_window: 4096,
@@ -770,6 +788,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: Some(std::env::current_dir().expect("test workspace root")),
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -778,6 +797,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
 
         let created_id = create_task_and_send(&task_store, &spawner, request.clone()).await;
@@ -918,6 +938,7 @@ mod tests {
             async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
                 Ok(vec![ModelInfo {
                     id: "controlled/model".to_string(),
+                    reasoning_capability: None,
                     name: "Controlled Model".to_string(),
                     provider: "controlled".to_string(),
                     context_window: 4096,
@@ -986,6 +1007,7 @@ mod tests {
                 max_wall_clock_secs: None,
                 parent_model: None,
                 workspace_root: Some(std::env::current_dir().expect("test workspace root")),
+                remote_execution: None,
                 default_working_directory: None,
                 workspace_id: None,
                 workspace_locks: None,
@@ -994,6 +1016,7 @@ mod tests {
                 process_admission: None,
                 writer_fence: None,
                 execution_audit: None,
+                parent_approval_mode: None,
             };
             let result = spawner.send_async(request).await;
             assert!(result.is_ok(), "send_async should succeed for task {}", i);
@@ -1085,6 +1108,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -1093,6 +1117,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
         assert_eq!(request.task_id, 123);
         assert_eq!(request.agent, "test");
@@ -1136,6 +1161,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -1144,6 +1170,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
 
         let request_depth_2 = SubAgentRequest {
@@ -1163,6 +1190,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -1171,6 +1199,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
 
         assert_eq!(request_depth_0.depth, 0);
@@ -1204,6 +1233,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -1212,6 +1242,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
         let cloned = request.clone();
         assert_eq!(cloned.task_id, request.task_id);
@@ -1271,6 +1302,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -1279,6 +1311,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
 
         let result = spawner.send_async(request).await;
@@ -1345,6 +1378,7 @@ mod tests {
                     max_wall_clock_secs: None,
                     parent_model: None,
                     workspace_root: None,
+                    remote_execution: None,
                     default_working_directory: None,
                     workspace_id: None,
                     workspace_locks: None,
@@ -1353,6 +1387,7 @@ mod tests {
                     process_admission: None,
                     writer_fence: None,
                     execution_audit: None,
+                    parent_approval_mode: None,
                 };
                 let _ = spawner.send_async(req).await;
                 barrier.wait().await;
@@ -1380,6 +1415,7 @@ mod tests {
                     max_wall_clock_secs: None,
                     parent_model: None,
                     workspace_root: None,
+                    remote_execution: None,
                     default_working_directory: None,
                     workspace_id: None,
                     workspace_locks: None,
@@ -1388,6 +1424,7 @@ mod tests {
                     process_admission: None,
                     writer_fence: None,
                     execution_audit: None,
+                    parent_approval_mode: None,
                 };
                 let _ = spawner.send_async(req).await;
                 barrier.wait().await;
@@ -1473,6 +1510,7 @@ mod tests {
             async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
                 Ok(vec![ModelInfo {
                     id: "blocking/model".to_string(),
+                    reasoning_capability: None,
                     name: "Blocking Model".to_string(),
                     provider: "blocking".to_string(),
                     context_window: 4096,
@@ -1525,6 +1563,7 @@ mod tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -1533,6 +1572,7 @@ mod tests {
             process_admission: None,
             writer_fence: None,
             execution_audit: None,
+            parent_approval_mode: None,
         };
 
         let created_id = create_task_and_send(&task_store, &spawner, request).await;

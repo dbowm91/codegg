@@ -1,0 +1,122 @@
+constructor-set	toast.add,toast.alert,toast.error,toast.info,toast.success,toast.warn,toast.warning,open_info_dialog,show_short_or_info,InfoDialog::new,ConfirmDialog::new
+crates/codegg-tui/src/app/input.rs	launch_placement	project	data-state	show_short_or_info	No project is active — pick one before launching a session
+crates/codegg-tui/src/app/input.rs	launch_placement	session	data-state	show_short_or_info	No project is active — pick one before launching a session
+crates/codegg-tui/src/app/input.rs	process_msg	project	data-state	show_short_or_info,toast.error	Active project changed; preview cancelled without writing | Active project unavailable; preview cancelled without writing | This session runs in the project's own root — it has no managed checkout to reuse
+crates/codegg-tui/src/app/input.rs	process_msg	session	data-state	ConfirmDialog::new,show_short_or_info	Delete Session | Delete Sessions | Delete {} selected sessions? This cannot be undone. | This session runs in the project's own root — it has no managed checkout to reuse
+crates/codegg-tui/src/app/mod.rs	apply_shell_promotion_staged	session	data-state	toast.info	Redacted shell output staged by the session; it will be included once in the next accepted turn
+crates/codegg-tui/src/app/mod.rs	apply_shell_promotions_loaded	session	data-state	toast.warning	Could not recover staged shell evidence for this session: {error}
+crates/codegg-tui/src/app/mod.rs	arm_chat_composer	project	data-state	toast.warning	Chat has no project bound — not arming the composer
+crates/codegg-tui/src/app/mod.rs	commit_picker_catalog_selection	project	data-state	toast.error	Project catalog unavailable on this daemon
+crates/codegg-tui/src/app/mod.rs	handle_remote_event	session	data-state	toast.error	Projection replay is missing session identity
+crates/codegg-tui/src/app/mod.rs	load_initial_session_via_core	session	data-state	toast.error	Session created but could not be activated: {error} | Session creation failed: unexpected daemon response | Session creation failed: {} | Session creation failed: {}: {}
+crates/codegg-tui/src/app/mod.rs	new_session	session	binds-on-demand	show_short_or_info	New session — the first prompt creates it
+crates/codegg-tui/src/app/project_session.rs	invalidate_pending_session_submit	session	data-state	toast.warning	Session creation was interrupted; review the prompt and press Enter to retry
+crates/codegg-tui/src/app/prompt_turn.rs	send_prompt_with_target	project	data-state	toast.error,toast.warning	A Workspace project lookup is still awaiting completion. | No project selected; choose a project first. | No unambiguous registered workspace and root are available for this project.
+crates/codegg-tui/src/app/prompt_turn.rs	send_prompt_with_target	project	data-state	toast.error,toast.warning	Chat target has no project bound — not sending | The daemon connection has no project route for this prompt | The selected session does not match the selected project and workspace; prompt not sent
+crates/codegg-tui/src/app/prompt_turn.rs	send_prompt_with_target	project	TabCapacity	toast.error,toast.warning	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/app/prompt_turn.rs	send_prompt_with_target	session	data-state	toast.error	The selected session does not match the selected project and workspace; prompt not sent
+crates/codegg-tui/src/commands/agent_editor.rs	apply_agent_selection	project	data-state	toast.warning	Agent actions need a resolved project and workspace ({error})
+crates/codegg-tui/src/commands/agent_editor.rs	move_agent_file	session	authorization	toast.warning	`{}` has no file this session can read
+crates/codegg-tui/src/commands/agents.rs	refresh_assets_for_session	project	data-state	toast.error	/reload requires a registered project and workspace
+crates/codegg-tui/src/commands/appearance.rs	commit_session_panel_sections	session	data-state	toast.error	Session panel sections applied, but failed to save config: {error}
+crates/codegg-tui/src/commands/chat.rs	apply_chat_edit_finished	project	data-state	toast.warning	Chat edit unavailable for this project
+crates/codegg-tui/src/commands/chat.rs	apply_chat_redact_finished	project	data-state	toast.warning	Chat redact unavailable for this project
+crates/codegg-tui/src/commands/chat.rs	show_chat	project	data-state	toast.error,toast.info	A Workspace project lookup is still awaiting completion. | No project selected; choose a project first. | No unambiguous registered workspace and root are available for this project.
+crates/codegg-tui/src/commands/chat.rs	show_chat	project	data-state	toast.info	No project selected; choose one in /projects
+crates/codegg-tui/src/commands/chat.rs	show_chat	project	TabCapacity	toast.error,toast.info	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/commands/control.rs	apply_control_loaded	session	data-state	toast.warning	Session control requires a newer daemon (session_control.v1 unsupported)
+crates/codegg-tui/src/commands/control.rs	report_control_unavailable	session	authorization	toast.warning	Session control is unavailable for this session (not found or not authorized)
+crates/codegg-tui/src/commands/editor.rs	create_file_in	project	data-state	toast.warning	Cannot write document: the selected project has no bound workspace.
+crates/codegg-tui/src/commands/editor.rs	delete_file_in	project	data-state	toast.warning	Cannot delete document: the selected project has no bound workspace.
+crates/codegg-tui/src/commands/editor.rs	move_file_in	project	data-state	toast.warning	Cannot move document: the selected project has no bound workspace.
+crates/codegg-tui/src/commands/editor.rs	open_editor_in	project	data-state	toast.warning	Cannot open document: the selected project has no bound workspace. \
+             Restore the workspace before opening a document.
+crates/codegg-tui/src/commands/editor.rs	open_editor_template_in	project	data-state	toast.warning	Cannot create document: the selected project has no bound workspace.
+crates/codegg-tui/src/commands/editor.rs	open_editor_via_command	project	data-state	toast.warning	Cannot open document: the selected project has no bound workspace.
+crates/codegg-tui/src/commands/editor.rs	start_editor_completion	project	data-state	toast.warning	Completion needs an open project document — open a file first
+crates/codegg-tui/src/commands/editor.rs	start_editor_lsp_read	project	data-state	toast.warning	LSP is unavailable: open a project document first
+crates/codegg-tui/src/commands/file_tree.rs	rebuild	project	data-state	toast.warning	Cannot list files: the selected project has no canonical workspace binding.
+crates/codegg-tui/src/commands/observe.rs	dispatch_observe	project	data-state	show_short_or_info,toast.error	A Workspace project lookup is still awaiting completion. | No project selected; choose a project first. | No unambiguous registered workspace and root are available for this project.
+crates/codegg-tui/src/commands/observe.rs	dispatch_observe	project	data-state	toast.error	No project is selected; choose a project first.
+crates/codegg-tui/src/commands/observe.rs	dispatch_observe	project	TabCapacity	show_short_or_info,toast.error	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/commands/observe.rs	dispatch_observe	session	data-state	show_short_or_info	Usage: /observe <session-id>
+crates/codegg-tui/src/commands/observe.rs	report_observation_denied	session	authorization	toast.warning	Session not found or not authorized for observation
+crates/codegg-tui/src/commands/observe.rs	start_observe	session	data-state	show_short_or_info	Invalid session locator — observation not started | Usage: /observe <session-id>
+crates/codegg-tui/src/commands/presence.rs	resolve_collaborator_project	project	data-state	toast.error	A Workspace project lookup is still awaiting completion. | No project selected; choose a project first. | No unambiguous registered workspace and root are available for this project.
+crates/codegg-tui/src/commands/presence.rs	resolve_collaborator_project	project	data-state	toast.error	No project is selected; choose a project first.
+crates/codegg-tui/src/commands/presence.rs	resolve_collaborator_project	project	TabCapacity	toast.error	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/commands/project_init.rs	start_project_init_draft	project	data-state	toast.error	/init requires a registered project and workspace
+crates/codegg-tui/src/commands/project_picker.rs	apply_project_deleted	project	data-state	show_short_or_info	Project destroyed; {deleted_session_count} session{} permanently deleted
+crates/codegg-tui/src/commands/project_picker.rs	apply_project_deleted	session	data-state	show_short_or_info	Project destroyed; {deleted_session_count} session{} permanently deleted
+crates/codegg-tui/src/commands/project_picker.rs	apply_project_get_loaded	project	data-state	show_short_or_info	Project has no workspaces — using compat fallback
+crates/codegg-tui/src/commands/project_picker.rs	open_or_focus_project	project	TabCapacity	toast.error	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/commands/prompt.rs	apply_prompt_session_failure	session	data-state	toast.error	Session creation failed: {error}
+crates/codegg-tui/src/commands/session_seam.rs	run_deferred_action	project	data-state	toast.error	Cannot open the control panel because its project context changed | Cannot open the goal panel because its project context changed
+crates/codegg-tui/src/commands/session_seam.rs	start_pending_session_create	project	data-state	toast.error	A Workspace project lookup is still awaiting completion. | No project selected; choose a project first. | No unambiguous registered workspace and root are available for this project.
+crates/codegg-tui/src/commands/session_seam.rs	start_pending_session_create	project	TabCapacity	toast.error	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/commands/session_seam.rs	with_session	project	data-state	toast.error	The attached session is not bound to the selected project and workspace
+crates/codegg-tui/src/commands/session_seam.rs	with_session	session	data-state	toast.error	The attached session is not bound to the selected project and workspace
+crates/codegg-tui/src/commands/sessions.rs	apply_export_session_finished	session	data-state	toast.info	Session exported to clipboard
+crates/codegg-tui/src/commands/sessions.rs	apply_new_session_created	session	data-state	toast.error	Failed to start a new session: {err}
+crates/codegg-tui/src/commands/sessions.rs	apply_session_activated	session	data-state	toast.error	Could not switch sessions: daemon returned no canonical workspace root | Could not switch sessions: daemon returned no session | Could not switch sessions: {error}
+crates/codegg-tui/src/commands/sessions.rs	apply_template_session_created	session	data-state	toast.error	Failed to create session from template: {}
+crates/codegg-tui/src/commands/sessions.rs	assign_session_from_dto	session	data-state	toast.error	Session update failed: {e}
+crates/codegg-tui/src/commands/sessions.rs	dispatch_rename	session	data-state	show_short_or_info	Use /sessions to rename - select and press Enter
+crates/codegg-tui/src/commands/sessions.rs	dispatch_share	session	data-state	toast.error	Session store not available
+crates/codegg-tui/src/commands/sessions.rs	start_activate_session	project	data-state	toast.error	A Workspace project lookup is still awaiting completion. | No project selected; choose a project first. | No unambiguous registered workspace and root are available for this project.
+crates/codegg-tui/src/commands/sessions.rs	start_activate_session	project	TabCapacity	toast.error	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/commands/sessions.rs	start_activate_session	session	data-state	toast.error	Could not retain the pending session switch
+crates/codegg-tui/src/commands/sessions.rs	start_empty_cleanup	session	data-state	toast.warning	Press C again to delete {count} empty session(s); the active session is kept
+crates/codegg-tui/src/commands/sessions.rs	start_new_session	session	binds-on-demand	show_short_or_info	New session — the first prompt creates it
+crates/codegg-tui/src/commands/shell.rs	apply_shell_ask_submitted	session	data-state	toast.info	Redacted shell output and question accepted for the session
+crates/codegg-tui/src/commands/shell.rs	stage_remote_shell_projection	session	data-state	toast.info,toast.warning	Redacted shell evidence is in the composer; submit it to send it to the remote session | Remote session cannot stage shell context separately; existing composer text was kept
+crates/codegg-tui/src/commands/shell.rs	submit_shell_ask_standalone	session	data-state	toast.info	Redacted shell question sent; remote session acceptance is pending
+crates/codegg-tui/src/commands/shell.rs	submit_shell_ask_standalone	transport	transport	toast.error	Cannot submit shell question: TUI command channel is unavailable | Cannot submit shell question: no daemon connection and no remote channel; evidence remains in the composer | Shell question was not submitted; retry when the remote connection is ready: {error}
+crates/codegg-tui/src/commands/subagent_steer.rs	dispatch_addressee_command	session	data-state	toast.warning	No running subagent called {value} in this session.
+crates/codegg-tui/src/commands/tasks.rs	start_list_tasks	project	data-state	toast.warning	Task listing requires a project workspace.
+crates/codegg-tui/src/commands/tasks.rs	start_task_schedule	project	data-state	toast.warning	Scheduling a task requires a project workspace.
+crates/codegg-tui/src/commands/team.rs	apply_team_membership_loaded	project	authorization	open_info_dialog	Requires project Owner (member.manage); outsiders see no membership detail. | Team administration unavailable for this project.
+crates/codegg-tui/src/commands/team.rs	apply_team_mutation_finished	project	authorization	toast.warning	Not authorized for team administration (project Owner or LocalOwner required)
+crates/codegg-tui/src/commands/team.rs	apply_team_token_created	project	authorization	toast.info	Token {} minted while another project is active; credential withheld — reconcile with /team tokens {} (revoke + re-issue for a new credential)
+crates/codegg-tui/src/commands/work_orders.rs	apply_task_session_focus	session	data-state	toast.warning	Task session is no longer listed; refreshing tasks
+crates/codegg-tui/src/commands/work_orders.rs	continue_task_view_action	project	data-state	toast.error	Task view has no project for trigger creation | Task view has no project for trigger refresh | Task view has no project for trigger revoke
+crates/codegg-tui/src/commands/work_orders.rs	defer_task_view_action_if_needed	project	data-state	toast.error,toast.warning	Task project restoration is already in progress; action was not queued | Task view has no captured project identity
+crates/codegg-tui/src/commands/work_orders.rs	fetch_task_detail_for_id	project	data-state	toast.error	Task detail belongs to a different project
+crates/codegg-tui/src/commands/work_orders.rs	mutate_task_by_id	project	data-state	toast.error	Task action no longer matches its project or state
+crates/codegg-tui/src/commands/work_orders.rs	open_task_by_id	project	data-state	toast.error	Task open belongs to a different project
+crates/codegg-tui/src/commands/work_orders.rs	open_task_sheet_for_prompt	project	data-state	toast.error	A Workspace project lookup is still awaiting completion. | No project selected; choose a project first. | No unambiguous registered workspace and root are available for this project.
+crates/codegg-tui/src/commands/work_orders.rs	open_task_sheet_for_prompt	project	TabCapacity	toast.error	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/commands/work_orders.rs	open_task_sheet_for_target	project	data-state	toast.error	Selected project is unavailable; choose a project before scheduling a task | Task mode needs a project; choose a project first
+crates/codegg-tui/src/commands/work_orders.rs	open_task_view	project	data-state	toast.error	A Workspace project lookup is still awaiting completion. | No project selected; choose a project first. | No unambiguous registered workspace and root are available for this project.
+crates/codegg-tui/src/commands/work_orders.rs	open_task_view	project	TabCapacity	toast.error	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/commands/work_orders.rs	open_task_view_for_target	project	data-state	toast.error	Task view needs a project; choose a project first
+crates/codegg-tui/src/commands/work_orders.rs	refresh_trigger_for_work_order	project	data-state	toast.error	Trigger metadata belongs to a different Task project
+crates/codegg-tui/src/commands/work_orders.rs	setup_trigger_for_work_order	project	data-state	toast.error	Task view has no project for trigger setup
+crates/codegg-tui/src/commands/work_orders.rs	start_lane_reorder_for	project	data-state	toast.error	Task reorder belongs to a different project
+crates/codegg-tui/src/commands/work_orders.rs	start_tasks_command	project	data-state	toast.error	A Workspace project lookup is still awaiting completion. | No project selected; choose a project first. | No unambiguous registered workspace and root are available for this project.
+crates/codegg-tui/src/commands/work_orders.rs	start_tasks_command	project	TabCapacity	toast.error	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/commands/work_orders.rs	start_trigger_create	project	data-state	toast.error	Selected project context is unavailable; trigger setup was not started | Trigger creation belongs to a different Task project
+crates/codegg-tui/src/commands/workspace_dashboard.rs	alert_no_workspace_project_selected	project	data-state	toast.info	No project selected — select a project before chatting
+crates/codegg-tui/src/commands/workspace_dashboard.rs	open_workspace_dashboard_inner	session	data-state	show_short_or_info	Workspace — j/k move, Enter reveal, n new session, i filter, Shift+X leaves
+crates/codegg-tui/src/commands/workspace_dashboard.rs	resume_pending_composer_target	project	data-state	toast.error	A Workspace project lookup is still awaiting completion. | No project selected; choose a project first. | No unambiguous registered workspace and root are available for this project.
+crates/codegg-tui/src/commands/workspace_dashboard.rs	resume_pending_composer_target	project	data-state	toast.error	No project is selected; choose a project first | No project is selected; choose a project first. | Project selection changed; action canceled
+crates/codegg-tui/src/commands/workspace_dashboard.rs	resume_pending_composer_target	project	TabCapacity	toast.error	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/runtime/app_events.rs	handle_routed_event	project	data-state	toast.info	Permission request in inactive project; switch to that tab to respond. | Question pending in inactive project; switch to that tab to answer.
+crates/codegg-tui/src/runtime/app_events.rs	handle_routed_event	session	data-state	toast.warning	A question is waiting on a session that is not open in any tab. | Approval request for {target} could not be routed to an open \
+                         tab; answering it requires reopening that session.
+crates/codegg-tui/src/runtime/command_dispatch.rs	dispatch_tui_command	session	data-state	show_short_or_info	No checkpoints for this session
+crates/codegg-tui/src/commands/agents.rs	refresh_assets_for_session	session	removed	-	Cannot refresh assets without an attached session
+crates/codegg-tui/src/commands/observe.rs	install_observed_snapshot	session	removed	-	Session projection snapshot could not be installed
+crates/codegg-tui/src/commands/run_rerun.rs	start_run_rerun	session	removed	-	A bound session is required to rerun this run
+crates/codegg-tui/src/commands/sessions.rs	dispatch_export	session	removed	-	Choose an existing session in /sessions before exporting
+crates/codegg-tui/src/commands/sessions.rs	dispatch_share	session	removed	-	Choose an existing session in /sessions to share
+crates/codegg-tui/src/commands/sessions.rs	dispatch_unshare	session	removed	-	Choose an existing session in /sessions before unsharing
+crates/codegg-tui/src/commands/shell.rs	handle_shell_ask	session	removed	-	Observer sessions cannot submit shell output to a model
+crates/codegg-tui/src/commands/shell.rs	handle_shell_include	conversation	removed	-	Choose an existing conversation before promoting shell output; it remains private until then
+crates/codegg-tui/src/commands/shell.rs	handle_shell_include_inner	session	removed	-	Observer sessions cannot promote shell output into model context
+crates/codegg-tui/src/commands/shell.rs	stage_local_shell_projection	session	removed	-	Observer sessions cannot stage shell output for model context
+crates/codegg-tui/src/commands/shell.rs	submit_shell_ask_standalone	project	removed	-	Shell evidence remains in the composer until a project/workspace target is selected
+crates/codegg-tui/src/commands/shell.rs	submit_shell_ask_standalone	session	removed	-	Cannot submit shell question without a session connection; evidence remains in the composer
+crates/codegg-tui/src/commands/work_orders.rs	confirm_task_schedule_captured	project	removed	-	A Workspace project lookup is still awaiting completion. | No project selected; choose a project first. | No unambiguous registered workspace and root are available for this project.
+crates/codegg-tui/src/commands/work_orders.rs	confirm_task_schedule_captured	project	removed	-	Project tab limit reached ({}). Close another tab to open this project.
+crates/codegg-tui/src/commands/work_orders.rs	report_task_tab_capacity	project	removed	-	Cannot restore the Task project tab: tab capacity is full

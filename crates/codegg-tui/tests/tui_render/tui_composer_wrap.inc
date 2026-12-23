@@ -1,11 +1,8 @@
 //! The composer's wrapped layout: a prompt wider than the box, the content
 //! past the box's cap, and the caret that stays visible.
 //!
-//! The composer used to paint one paragraph line per newline-separated
-//! segment of the buffer and let ratatui clip it at the right edge, so a
-//! long prompt was cut off rather than wrapped. These tests are the
-//! rendered evidence that it wraps now, and that the caret follows the
-//! bytes it names into the wrapped layout.
+//! The composer wraps long prompts to the box width, keeps content beyond the
+//! box cap reachable, and keeps the caret visible at its wrapped byte offset.
 
 use std::sync::Arc;
 

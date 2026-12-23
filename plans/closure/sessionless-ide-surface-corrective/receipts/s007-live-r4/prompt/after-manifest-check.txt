@@ -1,0 +1,10 @@
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r4/prompt/after-tab-manifest.json
+mode=target_present_session
+target_project_id=5bffb4f3-0c0f-434f-9feb-5fef6d0ddd39
+anchor_project_id=96584f35-c80b-4a8b-9628-08377140d47f
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['96584f35-c80b-4a8b-9628-08377140d47f', '5bffb4f3-0c0f-434f-9feb-5fef6d0ddd39']
+active_project_id=5bffb4f3-0c0f-434f-9feb-5fef6d0ddd39
+active_session_id=6a5fd41a-dfbc-4fac-9812-fe09d2002657
+target_tab={'project_id': '5bffb4f3-0c0f-434f-9feb-5fef6d0ddd39', 'workspace_id': '81a9d241-7be2-4ca4-b8f7-63ce46c808e7', 'session_id': '6a5fd41a-dfbc-4fac-9812-fe09d2002657', 'label_hint': 'target-prompt', 'selected_model_id': None, 'selected_agent': None, 'order_key': '0001#1b2cc826-b344-464d-9a4e-b829abd6b336'}

@@ -98,10 +98,8 @@ impl SubagentRow {
 
     /// What this subagent's agent **is**, as the curated pool describes it.
     ///
-    /// `None` for a node recorded before descriptors existed. Callers treat
-    /// that as "render what this surface rendered before", so a pre-milestone
-    /// snapshot is indistinguishable from one whose producer simply had no
-    /// pool — an absent descriptor must never leave an empty column.
+    /// `None` when the projection has no descriptor; callers fall back to the
+    /// task description rather than leaving an empty column.
     ///
     /// Only ever the value that arrived in the projection. There is no pool
     /// lookup here and none may be added: the TUI has no curated names, and a
@@ -128,15 +126,8 @@ impl SubagentRow {
 
     /// Whether this row is still work the session is waiting on.
     ///
-    /// One rule for subagent and job rows ([is_live_state]), because the two
-    /// used to disagree. This predicate listed a handful of "live" tokens and
-    /// called everything else finished, while the job predicate called every
-    /// state it did not recognise live. The producer's real vocabulary is
-    /// `created`, `queued`, `preparing`, `running`, `waiting`,
-    /// `cancelling`, and four terminal states — so four live states were
-    /// hidden: a child that had been dispatched but not started, or one
-    /// waiting for an answer, disappeared from the overlay and the sessions
-    /// dialog exactly while it was the thing the user was waiting for.
+    /// Shared with job rows so producer states such as queued, preparing, and
+    /// waiting remain visible until terminal.
     pub fn is_running(&self) -> bool {
         is_live_state(&self.status)
     }
@@ -249,8 +240,8 @@ impl SubagentState {
 
     /// Open the tab for the given projection `task_id`, if a row carries it.
     ///
-    /// The keyboard path into a tab, used by the tasks overlay and — from M004
-    /// — the sessions panel. Both address a subject by its canonical id rather
+    /// The keyboard path into a tab, used by the tasks overlay and the
+    /// sessions panel. Both address a subject by its canonical id rather
     /// than by a row index, so they cannot open a tab for a row that has since
     /// shifted under them.
     pub fn open_task(&mut self, task_id: &str) -> bool {
@@ -324,10 +315,7 @@ mod tests {
 
     /// The same row as the projection delivers it once descriptors exist.
     ///
-    /// Deliberately a *separate* fixture rather than a profile on [`row`]:
-    /// every test built on `row` is exercising the pre-milestone shape, and
-    /// giving the shared fixture a profile would silently move all of them off
-    /// the fallback they are meant to pin.
+    /// Keep this fixture separate so fallback tests stay on the no-descriptor path.
     fn described(status: &str) -> SubagentRow {
         SubagentRow {
             transcript: None,
@@ -368,7 +356,7 @@ mod tests {
         assert!(line.contains("explore"), "{line}");
     }
 
-    /// C005: a row whose node carried a descriptor shows it.
+    /// A row whose node carried a descriptor shows it.
     #[test]
     fn summary_line_shows_the_descriptor_when_one_arrived() {
         let line = described("running").summary_line(80);
@@ -380,7 +368,7 @@ mod tests {
         );
     }
 
-    /// C005: a node recorded before descriptors existed renders exactly what
+    /// A node recorded before descriptors existed renders exactly what
     /// it rendered before — its task description.
     #[test]
     fn summary_line_falls_back_to_the_description_without_a_descriptor() {
@@ -445,10 +433,7 @@ mod tests {
         }
     }
 
-    /// The producer's durable run vocabulary is wider than the old "live"
-    /// list, and every one of these four is a child the user is waiting on.
-    /// They used to be filtered out of Ctrl+T and the sessions dialog while
-    /// the Session panel still listed them.
+    /// Dispatched and waiting states remain visible until they become terminal.
     #[test]
     fn a_dispatched_or_waiting_child_is_not_mistaken_for_finished() {
         for status in ["created", "preparing", "waiting", "cancelling", "queued"] {

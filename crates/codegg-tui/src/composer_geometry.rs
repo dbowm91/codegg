@@ -1,14 +1,8 @@
 //! The visual-row geometry of the composer's wrapped text.
 //!
-//! The composer used to count **logical** lines — the newline-separated
-//! segments of the buffer — everywhere: its height, its scroll, and the cell
-//! its caret was drawn on. A logical line is not a row on screen. Once the
-//! composer wraps, one logical line is several rows and one row is a fragment
-//! of a line, so every "where is the caret" question has to be asked in the
-//! **visual** row's terms.
+//! Computes visual-row geometry for wrapped composer text.
 //!
-//! This module is the one place that answers them. It takes the wrapped rows
-//! the shared primitive produced and gives back:
+//! Caret, scroll, and height queries share the layout produced from wrapped rows.
 //!
 //! - which row and column a byte is on — [`VisualLayout::cell_of_byte`];
 //! - which byte is at a row and column — [`VisualLayout::byte_at`];

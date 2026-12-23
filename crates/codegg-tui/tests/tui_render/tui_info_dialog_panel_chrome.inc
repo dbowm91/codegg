@@ -223,9 +223,10 @@ fn every_reachable_hosted_info_type_leaves_the_host_alone() {
     //
     //   `TerminalShow` → `DialogType::Terminal`, a bespoke panel that owns its
     //     own `SidePanel` impl and never renders through `render_hosted`.
-    //   `Agents`      → `DialogType::Agent`, bespoke *and* the one panel
-    //     `discards_a_docked_box()` names: it shows the management list, not
-    //     the editor box, so docking would throw the component away.
+    //   `Agents`      → `DialogType::Agent`, the `/agents show` **text
+    //     report**. It is not the agents management surface (that is
+    //     `DialogType::Agents`), and it has no panel of its own, so docking it
+    //     would throw the component away.
     //
     // `ProjectInit` is listed and shares `DialogType::Team` with `Team` — two
     // content types, one panel, and the reason the keymap tests below key on
@@ -293,7 +294,7 @@ const WRAPPED: &str = "the quick brown fox jumps over the lazy dog and keeps on 
 
 #[test]
 fn a_hosted_info_dialog_can_scroll_to_the_last_wrapped_line() {
-    // The hazard this milestone exists to avoid: `Down`/`j` is deliberately
+    // The hazard: `Down`/`j` is deliberately
     // unbounded and `scroll_to_end()` stores a `usize::MAX` sentinel, both
     // relying on the render pass to clamp against the true wrapped-row
     // maximum. An inset that leaves the clamp computed from a different rect
@@ -376,18 +377,10 @@ fn a_hosted_info_dialog_reaches_the_same_end_position_as_a_modal_one() {
 }
 
 #[test]
-fn modal_rendering_is_unchanged() {
-    // The regression net for the extraction that made the two paths share one
-    // routine. Modal `InfoDialog` is what `/cost` and thirteen siblings show on
-    // first open. Its frame is, for a 44×16 modal:
-    //
-    //   rows 0-2   title box    (border, ` Logs `, border)
-    //   rows 3-12  content box  (border + eight text rows + border)
-    //   rows 13-15 footer box   (border, verb line, border)
-    //
-    // Every one of those positions is asserted, because "the extraction did
-    // not move the modal layout" is exactly the claim that cannot be checked by
-    // reading the new code.
+fn modal_rendering_shows_the_logs_filter_row() {
+    // The 44×16 modal uses rows 0-2 for the title box and rows 3-15 for the
+    // content box: filter row, ten content rows, and bottom hint edge. Verb
+    // labels share the content box's bottom edge; the assertions pin each row.
     let (w, h) = (44u16, 16u16);
     let mut d = dialog(InfoType::Logs, &["alpha", "beta", "gamma"]);
     let rows = modal_rows(&mut d, Rect::new(0, 0, w, h));
@@ -422,7 +415,12 @@ fn modal_rendering_is_unchanged() {
         rule('┌', '┐'),
         "modal content box top border moved"
     );
-    for (row, expected) in [(4, "alpha"), (5, "beta"), (6, "gamma")] {
+    assert_eq!(
+        rows[4],
+        format!("│i to filter lines   NOR{}│", " ".repeat((w - 25) as usize)),
+        "the Logs filter invitation and mode badge occupy the first body row"
+    );
+    for (row, expected) in [(5, "alpha"), (6, "beta"), (7, "gamma")] {
         assert!(
             rows[row].starts_with(&format!("│{expected}")) && rows[row].ends_with('│'),
             "content row {} changed: {:?}",
@@ -430,25 +428,20 @@ fn modal_rendering_is_unchanged() {
             rows[row]
         );
     }
-    assert_eq!(
-        rows[12].trim_end(),
-        rule('└', '┘'),
-        "modal content box bottom border moved"
-    );
-    assert_eq!(
-        rows[13].trim_end(),
-        rule('┌', '┐'),
-        "modal footer top border moved"
-    );
+    for (row, line) in rows.iter().enumerate().skip(8).take(7) {
+        assert_eq!(
+            line,
+            &format!("│{}│", " ".repeat((w - 2) as usize)),
+            "the content box's interior row {} changed: {:?}",
+            row,
+            line
+        );
+    }
     assert!(
-        rows[14].starts_with("│Esc/Enter close · j/k scroll") && rows[14].ends_with('│'),
-        "modal footer verb line changed: {:?}",
-        rows[14]
-    );
-    assert_eq!(
-        rows[15].trim_end(),
-        rule('└', '┘'),
-        "modal footer bottom border moved"
+        rows[15].starts_with("└ Esc/Enter close · i filter · j/k scroll")
+            && rows[15].ends_with('┘'),
+        "the verbs must ride the box's bottom edge: {:?}",
+        rows[15]
     );
 }
 
@@ -644,8 +637,7 @@ fn the_hint_does_not_describe_a_caller_supplied_modal_footer() {
     // `/project-init` sets `"a: publish   Esc: cancel"` and `/shell-show` sets
     // a six-verb footer through `set_custom_footer`. Those strings describe
     // the **modal** box, where `Esc` really does close. Reusing them for the
-    // hosted status line would re-advertise a dead `Esc` — the defect this
-    // milestone removes — so the hint is derived from `handle_key` instead.
+    // hosted status line would advertise a modal-only `Esc`, so its hint comes from `handle_key`.
     let mut d = dialog(InfoType::ProjectInit, &["candidate"]);
     d.set_custom_footer(HintLine::from_items(&[("a", "publish"), ("Esc", "cancel")]));
     let hint = d.keymap_hint().expect("ProjectInit needs a hint");
@@ -663,8 +655,7 @@ fn the_hint_does_not_describe_a_caller_supplied_modal_footer() {
 
 #[test]
 fn the_two_unreachable_info_types_are_still_unreachable() {
-    // M001's guards own these two. This milestone must not disturb either,
-    // and a test that only checked the reachable cases would not notice it.
+    // These guarded cases must remain unreachable; reachable-case tests cannot catch regressions here.
     let terminal = dialog(InfoType::TerminalShow, &["$ htop"]);
     assert_eq!(
         terminal.dialog_type(),
@@ -681,8 +672,9 @@ fn the_two_unreachable_info_types_are_still_unreachable() {
         codegg_tui::components::component::DialogType::Agent,
     );
     assert!(
-        SidePanelId::Agents.discards_a_docked_box(),
-        "Agents must keep refusing a docked box"
+        !SidePanelId::Agents.is_bespoke(),
+        "Agents is hosted now: the panel **is** the `/agents` box, so the docking \
+         gesture moves it instead of being refused"
     );
 }
 

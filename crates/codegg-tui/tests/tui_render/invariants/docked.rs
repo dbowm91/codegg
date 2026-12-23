@@ -1,4 +1,4 @@
-//! M003 — the docked-dialog assertion, for **every** dockable box.
+//! The docked-dialog assertion, for **every** dockable box.
 //!
 //! ## What this covers that `chrome.rs` does not
 //!
@@ -19,17 +19,14 @@
 //! ## Why the non-vacuity test is a wrapper and not a second dialog
 //!
 //! The assertion has to be shown to bite on the shape it exists to catch — a
-//! dockable box with no `render_in_panel` override, whose default therefore
-//! delegates to the modal render. Wrapping a corrected dialog in a component
-//! that answers `docks_as_viewer` but does **not** override the seam recreates
-//! that shape exactly, so the rejection proves the checker reads the frame
-//! rather than a flag.
+//! dockable box with no `render_in_panel` override, whose default delegates to
+//! the modal render. The wrapper below recreates that shape exactly, so the
+//! rejection proves the checker reads the frame rather than a flag.
 
 use std::sync::Arc;
 
 use codegg_tui::app::TuiMsg;
 use codegg_tui::components::component::{Component, DialogType};
-use codegg_tui::components::dialogs::agent::AgentDialog;
 use codegg_tui::theme::Theme;
 use crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
@@ -52,9 +49,8 @@ fn theme() -> Arc<Theme> {
 
 /// Whether `frame` still carries the host's border, title and `●`.
 ///
-/// Returns the first violation rather than a count: one named defect localises
-/// the regression, a count does not. The title arm reports the actual top row,
-/// which is what names the overwriting title in a failure.
+/// Returns the first violation rather than a count, identifying the overwritten
+/// border or title. The title arm reports the actual top row.
 pub fn host_chrome_intact(frame: &CapturedFrame, label: &str) -> Result<(), String> {
     let height = frame.height;
     if height < 3 || frame.width < 2 {
@@ -102,12 +98,16 @@ pub fn host_chrome_intact(frame: &CapturedFrame, label: &str) -> Result<(), Stri
 /// A dockable component that never overrides `render_in_panel`.
 ///
 /// This is the pre-fix shape as a value: the trait default delegates to
-/// `render`, so the wrapped dialog's owned frame is painted over the host's
-/// chrome. It wraps the real dialog rather than rebuilding a fake one, so the
-/// failure comes from production's own render path.
-struct DockedWithoutSeam(AgentDialog);
+/// `render`, so the wrapped box's owned frame is painted over the host's
+/// chrome. The agent selector it once wrapped is deleted,
+/// so [`MarkedFrame`] reproduces that shape: `docks_as_viewer` true, no seam.
+struct DockedWithoutSeam(MarkedFrame);
 
 impl Component for DockedWithoutSeam {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         self.0.handle_key(key)
     }
@@ -167,7 +167,7 @@ fn the_docked_chrome_assertion_detects_a_box_that_paints_its_own_border() {
     // passed, the sweep above would prove nothing.
     let theme = theme();
     let area = Rect::new(0, 0, DOCKED.0, DOCKED.1);
-    let mut unfixed = DockedWithoutSeam(AgentDialog::new(Arc::clone(&theme)));
+    let mut unfixed = DockedWithoutSeam(MarkedFrame);
     let frame = capture::hosted(&mut unfixed, area, &theme, HOST_LABEL, true);
 
     let verdict = host_chrome_intact(&frame, HOST_LABEL);
@@ -176,7 +176,7 @@ fn the_docked_chrome_assertion_detects_a_box_that_paints_its_own_border() {
          or the sweep proves nothing",
     );
     assert!(
-        message.contains("Agents"),
+        message.contains("Marked"),
         "the report must name the overwritten title, got: {message}"
     );
     assert!(
@@ -207,6 +207,10 @@ fn ring_cells(frame: &CapturedFrame) -> Vec<(u16, u16, String)> {
 struct MarkedFrame;
 
 impl Component for MarkedFrame {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         None
     }

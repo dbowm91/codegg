@@ -141,20 +141,8 @@ pub struct LspCompatibilityCheck {
     pub duration_ms: Option<u64>,
 }
 
-/// Per-operation compatibility detail distinguishing protocol
-/// success, response deserialization success, semantic success,
-/// skipped checks, and known limitations. "Passing" means an
-/// exercised semantic assertion passed — not merely that the
-/// server advertised the capability.
-///
-/// Pass 1 (Phase 4 final evidence-integrity cleanup) —
-/// `response_parsed` is a new explicit field so the harness
-/// can distinguish a malformed JSON response
-/// (`request_succeeded = true`, `response_parsed = false`,
-/// `semantic_assertion_passed = false`) from a clean protocol
-/// success followed by a semantic failure. `serde(default)`
-/// keeps older reports (without this field) readable; new
-/// reports always populate it.
+/// Per-operation protocol, parsing, semantic, and limitation details.
+/// `Passing` means an exercised semantic assertion passed, not merely that the server advertised the capability.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LspOperationCompatibility {
     /// Operation name (e.g. "implementation", "typeHierarchy/prepare").
@@ -191,11 +179,7 @@ pub struct LspOperationCompatibility {
 /// `tsserver` child); the harness still drives the LSP
 /// transport but the underlying process graph is different.
 ///
-/// Pass 6 — the smoke harness currently always uses
-/// `Stdio` because every pinned server is launched as a
-/// foreground child. The enum exists so daemon-mode hangs
-/// (force-kill) can be distinguished from stdio-mode hangs
-/// in the per-server `known_limitations` reporting.
+/// Distinguishes foreground servers from detached workers in shutdown diagnostics.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum OperationMode {
     /// Server runs as a foreground child of the harness, talking
@@ -209,40 +193,8 @@ pub enum OperationMode {
     Daemon,
 }
 
-/// Structured shutdown trace for a single compatibility
-/// run. Carries the request lifecycle (`requested` →
-/// `server_exited`), the exit classification, bounded stderr
-/// evidence, total duration, and the process operation mode.
-/// Downstream consumers (CI dashboards, regression triage)
-/// can read this field without parsing the `checks` array or
-/// the `stderr_tail` field on `LspCompatibilityReport`.
-///
-/// Pass 6 — daemon-mode force-kills (clangd with
-/// `--background-index`) are now distinguishable from
-/// stdio-mode force-kills (genuine protocol misbehavior).
-/// `serde(default)` keeps backward compatibility with older
-/// report JSON.
-///
-/// Pass 3 (Phase 4 final evidence-integrity cleanup) — every
-/// step in the shutdown sequence is recorded as a separate
-/// field. Older reports keep their coarse `requested` /
-/// `server_exited` / `force_kill_requested` fields; new
-/// reports additionally carry the granular protocol and
-/// runtime signals so a reviewer can distinguish:
-/// - did the LSP `shutdown` request actually reach the
-///   server?
-/// - did the server respond to the `shutdown` request
-///   (vs. crashing silently before responding)?
-/// - was the LSP `exit` notification flushed to the writer?
-/// - did the writer close cleanly?
-/// - did the graceful wait observe an exit within the
-///   deadline?
-/// - was a force-kill issued, and did it actually reap the
-///   child?
-/// - did the reap succeed under the absolute deadline?
-///
-/// `serde(default)` on every new field keeps older reports
-/// readable.
+/// Shutdown trace for one compatibility run, including protocol, writer, process, and bounded-stderr outcomes.
+/// Granular fields distinguish request delivery, response, writer close, deadline, and reaping; defaults keep older reports readable.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LspShutdownTrace {
     /// True when the harness sent the LSP `shutdown` request
@@ -275,39 +227,39 @@ pub struct LspShutdownTrace {
     /// True when the harness force-killed the server. False
     /// when the server exited gracefully within the deadline.
     pub force_kill_requested: bool,
-    // ── Pass 3 — granular protocol/runtime fields ──────────
-    /// Pass 3 — true when the `shutdown` JSON-RPC request
+    // ── granular protocol/runtime fields ──────────
+    /// true when the `shutdown` JSON-RPC request
     /// was sent to the writer without an I/O error. The
     /// request may have been sent even when the server
     /// crashes before responding, so this is distinct from
     /// `shutdown_response_received`.
     #[serde(default)]
     pub shutdown_request_sent: bool,
-    /// Pass 3 — true when the harness received a JSON-RPC
+    /// true when the harness received a JSON-RPC
     /// response to the `shutdown` request. `false` when the
     /// server crashed, hung, or closed the transport
     /// before responding.
     #[serde(default)]
     pub shutdown_response_received: bool,
-    /// Pass 3 — true when the LSP `exit` notification was
+    /// true when the LSP `exit` notification was
     /// flushed to the writer. `false` when the writer was
     /// already closed or the runtime force-killed before
     /// the notification could be sent.
     #[serde(default)]
     pub exit_notification_sent: bool,
-    /// Pass 3 — true when the writer's underlying
+    /// true when the writer's underlying
     /// `ChildStdin` was successfully flushed after the
     /// `exit` notification. `false` when the writer
     /// short-circuited (broken pipe, transport failure).
     #[serde(default)]
     pub writer_flush_succeeded: bool,
-    /// Pass 3 — true when the writer's `close()` returned
+    /// true when the writer's `close()` returned
     /// without an error. The harness calls `close()` to
     /// signal EOF; many LSP servers require this before
     /// they exit.
     #[serde(default)]
     pub writer_closed: bool,
-    /// Pass 3 — true when the graceful wait completed
+    /// true when the graceful wait completed
     /// (either with an observed exit OR with a graceful
     /// timeout). The field is independent of
     /// `graceful_exit_observed` so a graceful timeout
@@ -315,18 +267,18 @@ pub struct LspShutdownTrace {
     /// distinguishable from a clean graceful exit.
     #[serde(default)]
     pub graceful_wait_completed: bool,
-    /// Pass 3 — true when the runtime observed a child
+    /// true when the runtime observed a child
     /// exit event within the graceful deadline. False when
     /// the graceful wait timed out and the harness had to
     /// force-kill.
     #[serde(default)]
     pub graceful_exit_observed: bool,
-    /// Pass 3 — true when the runtime's `request_force_kill`
+    /// true when the runtime's `request_force_kill`
     /// was issued (because the graceful deadline expired).
     /// When `false`, the server exited before the deadline.
     #[serde(default)]
     pub force_kill_succeeded: bool,
-    /// Pass 3 — true when `child.wait()` returned a
+    /// true when `child.wait()` returned a
     /// `ExitStatus` (graceful exit OR successful
     /// force-kill). False only when the absolute deadline
     /// expired without a reaped child.
@@ -351,14 +303,14 @@ pub struct LspCompatibilityReport {
     pub readiness_ms: Option<u64>,
     pub capabilities: crate::capability::LspCapabilitySnapshot,
     pub checks: Vec<LspCompatibilityCheck>,
-    /// Pass 6 — per-operation compatibility records. Each entry
+    /// per-operation compatibility records. Each entry
     /// distinguishes protocol success, semantic success, and known
     /// limitations on a per-operation basis (not by parsing check
     /// names). `serde(default)` keeps backward compatibility with
     /// older report JSON that lacks this field.
     #[serde(default)]
     pub operation_support: Vec<LspOperationCompatibility>,
-    /// Pass 6 — structured shutdown trace. `None` when the
+    /// structured shutdown trace. `None` when the
     /// test bailed out before reaching the shutdown phase
     /// (e.g. process launch failed). `Some(_)` carries the
     /// full bounded shutdown lifecycle so daemon-mode hangs
@@ -366,7 +318,7 @@ pub struct LspCompatibilityReport {
     /// keeps backward compatibility with older report JSON.
     #[serde(default)]
     pub shutdown_trace: Option<LspShutdownTrace>,
-    /// Pass 7 — negotiated position encoding from the LSP
+    /// negotiated position encoding from the LSP
     /// `initialize` response. `Some(_)` when the server
     /// advertised `position_encoding`; `None` when the field
     /// was omitted (the harness then defaults to UTF-16).
@@ -374,7 +326,7 @@ pub struct LspCompatibilityReport {
     /// older report JSON.
     #[serde(default)]
     pub position_encoding: Option<crate::position::PositionEncoding>,
-    /// Pass 7 — `true` when the harness defaulted to UTF-16
+    /// `true` when the harness defaulted to UTF-16
     /// because the server omitted `position_encoding` from its
     /// `ServerCapabilities`. Reviewers should treat
     /// `position_encoding = Utf16` reports that are also
@@ -426,7 +378,7 @@ pub fn rust_analyzer_profile() -> LspCompatibilityProfile {
             "First semantic requests may be incomplete while indexing".to_string(),
             "Large projects may have slow initial diagnostics".to_string(),
         ],
-        // Phase 4: rust-analyzer does not reliably support
+        // rust-analyzer does not reliably support
         // `textDocument/prepareTypeHierarchy` (returns -32601
         // "unknown request" on v1.95.0). The override defaults
         // to `false` so callers do not attempt unsupported
@@ -648,7 +600,7 @@ pub fn all_profiles() -> Vec<LspCompatibilityProfile> {
     all
 }
 
-/// Pass 6 — Evaluate a references-result compatibility check.
+/// Evaluate a references-result compatibility check.
 ///
 /// The standard rule for advertised references is:
 /// - Zero locations → `RequiredIfAdvertised` failure
@@ -673,7 +625,7 @@ pub fn evaluate_references_check(
     evaluate_references_check_with_min(advertised, locations, min_required, 1)
 }
 
-/// Pass 6 — Variant that requires a minimum count of distinct
+/// Variant that requires a minimum count of distinct
 /// URIs in the references result. Used by the Python cross-file
 /// fixture which still requires at least two distinct URIs.
 pub fn evaluate_references_check_with_min(
@@ -867,10 +819,7 @@ mod tests {
 
     #[test]
     fn gopls_profile_has_correct_root_markers() {
-        // Focused root-marker check separate from the broader
-        // `gopls_profile_shape` test so a regression in the root
-        // marker list is reported independently from readiness or
-        // observed-capability regressions.
+        // Check Go-specific root markers independently of readiness and observed capabilities.
         let p = gopls_profile();
         assert!(
             p.root_markers.contains(&"go.mod".to_string()),
@@ -895,10 +844,7 @@ mod tests {
 
     #[test]
     fn typescript_profile_supports_stdio() {
-        // Focused assertion that typescript-language-server uses
-        // the `--stdio` transport argument. A regression to the
-        // transport flag will be reported here independently of
-        // readiness/root-marker regressions.
+        // This server uses the `--stdio` transport argument.
         let p = typescript_language_server_profile();
         assert!(
             p.default_args.contains(&"--stdio".to_string()),
@@ -914,11 +860,7 @@ mod tests {
 
     #[test]
     fn clangd_profile_uses_warmup_delay() {
-        // Focused assertion that clangd uses a warmup-delay
-        // readiness policy. clangd does not reliably emit progress
-        // notifications on small fixtures, so a fixed warmup delay
-        // is the deterministic readiness signal. A regression here
-        // will surface as a CI flake on real-server runs.
+        // clangd progress notifications are unreliable on small fixtures, so readiness uses a bounded warmup delay.
         let p = clangd_profile();
         match &p.readiness_policy {
             LspReadinessPolicy::WarmupDelay { duration } => {
@@ -1007,7 +949,7 @@ mod tests {
         assert_eq!(py.observed_capabilities.type_hierarchy, None);
     }
 
-    // ── Pass 6 references-check tests ──────────────────────────────
+    // ── References-result checks ─────────────────────────────────
 
     fn loc(uri: &str) -> lsp_types::Location {
         lsp_types::Location {

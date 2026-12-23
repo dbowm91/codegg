@@ -1,0 +1,41 @@
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "run", "--backend", "xtermjs", "--cols", "150", "--rows", "45", "--cwd", "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T085459Z/workspace", "--env", "HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T085459Z/home", "--env", "CODEGG_TUI_CONFIG=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T085459Z/workspace/.codegg/codegg.jsonc", "--env", "XDG_CONFIG_HOME=/tmp/a2a3a4-23104-c", "--env", "XDG_DATA_HOME=/tmp/a2a3a4-23104-x", "--env", "TMPDIR=/tmp/a2a3a4-23104-t", "--env", "CODEGG_DAEMON_HOME=/tmp/a2a3a4-23104-d", "--env", "CODEGG_DATA_HOME=/tmp/a2a3a4-23104-b", "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg"], "at": "2026-12-09T08:54:59.290311+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "expect", "text", "Type a prompt to begin", "--timeout", "30000"], "at": "2026-12-09T08:55:00.774676+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "text", "--full"], "at": "2026-12-09T08:55:00.816454+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "submit", "/connect"], "at": "2026-12-09T08:55:00.852846+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "2500"], "at": "2026-12-09T08:55:01.255983+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "text", "--full"], "at": "2026-12-09T08:55:01.293209+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "key", "press", "i"], "at": "2026-12-09T08:55:01.325604+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "type", "openai"], "at": "2026-12-09T08:55:01.356157+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "900"], "at": "2026-12-09T08:55:01.753034+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "key", "press", "Escape"], "at": "2026-12-09T08:55:01.774286+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "900"], "at": "2026-12-09T08:55:02.083799+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "key", "press", "Enter"], "at": "2026-12-09T08:55:02.108845+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "2000"], "at": "2026-12-09T08:55:02.429259+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "text", "--full"], "at": "2026-12-09T08:55:02.466671+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "type", "http://127.0.0.1:53472/v1"], "at": "2026-12-09T08:55:02.493639+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "key", "press", "Enter"], "at": "2026-12-09T08:55:02.538655+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "1800"], "at": "2026-12-09T08:55:02.924320+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "text", "--full"], "at": "2026-12-09T08:55:02.966849+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "type", "alpha-lane-key"], "at": "2026-12-09T08:55:02.993390+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "key", "press", "Enter"], "at": "2026-12-09T08:55:03.037522+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "2400"], "at": "2026-12-09T08:55:03.364056+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "text", "--full"], "at": "2026-12-09T08:55:03.402029+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "type", "alpha"], "at": "2026-12-09T08:55:03.423883+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "key", "press", "Enter"], "at": "2026-12-09T08:55:03.462834+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "1800"], "at": "2026-12-09T08:55:03.779221+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "text", "--full"], "at": "2026-12-09T08:55:03.814882+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "key", "press", "Enter"], "at": "2026-12-09T08:55:03.842392+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "1500"], "at": "2026-12-09T08:55:04.146902+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "text", "--full"], "at": "2026-12-09T08:55:04.186052+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "key", "press", "Enter"], "at": "2026-12-09T08:55:04.207230+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "12000"], "at": "2026-12-09T08:55:05.048514+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "2500"], "at": "2026-12-09T08:55:05.071759+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "text", "--full"], "at": "2026-12-09T08:55:05.111691+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "text", "--full"], "at": "2026-12-09T08:55:05.146727+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "key", "press", "i"], "at": "2026-12-09T08:55:05.168539+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "700"], "at": "2026-12-09T08:55:05.470291+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "text", "--full"], "at": "2026-12-09T08:55:05.504464+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "submit", "/models"], "at": "2026-12-09T08:55:05.525947+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "wait", "idle", "--timeout", "2000"], "at": "2026-12-09T08:55:07.128747+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "text", "--full"], "at": "2026-12-09T08:55:07.162351+00:00", "exit_code": 0}
+{"argv": ["tui-test", "--session", "a2a3a4-20261209T085459Z", "close", "--all"], "at": "2026-12-09T08:55:07.235203+00:00", "exit_code": 0}

@@ -16,6 +16,82 @@ pub const KEY_THEME_ACTIVE: &str = "theme.active";
 /// Storage key for the last-used model id (e.g. `"opencode_zen/big-pickle"`).
 pub const KEY_MODEL_LAST_USED: &str = "model.last_used";
 
+/// Storage key for the footer's segment selection: a comma-separated list of
+/// segment ids, in the order the row paints them.
+pub const KEY_STATUSLINE_SEGMENTS: &str = "statusline.segments";
+
+/// Storage key for the Session panel's ordered section selection.
+pub const KEY_SESSION_PANEL_SECTIONS: &str = "session_panel.sections";
+
+/// The most ids a Session panel selection may name.
+pub const MAX_SESSION_PANEL_SECTIONS: usize = 32;
+
+/// The longest Session panel selection value the store will accept.
+pub const MAX_SESSION_PANEL_VALUE_LEN: usize = 512;
+
+/// The most ids a selection may name. The registry has more room than the row
+/// has columns, so the cap is a bound on a hostile value, not on a real one.
+pub const MAX_STATUSLINE_SEGMENTS: usize = 32;
+
+/// The longest selection value the store will accept, so the preference stays
+/// one line of text. A longer value is not a selection this build wrote.
+pub const MAX_STATUSLINE_VALUE_LEN: usize = 512;
+
+/// Parse a stored selection. Empty, malformed and duplicate ids are dropped.
+/// `None` means the value exceeds the size cap; callers resolve it as no
+/// preference. The frontend owns which ids it recognizes.
+pub fn parse_statusline_segments(value: &str) -> Option<Vec<String>> {
+    if value.len() > MAX_STATUSLINE_VALUE_LEN {
+        return None;
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for raw in value.split(',') {
+        let id = raw.trim();
+        if id.is_empty() || !is_segment_id(id) {
+            continue;
+        }
+        if ids.iter().any(|seen| seen == id) {
+            continue;
+        }
+        if ids.len() == MAX_STATUSLINE_SEGMENTS {
+            break;
+        }
+        ids.push(id.to_string());
+    }
+    Some(ids)
+}
+
+/// Parse the persisted Session panel section ids. Unknown ids are left to the
+/// TUI registry to drop; this layer only enforces a bounded kebab-case list.
+pub fn parse_session_panel_sections(value: &str) -> Option<Vec<String>> {
+    if value.len() > MAX_SESSION_PANEL_VALUE_LEN {
+        return None;
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for raw in value.split(',') {
+        let id = raw.trim();
+        if id.is_empty() || !is_segment_id(id) || ids.iter().any(|seen| seen == id) {
+            continue;
+        }
+        if ids.len() == MAX_SESSION_PANEL_SECTIONS {
+            break;
+        }
+        ids.push(id.to_string());
+    }
+    Some(ids)
+}
+
+/// A segment id is kebab-case: a leading lowercase letter, then lowercase
+/// letters, digits and hyphens.
+fn is_segment_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_lowercase() => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+}
+
 /// Thin wrapper around the `user_preferences` table. Cheap to clone —
 /// holds only a `SqlitePool`.
 #[derive(Clone)]
@@ -147,6 +223,136 @@ mod tests {
         assert_eq!(n, 1);
         let got = prefs.get(KEY_MODEL_LAST_USED).await.unwrap();
         assert!(got.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn statusline_segments_round_trip_through_the_store() {
+        let prefs = UserPreferences::new(temp_pool().await);
+        prefs
+            .set(KEY_STATUSLINE_SEGMENTS, "status,undo,project,agent")
+            .await
+            .unwrap();
+        let stored = prefs.get(KEY_STATUSLINE_SEGMENTS).await.unwrap();
+        assert_eq!(
+            parse_statusline_segments(stored.as_deref().unwrap_or_default()),
+            Some(vec![
+                "status".to_string(),
+                "undo".to_string(),
+                "project".to_string(),
+                "agent".to_string(),
+            ]),
+            "the value the row writes is the value the next launch reads"
+        );
+    }
+
+    #[test]
+    fn session_panel_sections_parser_keeps_order_and_drops_duplicates_and_malformed_ids() {
+        assert_eq!(
+            parse_session_panel_sections("vitals,unknown,todos,vitals,Status,../etc"),
+            Some(vec![
+                "vitals".to_string(),
+                "unknown".to_string(),
+                "todos".to_string(),
+            ]),
+            "the core parser bounds syntax; the TUI owns the known section vocabulary"
+        );
+    }
+
+    #[test]
+    fn session_panel_sections_parser_caps_count_and_rejects_overlong_values() {
+        let many: Vec<String> = (0..MAX_SESSION_PANEL_SECTIONS + 8)
+            .map(|index| format!("section-{index}"))
+            .collect();
+        let parsed = parse_session_panel_sections(&many.join(",")).expect("within byte bound");
+        assert_eq!(parsed.len(), MAX_SESSION_PANEL_SECTIONS);
+
+        let overlong = "vitals,".repeat(MAX_SESSION_PANEL_VALUE_LEN);
+        assert!(overlong.len() > MAX_SESSION_PANEL_VALUE_LEN);
+        assert_eq!(parse_session_panel_sections(&overlong), None);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_panel_sections_round_trip_through_the_store() {
+        let prefs = UserPreferences::new(temp_pool().await);
+        prefs
+            .set(KEY_SESSION_PANEL_SECTIONS, "vitals,todos,git")
+            .await
+            .unwrap();
+        let stored = prefs.get(KEY_SESSION_PANEL_SECTIONS).await.unwrap();
+        assert_eq!(
+            parse_session_panel_sections(stored.as_deref().unwrap_or_default()),
+            Some(vec![
+                "vitals".to_string(),
+                "todos".to_string(),
+                "git".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn an_absent_statusline_row_is_not_an_empty_value() {
+        let absent: Option<String> = None;
+        assert_eq!(absent.as_deref(), None);
+        assert_eq!(
+            parse_statusline_segments(""),
+            Some(Vec::new()),
+            "an empty value is a selection with nothing in it, which the caller resolves as pinned-only"
+        );
+    }
+
+    #[test]
+    fn an_over_long_value_is_rejected_whole() {
+        let hostile = "agent,".repeat(120);
+        assert!(
+            hostile.len() > MAX_STATUSLINE_VALUE_LEN,
+            "the fixture must actually exceed the bound"
+        );
+        assert_eq!(
+            parse_statusline_segments(&hostile),
+            None,
+            "a value over the bound is refused as a whole, never truncated into a selection"
+        );
+    }
+
+    #[test]
+    fn a_duplicate_keeps_the_first() {
+        assert_eq!(
+            parse_statusline_segments("tasks,agent,tasks,agent"),
+            Some(vec!["tasks".to_string(), "agent".to_string()]),
+            "the first occurrence wins and the later ones are dropped"
+        );
+    }
+
+    #[test]
+    fn a_malformed_id_is_dropped_rather_than_sanitized() {
+        let parsed = parse_statusline_segments("../etc,REASONING,agent,Status,9lives,-x,tasks");
+        assert_eq!(
+            parsed,
+            Some(vec!["agent".to_string(), "tasks".to_string()]),
+            "only kebab-case ids survive; nothing is lowercased or repaired into one"
+        );
+    }
+
+    #[test]
+    fn the_selection_is_capped_at_the_documented_count() {
+        let many: Vec<String> = (0..MAX_STATUSLINE_SEGMENTS + 8)
+            .map(|index| format!("id-{index}"))
+            .collect();
+        let parsed = parse_statusline_segments(&many.join(",")).expect("within the length bound");
+        assert_eq!(
+            parsed.len(),
+            MAX_STATUSLINE_SEGMENTS,
+            "a value may not name more ids than the bound allows"
+        );
+    }
+
+    #[test]
+    fn empty_entries_and_surrounding_space_are_ignored() {
+        assert_eq!(
+            parse_statusline_segments(" agent , , reasoning ,"),
+            Some(vec!["agent".to_string(), "reasoning".to_string()]),
+            "a hand-edited value with spaces and a trailing comma still reads"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

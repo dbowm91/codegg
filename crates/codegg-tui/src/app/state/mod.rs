@@ -3,11 +3,14 @@ pub mod async_request;
 pub mod center_tabs;
 pub mod change_review;
 pub mod chat;
+pub mod debug_panel;
 pub mod diagnostics;
 pub mod dialog;
+pub mod diff_view;
 pub mod editor;
 pub mod execution_context;
 pub mod file_tree;
+pub mod git_panel;
 pub mod manifest;
 pub mod messages;
 pub mod observe;
@@ -19,11 +22,14 @@ pub mod project_picker;
 pub mod project_tabs;
 pub mod projection_client;
 pub mod prompt;
+pub mod repos;
 pub mod restore;
 pub mod routing;
 pub mod session;
 pub mod session_work;
 pub mod snapshot;
+pub mod space_menu;
+pub mod ssh;
 pub mod subagent_addressee;
 pub mod subagents;
 pub mod tasks;
@@ -31,10 +37,12 @@ pub mod transcript_cache;
 pub mod ui;
 pub mod view_switch;
 pub mod work_orders;
+pub mod workspace_changes;
 pub mod workspace_dashboard;
 pub mod workspace_view;
+pub mod worktree_picker;
 
-pub use agent::AgentState;
+pub use agent::{AgentState, DurableModelSelection};
 pub use async_request::AsyncUiRequestState;
 pub use center_tabs::{
     bar_width, fit_bar_tabs, plan_strip, CenterBarTab, CenterTabRef, FileTab, FileTabId, FileTabs,
@@ -48,9 +56,16 @@ pub use chat::{
 };
 pub use diagnostics::TuiDiagnostics;
 pub use dialog::DialogState;
-pub use editor::{EditorNotice, EditorNoticeSeverity, EditorOperation, EditorState, EditorStatus};
+pub use editor::{
+    EditorNotice, EditorNoticeSeverity, EditorOperation, EditorPendingPresentation, EditorState,
+    EditorStatus,
+};
 pub use execution_context::{
     resolve_active as resolve_active_execution_context, ProjectExecutionContext,
+};
+pub use git_panel::{
+    GitPanelOverlay, GitPanelState, GitPanelView, GitPushChoice, PendingCommitAction,
+    PendingCommitMessage,
 };
 pub use messages::MessagesState;
 pub use observe::{
@@ -81,6 +96,7 @@ pub use routing::{
     UiRouteToken, MAX_TAB_HEALTH_SUMMARY_LEN, MAX_TAB_LAST_ERROR_LEN, MAX_TAB_UNREAD_DISPLAY,
 };
 pub use session::{RunningTool, SessionState};
+pub use space_menu::{SpaceMenuContext, SpaceMenuSource, SpaceMenuState};
 pub use subagent_addressee::{
     reconcile_addressee, SubagentAddressee, MAX_ADDRESSED_DESCRIPTION_CHARS,
 };
@@ -98,10 +114,14 @@ pub use work_orders::{
     move_queue_insert_position, parse_delay_duration, parse_not_before_ms, parse_repeat_count,
     prompt_preview, queue_insert_bounds, trigger_creation_key, trigger_rotation_key,
     validate_draft, ComposerMode, GateJoin, OneTimeBearer, OneTimeDeviceToken,
-    OneTimeTriggerSecret, PendingTaskCreate, TaskModelChoice, TaskScheduleDraft, TaskSheetField,
-    TaskViewRow, TaskViewSection, TaskViewState, TriggerSetupStatus, ValidatedSchedule,
-    HUMAN_TRIGGER_REF, MAX_DELAY_SECS, MAX_REPEAT_COUNT, MAX_SECTION_ROWS, MAX_TASK_VIEW_ROWS,
-    MAX_TRIGGER_BEARER_CHARS, MAX_TRIGGER_ID_CHARS,
+    OneTimeTriggerSecret, PendingTaskCreate, PendingTaskScheduleProjectResolution,
+    PendingTaskViewAction, PendingTaskViewProjectResolution, TaskModelChoice, TaskScheduleDraft,
+    TaskSheetField, TaskViewRow, TaskViewSection, TaskViewState, TriggerSetupStatus,
+    ValidatedSchedule, HUMAN_TRIGGER_REF, MAX_DELAY_SECS, MAX_REPEAT_COUNT, MAX_SECTION_ROWS,
+    MAX_TASK_VIEW_ROWS, MAX_TRIGGER_BEARER_CHARS, MAX_TRIGGER_ID_CHARS,
+};
+pub use workspace_changes::{
+    WorkspaceChangedFile, WorkspaceChangesState, WORKSPACE_CHANGES_REFRESH_INTERVAL,
 };
 pub use workspace_dashboard::{
     dashboard_row_badge, WorkspaceDashboardRow, WorkspaceDashboardState, WorkspaceFocus,
@@ -111,3 +131,4 @@ pub use workspace_dashboard::{
 pub use workspace_view::{
     LaunchSheet, LaunchStep, TreeKind, TreeRow, WorkspaceMode, WorkspaceViewState, MAX_TREE_ROWS,
 };
+pub use worktree_picker::{WorktreePickerState, WorktreeRow};

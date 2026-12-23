@@ -79,7 +79,7 @@ pub enum JobSubmissionError {
     InvalidPayload(String),
     #[error("active goal lookup failed: {0}")]
     Goal(String),
-    /// M005 corrective C005: a process-class job was refused because the
+    /// A process-class job was refused because the
     /// target checkout is reserved by a live agent-run group.
     ///
     /// The refusal happens at submission, before the job is durably
@@ -130,7 +130,7 @@ pub struct JobSubmissionService {
     goal_store: Option<Arc<codegg_core::goal::GoalStore>>,
     idempotency: Mutex<HashMap<SubmissionKey, IdempotentSubmission>>,
     created_sink: parking_lot::RwLock<Option<tokio::sync::mpsc::Sender<JobRecord>>>,
-    /// M005 corrective C005: the daemon's process admission authority.
+    /// The daemon's process admission authority.
     ///
     /// `None` means the daemon has no durable reservation authority, so no
     /// checkout is ever reserved and no submission is refused on this
@@ -198,7 +198,7 @@ impl JobSubmissionService {
         *self.created_sink.write() = Some(sink);
     }
 
-    /// M005 corrective C005: install the daemon's process admission
+    /// Install the daemon's process admission
     /// authority.
     ///
     /// A process-class job submitted for a checkout reserved by a live
@@ -301,7 +301,7 @@ impl JobSubmissionService {
         let canonical_root = lease.path_policy().canonical_root.clone();
         drop(lease);
 
-        // M005 corrective C005: a process-class job for a checkout reserved
+        // A process-class job for a checkout reserved
         // by a live agent-run group is refused here, before the job is
         // durably created. A job that starts no process is not refused on
         // this ground: the refusal is about the *capability*, not about the
@@ -447,7 +447,7 @@ impl JobSubmissionService {
         // Re-validate the retry index under the creation lock. Concurrent
         // submissions with the same key all miss the unlocked checks above
         // and serialize here; without this second check each waiter would
-        // create its own durable job. See DVR M010.
+        // create its own durable job.
         if let (Some(key_ref), Some(idempotency)) = (key.as_ref(), idempotency.as_mut()) {
             if let Some(existing) = idempotency.get(key_ref).cloned() {
                 if existing.fingerprint != fingerprint {
@@ -530,7 +530,7 @@ impl JobSubmissionService {
         Ok(labels)
     }
 
-    /// M002: reconcile a durable submission after a lost acknowledgement.
+    /// Reconcile a durable submission after a lost acknowledgement.
     ///
     /// Queries the durable job store by submission key instead of creating
     /// duplicate work. Returns the canonical durable job when the key is
@@ -604,16 +604,23 @@ fn to_submitted(job: &JobRecord) -> SubmittedJob {
 /// Match a durable payload against a caller submission key. Only payload
 /// variants carrying a retry identity participate in post-restart
 /// recovery: ToolProgram stores its key explicitly; Python submissions
-/// derive `python:{source_hash}` at the call site.
+/// store their per-invocation key on the payload, with the legacy
+/// `python:{source_hash}` shape kept for pre-existing rows.
 fn payload_matches_submission_key(payload: &JobPayload, key: &str) -> bool {
     match payload {
         JobPayload::ToolProgram { submission_key, .. } => submission_key == key,
         JobPayload::SubagentRun { delegation_key, .. } => delegation_key == key,
         JobPayload::AgentTurn { submission_key, .. } => submission_key.as_deref() == Some(key),
         JobPayload::Python {
-            source_hash: Some(hash),
+            submission_key,
+            source_hash,
             ..
-        } => key == format!("python:{hash}"),
+        } => match submission_key.as_deref() {
+            Some(stored) => stored == key,
+            None => source_hash
+                .as_deref()
+                .is_some_and(|hash| key == format!("python:{hash}")),
+        },
         _ => false,
     }
 }
@@ -660,11 +667,11 @@ fn apply_resource_policy(spec: &mut NewJob) {
             *key = format!("exclusive:{key}");
         }
     }
-    // M007: bind the resource class scope to the canonical workspace.
+    // Bind the resource class scope to the canonical workspace.
     //
     // The kind-derived policy names the class but cannot scope it —
     // the workspace is only known here. Binding it here is what makes
-    // two unrelated workspaces independent: before M007 the build class
+    // two unrelated workspaces independent: before the build class
     // shared the *global* `exclusive:workspace-mutation` key, so a build
     // in one workspace excluded a build in every other workspace.
     //
@@ -2021,7 +2028,7 @@ mod tests {
             assert!(profile.io_weight > 0, "{kind:?} must reserve IO");
             assert!(profile.process_slots > 0, "{kind:?} must reserve a process");
         }
-        // M007: the build class no longer carries the *global*
+        // The build class no longer carries the *global*
         // `exclusive:workspace-mutation` key. That key serialized every
         // build in every workspace; it is replaced by the counted,
         // workspace-scoped build quota below.
@@ -2211,6 +2218,7 @@ mod tests {
             denied_tools: Vec::new(),
             allowed_paths: Vec::new(),
             max_tool_calls: None,
+            parent_approval_mode: None,
         };
         let subagent_job = submission
             .submit(None, subagent_spec)
@@ -2284,6 +2292,7 @@ mod tests {
             mode: "analyze".into(),
             source: Some("print(1)".into()),
             source_hash: Some(source_hash.clone()),
+            submission_key: None,
             cwd: Some("/tmp".into()),
             timeout_secs: None,
             sandbox_profile: None,
@@ -2323,7 +2332,7 @@ mod tests {
         assert_eq!(jobs.len(), 1);
     }
 
-    /// M007: the submission boundary binds the build class to the
+    /// The submission boundary binds the build class to the
     /// canonical workspace and drops the legacy global key.
     #[test]
     fn the_build_class_scope_is_bound_at_the_submission_boundary() {
@@ -2352,7 +2361,7 @@ mod tests {
             .all(|key| key != "exclusive:workspace-mutation"));
     }
 
-    /// M007: a caller that supplies its own resource request cannot opt
+    /// A caller that supplies its own resource request cannot opt
     /// out of the build bound it is measured against.
     #[test]
     fn a_caller_supplied_request_cannot_escape_the_build_bound() {
@@ -2391,7 +2400,7 @@ mod tests {
             .all(|key| key != "exclusive:workspace-mutation"));
     }
 
-    /// M007: an unsupported kind keeps its existing admission and
+    /// An unsupported kind keeps its existing admission and
     /// carries no quota.
     #[test]
     fn an_unsupported_kind_carries_no_quota() {

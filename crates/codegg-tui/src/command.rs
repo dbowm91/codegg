@@ -116,7 +116,6 @@ pub enum BuiltinSlashAction {
     Exit,
     Help,
     Tree,
-    AgentSelect,
     Agents,
     /// Interrupt the turn the agent is currently running.
     Stop,
@@ -129,11 +128,14 @@ pub enum BuiltinSlashAction {
     /// one silently shadow the other, so the newer command takes the
     /// unambiguous spelling and pairs with `/stop`.
     StartTurn,
+    Retry,
     New,
     Compact,
     Connect,
     Connections,
     Status,
+    /// Read the daemon-owned bounded advisor configuration status.
+    Advisor,
     Policy,
     Approval,
     Sandbox,
@@ -142,6 +144,8 @@ pub enum BuiltinSlashAction {
     Cost,
     Usage,
     Themes,
+    /// Choose which elements the bottom status line shows.
+    StatusLine,
     Tui,
     TuiStats,
     Tts,
@@ -154,6 +158,10 @@ pub enum BuiltinSlashAction {
     /// the panel switcher is reachable while composing a prompt — where
     /// `Shift+S` is the letter `S` and must stay typeable.
     Panels,
+    /// Open the Git panel, or one of its command forms.
+    Git,
+    /// Open the Debug panel, or one of its command forms.
+    Debug,
     Chat,
     Sessions,
     Share,
@@ -165,24 +173,21 @@ pub enum BuiltinSlashAction {
     Export,
     Import,
     Timestamps,
-    Thinking,
     /// Cycle the per-turn extended-thinking setting (off / default / effort).
     Reasoning,
     /// Expand every tool call and every reasoning block in the transcript, or
     /// collapse every one of them.
     ExpandAllDisclosures,
-    ModelsRefresh,
+    Models,
     Worktree,
     Editor,
-    /// M006-A: open one workspace-relative document in the
+    /// Open one workspace-relative document in the
     /// editor primary view.
     OpenDocument,
     Loop,
     Tasks,
-    Task,
-    Workspace,
+    Projects,
     Schedules,
-    TaskDel,
     Memory,
     Habit,
     Goal,
@@ -193,36 +198,42 @@ pub enum BuiltinSlashAction {
     /// Read-only window over recent daemon log lines and the retained
     /// toast history.
     Logs,
-    ToolContracts,
+    /// Open the retained notification history without daemon log lines.
+    Toast,
+    /// `/tool`: the two frontend diagnostics, or the parent's own verb list.
+    Tool,
     Lsp,
-    /// Eggwork M002: read-only view of the configured remote nodes' host
+    /// Read-only view of the configured remote nodes' host
     /// telemetry.
     Nodes,
-    /// M006-E: open a review of a pending agent change. Applies nothing
+    /// Open a review of a pending agent change. Applies nothing
     /// until the user accepts it.
     Review,
-    ToolBackends,
-    Tests,
     Test,
     Revert,
-    EditUndo,
-    EditReapply,
-    EditCheckpoints,
+    /// `/edit`: the three daemon checkpoint operations, or the parent's
+    /// own verb list.
+    Edit,
     Research,
     SecurityReview,
     Shell,
     Plugin,
     /// `/terminal`: open or show the interactive terminal.
     Terminal,
-    /// M004: open the session's waiting-prompt box.
+    /// Open the session's waiting-prompt box.
     Queue,
-    /// C007: address the next prompt to one subagent (`/subagent-send`), or
+    /// Address the next prompt to one subagent (`/subagent-send`), or
     /// clear that address (`/subagent-send off`).
     ///
-    /// A command rather than a key on purpose. C007 §5 binds no new chord:
+    /// A command rather than a key on purpose. binds no new chord:
     /// arming is a mode the user must be able to see, name, and undo from
     /// the palette, and a key would give it none of those.
     SubagentSend,
+    Snippet,
+    /// `/vim`: switch the editor to the VIM keymap profile.
+    Vim,
+    /// `/helix` / `/hx`: switch the editor to the Helix keymap profile.
+    Helix,
 }
 
 /// Typed executable authority for a registry entry.
@@ -446,7 +457,7 @@ fn classify_domain(name: &str, category: CommandCategory) -> CommandDomain {
     {
         return CommandDomain::Execution;
     }
-    if name.starts_with("lsp-") || ["doctor", "diagnostics", "status"].contains(&first) {
+    if name.starts_with("lsp-") || ["doctor", "diagnostics", "status", "debug"].contains(&first) {
         return CommandDomain::Diagnostics;
     }
     match category {
@@ -506,6 +517,8 @@ impl CommandRegistry {
                 .with_aliases(&["quit", "q"])
                 .with_description("Exit the app"),
             Command::new("/status", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Status)).with_description("View status"),
+            Command::new("/advisor", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Advisor))
+                .with_description("Show bounded advisor configuration and forwarding disclosure"),
             Command::new("/policy", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Policy))
                 .with_description("Show effective approval mode and sandbox profile (/policy)"),
             Command::new("/approval", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Approval))
@@ -519,6 +532,10 @@ impl CommandRegistry {
             Command::new("/themes", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Themes))
                 .with_aliases(&["/theme"])
                 .with_description("Switch theme (/theme, /theme list, /theme use <name>, /theme reload, /theme diagnostics)"),
+            Command::new("/statusline", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::StatusLine))
+                .with_description("Choose which elements the status line shows (/statusline)"),
+            Command::new("/snippet", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Snippet))
+                .with_description("Manage and insert daemon-owned snippets"),
             Command::new("/help", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Help)).with_description("Help"),
             Command::new("/sessions", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Sessions))
                 // `resume` stays a session switcher — "pick a stored session
@@ -535,6 +552,8 @@ impl CommandRegistry {
                 .with_description("Stop the agent's running turn (/stop)"),
             Command::new("/start", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::StartTurn))
                 .with_description("Carry on after a stopped turn (/start)"),
+            Command::new("/retry", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Retry))
+                .with_description("Retry the last failed turn (/retry)"),
             Command::new("/share", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Share))
                 .with_description("Share session"),
             Command::new("/unshare", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Unshare))
@@ -556,21 +575,21 @@ impl CommandRegistry {
             Command::new("/timestamps", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Timestamps))
                 .with_aliases(&["toggle-timestamps"])
                 .with_description("Toggle timestamps"),
-            Command::new("/thinking", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Thinking))
-                .with_aliases(&["toggle-thinking"])
-                .with_description("Toggle thinking display"),
             Command::new("/reasoning", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Reasoning))
                 .with_aliases(&["reasoning-effort", "thinking-budget"])
                 .with_description("Cycle extended thinking: default / effort / off"),
             Command::new("/expand-all", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::ExpandAllDisclosures))
                 .with_aliases(&["expand-disclosures", "collapse-all"])
                 .with_description("Expand every tool call and reasoning block (or collapse every one)"),
-            Command::new("/models", CommandCategory::System, CommandAction::Dialog(Dialog::Model))
-                .with_aliases(&["/model"])
-                .with_description("Switch model (/models, alias /model)"),
-            Command::new("/models-refresh", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ModelsRefresh))
-                .with_aliases(&["refresh-models"])
-                .with_description("Refresh model list"),
+            Command::new(
+                "/models",
+                CommandCategory::System,
+                CommandAction::Builtin(BuiltinSlashAction::Models),
+            )
+            .with_aliases(&["/model"])
+            .with_description(
+                "Switch model, or refresh model discovery (/models [refresh], alias /model)",
+            ),
             Command::new("/reload", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Reload))
                 .with_aliases(&["reload", "/skills-refresh", "/agents-refresh"])
                 .with_description("Refresh project runtime assets (/reload skills|agents)"),
@@ -578,20 +597,27 @@ impl CommandRegistry {
                 .with_description("Inspect effective skills and shadowed alternatives (/skill [name])"),
             Command::new("/agents", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Agents))
                 .with_description("Manage agents (/agents, /agents --all, show <name>, diff <name>, validate, rebuild)"),
-            Command::new("/agent", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::AgentSelect))
-                .with_description("Select active agent (/agent <name>)"),
             Command::new("/mcps", CommandCategory::System, CommandAction::Dialog(Dialog::Mcp))
                 .with_description("Manage MCP servers"),
             Command::new("/tree", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Tree)).with_description("Show session tree"),
             Command::new("/files", CommandCategory::System, CommandAction::Dialog(Dialog::Files))
-                .with_description("Browse workspace files"),
+                .with_description("Browse project files"),
+            Command::new("/repos", CommandCategory::System, CommandAction::Dialog(Dialog::Repos))
+                .with_description("Browse repositories and sessions"),
+            Command::new("/ssh", CommandCategory::System, CommandAction::Dialog(Dialog::Ssh))
+                .with_description("Manage SSH hosts"),
             Command::new("/editor", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Editor)).with_description("Open editor"),
+            Command::new("/vim", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Vim))
+                .with_description("Switch the editor to the VIM keymap profile"),
+            Command::new("/helix", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Helix))
+                .with_aliases(&["/hx"])
+                .with_description("Switch the editor to the Helix keymap profile"),
             Command::new(
                 "/open",
                 CommandCategory::Session,
                 CommandAction::Builtin(BuiltinSlashAction::OpenDocument),
             )
-            .with_description("Open a workspace document in the editor view (/open <path>)"),
+            .with_description("Open a project document in the editor view (/open <path>)"),
             Command::new("/keybinds", CommandCategory::System, CommandAction::Dialog(Dialog::Keybind))
                 .with_description("Customize keybindings"),
             Command::new("/context", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Context))
@@ -629,19 +655,14 @@ impl CommandRegistry {
                 .with_description(
                     "Project tasks: running, waiting, attention, and recent WorkOrders (/task, /schedules for low-level schedules)",
                 ),
-            Command::new("/task", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Task))
-                .with_aliases(&["/task-view"])
-                .with_description("Open the project Task view (WorkOrders)"),
-            Command::new("/workspace", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Workspace))
+            Command::new("/projects", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Projects))
                 .with_description(
-                    "Global Workspace dashboard: every authorized project with running, future, and attention state (hotkey Ctrl+O / W)",
+                    "Global project dashboard: every authorized project with running, future, and attention state (hotkey Ctrl+O / W)",
                 ),
             Command::new("/schedules", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Schedules))
                 .with_description(
                     "Low-level schedule diagnostics (recurring Subagent templates; project tasks live in /tasks)",
                 ),
-            Command::new("/task-del", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::TaskDel))
-                .with_description("Delete background task"),
             Command::new("/memory", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Memory))
                 .with_description("Memory dashboard"),
             Command::new("/habit", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Habit))
@@ -659,10 +680,8 @@ impl CommandRegistry {
                 .with_aliases(&["/bugs", "/features"])
                 .with_description("GitHub issues")
                 .with_template("Use GitHub MCP (mcp__github) to {args}"),
-            Command::new("/tests", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Tests))
-                .with_description("Show test state (/tests, /tests last, /tests failed)"),
             Command::new("/test", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Test))
-                .with_description("Run supervised tests (/test, /test workspace, /test changed, /test package <name>, /test file <path>, /test previous, /test custom <command>)"),
+                .with_description("Run supervised tests (/test, /test workspace, /test changed, /test package <name>, /test file <path>, /test previous, /test custom <command>); browse history with /test history"),
             Command::new("/revert", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Revert))
                 .with_description("Revert a file change (/revert <path>)"),
             Command::new("/research", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Research))
@@ -673,6 +692,8 @@ impl CommandRegistry {
                 .with_description("Run diagnostics (search backend, MCP, providers)"),
             Command::new("/logs", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Logs))
                 .with_description("Show recent daemon log lines and past notifications"),
+            Command::new("/toast", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Toast))
+                .with_description("Show the notification history without daemon log lines"),
             Command::new("/lsp", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Lsp))
                 .with_description("LSP control, diagnostics and semantic workflows (args: <form> [args])"),
             Command::new("/nodes", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Nodes))
@@ -680,9 +701,12 @@ impl CommandRegistry {
             Command::new("/review-change", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Review))
                 .with_aliases(&["/preview-review"])
                 .with_description("Review a pending change, the working-tree patch, or the changed files (args: [patch [path]] | files | <preview-id>)"),
-            Command::new("/tool-backends", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ToolBackends))
-                .with_aliases(&["/tools", "/backends"])
-                .with_description("Show resolved backend for each model-facing tool (Native / MCP / Builtin / Disabled)"),
+            Command::new(
+                "/tool",
+                CommandCategory::System,
+                CommandAction::Builtin(BuiltinSlashAction::Tool),
+            )
+            .with_description("Tool diagnostics (/tool backends|contracts)"),
             Command::new("/security-review", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::SecurityReview))
                 .with_description("Security review of changed files (args: [show [run-id]] | cancel | [--changed] [--base <ref>] [--json] [--prompts-only] [--findings-only] [--no-content] [--no-filename] [--max-findings N] [--max-prompts N] [--enrich] [--panel])"),
             Command::new("/shell", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Shell))
@@ -711,39 +735,30 @@ impl CommandRegistry {
                 .with_description(
                     "Open the side-panel manager: pick which panel the side column holds and bind its Ctrl+digit hotkey (hotkey Shift+S in Normal mode)",
                 ),
+            Command::new("/git", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Git))
+                .with_description(
+                    "Open the Git panel, or run one of its forms: changes, history, diff, stage, unstage, commit, push",
+                ),
+            Command::new("/debug", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Debug))
+                .with_description(
+                    "Open the Debug panel, or run one of its forms: launch, attach, sessions, continue, pause, next, step-in, step-out, stop, breakpoints, threads, stack, variables, watch, console, adapters, configs",
+                ),
             Command::new("/chat", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Chat))
                 .with_description("Show project chat for the active project (/chat)"),
             Command::new(
-                "/edit-undo",
+                "/edit",
                 CommandCategory::Session,
-                CommandAction::Builtin(BuiltinSlashAction::EditUndo),
+                CommandAction::Builtin(BuiltinSlashAction::Edit),
             )
-            .with_description("Undo the latest durable edit checkpoint (/edit-undo [checkpoint-id])"),
-            Command::new(
-                "/edit-reapply",
-                CommandCategory::Session,
-                CommandAction::Builtin(BuiltinSlashAction::EditReapply),
-            )
-            .with_description("Reapply the latest undone edit checkpoint (/edit-reapply [checkpoint-id])"),
-            Command::new(
-                "/edit-checkpoints",
-                CommandCategory::Session,
-                CommandAction::Builtin(BuiltinSlashAction::EditCheckpoints),
-            )
-            .with_aliases(&["/checkpoints", "/history"])
-            .with_description("List durable edit checkpoints (/edit-checkpoints, aliases /checkpoints and /history)"),
-            Command::new(
-                "/tool-contracts",
-                CommandCategory::System,
-                CommandAction::Builtin(BuiltinSlashAction::ToolContracts),
-            )
-            .with_description("Show tool contract diagnostics (/tool-contracts)"),
+            .with_description(
+                "Durable edit checkpoints (/edit undo|reapply|checkpoints [checkpoint-id])",
+            ),
             Command::new(
                 "/worktree",
                 CommandCategory::System,
                 CommandAction::Builtin(BuiltinSlashAction::Worktree),
             )
-            .with_description("Open a workspace or worktree in the workspace view (/worktree)"),
+            .with_description("Manage, create and switch between this project's worktrees (/worktree)"),
         ]
     }
 
@@ -1034,14 +1049,55 @@ mod tests {
 
     #[test]
     fn built_in_command_count_matches_release_docs() {
-        // Keep the builtin cache length in sync with its architecture/command.md
-        // pin; dialog and template rows are outside this count.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 88);
+        // Dialog and template rows are outside the built-in command count.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 90);
     }
 
-    /// WP5: the duplicate identity was two rows, and the fix is one row plus
-    /// the alias the catalogue already declared — so both spellings still
-    /// resolve, and the completion list offers the identity once.
+    /// `/Statusline` is the footer's element picker, and the two halves of
+    /// one identity must agree on it.
+    ///
+    /// The catalog owns the identity; the row is the frontend's copy of it. A
+    /// row that spelled the name, the aliases or the description differently
+    /// would be a second catalog for one command, so the agreement is asserted
+    /// here rather than left to the static guard alone: the guard is the check,
+    /// and this is the executable statement of what the check is for.
+    #[test]
+    fn statusline_row_agrees_with_its_catalog_identity() {
+        let registry = CommandRegistry::new();
+        let row = registry
+            .find_by_name_or_alias("/statusline")
+            .expect("/statusline is registered");
+        assert_eq!(
+            row.action,
+            CommandAction::Builtin(BuiltinSlashAction::StatusLine),
+            "/statusline must dispatch the typed status-line action"
+        );
+        assert_eq!(row.category, CommandCategory::System);
+        assert_eq!(row.domain, CommandDomain::System);
+
+        let identity = codegg_core::command_catalog::find_by_command_id("statusline")
+            .expect("statusline stays catalogued");
+        assert_eq!(identity.name, "/statusline");
+        assert!(
+            identity.aliases.is_empty(),
+            "the picker has no second spelling"
+        );
+        assert_eq!(
+            identity.kind,
+            codegg_core::command_catalog::CommandKind::FrontendEffect,
+            "the picker changes only what the frontend is showing"
+        );
+        assert!(
+            identity.capability.is_none(),
+            "a frontend effect carries no daemon capability"
+        );
+        assert_eq!(identity.forms.len(), 1, "the picker declares one bare form");
+        assert!(identity.forms[0].form.is_empty());
+        assert!(!identity.forms[0].argument_required);
+        assert_eq!(row.description, identity.description);
+    }
+
+    /// The primary name and alias resolve to one catalog row.
     #[test]
     fn the_stats_alias_and_name_resolve_to_one_row() {
         let registry = CommandRegistry::new();
@@ -1072,9 +1128,6 @@ mod tests {
 
     #[test]
     fn built_in_catalog_passes_validation() {
-        // Every built-in must resolve without a name/alias collision.
-        // A duplicate name used to pass validation and silently shadow the
-        // second command's action.
         let commands = CommandRegistry::built_in_commands();
         let registry = CommandRegistry {
             commands: commands.clone(),
@@ -1143,9 +1196,7 @@ mod tests {
 
     #[test]
     fn stats_command_reaches_a_mountable_action() {
-        // `/stats` used to be registered as `Dialog(Stats)`, which
-        // `open_dialog` has no arm for, so the frame never rendered and
-        // the stale `ui_state.dialog` swallowed the next keypress.
+        // `/stats` must resolve to an action that can mount the dialog.
         let commands = CommandRegistry::built_in_commands();
         let stats = commands
             .iter()
@@ -1221,9 +1272,8 @@ mod tests {
         // `command_docs_count_matches_registry` above can only see the
         // registry total: its regexes match `(\d+)\s+(hardcoded|built-in|total)`
         // and `[Cc]ount is (\d+)`, and a `BuiltinSlashAction` **variant** count
-        // is neither. That blind spot is not hypothetical — the document
-        // historical prose carried 149 and later 156–158 counts without a
-        // source-backed variant assertion; the current total is 82.
+        // is not included in that total; compare the documentation with source
+        // variants directly below.
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let doc = manifest.join("../../architecture/command.md");
         let text = std::fs::read_to_string(&doc).expect("architecture/command.md must be readable");
@@ -1249,15 +1299,9 @@ mod tests {
     pub(crate) fn all_builtin_variants() -> Vec<BuiltinSlashAction> {
         use BuiltinSlashAction as B;
         vec![
-            // Eggwork M002: `/nodes`. The variant was added to the enum and
-            // to the registry but omitted here, so the "no surplus" arm of
-            // `every_builtin_action_is_referenced_by_a_canonical_command`
-            // failed with 159 registry variants against 158 listed ones.
+            // Keep this list exhaustive; the registry parity test rejects omissions.
             B::Nodes,
-            // M004: `/queue`. The variant was added to the enum and to the
-            // registry but omitted here, so this test failed to notice it.
             B::Queue,
-            // C007: `/subagent-send`. Same reason the comment above records.
             B::SubagentSend,
             B::ProjectInit,
             B::Reload,
@@ -1265,15 +1309,19 @@ mod tests {
             B::Exit,
             B::Help,
             B::Tree,
-            B::AgentSelect,
             B::Agents,
             B::Stop,
             B::StartTurn,
+            B::Retry,
             B::New,
             B::Compact,
             B::Connect,
             B::Connections,
             B::Status,
+            // `/Advisor`. Same omission the three comments above record:
+            // the variant reached the enum and the registry, so the "no surplus"
+            // arm had 160 registry variants against 159 listed ones.
+            B::Advisor,
             B::Policy,
             B::Approval,
             B::Sandbox,
@@ -1282,6 +1330,8 @@ mod tests {
             B::Cost,
             B::Usage,
             B::Themes,
+            // `/Statusline`.
+            B::StatusLine,
             B::Tui,
             B::TuiStats,
             B::Tts,
@@ -1291,6 +1341,8 @@ mod tests {
             B::Observe,
             B::StopObserving,
             B::Panels,
+            B::Git,
+            B::Debug,
             B::Chat,
             B::Sessions,
             B::Share,
@@ -1302,19 +1354,16 @@ mod tests {
             B::Export,
             B::Import,
             B::Timestamps,
-            B::Thinking,
             B::Reasoning,
             B::ExpandAllDisclosures,
-            B::ModelsRefresh,
+            B::Models,
             B::Worktree,
             B::Editor,
             B::OpenDocument,
             B::Loop,
             B::Tasks,
-            B::Task,
-            B::Workspace,
+            B::Projects,
             B::Schedules,
-            B::TaskDel,
             B::Memory,
             B::Habit,
             B::Goal,
@@ -1323,21 +1372,21 @@ mod tests {
             B::Search,
             B::Doctor,
             B::Logs,
-            B::ToolContracts,
+            B::Toast,
+            B::Tool,
             B::Lsp,
             B::Review,
-            B::ToolBackends,
-            B::Tests,
             B::Test,
             B::Revert,
-            B::EditUndo,
-            B::EditReapply,
-            B::EditCheckpoints,
+            B::Edit,
             B::Research,
             B::SecurityReview,
             B::Shell,
             B::Plugin,
             B::Terminal,
+            B::Snippet,
+            B::Vim,
+            B::Helix,
         ]
     }
 
@@ -1438,27 +1487,27 @@ mod tests {
         );
     }
 
-    /// M006: the duplicate project surfaces are gone, and the one survivor
+    /// The duplicate project surfaces are gone, and the one survivor
     /// still resolves. The picker itself stays reachable from `Shift+F` and
     /// `Ctrl+\\`; only the duplicate command spellings were removed.
     #[test]
     fn duplicate_project_commands_are_gone() {
         let registry = CommandRegistry::new();
-        for removed in ["/projects", "/project", "/workspaces"] {
+        for removed in ["/workspace", "/project", "/workspaces"] {
             assert!(
                 registry.find_by_name_or_alias(removed).is_none(),
-                "{removed} must not be registered: /workspace is the only project surface"
+                "{removed} must not be registered: /projects is the only project surface"
             );
         }
         let survivor = registry
-            .find_by_name_or_alias("/workspace")
-            .expect("/workspace must remain registered");
+            .find_by_name_or_alias("/projects")
+            .expect("/projects must remain registered");
         assert!(
             matches!(
                 survivor.action,
-                CommandAction::Builtin(BuiltinSlashAction::Workspace)
+                CommandAction::Builtin(BuiltinSlashAction::Projects)
             ),
-            "/workspace must open the workspace view"
+            "/projects must open the workspace view"
         );
     }
 
@@ -1486,16 +1535,30 @@ mod tests {
             .find_by_name_or_alias("/model")
             .expect("/model resolves");
         assert_eq!(models.name, "/models");
-        assert!(matches!(models.action, CommandAction::Dialog(_)));
-        let checkpoints = registry
-            .find_by_name_or_alias("/checkpoints")
-            .expect("/checkpoints resolves");
-        assert_eq!(checkpoints.name, "/edit-checkpoints");
-        let history = registry
-            .find_by_name_or_alias("/history")
-            .expect("/history resolves");
-        assert_eq!(history.name, "/edit-checkpoints");
-        assert_eq!(checkpoints.action, history.action);
+        // `/models` is form-aware since the `/models-refresh` fold: the bare
+        // form opens the picker and the `refresh` form is a daemon effect,
+        // so one built-in arm reads the form instead of a dialog action.
+        assert!(matches!(
+            models.action,
+            CommandAction::Builtin(BuiltinSlashAction::Models)
+        ));
+        // Retired `/checkpoints` and `/history`: the listing is a form of
+        // `/edit`, so neither spelling is an alias of anything.
+        assert!(registry.find_by_name_or_alias("/checkpoints").is_none());
+        assert!(registry.find_by_name_or_alias("/history").is_none());
+        // The aliases the fold did keep still resolve to their canonical row
+        // and share its action.
+        let preview = registry
+            .find_by_name_or_alias("/preview-review")
+            .expect("/preview-review stays an alias");
+        assert_eq!(preview.name, "/review-change");
+        assert_eq!(
+            preview.action,
+            registry
+                .find_by_name_or_alias("/review-change")
+                .expect("/review-change is the canonical name")
+                .action
+        );
     }
 
     #[test]
@@ -1510,7 +1573,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            root.path().join("commands/checkpoints.md"),
+            root.path().join("commands/theme.md"),
             "---\ndescription: Must lose to builtin alias\n---\nNope\n",
         )
         .unwrap();
@@ -1524,7 +1587,7 @@ mod tests {
         );
         assert_eq!(
             registry
-                .find_by_name_or_alias("/checkpoints")
+                .find_by_name_or_alias("/theme")
                 .unwrap()
                 .source_kind,
             CommandSource::BuiltIn
@@ -1541,8 +1604,10 @@ mod tests {
         // `ui_state.dialog` swallowed the next keypress. It now routes to
         // the built-in action — see `stats_command_reaches_a_mountable_action`.
         // The review dialog is now the `/review-change files` form;
-        // `/files` is the remaining fourth dialog authority.
-        for name in ["/models", "/mcps", "/keybinds", "/files"] {
+        // `/files` is the remaining third dialog authority. `/models` left
+        // this list when the fold made it a two-kind family: its picker is
+        // reached through the form-aware built-in arm, not a dialog row.
+        for name in ["/mcps", "/keybinds", "/files", "/repos", "/ssh"] {
             let cmd = registry.find_by_name_or_alias(name).unwrap();
             assert!(
                 matches!(cmd.action, CommandAction::Dialog(_)),
@@ -1557,7 +1622,7 @@ mod tests {
                 "{name} must be a template action"
             );
         }
-        // Dynamic adapters preserve M010 scope.
+        // Dynamic adapters preserve scope.
         let template_cmd = CommandRegistry::from_dynamic_command(codegg::command::Command {
             name: "ship".to_string(),
             description: Some("Ship it".to_string()),
@@ -1586,15 +1651,8 @@ mod tests {
     #[test]
     fn previously_unreachable_literals_now_resolve_to_bounded_actions() {
         let registry = CommandRegistry::new();
-        let expectations: &[(&str, &str)] = &[
-            ("/model", "/models"),
-            ("/checkpoints", "/edit-checkpoints"),
-            ("/history", "/edit-checkpoints"),
-            ("/edit-undo", "/edit-undo"),
-            ("/edit-reapply", "/edit-reapply"),
-            ("/tool-contracts", "/tool-contracts"),
-            ("/worktree", "/worktree"),
-        ];
+        // These operations are `/edit` or `/tool` forms, not separate commands.
+        let expectations: &[(&str, &str)] = &[("/model", "/models"), ("/worktree", "/worktree")];
         for (literal, canonical) in expectations {
             let cmd = registry
                 .find_by_name_or_alias(literal)
@@ -1608,61 +1666,73 @@ mod tests {
                 "{literal} must carry a bounded executable action"
             );
         }
-        // /edit-undo, /edit-reapply, /tool-contracts, and /worktree are
-        // built-in actions; /model is a dialog alias; checkpoints share one
-        // built-in action.
-        let undo = registry.find_by_name_or_alias("/edit-undo").unwrap();
-        assert_eq!(
-            undo.action,
-            CommandAction::Builtin(BuiltinSlashAction::EditUndo)
-        );
-        let reapply = registry.find_by_name_or_alias("/edit-reapply").unwrap();
-        assert_eq!(
-            reapply.action,
-            CommandAction::Builtin(BuiltinSlashAction::EditReapply)
-        );
-        let list = registry.find_by_name_or_alias("/edit-checkpoints").unwrap();
-        assert_eq!(
-            list.action,
-            CommandAction::Builtin(BuiltinSlashAction::EditCheckpoints)
-        );
-        let contracts = registry.find_by_name_or_alias("/tool-contracts").unwrap();
-        assert_eq!(
-            contracts.action,
-            CommandAction::Builtin(BuiltinSlashAction::ToolContracts)
-        );
+        // `/worktree` is a built-in action and `/model` is a dialog alias.
         let worktree = registry.find_by_name_or_alias("/worktree").unwrap();
         assert_eq!(
             worktree.action,
             CommandAction::Builtin(BuiltinSlashAction::Worktree)
         );
+        // The operation remains available as a form; the retired spelling does not resolve as a command.
+        for retired in [
+            "/checkpoints",
+            "/history",
+            "/edit-undo",
+            "/edit-reapply",
+            "/tool-contracts",
+        ] {
+            assert!(
+                registry.find_by_name_or_alias(retired).is_none(),
+                "{retired} must not resolve as a command of its own"
+            );
+        }
+        for (command_id, form) in [
+            ("edit", "undo"),
+            ("edit", "reapply"),
+            ("edit", "checkpoints"),
+            ("tool", "backends"),
+            ("tool", "contracts"),
+        ] {
+            let command = codegg_core::command_catalog::find_by_command_id(command_id)
+                .unwrap_or_else(|| panic!("{command_id} stays catalogued"));
+            assert!(
+                command.forms.iter().any(|candidate| candidate.form == form),
+                "{command_id}/{form} must remain a declared form"
+            );
+        }
     }
 
     #[test]
     fn checkpoint_has_evidence_backed_removal_disposition() {
         // No session-checkpoint operation has these semantics. Keep goal
         // checkpoints under `/goal checkpoint` and edit checkpoints under
-        // `/edit-checkpoints` rather than redirecting `/checkpoint`.
+        // `/edit checkpoints` rather than redirecting `/checkpoint`.
         let registry = CommandRegistry::new();
         assert!(registry.find_by_name_or_alias("/checkpoint").is_none());
-        assert!(registry.find_by_name_or_alias("/checkpoints").is_some());
-        assert!(registry
-            .find_by_name_or_alias("/edit-checkpoints")
-            .is_some());
+        // Retired the `/checkpoints` and `/history` aliases: the listing
+        // is a form of `/edit`, so neither bare spelling resolves to a command
+        // of its own.
+        assert!(registry.find_by_name_or_alias("/checkpoints").is_none());
+        assert!(registry.find_by_name_or_alias("/history").is_none());
+        let edit = codegg_core::command_catalog::find_by_command_id("edit")
+            .expect("/edit stays catalogued");
+        assert!(
+            edit.forms.iter().any(|form| form.form == "checkpoints"),
+            "/edit checkpoints carries the retired listing"
+        );
     }
 
     #[test]
     fn reconciled_commands_stay_observer_blocked() {
         // Fail-closed allowlist: none of the reconciled mutating/list
         // commands may become observer-allowed.
+        // Each retired spelling now lives under a parent, so the spellings
+        // to check are the surviving paths — a family a user can still type.
         for name in [
             "/model",
-            "/edit-undo",
-            "/edit-reapply",
-            "/edit-checkpoints",
-            "/checkpoints",
-            "/history",
-            "/tool-contracts",
+            "/edit undo",
+            "/edit reapply",
+            "/edit checkpoints",
+            "/tool contracts",
             "/worktree",
             "/shell kill",
         ] {

@@ -1,0 +1,11 @@
+{"event": "models_discovery", "timestamp_ns": 1796418471076925000}
+{"event": "completion_request", "model": "gpt-4o-mini", "stream": true, "stream_options": {"include_usage": true}, "timestamp_ns": 1796418471849001000}
+{"event": "stream_started", "timestamp_ns": 1796418471849259000}
+{"event": "completion_request", "model": "gpt-4o-mini", "stream": true, "stream_options": {"include_usage": true}, "timestamp_ns": 1796418472100872000}
+{"event": "stream_started", "timestamp_ns": 1796418472101154000}
+{"event": "release_observed", "timestamp_ns": 1796418472324772000}
+{"event": "usage_sent", "timestamp_ns": 1796418472325042000, "usage": {"completion_tokens": 18, "prompt_tokens": 64, "prompt_tokens_details": {"cached_tokens": 16}, "total_tokens": 82}}
+{"event": "stream_done", "timestamp_ns": 1796418472325142000}
+{"event": "release_observed", "timestamp_ns": 1796418472368613000}
+{"event": "usage_sent", "timestamp_ns": 1796418472368897000, "usage": {"completion_tokens": 18, "prompt_tokens": 64, "prompt_tokens_details": {"cached_tokens": 16}, "total_tokens": 82}}
+{"event": "stream_done", "timestamp_ns": 1796418472369039000}

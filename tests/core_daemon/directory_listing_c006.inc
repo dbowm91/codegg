@@ -1,7 +1,7 @@
-//! C006 (post-C005 corrective): daemon listing worker-permit lifetime and
+//! Daemon listing worker-permit lifetime and
 //! exact 512 KiB serialized-wire bound.
 //!
-//! Proves the two concrete C005 gaps are closed without changing the
+//! Proves the two concrete gaps are closed without changing the
 //! daemon-owned, read-only architecture:
 //!
 //! - F1: the admission permit is owned by the actual blocking worker.
@@ -15,7 +15,7 @@
 //!   A sole oversized nested root is dropped, never emitted.
 //!
 //! Also re-exercises daemon dispatch + authorization (no weakened gates)
-//! and records the ADR-0022 provenance note by reference (see closure).
+//! and verifies ADR-0022 provenance by reference.
 
 use codegg::core::daemon::CoreDaemon;
 use codegg::core::daemon_documents::{
@@ -887,7 +887,7 @@ fn busy_and_unavailable_responses_respect_the_budget() {
     }
 }
 
-// ---- Integration / regression: authorization + containment unchanged ----
+// ---- Integration / authorization and containment ----
 
 #[tokio::test]
 async fn authorization_and_containment_unchanged() {

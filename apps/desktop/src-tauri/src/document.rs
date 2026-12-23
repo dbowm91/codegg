@@ -1737,6 +1737,8 @@ pub(crate) async fn desktop_document_completion_with_state(
     let (line, character) = utf16_position(&snapshot, caret)?;
     let request = LspCompletionRequestDto {
         session_id: route_session(state).await?,
+        project_id: Some(attachment.project_id.clone()),
+        workspace_id: Some(attachment.workspace_id.clone()),
         path: session.relative_path().await,
         document_id: attachment.document_id.clone(),
         revision,
@@ -1888,6 +1890,8 @@ pub(crate) async fn desktop_document_navigate_with_state(
     let request = LspReadRequestDto {
         operation: read,
         session_id: route_session(state).await?,
+        project_id: Some(attachment.project_id.clone()),
+        workspace_id: Some(attachment.workspace_id.clone()),
         path: session.relative_path().await,
         line: Some(line),
         column: Some(character),
@@ -2048,6 +2052,8 @@ pub(crate) async fn desktop_document_preview_with_state(
     let request = LspReadRequestDto {
         operation: read,
         session_id: route_session(state).await?,
+        project_id: Some(project_id.clone()),
+        workspace_id: Some(workspace_id.clone()),
         path: session.relative_path().await,
         line: position.map(|position| position.0),
         column: position.map(|position| position.1),

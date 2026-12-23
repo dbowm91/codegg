@@ -87,6 +87,10 @@ mod tests {
     struct NoPreference;
 
     impl Component for NoPreference {
+        fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+
         fn handle_key(&mut self, _key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
             None
         }
@@ -105,6 +109,10 @@ mod tests {
     struct ClaimsTheWholeFrame;
 
     impl Component for ClaimsTheWholeFrame {
+        fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+
         fn handle_key(&mut self, _key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
             None
         }
@@ -286,8 +294,8 @@ mod tests {
             first.height,
             crate::components::section::Section::owned_height(2)
                 + crate::components::section::Section::owned_height(2)
-                + crate::components::section::Section::owned_height(3),
-            "Confirm's preference is its three sections' heights, border counted once each"
+                + crate::components::section::Section::owned_height(2),
+            "Confirm's preference is its three sections' heights, border counted once each.\n             The options box lost the row its keymap used to occupy: the verbs ride its\n             bottom edge now, so all three sections are two content rows each."
         );
     }
 

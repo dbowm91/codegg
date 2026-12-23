@@ -27,12 +27,12 @@ impl ProjectExecutionContext {
     pub fn from_tab(tab: &ProjectTabState) -> Result<Self, String> {
         let workspace_root = tab.workspace_root.clone().ok_or_else(|| {
             format!(
-                "project '{}' has no resolved workspace root; select or restore the workspace before running this action",
+                "project '{}' has no resolved checkout root",
                 tab.project_id.as_deref().unwrap_or("active tab")
             )
         })?;
         if workspace_root.as_os_str().is_empty() {
-            return Err("active project has an empty workspace root".to_string());
+            return Err("active project's checkout root is empty".to_string());
         }
         Ok(Self {
             project_id: tab.project_id.clone(),
@@ -52,10 +52,14 @@ impl ProjectExecutionContext {
 }
 
 /// Resolve the active tab once at the dispatch boundary.
+///
+/// An empty tab collection is reported as missing project data, never as a
+/// missing-tab prerequisite: production keeps at least a compat tab, and a
+/// missing project tab is not a permission boundary.
 pub fn resolve_active(tabs: &ProjectTabs) -> Result<ProjectExecutionContext, String> {
-    let tab = tabs.active().ok_or_else(|| {
-        "no active project tab; choose a project before running this action".to_string()
-    })?;
+    let tab = tabs
+        .active()
+        .ok_or_else(|| "No project is selected.".to_string())?;
     ProjectExecutionContext::from_tab(tab)
 }
 
@@ -87,7 +91,11 @@ mod tests {
     #[test]
     fn missing_active_tab_fails_closed() {
         let error = resolve_active(&ProjectTabs::new()).unwrap_err();
-        assert!(error.contains("no active project tab"));
+        assert_eq!(error, "No project is selected.");
+        assert!(
+            !error.to_ascii_lowercase().contains("tab"),
+            "a missing tab must never be reported as a prerequisite"
+        );
     }
 
     #[test]
@@ -98,7 +106,7 @@ mod tests {
             "project".into(),
         ));
         let error = resolve_active(&tabs).unwrap_err();
-        assert!(error.contains("no resolved workspace root"));
+        assert!(error.contains("no resolved checkout root"));
     }
 
     #[test]

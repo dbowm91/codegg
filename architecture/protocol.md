@@ -130,7 +130,7 @@ pub struct EventEnvelope<T> {
 
 ### CoreRequest (`core.rs:2315`)
 
-Tagged enum with 266 variants (240 struct-bodied + 26 unit). Major groups:
+Tagged enum with 313 variants (283 struct-bodied + 30 unit). Major groups:
 
 **Asset Refresh (3)**: `AssetRefresh`, `AssetRefreshStatus`,
 `AssetRefreshCapabilities`
@@ -172,7 +172,11 @@ ViaSession+AgentInvoke, resolves durable model/agents/messages
 daemon-side then delegates to the identical `TurnSubmit` body, so the
 desktop never composes turns itself)
 
-**Model (1)**: `ModelsRefresh`
+**Model**: `ModelsRefresh`, `ModelFavoritesGet`, `ModelFavoritesSet
+{ favorites, expected_revision }` — M008 global model favorites, principal-scoped
+and revision compare-and-set; a stale expected revision returns
+`preference_conflict`, validation failures return `invalid_model_favorites`,
+and a daemon without a SQLite catalog returns `preference_unavailable`.
 
 **Permission/Question (2)**: `PermissionRespond`, `QuestionRespond`
 (M004 gates both on the owning session/turn controller lease in
@@ -199,6 +203,12 @@ and bounded reasons only, never secrets)
 **Project Catalog (10)**: `ProjectList`, `ProjectGet`, `ProjectRegister`,
 `ProjectArchive`, `ProjectRestore`, `ProjectDelete`, `ProjectUpdate`,
 `ProjectHealth`, `ProjectCatalogCapabilities`, `WorkspaceDashboard`
+
+**Repositories Panel (7)**: `ReposPanelQuery`, `ReposPinToggle`,
+`ReposProjectRemove`, `ReposDirectoryList`, `ReposDirectoryCreate`,
+`ReposNewSessionOptions`, `ReposNewSessionStart` (ADR-0103; mutations are
+authorized and audited daemon-side, the projection is read-only and bounded by
+`MAX_REPOS_PANEL_SESSIONS`)
 
 **Run (4)**: `RunList`, `RunGet`, `RunArtifactRead`, `RunRerun`
 
@@ -275,7 +285,7 @@ already contains `WorkOrderBindRepository`).
 
 ### CoreResponse (`core.rs:1202`)
 
-Tagged enum with 174 variants (173 struct-bodied plus the unit `Ack`). Major
+Tagged enum with 209 variants (208 struct-bodied plus the unit `Ack`). Major
 groups:
 
 **Connection Responses**: `EggpoolConnectionCreated` (shared result shape,
@@ -304,6 +314,13 @@ not a separate protocol.
 **Project Responses**: `ProjectList`, `ProjectGet`, `ProjectRegistered`,
 `ProjectArchived`, `ProjectRestored`, `ProjectDeleted`, `ProjectUpdated`, `ProjectHealth`,
 `ProjectCatalogCapabilities`
+
+**Repositories Panel Responses**: `ReposPanelSnapshot`,
+`ReposDirectoryList`, `ReposDirectoryCreated`, `ReposNewSessionOptions`.
+Their DTOs live in `crates/codegg-protocol/src/dto.rs`:
+`ReposPanelSnapshotDto`, `RepoGroupDto`, `ReposDirectoryEntryDto`,
+`ReposDirectoryListDto`, `ReposNewSessionOptionsDto`, `SessionActivityDto` and
+the ordered `REPOS_PIN_LABELS` constant (24 labels).
 
 **Project Initialization Responses**: `ProjectInitDraft` carries the
 bounded candidate, diff, evidence, and diagnostics; `ProjectInitPublished`
@@ -340,16 +357,23 @@ interruption, and never treats raw compatibility events as projection state.
 `ToolProgramRecoveryDebugInspectReport`
 
 **Lifecycle Responses**: `SessionLifecycle`, `SessionSelection`,
-`SessionSelectionUpdated`, `AssetRefresh`, `AssetRefreshStatus`,
-`AssetRefreshCapabilities`, `JobRecoveryReport`
+`SessionSelectionUpdated` (carries the additive `preference:
+Option<RuntimePreferenceDto>` row the update wrote when it remembered the
+last-used identity; older daemons omit it), `AssetRefresh`,
+`AssetRefreshStatus`, `AssetRefreshCapabilities`, `JobRecoveryReport`
 
 **Reasoning Responses**: `ReasoningPreference` carries the caller's
 principal-scoped extended-thinking selection (M002); `ReasoningCapabilities`
-carries the daemon's open-vocabulary capability advertisement (M002).
+carries the daemon's open-vocabulary capability advertisement (M002);
+`ModelFavorites { favorites, revision }` returns the principal's confirmed
+global model favorites and compare-and-set revision (M008). `ModelFavoriteDto
+{ connection_id, model_id, reasoning }` is secret-free and carries no display
+name — the frontend resolves the provider/connection label from the
+connection projection.
 
 ### CoreEvent (`core.rs:4162`)
 
-Tagged enum with 92 variants. Major groups:
+Tagged enum (variant count in [overview.md](overview.md#verified-counts)). Major groups:
 
 **Snapshot (6)**: `SnapshotSession`, `SnapshotWorkspace`, `SnapshotModels`,
 `AssetRefreshCompleted`, `ConnectionRotated`, `ConnectionStateChanged`
@@ -364,7 +388,8 @@ Tagged enum with 92 variants. Major groups:
 
 **Permission/Question (2)**: `PermissionPending`, `QuestionPending`
 
-**Session (2)**: `SessionUpdated`, `FileChanged`
+**Session (2)**: `SessionUpdated`, `FileChanged` (also carries an optional
+`workspace_id` — see below)
 
 **Subagent (4)**: `SubagentStarted`, `SubagentProgress`,
 `SubagentCompleted`, `SubagentFailed`
@@ -417,11 +442,40 @@ see `architecture/agent.md`
 **Work Order (4)**: `WorkOrderChanged`, `WorkOrderLaneChanged`,
 `WorkOrderOccurrenceChanged`, `WorkOrderTriggerChanged`
 
+**Attention (1)**: `AttentionNotification` (identity, four-class `AttentionClass` and bounded label; raw live-only — see below)
+
 **Background Job (1)**: `BackgroundJobCompleted`
 
 **User Prompt Queue (1)**: `UserPromptQueue`
 
 **Error (1)**: `Error`
+
+`FileChanged` is the one session-carrying variant a sessionless publisher may
+emit, because a workspace document save and a project-init publish have no
+session to name. It therefore carries `workspace_id: Option<String>`
+(`#[serde(default)]`, additive): the workspace whose checkout the change
+landed in, as the daemon resolved it. Two gates enforce the scope. The raw
+filter (`src/core/event_log.rs::event_matches_raw_filter`, shared by the
+daemon socket and `/core`) admits a sessionless `FileChanged` only when that
+field is `Some`, so an identity-less change is refused rather than broadcast.
+The frontend applier
+(`crates/codegg-tui/src/runtime/app_events.rs::record_file_changed_in_workspace`)
+refuses the event unless the identity equals the active tab's workspace. The
+event's `path` is not an authority: two registered workspaces may nest.
+
+The daemon bridge (`src/core/daemon_bootstrap.rs::workspace_id_for_file_changed_path`)
+resolves a tool-driven change against the daemon's registered workspaces and
+leaves the identity unset when the changed path is not under one, so an
+unregistered change is refused rather than broadcast.
+
+`AttentionNotification` carries `session_id`, `project_id`, `class` and a
+bounded label, never transcript, question, tool or error content. Its class is
+the closed snake_case enum `AttentionClass`: `agent_question`, `agent_stopped`,
+`agent_failed`, `subagent_stopped`. The daemon publishes it live from
+classified source events; `event_matches_raw_filter` admits it to any non-empty
+connection subscription filter regardless of subscribed session, while
+`event_matches_filter` and replay return it to none; it is not persisted and
+has no projection mapping.
 
 ### TuiMessage (`tui.rs:19`)
 
@@ -646,6 +700,17 @@ resolve through deterministic lookup of an existing unique locator.
   ignore. Adding the channel means adding a `TuiMessage` variant that carries
   a core request — a protocol change that is deliberately not smuggled into
   the frontend milestone.
+- **Model favorites are principal-scoped global preferences (M008).**
+  `ModelFavoriteDto { connection_id: Option<String>, model_id: String,
+  reasoning: Option<ReasoningOverride> }` identifies one favorite combo; the
+  principal comes from transport authority, never the request body, and the
+  stored payload never carries credentials or a display name. The frontend
+  resolves the provider/connection label from the connection projection and
+  marks a favorite absent from the catalog as unavailable instead of
+  substituting another model. `ModelFavoritesSet` replaces the complete list
+  with `expected_revision`; the `ModelFavorites { favorites, revision }`
+  response confirms the new revision, and a concurrent or stale write returns
+  `preference_conflict` without writing.
 
 ## Invariants & Gotchas
 
@@ -753,6 +818,19 @@ status revision changes require an explicit authoritative snapshot request.
 
 ## Source verification
 
+Verified 2026-12-18 the additive `CoreEvent::AttentionNotification` variant,
+the four-name `AttentionClass` enum, and the raw live-only filter contract
+against `crates/codegg-protocol/src/core.rs::{AttentionClass,CoreEvent}`,
+`src/core/attention.rs::attention_source`,
+`src/core/event_log.rs::{event_matches_filter,event_matches_raw_filter}`,
+`src/core/mod.rs::{core_event_type,core_event_metadata}`,
+`crates/codegg-core/src/projection_replay/safe_publication.rs`,
+`crates/codegg-core/src/projection_replay/publication.rs`, and the tests
+`attention_notification_round_trips_with_only_identity_class_and_label`,
+`attention_notifications_are_raw_live_only_and_never_persisted`,
+`attention_notification_is_internal_and_requires_a_session_origin`, and
+`attention_notification_has_no_projection_mapping`.
+
 Verified 2026-10-23 against `crates/codegg-protocol/src/lib.rs`,
 `core.rs`, `frames.rs`, `tui.rs`, `document.rs`, `human_shell.rs`,
 `scratch.rs`, `ui.rs`, and `projection/`, plus
@@ -765,7 +843,10 @@ Verified 2026-10-23 against `crates/codegg-protocol/src/lib.rs`,
   **CoreEvent 92** (`core.rs:4162` onward), **ProjectionEvent 47**
   (`projection/event.rs:128`), and **TuiMessage 40** (`tui.rs:19`). These
   supersede the 234 / 149 / 87 totals recorded by the 2026-10-10 pass and
-  match the `architecture/overview.md` verified-counts table.
+  matched the `architecture/overview.md` verified-counts table at that pass;
+  the 2026-12-18 repos-panel recount measured **CoreRequest 313** and
+  **CoreResponse 209** there (including the seven repos requests and four
+  repos responses).
 - Re-derived every CoreRequest group header from the live variant list and
   made the accounting sum to 266: Session Lifecycle 19 -> 20 (added
   `SessionLaunch`), Project Catalog 9 -> 10 (added `ProjectUpdate`),
@@ -824,3 +905,27 @@ Re-verified 2026-10-25 against `crates/codegg-protocol/src/core.rs`
 (`DaemonRequestFamily::Commands` `:71`, its handler mapping `:402`) and
 `src/core/daemon_commands.rs` (the bounds check `:706`): the command family
 adds exactly **two** `CoreRequest` variants and changes no existing one.
+
+Verified 2026-12-16 for M008 model favorites against
+`crates/codegg-protocol/src/core.rs` (`ModelFavoriteDto`,
+`CoreResponse::ModelFavorites`, `CoreRequest::ModelFavoritesGet`,
+`CoreRequest::ModelFavoritesSet`, and the round-trip tests
+`model_favorites_requests_round_trip_and_tolerate_an_older_payload` and
+`model_favorites_responses_round_trip_with_an_identity_only_field_set`),
+`crates/codegg-core/src/authorization/policy.rs` (`model_favorites_get` and
+`model_favorites_set` Global descriptors), and `src/core/daemon_ops.rs`
+(principal-scoped store read/write and typed `preference_conflict`,
+`invalid_model_favorites` and `preference_unavailable` responses).
+
+Verified 2026-12-19 the repositories-panel requests, responses and DTOs
+against `crates/codegg-protocol/src/core.rs::{CoreRequest::ReposPanelQuery,CoreRequest::ReposPinToggle,CoreRequest::ReposProjectRemove,CoreRequest::ReposDirectoryList,CoreRequest::ReposDirectoryCreate,CoreRequest::ReposNewSessionOptions,CoreRequest::ReposNewSessionStart,CoreResponse::ReposPanelSnapshot,CoreResponse::ReposDirectoryList,CoreResponse::ReposDirectoryCreated,CoreResponse::ReposNewSessionOptions}`,
+`crates/codegg-protocol/src/dto.rs::{ReposPanelSnapshotDto,RepoGroupDto,ReposDirectoryEntryDto,ReposDirectoryListDto,ReposNewSessionOptionsDto,SessionActivityDto,REPOS_PIN_LABELS}`,
+`src/core/daemon_repos.rs::handle_repos_request`, and the variant totals in
+`architecture/overview.md` (CoreRequest 313, CoreResponse 209).
+
+Verified 2026-12-20 the additive `preference` field on
+`CoreResponse::SessionSelectionUpdated` against
+`crates/codegg-protocol/src/core.rs::CoreResponse::SessionSelectionUpdated`,
+the `SessionSelectionUpdate` arm in `src/core/daemon_sessions.rs` (it returns
+the successful `set_model_preference` row), and the regression test
+`selection_update_response_carries_the_preference_revision_it_bumped`.

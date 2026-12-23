@@ -25,6 +25,10 @@ impl EvidenceBundleTool {
 
 #[async_trait]
 impl Tool for EvidenceBundleTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "evidence_bundle"
     }
@@ -90,7 +94,7 @@ impl Tool for EvidenceBundleTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: specialist bundle builder is deferred; discover via `tool_search`.
+    /// Specialist bundle builder is deferred; discover via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }

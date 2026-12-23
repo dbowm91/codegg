@@ -159,6 +159,7 @@ The tool layer defines the built-in tools the agent can invoke, the backend abst
 | Managed Process | Finite managed process lifecycle, including the Windows ACL lease | `src/managed_process.rs`, `src/managed_process/` | [process-tool-execution-ownership.md](process-tool-execution-ownership.md) |
 | Git Service / Mutations / Network / Recovery | Canonical read executor plus typed guarded mutations, network policy, recovery | `src/git_*.rs` | [git.md](git.md) |
 | Git Publication | Staging, publishing, and reconciliation of private index publications | `src/git_publication/` | [git.md](git.md) |
+| Debug Sessions | Daemon-owned DAP debug sessions, adapter registry, and the TUI Debug panel | `src/debug/`, `src/core/daemon_debug.rs` | [debug.md](debug.md) |
 | Search Backend | Dispatch between eggsearch MCP and explicit disabled mode | `src/search_backend/` | [search_backend.md](search_backend.md) |
 
 ### Tools and capabilities at a glance
@@ -300,7 +301,7 @@ Two directories under `crates/` are intentionally **not** workspace members: `eg
 
 ## Verified counts
 
-Every count below was re-measured against the current tree on **2026-10-25**, each against its own listed `Source`, in the merged tree that carries `origin/main` `69ceec814` together with the delegated-run corrective line's branch tip `a5a87fd31`. No number was carried over from another tree.
+Every count below was re-measured against the current tree on **2026-12-10**, each against its own listed `Source`, in the working tree on branch `feat/auto-20261128-eff72923` that carries the five corrective lines' uncommitted changes. No number was carried over from another tree. The re-measurement history below records what each earlier pass found, oldest first; the 2026-10-25 pass is the one the table's earlier numbers came from.
 
 Re-measure them at any time with:
 
@@ -572,40 +573,401 @@ fifth reconciliations recorded. The full reconciliation is in
 `architecture/count_audit_history.md`.
 
 
+Every count was then **remeasured again on 2026-12-04**, against the working tree
+that carries the five corrective lines' uncommitted changes on branch
+`feat/auto-20261128-eff72923`. Fifteen rows had drifted and were corrected, each
+against its own listed `Source` rather than merged: architecture docs
+**92 → 96**, tools in the model-facing default surface **63 → 64**, distinct
+production tool names **79 → 80**, tool source files **84 → 85**,
+`codegg-core` modules **58 → 61**, `CoreRequest` variants **284 → 288**
+(262 struct + 26 unit), `CoreResponse` variants **190 → 192** (191 struct +
+1 unit), authorized operations **279 → 283**, built-in slash commands
+**169 → 82**, TUI state modules **34 → 36** (37 `.rs` files incl.
+`mod.rs`), database tables **122 → 124** (225 indexes, generated), storage
+layout version **95 → 100**, workspace member crates **17 → 18** (+ root),
+guard scripts **105 → 131**, and CI guard scripts **71 → 117**.
+
+Two of those are corrections of a published value that contradicted its own
+cited `Source`, not increments. **Built-in slash commands** read **169** while
+the executable tripwire the row cites —
+`built_in_command_count_matches_release_docs` in
+`crates/codegg-tui/src/command.rs` — asserts **82**; the daemon's own catalog
+agrees, with 82 distinct `command_id` values in
+`crates/codegg-core/src/command_catalog.rs`. The row now publishes the number
+the tripwire asserts. **Authorized operations** read **279** arms against a
+measured **283** arms carrying 283 distinct `OperationDescriptor::new` names,
+with the representative list's 270 entries recorded beside it.
+
+The remaining rows were **confirmed unchanged** by measurement, not by
+assumption: LSP server definitions **42**, `AppEvent` variants **61**,
+`CoreEvent` variants **99**, `ProjectionEvent` variants **54**, identity
+newtypes **19**, built-in agents **10**, bundled themes **50**, Git operation
+variants **54** (47 struct + 7 unit), Git risk classes **11**, and integration
+test files **301**.
+
+Every count was then **remeasured once more on 2026-12-04**, with
+`scripts/measure_overview_counts.py` (exit code 0) against the working tree as
+it stood at that moment. The five corrective lines were still landing, so this
+is a point-in-time measurement of an unfinished tree, not a final count; the
+measurement is repeated once the work settles. Nine rows had moved and were corrected,
+each against its own listed `Source`: distinct production tool names
+**80 → 82**, `codegg-core` modules **61 → 62**, `CoreRequest` variants
+**288 → 294** (266 struct + 28 unit), `CoreResponse` variants
+**192 → 200** (199 struct + 1 unit), authorized operations **283 → 289**,
+built-in slash commands **82 → 83**, database tables **124 → 125**
+(225 indexes, generated), storage layout version **100 → 101**, and
+integration test files **301 → 304**.
+
+The two names behind the tool row were diffed against `HEAD` rather than
+assumed: the literal-name set grew by exactly `browser` and `browser_act`, so
+the production `impl Tool for` blocks went **70 → 72** and true production
+is **81** — 66 literal plus 15 eggsact — with no name removed. The
+sub-figures inside the two changed protocol and authorization rows were
+re-measured too: `operation_descriptor` has **289** `OperationDescriptor::new`
+calls carrying **289** distinct operation names, and its match reaches **all
+294** `CoreRequest` variants (**295** `R::` references over 294 distinct
+variants, with no wildcard arm to hide a variant); `representative_requests()`
+holds **276** entries over **275** distinct variants. The daemon catalog behind
+the slash-command row now carries **85** `command_id` literals over **83**
+distinct ids.
+
+At that same moment the remaining rows were **confirmed unchanged** by
+measurement, not by assumption: architecture docs **96**, tools in the model-facing default surface
+**64**, tool source files **85**, LSP server definitions **42**, `AppEvent`
+variants **61**, `CoreEvent` variants **99**, `ProjectionEvent` variants **54**,
+identity newtypes **19**, built-in agents **10**, bundled themes **50**, TUI
+state modules **36** (37 `.rs` files incl. `mod.rs`), Git operation variants
+**54** (47 struct + 7 unit), Git risk classes **11**, workspace member crates
+**18** (+ root), guard scripts **131**, and CI guard scripts **117**.
+
+The counts were then **remeasured once more on 2026-12-04**, with
+`scripts/measure_overview_counts.py` (exit code 0), against the working tree on
+branch `feat/auto-20261128-eff72923` carrying the five corrective lines'
+uncommitted changes. This is still a point-in-time measurement of a tree whose
+closure work was still landing, not a final count; the measurement is repeated
+once the work settles. Two rows had moved and were corrected, each against its
+own listed `Source`: database tables **125 tables / 225 indexes → 125 tables /
+226 indexes** (the generated [storage-catalog.md](storage-catalog.md) already
+carried 226 — the v101 snippet migration's unique index — and the row had not
+caught up), and integration test files **304 → 305** (the new
+`tests/core_daemon/snippet_import_export.inc`, which sits inside the existing
+`core_daemon` family, so the root package's **test-target** count did not
+move).
+
+At that same moment the remaining rows were **confirmed unchanged** by
+measurement, not by assumption: architecture docs **96**, tools in the
+model-facing default surface **64**, distinct production tool names **82**
+(66 literal + 16 eggsact as the script counts them; true production is 81 — 66
+literal + 15 eggsact), tool source files **85**, LSP server definitions **42**,
+`codegg-core` modules **62**, `AppEvent` variants **61**, `CoreRequest`
+variants **294** (266 struct + 28 unit), `CoreResponse` variants **200** (199
+struct + 1 unit), `CoreEvent` variants **99**, `ProjectionEvent` variants
+**54**, authorized operations **289**, identity newtypes **19**, built-in slash
+commands **83** (`crates/codegg-tui/src/command.rs` tripwire; the daemon's own
+catalog agrees — `crates/codegg-core/src/command_catalog.rs` carries 85
+`command_id` literals over 83 distinct ids), built-in agents **10**, bundled
+themes **50**, TUI state modules **36** (37 `.rs` files incl. `mod.rs`),
+storage layout version **101**, Git operation variants **54** (47 struct + 7
+unit), Git risk classes **11**, workspace member crates **18** (+ root), guard
+scripts **131**, and CI guard scripts **117**.
+
+One row was then **corrected on 2026-12-04** without changing any other number:
+*Guard scripts (all)* read **131**, and its `Source` was `scripts/check_*` with
+the claim "every guard the repository ships". That glob misses the three
+hyphen-named shell guards — `scripts/check-core-boundary.sh`,
+`scripts/check-client-boundary.sh` and `scripts/check-desktop-boundary.sh` —
+so the row counted 131 of the **134** guards the tree ships. The row's `Source`
+is now `scripts/check[-_]*` and its count is **134**, which is also the number of
+guard names `scripts/verify.sh::run_guards` names. The CI row stays **117**:
+the workflow names 117 guards, a strict subset of the 134. Measured with
+`ls scripts/ | grep -c '^check[-_]'` (**134**), the distinct guard names
+extracted from `scripts/verify.sh::run_guards` (**134**) and the distinct
+guard names in `.github/workflows/ci.yml` (**117**).
+
+The counts were **remeasured again on 2026-12-05**, with
+`scripts/measure_overview_counts.py` (exit code 0), against the same working
+tree on branch `feat/auto-20261128-eff72923` after the browser tool family
+landed and the final gate's clippy fixes were applied. One row had moved and
+was corrected against its own listed `Source`: tools in the model-facing
+default surface **64 → 66**, because `architecture/tool-catalog.md` is a
+generated asset and the browser family had not been regenerated into it — the
+`tool_catalog` family's `comparison::catalog_matches_the_committed_file` failed
+on exactly that staleness, and the file was regenerated with
+`CODEGG_UPDATE_TOOL_CATALOG=1 cargo test --test tool_catalog` (10 passed, 0
+failed). The remaining twenty-four rows were **confirmed unchanged** by
+measurement, not by assumption, including integration test files **305**,
+database tables **125 tables / 226 indexes**, storage layout version **101**,
+guard scripts **134** and CI guard scripts **117**.
+
+The measuring script was **corrected on 2026-12-04** so the table and the
+command the section names agree: `scripts/measure_overview_counts.py`
+globbed `scripts/check_*` and printed **131** for this row, so the published
+**134** was not reproducible by the command printed above the table. It now
+globs `scripts/check[-_]*` and prints **134**.
+
+
 | Item | Count | Source |
 |------|-------|--------|
-| Architecture docs | 92 | `architecture/*.md` |
-| Tools in the model-facing default surface | 63 | [tool-catalog.md](tool-catalog.md) — generated by constructing `ToolRegistry::with_options()`, whose `default` section lists every one by name. This row replaces a hand count of the constructor's `registry.register(..)` / `registry.register_boxed(..)` call sites: a call site is not a tool, because the gated branches are mutually exclusive and `retain_only` / `filter_out` remove tools after registration. Distinct production names across the whole tree — including the tools only the daemon's per-turn registry can build — remain the next row's measure |
-| Distinct production tool names | 79 | `impl Tool for …` `name()` across `src/` (the whole tree — a production `Tool` impl may live with the subsystem that owns the tool's behaviour, e.g. `src/python_script/tool.rs`), **plus** the 16 eggsact validator names at their `EggsactTool::new()` call sites in `src/tool/deterministic.rs` — that family's `impl Tool for EggsactTool` returns `self.codegg_name`, so a literal-name scan cannot see it. 68 production `impl Tool for` blocks, of which 5 resolve their name at runtime; excludes the 9 test-only mock impls under `#[cfg(test)]`: 3 in `program_manifest.rs`, plus `catalog.rs`, `tool_search.rs`, `disabled.rs`, `broker.rs` and `src/scheduler/tool_program_executor.rs`. The 16th eggsact name (`probe`) is a `#[cfg(test)]`-only constructor the script's regex still counts; true production is 78 (63 literal + 15 eggsact). The runtime-named families that only *substitute* for an already-counted tool add no new name: `DisabledTool` carries the name of the tool it replaces (`lsp`, `lsp_read`, `security`) and `UnrootedTool` forwards its inner tool's name |
-| Tool source files | 84 | `src/tool/**.rs` (incl. `bash/`; excl. the `bash/tests/` fixture, which is test support, not tool source) |
+| Architecture docs | 98 | `architecture/*.md` |
+| Tools in the model-facing default surface | 66 | [tool-catalog.md](tool-catalog.md) — generated by constructing `ToolRegistry::with_options()`, whose `default` section lists every one by name. This row replaces a hand count of the constructor's `registry.register(..)` / `registry.register_boxed(..)` call sites: a call site is not a tool, because the gated branches are mutually exclusive and `retain_only` / `filter_out` remove tools after registration. Distinct production names across the whole tree — including the tools only the daemon's per-turn registry can build — remain the next row's measure |
+| Distinct production tool names | 82 | `impl Tool for …` `name()` across `src/` (the whole tree — a production `Tool` impl may live with the subsystem that owns the tool's behaviour, e.g. `src/python_script/tool.rs`), **plus** the 16 eggsact validator names at their `EggsactTool::new()` call sites in `src/tool/deterministic.rs` — that family's `impl Tool for EggsactTool` returns `self.codegg_name`, so a literal-name scan cannot see it. The script measures 74 production `impl Tool for` blocks, of which 8 resolve their name at runtime; it excludes the 16 test-only mock impls under `#[cfg(test)]`. The 16th eggsact name (`probe`) is a `#[cfg(test)]`-only constructor the script's regex still counts; true production is 81 (66 literal + 15 eggsact). The runtime-named families that only *substitute* for an already-counted tool add no new name: `DisabledTool` carries the name of the tool it replaces (`lsp`, `lsp_read`, `security`) and `UnrootedTool` forwards its inner tool's name |
+| Tool source files | 86 | `src/tool/**.rs` (incl. `bash/`; excl. the `bash/tests/` fixture, which is test support, not tool source) |
 | LSP server definitions | 42 | `crates/egglsp/src/server.rs::server_definitions()` |
-| `codegg-core` modules | 58 | `crates/codegg-core/src/lib.rs` (`pub mod`) |
+| `codegg-core` modules | 66 | `crates/codegg-core/src/lib.rs` (`pub mod`) |
 | `AppEvent` variants | 61 | `crates/codegg-core/src/bus/events.rs` |
-| `CoreRequest` variants | 284 (258 struct + 26 unit) | `crates/codegg-protocol/src/core.rs` |
-| `CoreResponse` variants | 190 (189 struct + 1 unit) | `crates/codegg-protocol/src/core.rs` |
-| `CoreEvent` variants | 99 | `crates/codegg-protocol/src/core.rs` |
+| `CoreRequest` variants | 324 (293 struct + 31 unit) | `crates/codegg-protocol/src/core.rs` |
+| `CoreResponse` variants | 219 (218 struct + 1 unit) | `crates/codegg-protocol/src/core.rs` |
+| `CoreEvent` variants | 102 | `crates/codegg-protocol/src/core.rs` |
 | `ProjectionEvent` variants | 54 | `crates/codegg-protocol/src/projection/event.rs` |
-| Authorized operations | 279 | `operation_descriptor` (`crates/codegg-core/src/authorization/policy.rs`) — 279 arms carrying 279 distinct operation names, covering all 284 `CoreRequest` variants; the `representative_requests()` list holds 266 of them |
+| Authorized operations | 319 | `operation_descriptor` (`crates/codegg-core/src/authorization/policy.rs`); the exhaustive request classification is the inventory. `representative_requests()` is a test sample, not the operation set |
 | Identity newtypes | 19 | `typed_identity!` (`crates/codegg-core/src/identity.rs`) |
-| Built-in slash commands | 169 | asserted by `built_in_command_count_matches_release_docs` |
-| Built-in agents | 10 | `assets/agents/*.toml` |
+| Built-in slash commands | 90 | asserted by `built_in_command_count_matches_release_docs` (`crates/codegg-tui/src/command.rs`) — the daemon's own catalog agrees: `crates/codegg-core/src/command_catalog.rs` carries 98 `command_id` literals over 90 distinct ids |
+| Built-in agents | 11 | `assets/agents/*.toml` |
 | Bundled themes | 50 | `assets/themes/**/*.toml` |
-| TUI state modules | 34 (35 `.rs` files incl. `mod.rs`) | `crates/codegg-tui/src/app/state/` |
-| Database tables (`CREATE TABLE`) | 122 tables / 223 indexes (generated) | [storage-catalog.md](storage-catalog.md) — generated by running the migration chain; `crates/codegg-core/src/session/schema.rs` holds the migrations |
-| Storage layout version | 95 | `crates/codegg-core/src/storage/mod.rs::STORAGE_LAYOUT_VERSION`, asserted against the generated [storage-catalog.md](storage-catalog.md) |
+| TUI state modules | 43 (44 `.rs` files incl. `mod.rs`) | `crates/codegg-tui/src/app/state/` |
+| Database tables (`CREATE TABLE`) | 129 tables / 230 indexes (generated) | [storage-catalog.md](storage-catalog.md) — generated by running the migration chain; `crates/codegg-core/src/session/schema.rs` holds the migrations |
+| Storage layout version | 107 | `crates/codegg-core/src/storage/mod.rs::STORAGE_LAYOUT_VERSION`, asserted against the generated [storage-catalog.md](storage-catalog.md) |
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
-| Workspace member crates | 17 (+ root) | root `Cargo.toml` |
-| Integration test files | 299 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
-| Guard scripts (all) | 105 | `scripts/check_*` — every guard the repository ships |
-| CI guard scripts | 71 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
+| Workspace member crates | 18 (+ root) | root `Cargo.toml` |
+| Test functions | 20292 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,085 · `src/` 5,862 · `crates/` 10,345, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Integration test files | 309 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
+| Guard scripts (all) | 143 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 143 |
+| CI guard scripts | 123 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
+
+### Count reconciliation — Workorder 9 code quality (2026-12-22)
+
+The Goal 3 comment workstream added `architecture/code_comments.md` and moved
+the comment policy there from this document. The old section's hard-coded
+ceiling was stale by 5,225 lines against `docs/comment-budget.toml`, and its
+rule table omitted R7 and mislabeled R5; the pointer now defers to the guard
+document. *Architecture docs* is **98** (`architecture/*.md`), measured with
+`python3 scripts/measure_overview_counts.py`; every other row matched.
+
+### Count reconciliation — Workorder 9 corrective milestones (2026-12-22)
+
+R001–R007 added focused regression tests across the TUI, daemon socket,
+egggit, ACP, debug and config surfaces. Re-measured with
+`python3 scripts/measure_test_portfolio.py` and
+`python3 scripts/measure_overview_counts.py`:
+
+- *Test functions* is **20264** (`tests/` 4,085 · `src/` 5,860 · `crates/`
+  10,319): the previous row read 20,243 with `src/` 5,849 and `crates/`
+  10,309; the 21 new tests moved it to 20,264. Banked in
+  `docs/test-portfolio.toml` with the recorded Goal 2 reason.
+- Every other row was **confirmed unchanged** by measurement, including
+  *Architecture docs* **97**, *Tools in the model-facing default surface*
+  **66**, *Distinct production tool names* **82**, *Tool source files* **86**,
+  *LSP server definitions* **42**, *`codegg-core` modules* **66**,
+  *`AppEvent` variants* **61**, *`CoreRequest` variants* **324**
+  (293 struct + 31 unit), *`CoreResponse` variants* **219** (218 struct +
+  1 unit), *`CoreEvent` variants* **102**, *`ProjectionEvent` variants*
+  **54**, *Authorized operations* **319**, *Identity newtypes* **19**,
+  *Built-in slash commands* **90**, *Built-in agents* **11**, *Bundled themes*
+  **50**, *TUI state modules* **43 (44 `.rs` files)**, *Database tables*
+  **129 tables / 230 indexes**, *Storage layout version* **107**, *Git
+  operation variants* **54**, *Git risk classes* **11**, *Workspace member
+  crates* **18 (+ root)**, *Integration test files* **309**, *Guard scripts
+  (all)* **143** and *CI guard scripts* **123**.
+
+### Count reconciliation — VIM profile and global switch (2026-12-20)
+
+K002 added the VIM editor profile and global switch: two command-catalog
+entries (`/vim`, `/helix` with alias `/hx`, catalog version **28**), two
+`FrontendAction` variants, two `BuiltinSlashAction` variants, the
+`commands/editor_vim.rs` module, profile rendering and help rows, and 22 VIM
+tests. Every row was re-measured with
+`python3 scripts/measure_overview_counts.py`,
+`python3 scripts/measure_test_portfolio.py` and
+`python3 scripts/command_surface_census.py --json`:
+
+- *Built-in slash commands* is **88**: the published row had drifted behind
+  workorder 5's `/ssh` (86); K002's `/vim` and `/helix` take it 86 → 88. The
+  command surface is 88 identities over 164 forms (89 daemon-effect, 75
+  frontend-effect), with **81** `BuiltinSlashAction` variants.
+- *Test functions* is **20048** (`tests/` 4,085 · `src/` 5,814 · `crates/`
+  10,149): the banked ceiling before K002 was 20,026; the 22 K002 VIM tests
+  moved it to 20,048, and the published row still read 19,827 from before
+  workorder 5's tests. Banked in `docs/test-portfolio.toml` with a recorded
+  reason.
+- The remaining rows were corrected against the current tree where
+  earlier workorder work had moved them without a reconciliation note: *Tool source
+  files* **86**, *`codegg-core` modules* **66**, *`CoreRequest` variants*
+  **318** (287 struct + 31 unit), *`CoreResponse` variants* **214** (213
+  struct + 1 unit), *`CoreEvent` variants* **102**, *Authorized operations*
+  **313**, *TUI state modules* **40 (41 `.rs` files)**, *Database tables*
+  **129 tables / 230 indexes**, *Storage layout version* **107**, *Guard
+  scripts (all)* **143** and *CI guard scripts* **123**. K002 itself added no
+  daemon, protocol, storage, tool or state module.
+- *Distinct production tool names* stays **82**; its method prose was
+  refreshed to the script's measured **74** production impl blocks (8
+  runtime-resolved, 16 test-only mocks excluded).
+- Every other row was **confirmed unchanged** by measurement, including
+  *Tools in the model-facing default surface* **66**, *Integration test files*
+  **309**, *Built-in agents* **10**, *Bundled themes* **50** and *Workspace
+  member crates* **18 (+ root)**.
+
+### Count reconciliation — repos panel (2026-12-18)
+
+RP001 added the daemon `repos` panel projection and mutations, the
+`session_pin` table (migration v106), and the TUI `/repos` dialog and command
+layer. Every row was re-measured with
+`python3 scripts/measure_overview_counts.py`,
+`python3 scripts/measure_test_portfolio.py` and
+`scripts/command_surface_census.py --json` rather than incremented:
+
+- *`CoreRequest` variants* is **313** (283 struct + 30 unit): the seven
+  `ReposPanelQuery`, `ReposPinToggle`, `ReposProjectRemove`,
+  `ReposDirectoryList`, `ReposDirectoryCreate`, `ReposNewSessionOptions` and
+  `ReposNewSessionStart` requests.
+- *`CoreResponse` variants* is **209** (208 struct + 1 unit):
+  `ReposPanelSnapshot`, `ReposDirectoryList`, `ReposDirectoryCreated` and
+  `ReposNewSessionOptions`.
+- *Authorized operations* is **308**: the seven matching repos operations.
+- *Built-in slash commands* is **85**: `/repos` is a frontend-effect row opening
+  `Dialog::Repos` and adds no `BuiltinSlashAction` variant (79 remain); the
+  command surface is 85 identities over 161 forms (89 daemon-effect, 72
+  frontend-effect) at catalog version 26.
+- *TUI state modules* is **39 (40 `.rs` files)**: `app/state/repos.rs`.
+- *Database tables* is **128 tables / 228 indexes**: migration v106 adds
+  `session_pin` and its unique pin-order index.
+- *Storage layout version* is **106**.
+- *Test functions* is **19827** (`tests/` 4,084 · `src/` 5,728 · `crates/`
+  10,015), banked in `docs/test-portfolio.toml`.
+- *Integration test files* is **309**: `tests/core_daemon/repos_panel.inc`.
+
+Every other row was **confirmed unchanged** by measurement, including
+*Tools in the model-facing default surface* **66**, *Distinct production tool
+names* **82**, *Guard scripts (all)* **142** and *CI guard scripts* **122**.
+
+### Count reconciliation — model display and favorites (2026-12-16)
+
+Milestone 008 added two `CoreRequest` variants and one `CoreResponse` variant,
+two Global authorized operations, one storage migration/table, and tests; it
+extended the existing model-convergence guard rather than adding a guard
+script. Every row was re-measured with
+`python3 scripts/measure_overview_counts.py` and
+`python3 scripts/measure_test_portfolio.py` rather than incremented:
+
+- *`CoreRequest` variants* is **303** (274 struct + 29 unit): `ModelFavoritesGet`
+  and `ModelFavoritesSet`.
+- *`CoreResponse` variants* is **204** (203 struct + 1 unit):
+  `ModelFavorites`.
+- *Authorized operations* is **298**: `model_favorites_get` and
+  `model_favorites_set`, both Global with no capability.
+- *Database tables* is **127 tables / 227 indexes**: migration v105 adds
+  `model_favorites`.
+- *Storage layout version* is **105**.
+- *Test functions* is **19537** (`tests/` 4,064 · `src/` 5,637 · `crates/`
+  9,836), banked in `docs/test-portfolio.toml`.
+
+Every other row was **confirmed unchanged** by measurement, including
+*Guard scripts (all)* **140** and *CI guard scripts* **120**: the new rules
+live in the existing `scripts/check_model_select_convergence.py`.
+
+### Count reconciliation — the definition authorship (2026-12-10)
+
+C005's retirement of the definition authorship added one guard and five test
+functions and changed no protocol variant, no authorized operation and no
+storage table. Each row was re-measured with
+`python3 scripts/measure_overview_counts.py` and
+`python3 scripts/measure_test_portfolio.py` rather than incremented:
+
+- *Test functions* is **19161** (`tests/` 4,044 · `src/` 5,547 · `crates/`
+  9,570) — two rotation functions and the two catalog-endpoint functions in
+  `src/core/eggpool.rs`, and the endpoint requirement in
+  `crates/codegg-config/src/schema.rs`. The count is six above the C004 tip's
+  because the C004 milestone's second repair added the shipped example
+  config's validation in `crates/codegg-cli/src/main.rs`, which this tree
+  carries.
+- *Guard scripts (all)* is **139** — the new
+  `scripts/check_provider_connection_definition_authority.py`, which
+  `scripts/verify.sh::run_guards` names as well.
+- *CI guard scripts* is **119** — the same guard's two workflow steps name
+  one script, so the CI row moved by the one the tree moved.
+
+Every other row was **confirmed unchanged** by measurement: *`CoreRequest`
+variants* **295**, *`CoreResponse` variants* **201**, *Authorized operations*
+**290**, *Integration test files* **306** and *Database tables* **125 tables /
+226 indexes**. The retirement moved no table and no index: the definition
+columns stay, and only their authorship changed.
+
+### Count reconciliation — the config-declared connection import (2026-12-10)
+
+C004's import milestone added one protocol variant, one authorized operation
+and six test functions; the end-to-end parity proof added a seventh test and
+a root integration-test module. Each row was re-measured with
+`python3 scripts/measure_overview_counts.py` and
+`python3 scripts/measure_test_portfolio.py` rather than incremented:
+
+- *`CoreRequest` variants* is **295** (267 struct + 28 unit) — the new
+  `ProviderConnectionImport` request.
+- *`CoreResponse` variants* is **201** (200 struct + 1 unit) — the new
+  `ProviderConnectionImported` answer.
+- *Authorized operations* is **290** — the new `provider_connection_import`
+  operation. The `representative_requests()` list is a sample and holds
+  **276** entries over 275 distinct variants, unchanged.
+- *Test functions* is **19152** (`tests/` 4,044 · `src/` 5,540 · `crates/`
+  9,568) — six import functions and one parity function.
+- *Integration test files* is **306** — `tests/provider_declaration_parity.rs`.
+
+Two rows were **stale on this branch and are corrected rather than
+incremented**: *Guard scripts (all)* read **137** and *CI guard scripts* read
+**117**, while the tree ships **138** and **118**. Both were re-measured with
+the same script, and `scripts/verify.sh::run_guards` names the same 138 guard
+scripts. Every other row was **confirmed unchanged** by measurement.
+
+### Count reconciliation — the removal semantics (2026-12-10)
+
+C004's removal work package added three test functions and changed no row but
+one. *Test functions* is **19155** (`tests/` 4,044 · `src/` 5,543 · `crates/`
+9,568), measured with `python3 scripts/measure_test_portfolio.py` rather than
+incremented: the journal reconstruction and the credential dropped with a
+removed row in `src/core/eggpool.rs`, and the removed-connection turn refusal
+in `src/core/daemon_turns.rs`.
+
+Every other row was **confirmed unchanged** by measurement: *`CoreRequest`
+variants* **295**, *`CoreResponse` variants* **201**, *Authorized operations*
+**290**, *Integration test files* **306**, *Guard scripts (all)* **138** and
+*CI guard scripts* **118**. The removal work added no protocol variant, no
+authorized operation, no integration-test module and no guard, and it added
+no storage table: the pending-removal set is reconstructed from the existing
+`provider_connection_audit_events` trail.
+
+### Count reconciliation — the test portfolio measurement (2026-12-08)
+
+The test-suite portfolio line added one row and moved one. *Test functions* is
+**19389** (`tests/` 4,185 · `src/` 5,600 · `crates/` 9,604), measured by
+`scripts/measure_test_portfolio.py` at
+`1a1023fe3a9b13dddeb0f7249cff788c15356f43`; the allowed maximum and its bank live
+in `docs/test-portfolio.toml` and are enforced by
+`scripts/check_test_portfolio.py`, which fails when the tree exceeds the ceiling
+**and** when the ceiling sits above the tree. *Guard scripts (all)* is **135**
+(the new `scripts/check_test_portfolio.py`); *CI guard scripts* stays **117**,
+because the guard is wired into `scripts/verify.sh`'s `plain` tier only. Every
+other row is unchanged and was re-checked against its own listed `Source`.
+
+That section is superseded on *Guard scripts (all)* by the milestones below it:
+M002 (the feature pass) added `scripts/check_feature_pass_coverage.py` and M005
+(the corpus collapse) added `scripts/check_test_consolidation.py`, so the row is
+**137**, re-measured with `python3 scripts/measure_overview_counts.py` and
+cross-checked against the distinct `scripts/check[-_]*` names in
+`scripts/verify.sh::run_guards`, which is the same 137. *CI guard scripts* stays
+**117**: neither guard is wired into `.github/workflows/ci.yml`, because `full`
+runs both tiers and CI is a strict subset of `full`. *Test functions* moved twice: M005's collapse re-banked it
+from **19389** to **19060** (`tests/` 4,039 · `src/` 5,510 · `crates/` 9,511 —
+329 functions folded into labelled case tables across 70 groups recorded in
+`docs/test-consolidation.toml`), and *Integration test files* is unchanged at
+**305** — the collapse merges functions inside existing files rather than
+adding modules.
 
 ### Count reconciliation — TUI dependency inversion (2026-11-21)
 
 Milestone 002 moved the TUI integration families out of the root `tests/` tree.
-*Integration test files* is **299** after the TUI editor IDE-presence line added
-`tests/core_daemon/document_open_deadline_m001.inc`; it was **298** before that
-member. This is the root-module measure
+*Integration test files* is **301** in the merged tree: the base carried **299**, the ssh
+transport foundation (R002) added `tests/remote_workspace.rs`, and the advisor M003 line added
+`tests/agent_loop/advisor_consultation_m003.inc` — each line counted **300** because it saw only
+its own addition. This is the root-module measure
 `scripts/check_test_target_references.py` checks. The families were moved, not
 deleted: they live under `crates/codegg-tui/tests/` and `crates/codegg-cli/tests/`.
 Workspace member crates is **17** (+ root), from the root `Cargo.toml` members list.
@@ -1190,9 +1552,9 @@ The repository carries four documentation surfaces. Each has **one** authority, 
 
 | Surface | Audience | Authority for | Index |
 |---|---|---|---|
-| `architecture/*.md` (92 docs) | Implementers | Contracts, invariants, and **all** counts | this document |
+| `architecture/*.md` | Implementers | Contracts, invariants, and **all** counts | this document |
 | `docs/*.md` | Users | How to use and configure CodeGG | `README.md` |
-| `.opencode/skills/*/SKILL.md` (27) | Agents | On-demand module guides | `AGENTS.md` → *Skills index* |
+| `.opencode/skills/*/SKILL.md` | Agents | On-demand module guides | `AGENTS.md` → *Skills index* |
 | `plans/**` | Maintainers | Milestone and roadmap status | `plans/registry.md` |
 
 The rules that keep them from diverging:
@@ -1390,6 +1752,7 @@ of what it covers. A document that appears in both is listed here once.
 - [LSP Disk Cache Threat Model](lsp_disk_cache_threat_model.md) — LSP cache security
 
 ### Integrations
+- [Debug](debug.md) — daemon-owned DAP debug sessions and the TUI Debug panel
 - [LSP](lsp.md) — Language Server Protocol (egglsp authoritative)
 - [MCP](mcp.md) — Model Context Protocol client
 - [Plugin](plugin.md) — WASM plugin system
@@ -1408,6 +1771,7 @@ of what it covers. A document that appears in both is listed here once.
 - [Upgrade](upgrade.md) — self-upgrade
 - [Util](util.md) — clipboard, fuzzy search, pricing, metrics
 - [Testing](testing.md) — test taxonomy, isolation, runtime rules
+- [Code Comments](code_comments.md) — comment house style and R0–R8 guard rules
 - [Windows MXC Feasibility](windows-mxc-feasibility.md) — macOS-equivalent containment assessment for Windows
 
 ### Measurement
@@ -1419,58 +1783,13 @@ of what it covers. A document that appears in both is listed here once.
 
 ## Comment policy
 
-A comment earns its place by carrying something the code cannot: a rule the
-code cannot enforce, a boundary it will not discover on its own, a failure
-mode that looks impossible until you know the history, or a pointer to the
-document that owns the reasoning.
+The comment house style and the R0–R8 guard rule table are owned by
+[code_comments.md](code_comments.md). In short: a comment carries a rule the
+code cannot enforce, a boundary, a failure mode, or a pointer; it never restates
+the code, narrates history, or cites a planning document. The comment and
+legibility budgets are ratchets recorded in `docs/comment-budget.toml` and
+`docs/legibility-baseline.toml`.
 
-What a comment does **not** do is restate the code beside it. The
-`architecture/` documents are the canonical home of the rationale; a code
-comment that repeats them is a third copy, and the third copy drifts. The
-policy is therefore:
-
-- **A rule stays.** "The waiter unregisters on every exit path, so age-based
-  eviction is only a leak guard" is a rule the code cannot enforce by
-  itself. It stays at the code.
-- **A restatement goes.** "This module provides the pair table and the
-  depth-counting scanner" says what the next twenty lines say. It goes.
-- **A duplicate becomes a pointer.** If the `architecture/` document already
-  holds the reasoning, the comment names it instead of repeating it.
-- **A history becomes its current-state rule.** "This used to keep only the
-  file name" is replaced by "this resolves the full relative path"; the
-  current rule is what a reader needs.
-- **A known limitation is disclosed.** A comment that names an imprecision,
-  an approximation or a residual stays, because a reader who cannot see the
-  limitation cannot reason about the code.
-
-`scripts/check_comment_budget.py` enforces the parts of this that can be
-checked mechanically, against the budget in `docs/comment-budget.toml`:
-
-| Rule | Fails on |
-|---|---|
-| **R0** unreadable file | the guard could not read a file — a partial scan is never reported as a pass |
-| **R1** stale path reference | a comment names a repository path that does not exist |
-| **R2** unresolvable doc pointer | a comment names an `architecture/` document, or a section inside one, that does not exist |
-| **R3** oversized comment block | a comment block is longer than `max_block_lines` |
-| **R4** comment budget | a file's comment mass exceeds its recorded ceiling, or the corpus exceeds the global ceiling |
-| **R5** orphaned contract | a long block restates a contract without naming the document that owns it |
-| **R6** lost guard landmark | a comment marker that a guard greps for is gone from the tree |
-
-**The budget is a ratchet, not a snapshot.** Every recorded value is a
-ceiling, derived from a measurement of the tree
-(`python3 scripts/check_comment_budget.py --bank` recomputes them). The
-corpus may not grow past the recorded total, and a reduction lowers the
-ceiling. The only way to spend the lines a reduction frees is to edit
-`docs/comment-budget.toml`, which shows up in the same diff as the comment
-that took them — so the corpus cannot re-inflate silently.
-
-**The corpus is at its ceiling, so it has no headroom today.** `max_comment_lines` is
-`141044` and R4 checks the global ceiling in *both* directions — the corpus may not grow past
-it, and the recorded ceiling may not sit above the measured corpus — so a passing guard means
-the two are equal, not merely close. A new Rust comment of any length therefore fails R4 until
-either `--bank` raises the ceiling in the same diff or the change deletes comment lines
-elsewhere. That failure reads like a formatting complaint and is not one: it is the ratchet, and
-the fix is to bank deliberately rather than to trim prose to fit.
 
 ## Static guards
 
@@ -1487,11 +1806,73 @@ python3 scripts/generate_builtin_agents.py --check              # agent asset st
 python3 scripts/check_projection_transport_isolation.py          # projection transport guard
 ```
 
-Full `check_*` inventory lives in `scripts/` (104 guards) and additionally covers audit coverage/invariants, authorization matrix, command catalog ownership, discovery invariants, frontend action set, identity path usage, project-catalog invariants, provider-connections coverage/tombstones, sandbox contract, tool-broker boundary, TUI project authority, TUI editor text authority, TUI editor key authority, TUI composer key ownership, and websocket bounds. See `AGENTS.md` for the complete change-triggered guard list.
+Full `check[-_]*` inventory lives in `scripts/` (135 guards, including the three hyphen-named shell guards) and additionally covers audit coverage/invariants, authorization matrix, command catalog ownership, discovery invariants, frontend action set, identity path usage, project-catalog invariants, provider-connections coverage/tombstones, sandbox contract, tool-broker boundary, TUI project authority, TUI editor text authority, TUI editor key authority, TUI composer key ownership, and websocket bounds. See `AGENTS.md` for the complete change-triggered guard list.
 
 ## Source verification
 
 Every row of the `## Verified counts` table was re-measured on **2026-10-27** against the current tree, each against its own listed `Source`, using `scripts/measure_overview_counts.py`. All rows agree with the published values. Four rows moved since the 2026-10-26 reconciliation (distinct tool names 78 → 79, tool source files 83 → 84, guard scripts 102 → 104, CI guards 68 → 70); the reconciliation note above records the cause for each.
+
+Every row of the `## Verified counts` table was re-measured again on **2026-12-04**
+against the working tree that carries the five corrective lines' uncommitted
+changes on branch `feat/auto-20261128-eff72923`, using
+`scripts/measure_overview_counts.py` (exit code 0). That tree was still moving —
+several of the rows below are fed by files the corrective lines were still
+editing — so the figures are a point-in-time measurement of an unfinished
+tree and are measured again once the work settles. Nine rows had drifted and
+were corrected against their own listed `Source` — distinct production tool
+names **80 → 82**, `codegg-core` modules **61 → 62**, `CoreRequest`
+variants **288 → 294** (266 struct + 28 unit), `CoreResponse` variants
+**192 → 200** (199 struct + 1 unit), authorized operations **283 → 289**,
+built-in slash commands **82 → 83**, database tables **124 → 125**
+(225 indexes), storage layout version **100 → 101**, and integration test
+files **301 → 304** — and the remaining sixteen rows were confirmed
+unchanged by measurement rather than by assumption. The two new tool names
+were diffed against `HEAD` (exactly `browser` and `browser_act`; no name
+removed), the authorization row's sub-figures were re-measured against
+`operation_descriptor` (**289** `OperationDescriptor::new` calls carrying **289**
+distinct operation names, reaching all **294** `CoreRequest` variants) and
+`representative_requests()` (**276** entries over **275** distinct variants),
+and the storage row was checked against the regenerated
+`architecture/storage-catalog.md`, which already carries layout version **101**
+and **125** tables.
+
+The *Test functions* row was re-measured a third time on **2026-12-09**, on the
+tree that carries the acceptance and usability corrective, and moved
+19060 → **19108** (4,043 / 5,526 / 9,539 per tree) with
+`scripts/measure_test_portfolio.py`. The 2026-12-04 paragraph above did not
+include that row, which is why it had drifted 48 functions behind the tree.
+
+On **2026-12-09**, the config-declared provider-connection work was measured
+again with `scripts/measure_test_portfolio.py`: *Test functions* moved from
+**19108** to **19131** (4,043 / 5,528 / 9,560 per tree). The test-portfolio
+ceiling was re-banked to that measured total by
+`scripts/check_test_portfolio.py --bank` after adding the C002/C003 declaration,
+materialization, and reconciliation tests.
+
+On **2026-12-09**, WP-A's connection-declaration changes were measured again
+with `scripts/measure_test_portfolio.py`: *Test functions* moved from **19131**
+to **19138** (4,043 / 5,528 / 9,567 per tree). The ceiling was re-banked to
+that total after adding seven focused declaration-default and validation tests.
+
+On **2026-12-10**, WP-B's declaration-authentication regressions were measured
+with `scripts/measure_test_portfolio.py`: *Test functions* moved from **19138**
+to **19145** (4,043 / 5,535 / 9,567 per tree). The ceiling was re-banked to
+that total after adding seven focused auth-resolution, materialization, retraction,
+idempotence, and global-scope tests.
+
+On **2026-12-16**, Milestone 006 was re-measured with
+`scripts/measure_overview_counts.py` and `scripts/measure_test_portfolio.py`:
+*CoreRequest* **297 → 301** (273 struct + 28 unit), *CoreResponse*
+**202 → 203** (202 struct + 1 unit), *Authorized operations* **292 → 296**,
+*Built-in slash commands* **83 → 84**, *Storage layout version*
+**102 → 104**, and *Test functions* was corrected from a stale **19372** to
+**19461** (4,064 / 5,608 / 9,789 per tree). The pre-milestone tree measured
+**19442** (the prior banked ceiling), so the milestone's 19 net new tests moved
+**19442 → 19461**, and the remaining 70 were existing measurement drift. A final
+paused-time test proving an omitted subagent wall clock outlives the old
+600-second default then moved *Test functions* **19461 → 19462** (4,064 / 5,609 /
+9,789 per tree), and the test-portfolio ceiling was re-banked from 19442 to 19462
+after those tests; the remaining rows were confirmed unchanged by measurement.
 
 Three coverage properties were also verified on the same tree, and each is now enforced by the structure of this document rather than by prose:
 
@@ -1605,3 +1986,245 @@ test files, **98** guard scripts, **61** CI guard scripts and **92**
 architecture documents. The count-reconciliation prose under this section
 was corrected to the same figures — it had understated each guard count by
 one.
+
+Re-verified 2026-12-04 against the working tree on branch
+`feat/auto-20261128-eff72923` with `scripts/measure_overview_counts.py`: every
+row of the `## Verified counts` table was re-measured against its own listed
+`Source`, and the fifteen drifted rows were corrected in place with the
+audit paragraph above. The correction of the **Built-in slash commands** row
+from 169 to 82 is the notable one: the published value contradicted the
+executable tripwire it cites, and the daemon's command catalog independently
+agrees with the tripwire.
+
+**2026-12-09** (acceptance and usability corrective) — A002/A003/A004 added the
+qualified-model grammar module, the per-connection registry key, the rotation
+re-point and the connection-surface repairs, which moved *Test functions*
+19060 → **19108** (4,043 / 5,526 / 9,539 per tree). The row was re-measured with
+`python3 scripts/measure_test_portfolio.py` on the closing tree, and the banked
+ceiling moved with it in `docs/test-portfolio.toml`. `scripts/measure_overview_counts.py`
+was run on the same tree and its printed values agreed with the rows spot-checked
+(*Guard scripts (all)* **137**, *`codegg-core` modules* **62**); the other rows
+were not re-verified in this pass. *Guard scripts (all)* did not move: the
+grammar's guard extension edited `scripts/check_model_select_convergence.py`
+rather than adding one.
+
+**2026-12-09** — M005 collapsed same-shape corpora into labelled case tables,
+which moved *Test functions* to **19060** and *Guard scripts (all)* to **137**
+(the consolidation guard). The consolidation is recorded in
+`docs/test-consolidation.toml` and enforced by
+`scripts/check_test_consolidation.py`; the count itself was re-measured with
+`python3 scripts/measure_test_portfolio.py`, not decremented by the manifest's
+`removed` total.
+
+**2026-12-08** — the *Test functions* row was added and the *Guard scripts (all)*
+row moved 134 → 135 by the test-suite-portfolio line's M001. The row's value was
+measured with `scripts/measure_test_portfolio.py --format toml` at
+`1a1023fe3a9b13dddeb0f7249cff788c15356f43` (19,389 functions; 4,185 / 5,600 /
+9,604 per tree; 0 unattributed; 0 behind a symlink); the guard row was measured
+with `ls scripts/check[-_]*` (135) and crossed-checked against
+`scripts/verify.sh::run_guards` (135 `plain` commands). No test was executed for
+this note.
+
+**2026-12-10 re-verification (S002 WP-D).** Every row of the Verified counts
+table was remeasured against its listed source with
+`scripts/measure_overview_counts.py`; test functions were measured separately
+with `scripts/measure_test_portfolio.py`. Updated the table for the changed
+`codegg-core` module, protocol variant, authorization-operation, storage, test
+function, and guard-script rows. All other rows matched their measured values.
+
+**2026-12-15 (S006).** Re-measured with `python3 scripts/measure_overview_counts.py`
+and `python3 scripts/measure_test_portfolio.py`: the new root integration test module
+`tests/core_daemon/run_rerun.inc` moves *Integration test files* from 306 to **307**, and
+the 39 new S006 test functions move *Test functions* to **19372** (`tests/` 4,063 · `src/`
+5,567 · `crates/` 9,742), banked in `docs/test-portfolio.toml`. Other rows were measured
+by the same script for this change and only these two rows are updated.
+
+**2026-12-16 (M008).** Re-measured with `python3 scripts/measure_overview_counts.py`
+and `python3 scripts/measure_test_portfolio.py`: the protocol variants, authorized
+operations, storage table/layout version and test-function rows moved as recorded in
+the model display and favorites reconciliation section above, and every other row
+matched measurement.
+
+**2026-12-18 (maintainability M002).** Added `crates/codegg-core/src/backoff.rs`
+(`pub mod backoff` in `crates/codegg-core/src/lib.rs`), moving *`codegg-core`
+modules* from 63 to **64** as printed by `python3 scripts/measure_overview_counts.py`.
+The same measurement showed the S008 literal guard already present in the tree:
+*Guard scripts (all)* 140 → **141** and *CI guard scripts* 120 → **121**. No guard,
+test-file, tool, theme, agent, or storage schema was added by this change.
+
+**2026-12-18 (maintainability M003).** Added `crates/codegg-core/src/notification_state.rs`
+(`pub mod notification_state` in `crates/codegg-core/src/lib.rs`), moving *`codegg-core`
+modules* from 64 to **65** as printed by `python3 scripts/measure_overview_counts.py`.
+*Test functions* measured **19634** (`tests/` 4,072 · `src/` 5,698 · `crates/` 9,864)
+with `python3 scripts/measure_test_portfolio.py`, and the banked ceiling in
+`docs/test-portfolio.toml` moved with it; the new core unit tests, adapter
+policy-exclusion tests, and SQLite parity tests account for this change's share.
+No guard script, integration test file, tool, theme, agent, or storage schema was
+added. Durable notification ownership, tables, and persisted tokens are unchanged,
+so no contract doc or skill update was required.
+
+**2026-12-18 (maintainability M004).** Migrated four ListCursor dialog renderers
+to the shared `paint_list_rows` painter and typed the presence/observe completion
+inputs; no production module, guard, integration test file, tool, theme, agent,
+storage schema, or wire DTO changed. *Test functions* measured **19643**
+(`tests/` 4,072 · `src/` 5,698 · `crates/` 9,873) with
+`python3 scripts/measure_test_portfolio.py`; the nine focused painter, completion,
+and stale-generation tests account for the change, and the banked ceiling in
+`docs/test-portfolio.toml` moved with it. Every other row was re-measured with
+`python3 scripts/measure_overview_counts.py` and matched.
+
+**2026-12-18 (maintainability M005).** Split the CLI handlers and tests into
+private modules and added eight focused projection/terminal outcome tests; no
+production module in the counts table, guard, integration test file, tool,
+theme, agent, storage schema, or wire DTO changed (the moved CLI modules and
+test files stay in the same `codegg-cli` package and the editor-test file in
+the same `codegg-tui` package). *Test functions* measured **19651** (`tests/`
+4,072 · `src/` 5,698 · `crates/` 9,881) with
+`python3 scripts/measure_test_portfolio.py`; the banked ceiling in
+`docs/test-portfolio.toml` moved with it. `codegg-core` modules remained 65,
+integration test files 307, guard scripts 141/121, and storage layout version
+105 as printed by `python3 scripts/measure_overview_counts.py`.
+
+**2026-12-18 (maintainability M006).** Centralized dialog conversion and dock
+mapping in `crates/codegg-tui/src/dialog_map.rs` and replaced the incomplete
+round-trip test with six table-driven mapping tests, plus one focus-stack test
+and one App docking test. *Test functions* measured **19658** (`tests/` 4,072 ·
+`src/` 5,698 · `crates/` 9,888) with
+`python3 scripts/measure_test_portfolio.py`; the banked ceiling in
+`docs/test-portfolio.toml` moved with it. Every other row was re-measured with
+`python3 scripts/measure_overview_counts.py` and matched: `codegg-core`
+modules 65, integration test files 307, guard scripts 141/121, and storage
+layout version 105.
+
+**2026-12-18 (workorder 4 M001–M002).** The contextual space-menu state module and the daemon-owned workspace file mutations added three `CoreRequest` variants (`WorkspaceFileMutation`, `WorkspaceFileUndo`, `WorkspaceFileRedo`), one `CoreResponse` variant (`WorkspaceFileMutationResult`), three authorized operations, their protocol/daemon/TUI tests, and `scripts/check_tui_files_no_local_fs.py`. Every row was re-measured with `python3 scripts/measure_overview_counts.py`: `CoreRequest` variants moved 303 → 306 (277 struct + 29 unit), `CoreResponse` variants 204 → 205 (204 struct + 1 unit), authorized operations 298 → 301, TUI state modules 36 → 37 (38 `.rs` files), integration test files 307 → 308, guard scripts (all) 141 → 142, and CI guard scripts 121 → 122. *Test functions* measured **19703** (`tests/` 4,076 · `src/` 5,704 · `crates/` 9,923) with `python3 scripts/measure_test_portfolio.py`; the banked ceiling in `docs/test-portfolio.toml` moved with it.
+
+**2026-12-18 (workorder 4 M003–M004).** M003 added no counted module; M004 added the `crates/codegg-tui/src/app/state/workspace_changes.rs` TUI state module and its workspace-change projection tests. Every row was re-measured with `python3 scripts/measure_overview_counts.py`: TUI state modules moved 37 → 38 (39 `.rs` files incl. `mod.rs`); all other rows were unchanged (`CoreRequest` variants 306, `CoreResponse` variants 205, authorized operations 301, integration test files 308, guard scripts 142/122, storage layout version 105). *Test functions* measured **19769** (`tests/` 4,080 · `src/` 5,719 · `crates/` 9,970) with `python3 scripts/measure_test_portfolio.py`; the banked ceiling in `docs/test-portfolio.toml` moved with it.
+
+**2026-12-20 (K002 VIM profile and global switch).** Re-measured every row of the Verified counts table with `python3 scripts/measure_overview_counts.py`, `python3 scripts/measure_test_portfolio.py` and `python3 scripts/command_surface_census.py --json`; the reconciliation above records the K002 movement (built-in slash commands 86 → 88, test functions 20,026 → 20,048) and the workorder-5 drift corrected in the same pass. The command catalog is at version 28 with 88 identities over 164 forms and 81 `BuiltinSlashAction` variants, matching `architecture/command.md`; tool counts match the script's 82 names (74 production impl blocks, 8 runtime-resolved, 16 test-only mocks excluded). The feature contract lives in `architecture/tui.md` (editor VIM profile and global switch) and the matching `docs/tui.md` section; `vim_mode` persistence uses the existing config-write path.
+**2026-12-21 (workorder 7 GP002, reconciling GP001 too).** Every row of the Verified counts
+table was re-measured with `python3 scripts/measure_overview_counts.py`,
+`python3 scripts/measure_test_portfolio.py` and `python3 scripts/check_test_portfolio.py --bank
+--reason "GP002: TUI Git panel and commit-message editor tests"`. GP001's daemon Git panel
+model and commit agent plus GP002's TUI Git panel and commit-message editor moved `CoreRequest`
+variants 318 → 322 (291 struct + 31 unit), `CoreResponse` variants 214 → 218 (217 struct + 1
+unit), authorized operations 313 → 317, built-in agents 10 → 11 (the commit agent), TUI state
+modules 40 → 41 (42 `.rs` files incl. `mod.rs`, adding `app/state/git_panel.rs`), and *Test
+functions* 20,048 → **20,106** (`tests/` 4,085 · `src/` 5,824 · `crates/` 10,197), with the
+banked ceiling in `docs/test-portfolio.toml` moved to 20,106. Every other row was re-measured
+and matched (`AppEvent` 61, `CoreEvent` 102, `ProjectionEvent` 54, tools 66/82, LSP 42,
+`codegg-core` modules 66, slash commands 88, database 129/230, storage layout 107, Git
+operations 54, Git risk 11, workspace members 18 (+ root), integration test files 309, guard
+scripts 143/123, architecture docs 96, tool source files 86, themes 50). The feature contract
+lives in `architecture/tui.md` (Git panel and commit-message editor) and the matching
+`.opencode/skills/tui/SKILL.md` section.
+
+**2026-12-21 (workorder 7 GP003).** The editable split diff viewer added
+`crates/codegg-tui/src/app/state/diff_view.rs` and its focused tests. Re-measured with
+`python3 scripts/measure_overview_counts.py`,
+`python3 scripts/measure_test_portfolio.py` and
+`python3 scripts/check_test_portfolio.py --bank --reason "GP003: editable split diff
+viewer state, render and save tests"`: TUI state modules 41 → 42 (43 `.rs` files incl.
+`mod.rs`) and *Test functions* 20,106 → **20,136** (`tests/` 4,085 · `src/` 5,824 ·
+`crates/` 10,227), with the banked ceiling in `docs/test-portfolio.toml` moved to
+20,136. Every other row was re-measured and matched (`CoreRequest` 322, `CoreResponse`
+218, authorized operations 317, built-in agents 11, slash commands 88, integration test
+files 309, guard scripts 143/123, architecture docs 96, Git operations 54, risk classes
+11, workspace members 18 (+ root)). The feature contract lives in `architecture/tui.md`
+(editable split diff and read-only diff browsers) and the matching
+`.opencode/skills/tui/SKILL.md` section. Comment and skill ceilings were re-banked via
+their sanctioned writers (`docs/comment-budget.toml` 146,166 lines / 1,308,209 words;
+`docs/skill-budget.toml` 373,154 bytes).
+
+**2026-12-21 (workorder 7 GP004).** `/git`, `FrontendAction::OpenGitPanel`, and
+`/panels` Git inclusion added one catalog identity and six tests. Re-measured with
+`python3 scripts/measure_overview_counts.py`,
+`python3 scripts/measure_test_portfolio.py` and
+`python3 scripts/check_test_portfolio.py --bank --reason "GP004: /git routing,
+Git panel overlays and /panels selection tests"`: *Built-in slash commands*
+88 → **89** (the catalog carries 97 `command_id` literals over 89 distinct ids) and
+*Test functions* 20,136 → **20,142** (`tests/` 4,085 · `src/` 5,824 · `crates/`
+10,233), with the banked ceiling in `docs/test-portfolio.toml` moved to 20,142.
+Every other row was re-measured and matched (`CoreRequest` 322, `CoreResponse`
+218, authorized operations 317, built-in agents 11, TUI state modules 42,
+integration test files 309, guard scripts 143/123, architecture docs 96, Git
+operations 54, risk classes 11, workspace members 18 (+ root)). The feature
+contract lives in `architecture/tui.md` (`/git` and `/panels` wiring) and the
+matching `.opencode/skills/tui/SKILL.md` section. Comment and skill ceilings were
+re-banked via their sanctioned writers (`docs/comment-budget.toml` 146,185 lines /
+1,308,407 words; `docs/skill-budget.toml` 374,849 bytes).
+
+**2026-12-21 (workorder 7 GP004 follow-ups).** Two receipt-driven follow-ups
+after the initial GP004 reconciliation added one regression each:
+`7ef325341` pinned the hosted Diff browser inset (20,142 → 20,143) and
+`fb31517da` pinned workspace-only completion scoping for the virtual
+commit-message document (20,143 → 20,144). Re-measured with
+`python3 scripts/measure_test_portfolio.py` and
+`python3 scripts/check_test_portfolio.py --bank --reason "GP004 regression:
+commit-message Insert edits must not arm LSP completion"`: *Test functions*
+**20,144** (`tests/` 4,085 · `src/` 5,824 · `crates/` 10,235), and every other
+measured row matched (`CoreRequest` 322, `CoreResponse` 218, authorized
+operations 317, built-in agents 11, built-in slash commands 89, TUI state
+modules 42/43 files, integration test files 309, guard scripts 143/123,
+architecture docs 96, Git operations 54, risk classes 11, workspace members
+18 (+ root)). The workspace-only completion contract lives in
+`architecture/tui.md` and `.opencode/skills/tui/SKILL.md`; the skill ceiling
+was re-banked via its sanctioned writer (`docs/skill-budget.toml` 375,339
+bytes).
+
+**2026-12-22 (workorder 8).** The daemon-owned debugger (DBG001–DBG003), the
+LSP IDE surfaces and config-declared language catalog (LSPC001–LSPC003) and the
+ACP v1 parity corrective (ACPC001–ACPC003) added `architecture/debug.md` and
+`docs/debug.md`, the `/debug` command with its forms, `DebugRead` /
+`DebugControl` / `Debug` protocol variants, and the
+`crates/codegg-tui/src/app/state/debug_panel.rs` state module. Re-measured
+with `python3 scripts/measure_overview_counts.py`,
+`python3 scripts/measure_test_portfolio.py` and
+`python3 scripts/check_test_portfolio.py --bank --reason "Workorder 8:
+DBG001-DBG003, LSPC001-LSPC003 and ACPC001-ACPC003 tests"`: *Architecture
+docs* 96 → **97**, *`CoreRequest` variants* 322 → **324** (293 struct + 31
+unit), *`CoreResponse` variants* 218 → **219** (218 struct + 1 unit),
+*Authorized operations* 317 → **319** (`debug_read`, `debug_control`),
+*Built-in slash commands* 89 → **90** (the catalog carries 98 `command_id`
+literals over 90 distinct ids), *TUI state modules* 42 → **43** (44 `.rs` files
+incl. `mod.rs`), and *Test functions* 20,144 → **20,243** (`tests/` 4,085 ·
+`src/` 5,849 · `crates/` 10,309). Every other row was re-measured and matched
+(tools 66 / distinct 82, tool source files 86, LSP server definitions 42,
+`codegg-core` modules 66, `AppEvent` 61, `CoreEvent` 102, `ProjectionEvent`
+54, identity newtypes 19, built-in agents 11, bundled themes 50, database tables
+129 / 230 indexes, storage layout version 107, Git operations 54, risk classes
+11, workspace member crates 18 (+ root), integration test files 309, guard
+scripts 143, CI guard scripts 123). Comment, skill and test ceilings were
+re-banked via their sanctioned writers (`docs/comment-budget.toml` 146,269 lines
+/ 1,309,232 words; `docs/skill-budget.toml` 384,443 bytes;
+`docs/test-portfolio.toml` 20,243). The contracts live in
+`architecture/debug.md`, `architecture/lsp.md` and `architecture/acp.md`.
+
+**2026-12-22 (workorder 9 Goal 3).** The code-quality milestones Q001–Q003 added
+`architecture/code_comments.md` and the `code-comments` skill, R8 planning-path
+rejection in `scripts/check_comment_budget.py`, manual comment reduction across
+`src/`, `crates/` and `tests/`, and local root-library clippy cleanup.
+Re-measured with `python3 scripts/check_comment_budget.py`, `python3
+scripts/audit_legibility.py --check`, `python3 scripts/measure_overview_counts.py`
+and `python3 scripts/measure_test_portfolio.py`: comment ceilings were re-banked
+to **116,643 lines / 1,042,041 words** (−29,615 lines from the 146,258-line
+baseline), legibility artifact lines fell **197 → 17**, history-narration lines
+**944 → 69**, *Architecture docs* is **98**, and *Test functions* is **20,264**
+(`tests/` 4,085 · `src/` 5,860 · `crates/` 10,319). Every other row was
+re-measured and matched. Ceilings were re-banked only through sanctioned
+writers (`docs/comment-budget.toml`, `docs/legibility-baseline.toml`,
+`docs/skill-budget.toml` 387,441 bytes; `docs/test-portfolio.toml` unchanged).
+`cargo clippy -p codegg --lib` exits 0 with eight deferred structural warnings
+recorded in `plans/closure/workorder-9-code-quality/003-status.md`, and
+`scripts/verify.sh quick` passes (151 guards, 0 failed). The comment policy
+lives in `architecture/code_comments.md`.
+
+**2026-12-23 (workorder 9 Goal 4).** The bug-hunt milestones H001–H005 added
+regression tests for 31 legacy `bugs.md` findings and NEW-1–NEW-4, plus the
+repaired desktop shared-LSP test; re-measured with
+`python3 scripts/measure_overview_counts.py` and
+`python3 scripts/measure_test_portfolio.py`, *Test functions* is **20,292**
+(`tests/` 4,085 · `src/` 5,862 · `crates/` 10,345) and every other row
+matched. `docs/test-portfolio.toml` was re-banked to 20,292 with the recorded
+Goal 4 reason after merging `origin/main`, whose Wasmtime work adds
+`valid_empty_module_is_compiled_and_rejected_for_missing_memory` in
+`src/plugin/runtime/wasm.rs`. `scripts/verify.sh quick` passes (151 guards, 0 failed).

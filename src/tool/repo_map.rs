@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use crate::error::ToolError;
 use crate::search_backend;
+use crate::tool::util::is_internal_discovery_name;
 use crate::tool::{StructuredToolResult, Tool, ToolCategory, ToolExecutionContext};
 
 #[derive(Default)]
@@ -88,16 +89,33 @@ impl RepoMapTool {
     ) -> (String, serde_json::Value, bool) {
         let max_entries = Self::opt_bounded_usize(input, "max_entries", 300, 2000);
         let max_depth = Self::opt_bounded_usize(input, "max_depth", 2, 3);
+        let include_ignored = input
+            .get("include_ignored")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let filtered_by: Vec<&str> = if include_ignored {
+            Vec::new()
+        } else {
+            vec!["gitignore", "git_exclude", "ignore", "internal"]
+        };
+        let filter_summary = if filtered_by.is_empty() {
+            "none".to_string()
+        } else {
+            filtered_by.join(",")
+        };
         let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let mut entries: Vec<String> = Vec::new();
         let mut truncated = false;
         let walk = ignore::WalkBuilder::new(root)
             .hidden(false)
-            .git_ignore(true)
-            .git_exclude(true)
-            .ignore(true)
+            .git_ignore(!include_ignored)
+            .git_exclude(!include_ignored)
+            .ignore(!include_ignored)
             .follow_links(false)
             .max_depth(Some(max_depth))
+            .filter_entry(move |entry| {
+                include_ignored || !is_internal_discovery_name(entry.file_name())
+            })
             .build();
         for entry in walk {
             if entries.len() >= max_entries {
@@ -127,7 +145,7 @@ impl RepoMapTool {
         }
         entries.sort();
         let body = format!(
-            "[local_tree root={} entries={} truncated={truncated}]\n{}",
+            "[repo_map fallback] remote lookup failed (no_native_tree); local tree follows\n[local_tree root={} entries={} truncated={truncated} include_ignored={include_ignored} filtered_by={filter_summary}]\n{}",
             root.display(),
             entries.len(),
             entries.join("\n")
@@ -140,9 +158,13 @@ impl RepoMapTool {
         let truncated = truncated || capped_truncated;
         let value = serde_json::json!({
             "status": "local_tree",
+            "fallback": "local",
+            "remote_status": "no_native_tree",
             "root": root.display().to_string(),
             "entries": entries,
             "truncated": truncated,
+            "include_ignored": include_ignored,
+            "filtered_by": filtered_by,
         });
         (capped, value, truncated)
     }
@@ -150,6 +172,10 @@ impl RepoMapTool {
 
 #[async_trait]
 impl Tool for RepoMapTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "repo_map"
     }
@@ -159,8 +185,9 @@ impl Tool for RepoMapTool {
          not the local checkout. \
          Returns a tree of files and directories. If the backend has no native tree for the \
          repo (remote-only or unmapped, status no_native_tree) and a local root is bound, the structured path \
-         returns a bounded local tree of the authorized checkout instead (LocalTrusted, bounded by \
-         max_entries/max_depth, capped by max_repo_map_output_chars); with no authorized local root it \
+         returns a bounded local tree of the authorized checkout instead (LocalTrusted, reports its \
+         active ignore filters including internal for .git/.codegg, supports include_ignored:true, is bounded by max_entries/max_depth, and is \
+         capped by max_repo_map_output_chars; the output starts with a [repo_map fallback] line naming no_native_tree and the value reports fallback: local with remote_status: no_native_tree); with no authorized local root it \
          auto-prefixes [local_scope reason] and suggests the list/glob fallback instead. Local retrieval \
          uses the daemon-authorized root with workspace_root fallback and a typed reason when \
          unbound. Pass detail='summary' (or compact:true) for a compact canonical_name/path/description \
@@ -191,6 +218,10 @@ impl Tool for RepoMapTool {
                 },
                 "include_files": { "type": "boolean", "description": "Include file entries" },
                 "include_directories": { "type": "boolean", "description": "Include directory entries" },
+                "include_ignored": {
+                    "type": "boolean",
+                    "description": "Include entries excluded by ignore rules in the local fallback (default false)"
+                },
                 "include_ci": { "type": "boolean", "description": "Include CI configuration details" },
                 "include_security": { "type": "boolean", "description": "Include security policy details" },
                 "compact": {
@@ -211,7 +242,7 @@ impl Tool for RepoMapTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: specialist map variant is deferred; discover via `tool_search`.
+    /// Specialist map variant is deferred; discover via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }
@@ -316,15 +347,63 @@ mod tests {
         let (output, value, truncated) =
             RepoMapTool::local_tree_fallback(&serde_json::json!({}), dir.path(), 15_000);
         assert!(!truncated);
+        assert!(
+            output.starts_with(
+                "[repo_map fallback] remote lookup failed (no_native_tree); local tree follows"
+            ),
+            "fallback line must lead, got: {output}"
+        );
         assert!(output.contains("[local_tree"));
         assert!(output.contains("a.txt"));
         assert!(output.contains("sub/"));
         assert_eq!(value["status"], "local_tree");
+        assert_eq!(value["fallback"], "local");
+        assert_eq!(value["remote_status"], "no_native_tree");
         let entries = value["entries"].as_array().expect("entry array");
         let names: Vec<&str> = entries.iter().filter_map(|v| v.as_str()).collect();
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(names, sorted, "entries are sorted lexicographically");
+    }
+
+    #[test]
+    fn local_tree_fallback_discloses_ignore_filters_and_can_include_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".ignore"), "ignored.txt\n").unwrap();
+        std::fs::write(dir.path().join("ignored.txt"), "ignored").unwrap();
+        std::fs::write(dir.path().join(".hidden.txt"), "visible").unwrap();
+
+        let (filtered_output, filtered_value, truncated) =
+            RepoMapTool::local_tree_fallback(&serde_json::json!({}), dir.path(), 15_000);
+        assert!(!truncated);
+        assert!(filtered_output.contains("filtered_by=gitignore,git_exclude,ignore,internal"));
+        assert_eq!(
+            filtered_value["filtered_by"],
+            serde_json::json!(["gitignore", "git_exclude", "ignore", "internal"])
+        );
+        let filtered_entries = filtered_value["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry.as_str())
+            .collect::<Vec<_>>();
+        assert!(!filtered_entries.contains(&"ignored.txt"));
+        assert!(filtered_entries.contains(&".hidden.txt"));
+
+        let (included_output, included_value, truncated) = RepoMapTool::local_tree_fallback(
+            &serde_json::json!({"include_ignored": true}),
+            dir.path(),
+            15_000,
+        );
+        assert!(!truncated);
+        assert!(included_output.contains("filtered_by=none"));
+        assert_eq!(included_value["filtered_by"], serde_json::json!([]));
+        assert!(included_value["include_ignored"].as_bool().unwrap());
+        assert!(included_value["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.as_str() == Some("ignored.txt")));
     }
 
     #[test]
@@ -408,5 +487,28 @@ mod tests {
         assert!(desc.contains("max_entries/max_depth"));
         assert!(desc.contains("Remote results are"));
         assert!(!desc.contains("All results are"));
+    }
+
+    #[test]
+    fn local_tree_fallback_skips_git_and_codegg_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".codegg/runs")).unwrap();
+        std::fs::write(dir.path().join(".git/hooks/pre-commit.sample"), "x").unwrap();
+        std::fs::write(dir.path().join(".codegg/runs/run.json"), "x").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+        let (output, _, truncated) =
+            RepoMapTool::local_tree_fallback(&serde_json::json!({}), dir.path(), 15_000);
+        assert!(!truncated);
+        assert!(output.contains("a.txt"), "{output}");
+        assert!(!output.contains(".git"), "{output}");
+        assert!(!output.contains(".codegg"), "{output}");
+        let (included, _, _) = RepoMapTool::local_tree_fallback(
+            &serde_json::json!({"include_ignored": true}),
+            dir.path(),
+            15_000,
+        );
+        assert!(included.contains(".git"), "{included}");
+        assert!(included.contains(".codegg"), "{included}");
     }
 }

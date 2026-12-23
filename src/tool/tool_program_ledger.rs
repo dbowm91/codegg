@@ -72,7 +72,7 @@ struct JournalDivergence {
     diverged_at: i64,
 }
 
-/// M014-C19: Cross-process lock guard for journal operations.
+/// Cross-process lock guard for journal operations.
 enum LockGuard {
     #[cfg(unix)]
     Unix { _file: std::fs::File },
@@ -83,7 +83,7 @@ enum LockGuard {
 #[derive(Clone)]
 pub struct ToolProgramLedger {
     base_dir: PathBuf,
-    /// M014-C19: Lock directory for cross-process journal locking.
+    /// Lock directory for cross-process journal locking.
     /// Each program gets a lock file in this directory; the lock is
     /// acquired via `flock` (Unix) for true cross-process safety.
     lock_dir: PathBuf,
@@ -96,7 +96,7 @@ impl ToolProgramLedger {
         Self { base_dir, lock_dir }
     }
 
-    /// M014-C19: Acquire a cross-process lock for the given program.
+    /// Acquire a cross-process lock for the given program.
     /// Uses `flock` on Unix for true cross-process safety; falls back
     /// to no lock on platforms without `flock` (single-process only).
     fn acquire_lock(&self, program_id: &str) -> Result<Option<LockGuard>, ToolProgramLedgerError> {
@@ -332,7 +332,7 @@ impl ToolProgramLedger {
             .collect())
     }
 
-    /// M014-C11: Load the latest valid checkpoint for restart replay.
+    /// Load the latest valid checkpoint for restart replay.
     /// Returns `None` if no checkpoint exists.
     pub fn load_latest_checkpoint(&self, program_id: &str) -> Option<InterpreterCheckpoint> {
         self.read_journal(program_id)

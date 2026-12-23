@@ -39,7 +39,7 @@ pub(super) const LANDLOCK_LIMITS: &[&str] = &[
 ];
 
 /// Stated when the host cannot obtain the ABI 6 scope. The scope is never
-/// reported as a guarantee the mechanism did not obtain (ADR-0061 §4).
+/// reported as a guarantee the mechanism did not obtain (ADR-0061).
 #[cfg(any(target_os = "linux", test))]
 const PROCESS_SCOPE_ABSENT_LIMIT: &str =
     "Landlock ABI 6 process scope not obtained: signals and abstract AF_UNIX sockets are not isolated";
@@ -201,7 +201,7 @@ pub fn apply(spec: &SandboxLaunchSpec) -> Result<BackendEnforcement, String> {
     }
 }
 
-/// Apply the M004 Landlock ABI 6 IPC scopes without adding filesystem or
+/// Apply the Landlock ABI 6 IPC scopes without adding filesystem or
 /// network restrictions. Only the Bubblewrap route calls this. A scope-only
 /// layer after a filesystem ruleset is initially denied Refer and returns
 /// EXDEV for a cross-directory rename; the default route must not call it.
@@ -237,7 +237,7 @@ pub fn apply_process_scopes() -> Result<u32, String> {
 }
 
 /// Read-only qualification check for the exact signal and abstract-socket
-/// scopes required by M004.
+/// scopes the sandbox needs.
 #[cfg(target_os = "linux")]
 pub fn probe_process_scopes() -> Result<(), String> {
     use landlock::{Access, CompatLevel, Compatible, Ruleset, RulesetAttr, Scope, ABI};

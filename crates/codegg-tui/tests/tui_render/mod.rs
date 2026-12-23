@@ -1,4 +1,4 @@
-//! Consolidated terminal UI rendering, panels, the composer, and project surfaces integration test family (M004).
+//! Consolidated terminal UI rendering, panels, the composer, and project surfaces integration test family.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
 //! therefore its own Cargo test executable — N executables for N files.
@@ -109,6 +109,9 @@ pub mod tui_file_tree_cost;
 #[path = "tui_chat_cost.inc"]
 pub mod tui_chat_cost;
 
+#[path = "tui_debug_panel.inc"]
+pub mod tui_debug_panel;
+
 #[path = "tui_transcript_cost.inc"]
 pub mod tui_transcript_cost;
 
@@ -178,6 +181,9 @@ pub mod tui_render_cost;
 #[path = "tui_render.inc"]
 pub mod tui_render;
 
+#[path = "narrow_terminal_surfaces.inc"]
+pub mod narrow_terminal_surfaces;
+
 #[path = "tui_sessions_pending_sections.inc"]
 pub mod tui_sessions_pending_sections;
 
@@ -186,6 +192,9 @@ pub mod tui_side_panels;
 
 #[path = "tui_theme_source_of_truth.inc"]
 pub mod tui_theme_source_of_truth;
+
+#[path = "tui_terminal_absence.inc"]
+pub mod tui_terminal_absence;
 
 #[path = "tui_usability_fixes.inc"]
 pub mod tui_usability_fixes;
@@ -196,8 +205,24 @@ pub mod user_prompt_queue_box;
 #[path = "workspace_m005_selected_project_chat.inc"]
 pub mod workspace_m005_selected_project_chat;
 
+#[path = "workspace_s007_identity_repair.inc"]
+pub mod workspace_s007_identity_repair;
+
 #[path = "workspace_postclosure_m002_task_cancellation.inc"]
 pub mod workspace_postclosure_m002_task_cancellation;
+
+#[path = "media_placeholder.inc"]
+pub mod media_placeholder;
+
+#[path = "media_attachments.inc"]
+pub mod media_attachments;
+#[path = "session_panel.inc"]
+pub mod session_panel;
+#[path = "session_panel_sections.inc"]
+pub mod session_panel_sections;
+
+#[path = "tui_empty_sections.inc"]
+pub mod tui_empty_sections;
 
 #[path = "invariants/mod.rs"]
 pub mod invariants;

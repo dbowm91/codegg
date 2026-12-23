@@ -9,18 +9,18 @@
 //!
 //! The second half was missing: a footer written as `"↑/↓ navigate  |  Enter
 //! select  |  Esc close"` inside a `Paragraph` is invisible to a scan that reads
-//! declarations, which is how two dialects survived a milestone named "one hint
-//! vocabulary". The painted read comes from the rendered frame, not the source —
+//! declarations, so it missed differences between rendered dialects. The painted read comes from the rendered frame, not the source —
 //! a regex over Rust strings misreads the language, and a row that is not
 //! painted cannot be reported.
 
 use std::sync::Arc;
 
 use codegg_tui::app::App;
+use codegg_tui::components::component::{Component, DialogType};
+use codegg_tui::components::dialogs::agents::AgentsDialog;
 use codegg_tui::input::InputMode;
 use codegg_tui::panels::{
-    agents::AgentsPanel, session::SessionPanel, terminal::TerminalPanel, PanelHints,
-    PanelPlacement, SidePanel,
+    session::SessionPanel, terminal::TerminalPanel, PanelHints, PanelPlacement, SidePanel,
 };
 use codegg_tui::theme::Theme;
 use ratatui::layout::Rect;
@@ -97,7 +97,11 @@ const FRAME_GLYPHS: &str = "│┃┆┊╎─━┄┅┈┉┌┐└┘├┤�
 /// row, and a split-diff body row is two columns joined by a `│`, so
 /// `-  1  │ let x = 1;` reads as two one-character hint items unless the rule is
 /// a boundary.
-const COLUMN_RULES: &[char] = &['│', '┃', '┆', '┊', '╎'];
+///
+/// `└` and `┘` are boundaries too: a **two-pane** box joins the panes' hints
+/// with `┘└`, and read as one row the second pane's `Esc` becomes the first
+/// pane's verb continuation — a finding about the reader.
+const COLUMN_RULES: &[char] = &['│', '┃', '┆', '┊', '╎', '└', '┘'];
 
 /// Brackets a hint may be wrapped in.
 ///
@@ -283,7 +287,7 @@ fn rendered_hints() -> Vec<(&'static str, String)> {
 ///
 /// This is the half the scan was missing: `/tree` declared `j/k move · e expand
 /// · f fork · enter select` and painted a pipe-separated row underneath it, and
-/// both the milestone and its corrective read green.
+/// both the declaration and rendered read green.
 fn painted_hints() -> Vec<(&'static str, String)> {
     let theme = Arc::new(Theme::dark());
     // The size the invariant harness measures every other property at, so a
@@ -301,17 +305,12 @@ fn painted_hints() -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// The side panels' hint rows and the composer's own row, each with whether it
-/// is rendered under a budget.
+/// The side panels' hint rows, each with whether it is rendered under a budget.
 ///
-/// These are the surfaces a reader spends the most time in, and until now the
-/// vocabulary check could not see them: it scanned `fixtures::dialogs()` only,
-/// so a panel that hand-formatted `j/k move | enter select` was caught by
-/// nothing. The panels render **unbounded** (`HintLine::render(0)`) because
-/// their row is given the column's width by the frame, while the composer row
-/// takes a real budget — which is why the exit-key rule applies to one and not
-/// the other.
-fn panel_and_row_hints() -> Vec<(&'static str, String, bool)> {
+/// The vocabulary check covers panel hints and the composer's contextual
+/// space-menu entries. Panels render unbounded hints because the frame supplies
+/// the row width; composer entries come from `composer_verb_entries`.
+fn panel_hints() -> Vec<(&'static str, String, bool)> {
     let hints = PanelHints {
         focused: true,
         placement: PanelPlacement::Right,
@@ -322,15 +321,24 @@ fn panel_and_row_hints() -> Vec<(&'static str, String, bool)> {
     if let Some(hint) = SessionPanel.composer_hints(&hints) {
         rows.push(("PanelSession", hint, false));
     }
-    if let Some(hint) = AgentsPanel::default().composer_hints(&hints) {
-        rows.push(("PanelAgents", hint, false));
+    // The agents surface is one widget shown as a box or as a docked panel, so
+    // there is no bespoke panel type to ask: the row is read from the box the
+    // real command mounts, roster and all.
+    let mut agents_app = App::new_for_testing("/tmp".to_string());
+    agents_app.process_msg(codegg_tui::app::TuiMsg::OpenAgentDialog);
+    if let Some(hint) = agents_app
+        .focus_manager
+        .with_dialog::<AgentsDialog, _>(DialogType::Agents, |dialog| dialog.keymap_hint_line())
+        .flatten()
+    {
+        rows.push(("PanelAgents", hint.render(0), false));
     }
-    if let Some(hint) = TerminalPanel::default().composer_hints(&hints) {
+    let mut terminal = TerminalPanel::default();
+    // A terminal panel declines hints until a terminal attaches; attach one
+    // so the scan sees the reading-mode verbs the panel advertises.
+    terminal.show(Some("t-1"));
+    if let Some(hint) = terminal.composer_hints(&hints) {
         rows.push(("PanelTerminal", hint, false));
-    }
-    let mut app = App::new_for_testing("/tmp".to_string());
-    if let Some(hint) = app.composer_hint_text_bounded(0) {
-        rows.push(("ComposerRow", hint, true));
     }
     rows
 }
@@ -339,7 +347,8 @@ fn panel_and_row_hints() -> Vec<(&'static str, String, bool)> {
 /// "a verb disappeared", and a surface that stops advertising is a failure.
 const RECORDED: &[(&str, &str)] = &[
     ("Tree", "j/k move · e expand · f fork · enter select"),
-    ("Files", "j/k move · ^d/^u page · l/→ peek · h/← up · enter toggle · i filter · r refresh · q/⇧Q close"),
+    ("Files", "j/k move · ^d/^u page · l/→ peek · h/← up · enter toggle · i filter · n new file · d new dir · r rename · u undo · ⇧U redo · ⇧D duplicate · ⇧C copy name · ⇧P paste · Delete trash · ⇧Delete delete permanently · ^r refresh · q/⇧Q close"),
+    ("Agents", "a new · q close"),
     ("Theme", "j/k navigate · enter apply"),
     ("Mcp", "j/k move · enter actions"),
     ("Diff", "j/k scroll · PgUp/PgDn page · s side-by-side · Home/End jump"),
@@ -361,7 +370,7 @@ const RECORDED: &[(&str, &str)] = &[
     ("GoalShow", "j/k scroll"),
     ("MemoryResults", "j/k scroll"),
     ("DoctorReport", "j/k scroll"),
-    ("Logs", "j/k scroll"),
+    ("Logs", "j/k scroll · i filter"),
     ("Collaborators", "j/k scroll"),
     ("Team", "j/k scroll"),
     ("Control", "j/k scroll"),
@@ -370,7 +379,7 @@ const RECORDED: &[(&str, &str)] = &[
 #[test]
 fn every_surface_hint_uses_the_one_vocabulary() {
     let dialogs = rendered_hints();
-    let panels = panel_and_row_hints();
+    let panels = panel_hints();
     // The floor is the measured count, not a comfortable fraction of it: a
     // floor far below the real surface count lets half the scan disappear and
     // still pass, which is the failure mode this check exists to prevent. Add
@@ -436,10 +445,17 @@ fn every_painted_advertisement_row_uses_the_one_vocabulary() {
 
 /// The measured number of advertisement rows the fixture table paints.
 ///
-/// 47 at the content-bearing table — a row count, not a surface count, because
-/// `/session` paints five and `/mcp` three. Raise it with a surface that paints a
-/// row: a scan that finds fewer rows than the product has stopped looking.
-const PAINTED_ROW_FLOOR: usize = 47;
+/// 46 at the content-bearing table — a row count, not a surface count, because
+/// `/mcp` paints two (one per pane) and `/session` paints one.
+///
+/// One surface is gone: the agent selector box is deleted (ADR-0078 / D5),
+/// so the fixture table paints one row fewer and the floor drops with it. The
+/// panel that replaced it advertises its keys from `composer_hints`, which the
+/// panel half of this scan measures, not this one.
+///
+/// Raise it with a surface that paints a row: a scan that finds fewer rows
+/// than the product has stopped looking.
+const PAINTED_ROW_FLOOR: usize = 46;
 
 const CONVERTED_FOOTERS: &[(&str, &str)] = &[
     ("Plugin", "Esc close · j/k scroll"),

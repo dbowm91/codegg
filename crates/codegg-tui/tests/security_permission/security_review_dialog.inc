@@ -78,14 +78,14 @@ fn security_review_hunk_filter_clamps_selection() {
     assert!(all_count > 0, "should have items");
 
     // Set selection beyond the hunk-backed subset
-    dialog.selected_index = all_count; // out of bounds
+    dialog.cursor.set_index(all_count); // out of bounds
     dialog.filter = SecurityReviewFilter::HunkBacked;
     dialog.set_receipt(Some(receipt));
     // After filter change, selection should be clamped
     assert!(
-        dialog.selected_index < dialog.visible_items.len(),
+        dialog.selected_index() < dialog.visible_items.len(),
         "selection should be clamped after HunkBacked filter, got {} (len={})",
-        dialog.selected_index,
+        dialog.selected_index(),
         dialog.visible_items.len()
     );
 }
@@ -205,7 +205,7 @@ fn security_review_hunk_navigation_wraps_next_previous() {
     assert_eq!(dialog.visible_items.len(), 3);
 
     // Start at index 0 (Finding A, hunk-backed)
-    dialog.selected_index = 0;
+    dialog.cursor.set_index(0);
 
     // Press ] (next hunk) should move to index 2 (Finding C, hunk-backed)
     let key_next = crossterm::event::KeyEvent::new(
@@ -213,12 +213,17 @@ fn security_review_hunk_navigation_wraps_next_previous() {
         crossterm::event::KeyModifiers::NONE,
     );
     dialog.handle_key(key_next);
-    assert_eq!(dialog.selected_index, 2, "next hunk from A should go to C");
+    assert_eq!(
+        dialog.selected_index(),
+        2,
+        "next hunk from A should go to C"
+    );
 
     // Press ] again should wrap to index 0 (Finding A)
     dialog.handle_key(key_next);
     assert_eq!(
-        dialog.selected_index, 0,
+        dialog.selected_index(),
+        0,
         "next hunk from C should wrap to A"
     );
 
@@ -229,13 +234,18 @@ fn security_review_hunk_navigation_wraps_next_previous() {
     );
     dialog.handle_key(key_prev);
     assert_eq!(
-        dialog.selected_index, 2,
+        dialog.selected_index(),
+        2,
         "prev hunk from A should wrap to C"
     );
 
     // Press [ again should go to index 0
     dialog.handle_key(key_prev);
-    assert_eq!(dialog.selected_index, 0, "prev hunk from C should go to A");
+    assert_eq!(
+        dialog.selected_index(),
+        0,
+        "prev hunk from C should go to A"
+    );
 }
 
 #[test]

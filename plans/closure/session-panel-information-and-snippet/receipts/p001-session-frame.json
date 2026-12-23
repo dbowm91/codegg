@@ -1,0 +1,667 @@
+{
+  "captured_at": "2026-12-04T21:01:45.311002+00:00",
+  "commands": [
+    {
+      "argv": [
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg",
+        "validate",
+        "--config",
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/workspace/.codegg/codegg.jsonc"
+      ],
+      "command": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg validate --config /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/workspace/.codegg/codegg.jsonc",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/workspace",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:00:34.974186+00:00",
+      "label": "validate-isolated-config",
+      "started_at": "2026-12-04T21:00:34.894373+00:00",
+      "stderr": "commands/01-validate-isolated-config.stderr.txt",
+      "stdout": "commands/01-validate-isolated-config.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "run",
+        "--backend",
+        "xtermjs",
+        "--cols",
+        "150",
+        "--rows",
+        "45",
+        "--cwd",
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/workspace",
+        "--env",
+        "HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/home",
+        "--env",
+        "XDG_CONFIG_HOME=/tmp/p001c-98897",
+        "--env",
+        "XDG_DATA_HOME=/tmp/p001x-98897",
+        "--env",
+        "TMPDIR=/tmp/p001t-98897",
+        "--env",
+        "CODEGG_DAEMON_HOME=/tmp/p001d-98897",
+        "--env",
+        "CODEGG_DATA_HOME=/tmp/p001b-98897",
+        "--env",
+        "CODEGG_TUI_CONFIG=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/workspace/.codegg/codegg.jsonc",
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 run --backend xtermjs --cols 150 --rows 45 --cwd /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/workspace --env HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/home --env XDG_CONFIG_HOME=/tmp/p001c-98897 --env XDG_DATA_HOME=/tmp/p001x-98897 --env TMPDIR=/tmp/p001t-98897 --env CODEGG_DAEMON_HOME=/tmp/p001d-98897 --env CODEGG_DATA_HOME=/tmp/p001b-98897 --env CODEGG_TUI_CONFIG=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/workspace/.codegg/codegg.jsonc /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/workspace",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:00:35.086062+00:00",
+      "label": "launch-tui-150x45",
+      "started_at": "2026-12-04T21:00:34.974455+00:00",
+      "stderr": "commands/02-launch-tui-150x45.stderr.txt",
+      "stdout": "commands/02-launch-tui-150x45.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "expect",
+        "text",
+        "Type a prompt to begin",
+        "--timeout",
+        "30000"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 expect text 'Type a prompt to begin' --timeout 30000",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:00:36.984532+00:00",
+      "label": "expect-initial-composer",
+      "started_at": "2026-12-04T21:00:35.086282+00:00",
+      "stderr": "commands/03-expect-initial-composer.stderr.txt",
+      "stdout": "commands/03-expect-initial-composer.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "submit",
+        "Please return a short greeting."
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 submit 'Please return a short greeting.'",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:00:37.019115+00:00",
+      "label": "submit-prompt",
+      "started_at": "2026-12-04T21:00:36.988580+00:00",
+      "stderr": "commands/04-submit-prompt.stderr.txt",
+      "stdout": "commands/04-submit-prompt.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "expect",
+        "text",
+        "P001_STREAMING",
+        "--timeout",
+        "45000"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 expect text P001_STREAMING --timeout 45000",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:00:37.920492+00:00",
+      "label": "expect-stream-marker",
+      "started_at": "2026-12-04T21:00:37.019321+00:00",
+      "stderr": "commands/05-expect-stream-marker.stderr.txt",
+      "stdout": "commands/05-expect-stream-marker.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "expect",
+        "text",
+        "working",
+        "--timeout",
+        "5000"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 expect text working --timeout 5000",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:00:37.969259+00:00",
+      "label": "expect-working-status",
+      "started_at": "2026-12-04T21:00:37.920696+00:00",
+      "stderr": "commands/06-expect-working-status.stderr.txt",
+      "stdout": "commands/06-expect-working-status.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "expect",
+        "text",
+        "P001_DONE",
+        "--timeout",
+        "30000"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 expect text P001_DONE --timeout 30000",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:00:38.075975+00:00",
+      "label": "expect-completed-answer",
+      "started_at": "2026-12-04T21:00:38.024895+00:00",
+      "stderr": "commands/07-expect-completed-answer.stderr.txt",
+      "stdout": "commands/07-expect-completed-answer.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "expect",
+        "text",
+        "STATUS idle",
+        "--timeout",
+        "20000"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 expect text 'STATUS idle' --timeout 20000",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 1,
+      "finished_at": "2026-12-04T21:00:58.136709+00:00",
+      "label": "expect-idle-status",
+      "started_at": "2026-12-04T21:00:38.077944+00:00",
+      "stderr": "commands/08-expect-idle-status.stderr.txt",
+      "stdout": "commands/08-expect-idle-status.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "expect",
+        "text",
+        "SPEED (TURN)",
+        "--timeout",
+        "25000"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 expect text 'SPEED (TURN)' --timeout 25000",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 1,
+      "finished_at": "2026-12-04T21:01:23.206004+00:00",
+      "label": "expect-whole-turn-speed",
+      "started_at": "2026-12-04T21:00:58.136875+00:00",
+      "stderr": "commands/09-expect-whole-turn-speed.stderr.txt",
+      "stdout": "commands/09-expect-whole-turn-speed.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "expect",
+        "text",
+        "HIT / READ / NEW",
+        "--timeout",
+        "10000"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 expect text 'HIT / READ / NEW' --timeout 10000",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 1,
+      "finished_at": "2026-12-04T21:01:33.276266+00:00",
+      "label": "expect-cache-readout",
+      "started_at": "2026-12-04T21:01:23.206494+00:00",
+      "stderr": "commands/10-expect-cache-readout.stderr.txt",
+      "stdout": "commands/10-expect-cache-readout.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--json",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "state"
+      ],
+      "command": "tui-test --json --session p001-session-20261204T210034Z-98897 state",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:01:33.321006+00:00",
+      "label": "state-150x45",
+      "started_at": "2026-12-04T21:01:33.276496+00:00",
+      "stderr": "commands/11-state-150x45.stderr.txt",
+      "stdout": "commands/11-state-150x45.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "screenshot",
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-150x45.png"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-150x45.png",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:01:34.737539+00:00",
+      "label": "screenshot-150x45",
+      "started_at": "2026-12-04T21:01:33.321190+00:00",
+      "stderr": "commands/12-screenshot-150x45.stderr.txt",
+      "stdout": "commands/12-screenshot-150x45.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "text",
+        "--full"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 text --full",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:01:34.763614+00:00",
+      "label": "text-150x45",
+      "started_at": "2026-12-04T21:01:34.737794+00:00",
+      "stderr": "commands/13-text-150x45.stderr.txt",
+      "stdout": "commands/13-text-150x45.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "resize",
+        "240",
+        "45"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 resize 240 45",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:01:34.803770+00:00",
+      "label": "resize-terminal-240x45",
+      "started_at": "2026-12-04T21:01:34.764655+00:00",
+      "stderr": "commands/14-resize-terminal-240x45.stderr.txt",
+      "stdout": "commands/14-resize-terminal-240x45.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "expect",
+        "text",
+        "SPEED (TURN)",
+        "--timeout",
+        "10000"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 expect text 'SPEED (TURN)' --timeout 10000",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 1,
+      "finished_at": "2026-12-04T21:01:44.889501+00:00",
+      "label": "expect-speed-after-resize",
+      "started_at": "2026-12-04T21:01:34.803957+00:00",
+      "stderr": "commands/15-expect-speed-after-resize.stderr.txt",
+      "stdout": "commands/15-expect-speed-after-resize.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--json",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "state"
+      ],
+      "command": "tui-test --json --session p001-session-20261204T210034Z-98897 state",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:01:44.939475+00:00",
+      "label": "state-240x45",
+      "started_at": "2026-12-04T21:01:44.889803+00:00",
+      "stderr": "commands/16-state-240x45.stderr.txt",
+      "stdout": "commands/16-state-240x45.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "screenshot",
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-240x45.png"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 screenshot /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-240x45.png",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:01:45.015174+00:00",
+      "label": "screenshot-240x45",
+      "started_at": "2026-12-04T21:01:44.939696+00:00",
+      "stderr": "commands/17-screenshot-240x45.stderr.txt",
+      "stdout": "commands/17-screenshot-240x45.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "text",
+        "--full"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 text --full",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:01:45.060971+00:00",
+      "label": "text-240x45",
+      "started_at": "2026-12-04T21:01:45.015339+00:00",
+      "stderr": "commands/18-text-240x45.stderr.txt",
+      "stdout": "commands/18-text-240x45.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "close",
+        "--all"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 close --all",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:01:45.133576+00:00",
+      "label": "close-session-all",
+      "started_at": "2026-12-04T21:01:45.062185+00:00",
+      "stderr": "commands/19-close-session-all.stderr.txt",
+      "stdout": "commands/19-close-session-all.stdout.txt"
+    },
+    {
+      "argv": [
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg",
+        "daemon",
+        "stop"
+      ],
+      "command": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg daemon stop",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 0,
+      "finished_at": "2026-12-04T21:01:45.186700+00:00",
+      "label": "stop-isolated-codegg-daemon",
+      "started_at": "2026-12-04T21:01:45.133852+00:00",
+      "stderr": "commands/20-stop-isolated-codegg-daemon.stderr.txt",
+      "stdout": "commands/20-stop-isolated-codegg-daemon.stdout.txt"
+    },
+    {
+      "argv": [
+        "tui-test",
+        "--session",
+        "p001-session-20261204T210034Z-98897",
+        "daemon",
+        "stop"
+      ],
+      "command": "tui-test --session p001-session-20261204T210034Z-98897 daemon stop",
+      "cwd": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+      "exit_code": 3,
+      "finished_at": "2026-12-04T21:01:45.191409+00:00",
+      "label": "stop-tui-test-daemon",
+      "started_at": "2026-12-04T21:01:45.186885+00:00",
+      "stderr": "commands/21-stop-tui-test-daemon.stderr.txt",
+      "stdout": "commands/21-stop-tui-test-daemon.stdout.txt"
+    }
+  ],
+  "criterion_1_met": false,
+  "failures": [
+    "expect-idle-status: text not observed: 'STATUS idle'",
+    "expect-whole-turn-speed: text not observed: 'SPEED (TURN)'",
+    "expect-cache-readout: text not observed: 'HIT / READ / NEW'",
+    "expect-speed-after-resize: text not observed: 'SPEED (TURN)'"
+  ],
+  "isolation": {
+    "daemon_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/daemon",
+    "data_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/data",
+    "home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/home",
+    "provider": "127.0.0.1 loopback-only OpenAI-compatible deterministic stub",
+    "run_dir": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897",
+    "tmp": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/tmp",
+    "workspace": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/workspace",
+    "xdg_config": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/xdg-config",
+    "xdg_data": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/xdg-data"
+  },
+  "milestone": "P001",
+  "missing_rows": [
+    {
+      "fact": "last_turn_age",
+      "frame": "150x45",
+      "reason": "The completed-turn tui-test text frame did not contain a value row for this fact."
+    },
+    {
+      "fact": "cache_hit_rate_read_and_new",
+      "frame": "150x45",
+      "reason": "The completed-turn tui-test text frame did not contain a value row for this fact."
+    },
+    {
+      "fact": "whole_turn_speed",
+      "frame": "150x45",
+      "reason": "The completed-turn tui-test text frame did not contain a value row for this fact."
+    },
+    {
+      "fact": "last_turn_age",
+      "frame": "240x45",
+      "reason": "The completed-turn tui-test text frame did not contain a value row for this fact."
+    },
+    {
+      "fact": "cache_hit_rate_read_and_new",
+      "frame": "240x45",
+      "reason": "The completed-turn tui-test text frame did not contain a value row for this fact."
+    },
+    {
+      "fact": "whole_turn_speed",
+      "frame": "240x45",
+      "reason": "The completed-turn tui-test text frame did not contain a value row for this fact."
+    }
+  ],
+  "result": {
+    "cache_row_observed": false,
+    "completed_answer_observed": true,
+    "completed_turn_status_observed": true,
+    "criterion_1_met": false,
+    "durable_turn_receipt": {
+      "accepted_at_ms": 1796418037283,
+      "principal_id": "local-owner",
+      "request_sha256": "647a8445e470e4c1c8ddce7c5f141f69204a2c1fd8df8a94570012f3be7d20c3",
+      "session_id": "527fae04-e465-405d-9ac1-f28216969143",
+      "status": "completed",
+      "submission_id": "02a7e8e6-0f2f-4abc-9270-f433ec1b9a1c",
+      "turn_id": "turn-2a79c1cb-2f4e-4106-adb5-fa24b1bd9dc3",
+      "updated_at_ms": 1796418038056
+    },
+    "frames": {
+      "150x45": {
+        "name": "with-session-150x45",
+        "observed_facts": {
+          "cache_hit_rate_read_and_new": false,
+          "context_used_and_limit": true,
+          "last_turn_age": false,
+          "model": true,
+          "provider": true,
+          "session_id": true,
+          "status": true,
+          "thinking": true,
+          "whole_turn_speed": false
+        },
+        "observed_rows": {
+          "cache_hit_read_new": null,
+          "context_used_limit": "\u2502                                                                                                                       \u2502USED / LIMIT 64 / 128000  0%\u2588",
+          "last_turn_age": null,
+          "model": "\u2502                                                                                                                       \u2502MODEL                       \u2588",
+          "provider": "\u2502                                                                                                                       \u2502PROVIDER              openai\u2588",
+          "session_id": "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u250c Session \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2588",
+          "speed_label": null,
+          "speed_value": null,
+          "status": "\u2502P001_STREAMING P001_DONE                                                                                               \u2502STATUS                  idle\u2588",
+          "thinking": "\u2502                                                                                                                       \u2502THINKING             default\u2588",
+          "vitals_header": "\u2502\u2502 Please return a short greeting.                                                                                      \u2502VITALS                      \u2588"
+        },
+        "png": "plans/closure/session-panel-information-and-snippet/receipts/p001-session-150x45.png",
+        "png_bytes": 175706,
+        "png_sha256": "785a705fd3539c9a023419dc12ac1c5c11faabdd1b3c9de2e49c4ea6787fdfd9",
+        "terminal_grid": {
+          "columns": 150,
+          "launch_or_resize_command": "tui-test --session p001-session-20261204T210034Z-98897 run --backend xtermjs --cols 150 --rows 45 --cwd /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/workspace ... /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg",
+          "rows": 45,
+          "tui_test_state": {
+            "data": {
+              "bell_count": 0,
+              "colors": {
+                "background": "#000000",
+                "cursor": "#c0c0c0",
+                "foreground": "#c0c0c0",
+                "palette": {}
+              },
+              "cols": 150,
+              "cursor": {
+                "color": "#c0c0c0",
+                "shape": "block",
+                "visible": true,
+                "x": 1,
+                "y": 41
+              },
+              "cwd": null,
+              "exit_signal": null,
+              "exited": null,
+              "last_command": null,
+              "last_exit": null,
+              "modes": {
+                "alternate_screen": true,
+                "application_cursor_keys": false,
+                "application_keypad": false,
+                "bracketed_paste": true,
+                "cursor_visible": true,
+                "focus_events": false,
+                "insert": false,
+                "origin": false,
+                "wraparound": true
+              },
+              "mouse_mode": "motion",
+              "ready": false,
+              "rows": 45,
+              "session_shell": null,
+              "text": "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u250c Session \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2588\n\u2502\u2502 Please return a short greeting.                                                                                      \u2502VITALS                      \u2588\n\u2502P001_STREAMING P001_DONE                                                                                               \u2502STATUS                  idle\u2588\n\u2502                                                                                                                       \u2502SESSION             527fae04\u2588\n\u2502                                                                                                                       \u2502\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2588\n\u2502                                                                                                                       \u2502MODEL                       \u2588\n\u2502                                                                                                                       \u2502MODEL            gpt-4o-mini\u2588\n\u2502                                                                                                                       \u2502PROVIDER              openai\u2588\n\u2502                                                                                                                       \u2502THINKING             default\u2588\n\u2502                                                                                                                       \u2502\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2588\n\u2502                                                                                                                       \u2502CONTEXT                     \u2588\n\u2502                                                                                                                       \u2502USED / LIMIT 64 / 128000  0%\u2588\n\u2502                                                                                                                       \u2502\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591        \u2588\n\u2502                                                                                                                       \u2502\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2588\n\u2502                                                                                                                       \u2502                            \u2588\n\u2502                                                                                                                       \u2502P001_STREAMING P001_DONE    \u2588\n\u2502                                                                                                                       \u2502id: 527fae04                \u2588\n\u2502                                                                                                                       \u2502                            \u2588\n\u2502                                                                                                                       \u2502 Git                        \u2551\n\u2502                                                                                                                       \u2502branch: feat/auto-2026112\u2026  \u2551\n\u2502                                                                                                                       \u2502status: 233 unstaged, 46 unt\u2551\n\u2502                                                                                                                       \u2502sync: \u219137 \u21930                \u2551\n\u2502                                                                                                                       \u2502                            \u2551\n\u2502                                                                                                                       \u2502 Config                     \u2551\n\u2502                                                                                                                       \u2502agent: build                \u2551\n\u2502                                                                                                                       \u2502provider: openai            \u2551\n\u2502                                                                                                                       \u2502model: gpt-4o-mini          \u2551\n\u2502                                                                                                                       \u2502                            \u2551\n\u2502                                                                                                                       \u2502[-]  Todos (0)              \u2551\n\u2502                                                                                                                       \u2502  No todos                  \u2551\n\u2502                                                                                                                       \u2502                            \u2551\n\u2502                                                                                                                       \u2502[-]  Subagents (0)          \u2551\n\u2502                                                                                                                       \u2502  No subagents              \u2551\n\u2502                                                                                                                       \u2502                            \u2551\n\u2502                                                                                                                       \u2502[-]  Jobs (0)               \u2551\n\u2502                                                                                                                       \u2502  No jobs                   \u2551\n\u2502                                                                                                                       \u2502                            \u2551\n\u2502                                                                                                                       \u2502 MCP Servers (1)            \u2551\n\u2502                                                                                                                       \u2502* eggsearch \u00b7 connected \u00b7\u2026  \u2551\n\u2502 \u258c Esc normal \u00b7 type                                                                                                   \u2502                            \u2551\n\u2502[INS] [build][LLM]  \u276f                                                                                                  \u2502 Skills (12)                \u2551\n\u2502Ask anything\u2026                                                                                                          \u2502[project] agent             \u2551\n\u2502                                                                                                                       \u2502    Agent loop orchestratio\u2026\u2551\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                            \u219364 \u219118 0% \u2502[project] architecture-re\u2026  \u2551\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2551",
+              "timeouts": {
+                "command": 30000,
+                "exit": 30000,
+                "idle": 5000,
+                "ready": 30000,
+                "text": 5000
+              },
+              "title": null
+            },
+            "ok": true
+          },
+          "tui_test_state_exit_code": 0
+        },
+        "text_snapshot": "plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/frame-150x45.txt"
+      },
+      "240x45": {
+        "name": "with-session-240x45",
+        "observed_facts": {
+          "cache_hit_rate_read_and_new": false,
+          "context_used_and_limit": true,
+          "last_turn_age": false,
+          "model": true,
+          "provider": true,
+          "session_id": true,
+          "status": true,
+          "thinking": true,
+          "whole_turn_speed": false
+        },
+        "observed_rows": {
+          "cache_hit_read_new": null,
+          "context_used_limit": "\u2502                                                                                                                                                                                                                 \u2502USED / LIMIT 64 / 128000  0%\u2588",
+          "last_turn_age": null,
+          "model": "\u2502                                                                                                                                                                                                                 \u2502MODEL                       \u2588",
+          "provider": "\u2502                                                                                                                                                                                                                 \u2502PROVIDER              openai\u2588",
+          "session_id": "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u250c Session \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2588",
+          "speed_label": null,
+          "speed_value": null,
+          "status": "\u2502P001_STREAMING P001_DONE                                                                                                                                                                                         \u2502STATUS                  idle\u2588",
+          "thinking": "\u2502                                                                                                                                                                                                                 \u2502THINKING             default\u2588",
+          "vitals_header": "\u2502\u2502 Please return a short greeting.                                                                                                                                                                                \u2502VITALS                      \u2588"
+        },
+        "png": "plans/closure/session-panel-information-and-snippet/receipts/p001-session-240x45.png",
+        "png_bytes": 195470,
+        "png_sha256": "fc4c241558b7e70ffe7d4844d946b164fb3948301103d9e410e4718327b4adb8",
+        "terminal_grid": {
+          "columns": 240,
+          "launch_or_resize_command": "tui-test --session p001-session-20261204T210034Z-98897 resize 240 45",
+          "rows": 45,
+          "tui_test_state": {
+            "data": {
+              "bell_count": 0,
+              "colors": {
+                "background": "#000000",
+                "cursor": "#c0c0c0",
+                "foreground": "#c0c0c0",
+                "palette": {}
+              },
+              "cols": 240,
+              "cursor": {
+                "color": "#c0c0c0",
+                "shape": "block",
+                "visible": true,
+                "x": 1,
+                "y": 41
+              },
+              "cwd": null,
+              "exit_signal": null,
+              "exited": null,
+              "last_command": null,
+              "last_exit": null,
+              "modes": {
+                "alternate_screen": true,
+                "application_cursor_keys": false,
+                "application_keypad": false,
+                "bracketed_paste": true,
+                "cursor_visible": true,
+                "focus_events": false,
+                "insert": false,
+                "origin": false,
+                "wraparound": true
+              },
+              "mouse_mode": "motion",
+              "ready": false,
+              "rows": 45,
+              "session_shell": null,
+              "text": "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u250c Session \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2588\n\u2502\u2502 Please return a short greeting.                                                                                                                                                                                \u2502VITALS                      \u2588\n\u2502P001_STREAMING P001_DONE                                                                                                                                                                                         \u2502STATUS                  idle\u2588\n\u2502                                                                                                                                                                                                                 \u2502SESSION             527fae04\u2588\n\u2502                                                                                                                                                                                                                 \u2502\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2588\n\u2502                                                                                                                                                                                                                 \u2502MODEL                       \u2588\n\u2502                                                                                                                                                                                                                 \u2502MODEL            gpt-4o-mini\u2588\n\u2502                                                                                                                                                                                                                 \u2502PROVIDER              openai\u2588\n\u2502                                                                                                                                                                                                                 \u2502THINKING             default\u2588\n\u2502                                                                                                                                                                                                                 \u2502\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2588\n\u2502                                                                                                                                                                                                                 \u2502CONTEXT                     \u2588\n\u2502                                                                                                                                                                                                                 \u2502USED / LIMIT 64 / 128000  0%\u2588\n\u2502                                                                                                                                                                                                                 \u2502\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591        \u2588\n\u2502                                                                                                                                                                                                                 \u2502\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2588\n\u2502                                                                                                                                                                                                                 \u2502                            \u2588\n\u2502                                                                                                                                                                                                                 \u2502P001_STREAMING P001_DONE    \u2588\n\u2502                                                                                                                                                                                                                 \u2502id: 527fae04                \u2588\n\u2502                                                                                                                                                                                                                 \u2502                            \u2588\n\u2502                                                                                                                                                                                                                 \u2502 Git                        \u2551\n\u2502                                                                                                                                                                                                                 \u2502branch: feat/auto-2026112\u2026  \u2551\n\u2502                                                                                                                                                                                                                 \u2502status: 233 unstaged, 46 unt\u2551\n\u2502                                                                                                                                                                                                                 \u2502sync: \u219137 \u21930                \u2551\n\u2502                                                                                                                                                                                                                 \u2502                            \u2551\n\u2502                                                                                                                                                                                                                 \u2502 Config                     \u2551\n\u2502                                                                                                                                                                                                                 \u2502agent: build                \u2551\n\u2502                                                                                                                                                                                                                 \u2502provider: openai            \u2551\n\u2502                                                                                                                                                                                                                 \u2502model: gpt-4o-mini          \u2551\n\u2502                                                                                                                                                                                                                 \u2502                            \u2551\n\u2502                                                                                                                                                                                                                 \u2502[-]  Todos (0)              \u2551\n\u2502                                                                                                                                                                                                                 \u2502  No todos                  \u2551\n\u2502                                                                                                                                                                                                                 \u2502                            \u2551\n\u2502                                                                                                                                                                                                                 \u2502[-]  Subagents (0)          \u2551\n\u2502                                                                                                                                                                                                                 \u2502  No subagents              \u2551\n\u2502                                                                                                                                                                                                                 \u2502                            \u2551\n\u2502                                                                                                                                                                                                                 \u2502[-]  Jobs (0)               \u2551\n\u2502                                                                                                                                                                                                                 \u2502  No jobs                   \u2551\n\u2502                                                                                                                                                                                                                 \u2502                            \u2551\n\u2502                                                                                                                                                                                                                 \u2502 MCP Servers (1)            \u2551\n\u2502                                                                                                                                                                                                                 \u2502* eggsearch \u00b7 connected \u00b7\u2026  \u2551\n\u2502 \u258c Esc normal \u00b7 type                                                                                                                                                                                             \u2502                            \u2551\n\u2502[INS] [build][LLM]  \u276f                                                                                                                                                                                            \u2502 Skills (12)                \u2551\n\u2502Ask anything\u2026                                                                                                                                                                                                    \u2502[project] agent             \u2551\n\u2502                                                                                                                                                                                                                 \u2502    Agent loop orchestratio\u2026\u2551\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                                                                                                                      \u219364 \u219118 0% \u2502[project] architecture-re\u2026  \u2551\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2551",
+              "timeouts": {
+                "command": 30000,
+                "exit": 30000,
+                "idle": 5000,
+                "ready": 30000,
+                "text": 5000
+              },
+              "title": null
+            },
+            "ok": true
+          },
+          "tui_test_state_exit_code": 0
+        },
+        "text_snapshot": "plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/frame-240x45.txt"
+      }
+    },
+    "idle_status_observed": false,
+    "initial_composer_observed": true,
+    "provider_events": "plans/closure/session-panel-information-and-snippet/receipts/p001-session-run-20261204T210034Z-98897/provider-events.jsonl",
+    "provider_sse_completed": true,
+    "provider_usage_event": {
+      "event": "usage_sent",
+      "timestamp_ns": 1796418038008304000,
+      "usage": {
+        "completion_tokens": 18,
+        "prompt_tokens": 64,
+        "prompt_tokens_details": {
+          "cached_tokens": 16
+        },
+        "total_tokens": 82
+      }
+    },
+    "speed_row_observed": false,
+    "stream_marker_observed": true,
+    "working_status_observed_while_stub_waited": true
+  },
+  "usage_caveat": "The stub explicitly reports its deterministic test usage counters; they are provider-wire values, not metering from an external model service."
+}

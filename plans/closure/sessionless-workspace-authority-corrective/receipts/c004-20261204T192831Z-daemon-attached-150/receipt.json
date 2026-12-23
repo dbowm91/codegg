@@ -1,0 +1,269 @@
+{
+  "milestone": "C004",
+  "kind": "live file-tree refresh receipt",
+  "captured_at": "2026-12-04T19:28:41.772550Z",
+  "run_dir": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T192831Z-daemon-attached-150",
+  "verdict": "fail",
+  "assertion_count": 13,
+  "failure": "TUI never showed a ready prompt",
+  "launch": {
+    "program": "target/debug/codegg",
+    "mode": "daemon-attached (default socket core)",
+    "args": [
+      "--cwd",
+      "$RECEIPT/workspace",
+      "--model",
+      "openai/gpt-4o-mini",
+      "--yolo",
+      "--sandbox",
+      "workspace-write"
+    ],
+    "backend": "xtermjs",
+    "size": {
+      "cols": 150,
+      "rows": 45
+    },
+    "session": "c004-daemon-attached-150"
+  },
+  "provider": {
+    "kind": "deterministic OpenAI-compatible loopback stub",
+    "endpoint": "http://127.0.0.1:59171/v1",
+    "stub_started_at": "2026-12-04T19:28:31.230328Z",
+    "stub_stopped_at": "2026-12-04T19:28:41.748382Z",
+    "requests": []
+  },
+  "isolation": {
+    "workspace": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T192831Z-daemon-attached-150/workspace",
+    "home": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T192831Z-daemon-attached-150/home",
+    "data": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T192831Z-daemon-attached-150/data",
+    "daemon": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T192831Z-daemon-attached-150/daemon",
+    "tmp": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T192831Z-daemon-attached-150/tmp",
+    "xdg_config": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T192831Z-daemon-attached-150/xdg-config",
+    "xdg_data": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T192831Z-daemon-attached-150/xdg-data",
+    "config": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T192831Z-daemon-attached-150/workspace/.codegg/codegg.jsonc"
+  },
+  "tool_call": {
+    "calls": [],
+    "note": "the stub, not the model, chose the path and content; the TUI executed the write tool call it received"
+  },
+  "marker": {
+    "relative_path": "C004_TREE_b071bb0e.txt",
+    "absolute_path": "$WORKSPACE/C004_TREE_b071bb0e.txt",
+    "content": "C004 marker written by the write tool at 2026-12-04T19:28:31.221238Z\n",
+    "sha256": null,
+    "mtime_utc": null,
+    "existed_before_submit": false
+  },
+  "tree": {
+    "panel_column": null,
+    "marker_matches": [],
+    "marker_match_in_panel": null,
+    "marker_row": null,
+    "frame_line": null
+  },
+  "assertions": [
+    {
+      "name": "daemon log records FileChanged for the marker after the write",
+      "outcome": "fail",
+      "evidence": []
+    },
+    {
+      "name": "daemon log records a file_tree_listing task after the FileChanged",
+      "outcome": "fail",
+      "evidence": []
+    },
+    {
+      "name": "no stale file-change refresh was discarded",
+      "outcome": "pass",
+      "evidence": []
+    },
+    {
+      "name": "marker file exists",
+      "outcome": "fail",
+      "evidence": "$RECEIPT/workspace/C004_TREE_b071bb0e.txt"
+    },
+    {
+      "name": "marker content is exactly the tool-call content",
+      "outcome": "fail",
+      "evidence": null
+    },
+    {
+      "name": "marker absent from the frame before the turn",
+      "outcome": "pass",
+      "evidence": "find matched 0 time(s) before submit"
+    },
+    {
+      "name": "marker present in the frame after the turn",
+      "outcome": "fail",
+      "evidence": "find matched 0 time(s)"
+    },
+    {
+      "name": "marker match lies inside the Files panel",
+      "outcome": "fail",
+      "evidence": "panel column None; matches []"
+    },
+    {
+      "name": "turn completion observed",
+      "outcome": "fail",
+      "evidence": "C004_WRITE_DONE"
+    },
+    {
+      "name": "Files panel is docked while the composer is focused",
+      "outcome": "fail",
+      "evidence": "panel column before=None, after=None; composer insert mode=False"
+    },
+    {
+      "name": "no input command between the file write and the tree observation",
+      "outcome": "pass",
+      "evidence": "0 command(s) between; input commands: []"
+    },
+    {
+      "name": "TUI used the isolated daemon-attached transport",
+      "outcome": "pass",
+      "evidence": "default socket core mode; isolated daemon.log exists"
+    },
+    {
+      "name": "harness completed",
+      "outcome": "fail",
+      "evidence": "TUI never showed a ready prompt"
+    }
+  ],
+  "no_keystroke": {
+    "write_completed_at": null,
+    "tree_observed_at": null,
+    "commands_between": [],
+    "input_commands_between": []
+  },
+  "daemon_log": {
+    "path": "$DAEMON_HOME/daemon.log",
+    "exists": true,
+    "file_changed_lines": [],
+    "tree_listing_task_lines": [],
+    "stale_discard_lines": [],
+    "all_matching_lines": []
+  },
+  "commands": [
+    {
+      "label": "validate-isolated-config",
+      "argv": [
+        "$WORKTREE/target/debug/codegg",
+        "validate",
+        "--config",
+        "$RECEIPT/workspace/.codegg/codegg.jsonc"
+      ],
+      "started_at": "2026-12-04T19:28:31.233699Z",
+      "finished_at": "2026-12-04T19:28:31.252295Z",
+      "exit_code": 0
+    },
+    {
+      "label": "launch-tui",
+      "argv": [
+        "$HOME/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-daemon-attached-150",
+        "run",
+        "--backend",
+        "xtermjs",
+        "--cols",
+        "150",
+        "--rows",
+        "45",
+        "--cwd",
+        "$RECEIPT/workspace",
+        "--env",
+        "HOME=$RECEIPT/home",
+        "--env",
+        "XDG_CONFIG_HOME=$RECEIPT/xdg-config",
+        "--env",
+        "XDG_DATA_HOME=$RECEIPT/xdg-data",
+        "--env",
+        "TMPDIR=$RECEIPT/tmp",
+        "--env",
+        "CODEGG_DAEMON_HOME=$RECEIPT/daemon",
+        "--env",
+        "CODEGG_DATA_HOME=$RECEIPT/data",
+        "--env",
+        "CODEGG_TUI_CONFIG=$RECEIPT/workspace/.codegg/codegg.jsonc",
+        "--env",
+        "RUST_LOG=codegg=debug,codegg_tui=debug",
+        "--",
+        "$WORKTREE/target/debug/codegg",
+        "--cwd",
+        "$RECEIPT/workspace",
+        "--model",
+        "openai/gpt-4o-mini",
+        "--yolo",
+        "--sandbox",
+        "workspace-write"
+      ],
+      "started_at": "2026-12-04T19:28:31.253026Z",
+      "finished_at": "2026-12-04T19:28:31.360639Z",
+      "exit_code": 0
+    },
+    {
+      "label": "wait-ready-type-a-prompt-to-begin",
+      "argv": [
+        "$HOME/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-daemon-attached-150",
+        "expect",
+        "text",
+        "Type a prompt to begin",
+        "--timeout",
+        "30000"
+      ],
+      "started_at": "2026-12-04T19:28:31.366575Z",
+      "finished_at": "2026-12-04T19:28:41.461331Z",
+      "exit_code": 1
+    },
+    {
+      "label": "wait-ready-ask-anything",
+      "argv": [
+        "$HOME/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-daemon-attached-150",
+        "expect",
+        "text",
+        "Ask anything",
+        "--timeout",
+        "30000"
+      ],
+      "started_at": "2026-12-04T19:28:41.461925Z",
+      "finished_at": "2026-12-04T19:28:41.492876Z",
+      "exit_code": 1
+    },
+    {
+      "label": "close-harness-session",
+      "argv": [
+        "$HOME/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-daemon-attached-150",
+        "close"
+      ],
+      "started_at": "2026-12-04T19:28:41.748400Z",
+      "finished_at": "2026-12-04T19:28:41.771426Z",
+      "exit_code": 0
+    }
+  ],
+  "files": {
+    "frame_svg": "frame-150x45.svg",
+    "frame_text": "frame-150x45.txt",
+    "before_svg": "frame-before-150x45.svg",
+    "before_text": "frame-before-150x45.txt",
+    "commands": "commands.jsonl"
+  },
+  "harness_log": [
+    "stub listening on 127.0.0.1:59171",
+    "[01] validate-isolated-config: exit=0 (0.02s)",
+    "[02] launch-tui: exit=0 (0.11s)",
+    "launch stdout: {\n  \"pid\": 9247,\n  \"ready\": false,\n  \"recording\": \"\",\n  \"session\": \"c004-daemon-attached-150\",\n  \"shell_pid\": 9248\n}",
+    "[03] wait-ready-type-a-prompt-to-begin: exit=1 (10.09s)",
+    "[04] wait-ready-ask-anything: exit=1 (0.03s)",
+    "FAILURE: TUI never showed a ready prompt",
+    "[05] close-harness-session: exit=0 (0.02s)"
+  ]
+}

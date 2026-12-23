@@ -1010,13 +1010,29 @@ mod tests {
 
     #[test]
     fn rg_is_search() {
-        let intent = classify_command("rg 'fn main' src/");
-        assert_eq!(intent.kind, CommandIntentKind::SearchReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
+        let cases = [
+            "rg 'fn main' src/",
+            "find . -name '*.rs'",
+            "ls -la",
+            "grep -r 'TODO' src/",
+            "wc -l src/main.rs",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(
+                intent.kind,
+                CommandIntentKind::SearchReadOnly,
+                "case {case:?}"
+            );
+            assert_eq!(intent.risk.level, RiskLevel::Low, "case {case:?}");
+            assert!(
+                !intent
+                    .risk
+                    .capabilities
+                    .contains(&ExecutionCapability::Subprocess),
+                "case {case:?}"
+            );
+        }
     }
 
     #[test]
@@ -1043,93 +1059,41 @@ mod tests {
 
     #[test]
     fn cargo_clippy_is_lint() {
-        let intent = classify_command("cargo clippy");
-        assert_eq!(intent.kind, CommandIntentKind::Lint);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
+        let cases = [
+            "cargo clippy",
+            "mypy src/",
+            "pyright .",
+            "tsc --noEmit",
+            "eslint src/",
+            "make lint",
+            "make typecheck",
+            "make type-check",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::Lint, "case {case:?}");
+            assert_eq!(intent.risk.level, RiskLevel::Low, "case {case:?}");
+        }
     }
 
     #[test]
     fn cargo_check_is_build() {
-        let intent = classify_command("cargo check");
-        assert_eq!(intent.kind, CommandIntentKind::Build);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn mypy_is_lint() {
-        let intent = classify_command("mypy src/");
-        assert_eq!(intent.kind, CommandIntentKind::Lint);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn pyright_is_lint() {
-        let intent = classify_command("pyright .");
-        assert_eq!(intent.kind, CommandIntentKind::Lint);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn tsc_noemit_is_lint() {
-        let intent = classify_command("tsc --noEmit");
-        assert_eq!(intent.kind, CommandIntentKind::Lint);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
+        let cases = ["cargo check", "make build"];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::Build, "case {case:?}");
+            assert_eq!(intent.risk.level, RiskLevel::Low, "case {case:?}");
+        }
     }
 
     #[test]
     fn prettier_check_is_format() {
-        let intent = classify_command("prettier --check .");
-        assert_eq!(intent.kind, CommandIntentKind::Format);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn black_check_is_format() {
-        let intent = classify_command("black --check .");
-        assert_eq!(intent.kind, CommandIntentKind::Format);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn eslint_is_lint() {
-        let intent = classify_command("eslint src/");
-        assert_eq!(intent.kind, CommandIntentKind::Lint);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn make_build_is_build() {
-        let intent = classify_command("make build");
-        assert_eq!(intent.kind, CommandIntentKind::Build);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn make_lint_is_lint() {
-        let intent = classify_command("make lint");
-        assert_eq!(intent.kind, CommandIntentKind::Lint);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn make_format_is_format() {
-        let intent = classify_command("make format");
-        assert_eq!(intent.kind, CommandIntentKind::Format);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn make_typecheck_is_lint() {
-        let intent = classify_command("make typecheck");
-        assert_eq!(intent.kind, CommandIntentKind::Lint);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn make_type_dash_check_is_lint() {
-        let intent = classify_command("make type-check");
-        assert_eq!(intent.kind, CommandIntentKind::Lint);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
+        let cases = ["prettier --check .", "black --check .", "make format"];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::Format, "case {case:?}");
+            assert_eq!(intent.risk.level, RiskLevel::Low, "case {case:?}");
+        }
     }
 
     #[test]
@@ -1154,19 +1118,37 @@ mod tests {
 
     #[test]
     fn cat_is_file_read() {
-        let intent = classify_command("cat README.md");
-        assert_eq!(intent.kind, CommandIntentKind::FileRead);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
+        let cases = [
+            "cat README.md",
+            "cat src/main.rs",
+            "less README.md",
+            "more README.md",
+            "head README.md",
+            "tail README.md",
+            "head -n 5 README.md",
+            "tail -f src/main.rs",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::FileRead, "case {case:?}");
+            assert_eq!(intent.risk.level, RiskLevel::Low, "case {case:?}");
+            assert!(
+                !intent
+                    .risk
+                    .capabilities
+                    .contains(&ExecutionCapability::Subprocess),
+                "case {case:?}"
+            );
+        }
     }
 
     #[test]
     fn make_test_is_test() {
-        let intent = classify_command("make test");
-        assert_eq!(intent.kind, CommandIntentKind::Test);
+        let cases = ["make test", "npm test", "pnpm test"];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::Test, "case {case:?}");
+        }
     }
 
     // ── Shell parsing tests ───────────────────────────────────────────
@@ -1181,9 +1163,16 @@ mod tests {
 
     #[test]
     fn cargo_test_and_rm_is_complex_shell() {
-        let intent = classify_command("cargo test && rm -rf .");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-        assert!(intent.parsed_argv.is_none());
+        let cases = [
+            "cargo test && rm -rf .",
+            "echo hello > file.txt",
+            "echo 'hello",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::RawShell, "case {case:?}");
+            assert!(intent.parsed_argv.is_none(), "case {case:?}");
+        }
     }
 
     #[test]
@@ -1200,20 +1189,6 @@ mod tests {
         assert_eq!(intent.kind, CommandIntentKind::RawShell);
         let argv = intent.parsed_argv.unwrap();
         assert_eq!(argv, vec!["echo", "hello world"]);
-    }
-
-    #[test]
-    fn redirection_command_is_complex() {
-        let intent = classify_command("echo hello > file.txt");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-        assert!(intent.parsed_argv.is_none());
-    }
-
-    #[test]
-    fn unbalanced_quote_is_complex() {
-        let intent = classify_command("echo 'hello");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-        assert!(intent.parsed_argv.is_none());
     }
 
     #[test]
@@ -1254,109 +1229,72 @@ mod tests {
 
     #[test]
     fn git_diff_is_readonly() {
-        let intent = classify_command("git diff HEAD~1");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
+        let cases = [
+            "git diff HEAD~1",
+            "git log --oneline -10",
+            "git show HEAD",
+            "git stash list",
+            "git tag --list",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::GitReadOnly, "case {case:?}");
+            assert_eq!(intent.risk.level, RiskLevel::Low, "case {case:?}");
+            assert!(
+                !intent
+                    .risk
+                    .capabilities
+                    .contains(&ExecutionCapability::Subprocess),
+                "case {case:?}"
+            );
+        }
     }
 
     #[test]
     fn git_diff_unstaged_is_readonly() {
-        let intent = classify_command("git diff --stat");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-    }
-
-    #[test]
-    fn git_log_is_readonly() {
-        let intent = classify_command("git log --oneline -10");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
-    fn git_show_is_readonly() {
-        let intent = classify_command("git show HEAD");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
+        let cases = [
+            "git diff --stat",
+            "git branch --all",
+            "git remote get-url origin",
+            "git remote",
+            "git tag -l",
+            "git tag",
+            "git stash",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::GitReadOnly, "case {case:?}");
+        }
     }
 
     #[test]
     fn git_branch_show_current_is_readonly() {
-        let intent = classify_command("git branch --show-current");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_branch_list_is_readonly() {
-        let intent = classify_command("git branch --list");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_branch_l_is_readonly() {
-        let intent = classify_command("git branch -l");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_branch_no_args_is_readonly() {
-        let intent = classify_command("git branch");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
+        let cases = [
+            "git branch --show-current",
+            "git branch --list",
+            "git branch -l",
+            "git branch",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::GitReadOnly, "case {case:?}");
+            assert_eq!(intent.risk.level, RiskLevel::Low, "case {case:?}");
+        }
     }
 
     #[test]
     fn git_branch_contains_is_mutating() {
-        // The typed parser treats --contains as an unhandled flag, so the
-        // positional arg is interpreted as a branch name to create.
-        let intent = classify_command("git branch --contains HEAD");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-    }
-
-    #[test]
-    fn git_branch_merged_is_mutating() {
-        // The typed parser treats --merged as an unhandled flag, so the
-        // positional arg is interpreted as a branch name to create.
-        let intent = classify_command("git branch --merged main");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-    }
-
-    #[test]
-    fn git_branch_all_is_readonly() {
-        let intent = classify_command("git branch --all");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-    }
-
-    #[test]
-    fn git_stash_list_is_readonly() {
-        let intent = classify_command("git stash list");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
-    fn git_stash_ls_is_mutating() {
-        // The typed parser treats `stash ls` as a push (not list).
-        let intent = classify_command("git stash ls");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
+        let cases = [
+            "git branch --contains HEAD",
+            "git branch --merged main",
+            "git stash ls",
+            "git remote show origin",
+            "git stash push -m 'wip'",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::GitMutating, "case {case:?}");
+        }
     }
 
     #[test]
@@ -1370,147 +1308,68 @@ mod tests {
             .contains(&ExecutionCapability::Subprocess));
     }
 
-    #[test]
-    fn git_remote_show_is_mutating() {
-        // The typed parser doesn't handle `show`, falls back to ManagedGitArgv.
-        let intent = classify_command("git remote show origin");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-    }
-
-    #[test]
-    fn git_remote_get_url_is_readonly() {
-        let intent = classify_command("git remote get-url origin");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-    }
-
-    #[test]
-    fn git_remote_no_args_is_readonly() {
-        let intent = classify_command("git remote");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-    }
-
-    #[test]
-    fn git_tag_list_is_readonly() {
-        let intent = classify_command("git tag --list");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
-    fn git_tag_l_is_readonly() {
-        let intent = classify_command("git tag -l");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-    }
-
-    #[test]
-    fn git_tag_no_args_is_readonly() {
-        let intent = classify_command("git tag");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-    }
-
     // ── Git mutating tests ────────────────────────────────────────────
 
     #[test]
     fn git_branch_create_is_mutating() {
-        let intent = classify_command("git branch my-feature");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::GitMutation));
+        let cases = ["git branch my-feature", "git tag v1.0"];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::GitMutating, "case {case:?}");
+            assert_eq!(intent.risk.level, RiskLevel::Low, "case {case:?}");
+            assert!(
+                intent
+                    .risk
+                    .capabilities
+                    .contains(&ExecutionCapability::GitMutation),
+                "case {case:?}"
+            );
+        }
     }
 
     #[test]
     fn git_branch_lower_d_is_mutating() {
-        let intent = classify_command("git branch -d old-branch");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: RefMutation → Low
-        assert_eq!(intent.risk.level, RiskLevel::Low);
+        let cases = [
+            "git branch -d old-branch",
+            "git branch -m old new",
+            "git branch --delete old-branch",
+            "git tag -d v1.0",
+            "git remote add origin https://example.com",
+            "git remote remove origin",
+            "git remote set-url origin https://new.com",
+            "git merge feature-branch",
+            "git rebase main",
+            "git cherry-pick abc123",
+            "git revert abc123",
+            "git reset HEAD~1",
+            "git reset --soft HEAD~1",
+            "git clean -n",
+            "git add src/main.rs",
+            "git commit -m 'fix'",
+            "git restore src/main.rs",
+            "git checkout main",
+            "git switch -c new-branch",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::GitMutating, "case {case:?}");
+            assert_eq!(intent.risk.level, RiskLevel::Low, "case {case:?}");
+        }
     }
 
     #[test]
     fn git_branch_upper_d_is_mutating() {
-        let intent = classify_command("git branch -D force-delete");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: [RefMutation, DestructiveHistory] → High
-        assert_eq!(intent.risk.level, RiskLevel::High);
-    }
-
-    #[test]
-    fn git_branch_m_is_mutating() {
-        let intent = classify_command("git branch -m old new");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: RefMutation → Low
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_branch_delete_flag_is_mutating() {
-        let intent = classify_command("git branch --delete old-branch");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: RefMutation → Low
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_tag_create_is_mutating() {
-        let intent = classify_command("git tag v1.0");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::GitMutation));
-    }
-
-    #[test]
-    fn git_tag_d_is_mutating() {
-        let intent = classify_command("git tag -d v1.0");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: RefMutation → Low
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_remote_add_is_mutating() {
-        let intent = classify_command("git remote add origin https://example.com");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: RepositoryConfigMutation → Low
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_remote_remove_is_mutating() {
-        let intent = classify_command("git remote remove origin");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: RepositoryConfigMutation → Low
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_remote_set_url_is_mutating() {
-        let intent = classify_command("git remote set-url origin https://new.com");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: RepositoryConfigMutation → Low
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_stash_is_readonly() {
-        // The typed parser defaults bare `git stash` to StashList (read-only).
-        let intent = classify_command("git stash");
-        assert_eq!(intent.kind, CommandIntentKind::GitReadOnly);
-    }
-
-    #[test]
-    fn git_stash_push_is_mutating() {
-        let intent = classify_command("git stash push -m 'wip'");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
+        let cases = [
+            "git branch -D force-delete",
+            "git reset --hard HEAD~1",
+            "git clean -f",
+            "git clean -fd",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::GitMutating, "case {case:?}");
+            assert_eq!(intent.risk.level, RiskLevel::High, "case {case:?}");
+        }
     }
 
     #[test]
@@ -1528,132 +1387,16 @@ mod tests {
 
     #[test]
     fn git_push_tags_is_mutating() {
-        let intent = classify_command("git push --tags");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: NetworkWrite → Medium
-        assert_eq!(intent.risk.level, RiskLevel::Medium);
-    }
-
-    #[test]
-    fn git_pull_is_mutating_medium_risk() {
-        let intent = classify_command("git pull origin main");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Medium);
-    }
-
-    #[test]
-    fn git_pull_rebase_is_mutating() {
-        let intent = classify_command("git pull --rebase");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Medium);
-    }
-
-    #[test]
-    fn git_merge_is_mutating() {
-        let intent = classify_command("git merge feature-branch");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_rebase_is_mutating() {
-        let intent = classify_command("git rebase main");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_cherry_pick_is_mutating() {
-        let intent = classify_command("git cherry-pick abc123");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_revert_is_mutating() {
-        let intent = classify_command("git revert abc123");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_reset_is_mutating() {
-        let intent = classify_command("git reset HEAD~1");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: [IndexMutation, WorktreeMutation] → Low
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_reset_hard_is_mutating_high() {
-        let intent = classify_command("git reset --hard HEAD~1");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::High);
-    }
-
-    #[test]
-    fn git_reset_soft_is_mutating() {
-        let intent = classify_command("git reset --soft HEAD~1");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: IndexMutation → Low
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_clean_is_mutating() {
-        let intent = classify_command("git clean -n");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        // Typed parser: WorktreeMutation → Low
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_clean_f_is_mutating_high() {
-        let intent = classify_command("git clean -f");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::High);
-    }
-
-    #[test]
-    fn git_clean_fd_is_mutating_high() {
-        let intent = classify_command("git clean -fd");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::High);
-    }
-
-    #[test]
-    fn git_add_is_mutating() {
-        let intent = classify_command("git add src/main.rs");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_commit_is_mutating() {
-        let intent = classify_command("git commit -m 'fix'");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_restore_is_mutating() {
-        let intent = classify_command("git restore src/main.rs");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_checkout_is_mutating() {
-        let intent = classify_command("git checkout main");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-    }
-
-    #[test]
-    fn git_switch_is_mutating() {
-        let intent = classify_command("git switch -c new-branch");
-        assert_eq!(intent.kind, CommandIntentKind::GitMutating);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
+        let cases = [
+            "git push --tags",
+            "git pull origin main",
+            "git pull --rebase",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::GitMutating, "case {case:?}");
+            assert_eq!(intent.risk.level, RiskLevel::Medium, "case {case:?}");
+        }
     }
 
     // ── Git capability and context policy tests ────────────────────────
@@ -1710,118 +1453,37 @@ mod tests {
     // ── Search/read classification tests (Workstream F) ─────────────
 
     #[test]
-    fn find_simple_is_search() {
-        let intent = classify_command("find . -name '*.rs'");
-        assert_eq!(intent.kind, CommandIntentKind::SearchReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
     fn find_exec_is_not_safe() {
-        let intent = classify_command("find . -exec rm {} \\;");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn find_delete_is_not_safe() {
-        let intent = classify_command("find . -delete");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn find_ok_is_not_safe() {
-        let intent = classify_command("find . -ok rm {} \\;");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn find_execdir_is_not_safe() {
-        let intent = classify_command("find . -execdir rm {} \\;");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn find_absolute_path_outside_workspace_is_not_safe() {
-        let intent = classify_command("find /etc -name passwd");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn cat_relative_path_is_file_read() {
-        let intent = classify_command("cat src/main.rs");
-        assert_eq!(intent.kind, CommandIntentKind::FileRead);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
-    fn ls_is_search_read_only() {
-        let intent = classify_command("ls -la");
-        assert_eq!(intent.kind, CommandIntentKind::SearchReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
-    fn which_is_raw_shell() {
-        let intent = classify_command("which python3");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn whereis_is_raw_shell() {
-        let intent = classify_command("whereis rustc");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn cat_absolute_outside_workspace_is_raw_shell() {
-        let intent = classify_command("cat /etc/passwd");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn head_absolute_outside_workspace_is_raw_shell() {
-        let intent = classify_command("head -n 10 /var/log/syslog");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn type_is_raw_shell() {
-        let intent = classify_command("type ls");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn grep_is_search() {
-        let intent = classify_command("grep -r 'TODO' src/");
-        assert_eq!(intent.kind, CommandIntentKind::SearchReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
-    fn wc_is_search() {
-        let intent = classify_command("wc -l src/main.rs");
-        assert_eq!(intent.kind, CommandIntentKind::SearchReadOnly);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
+        let cases = [
+            "find . -exec rm {} \\;",
+            "find . -delete",
+            "find . -ok rm {} \\;",
+            "find . -execdir rm {} \\;",
+            "find /etc -name passwd",
+            "which python3",
+            "whereis rustc",
+            "cat /etc/passwd",
+            "head -n 10 /var/log/syslog",
+            "type ls",
+            "npm install",
+            "npm add lodash",
+            "npm remove lodash",
+            "npm uninstall lodash",
+            "pip install requests",
+            "pip uninstall requests",
+            "cargo install ripgrep",
+            "cargo uninstall ripgrep",
+            "yarn add lodash",
+            "yarn remove lodash",
+            "pnpm add lodash",
+            "pnpm remove lodash",
+            "brew install wget",
+            "apt install curl",
+        ];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::RawShell, "case {case:?}");
+        }
     }
 
     #[test]
@@ -1838,72 +1500,6 @@ mod tests {
         assert!(!is_find_destructive_flag("-executable"));
         // -okdir should NOT match -ok
         assert!(!is_find_destructive_flag("-okdir"));
-    }
-
-    #[test]
-    fn less_is_file_read() {
-        let intent = classify_command("less README.md");
-        assert_eq!(intent.kind, CommandIntentKind::FileRead);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
-    fn more_is_file_read() {
-        let intent = classify_command("more README.md");
-        assert_eq!(intent.kind, CommandIntentKind::FileRead);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
-    fn head_is_file_read() {
-        let intent = classify_command("head README.md");
-        assert_eq!(intent.kind, CommandIntentKind::FileRead);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
-    fn tail_is_file_read() {
-        let intent = classify_command("tail README.md");
-        assert_eq!(intent.kind, CommandIntentKind::FileRead);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
-    fn head_with_flags_is_file_read() {
-        let intent = classify_command("head -n 5 README.md");
-        assert_eq!(intent.kind, CommandIntentKind::FileRead);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
-    }
-
-    #[test]
-    fn tail_with_flags_is_file_read() {
-        let intent = classify_command("tail -f src/main.rs");
-        assert_eq!(intent.kind, CommandIntentKind::FileRead);
-        assert_eq!(intent.risk.level, RiskLevel::Low);
-        assert!(!intent
-            .risk
-            .capabilities
-            .contains(&ExecutionCapability::Subprocess));
     }
 
     // ── RiskAssessment constructor tests ────────────────────────────────
@@ -2011,81 +1607,12 @@ mod tests {
     // ── Package manager safety tests (Workstream F) ──────────────────
 
     #[test]
-    fn npm_install_is_raw_shell() {
-        let intent = classify_command("npm install");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn npm_add_is_raw_shell() {
-        let intent = classify_command("npm add lodash");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn npm_remove_is_raw_shell() {
-        let intent = classify_command("npm remove lodash");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn npm_uninstall_is_raw_shell() {
-        let intent = classify_command("npm uninstall lodash");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn pip_install_is_raw_shell() {
-        let intent = classify_command("pip install requests");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn pip_uninstall_is_raw_shell() {
-        let intent = classify_command("pip uninstall requests");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn cargo_install_is_raw_shell() {
-        let intent = classify_command("cargo install ripgrep");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn cargo_uninstall_is_raw_shell() {
-        let intent = classify_command("cargo uninstall ripgrep");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn yarn_add_is_raw_shell() {
-        let intent = classify_command("yarn add lodash");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn yarn_remove_is_raw_shell() {
-        let intent = classify_command("yarn remove lodash");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn pnpm_add_is_raw_shell() {
-        let intent = classify_command("pnpm add lodash");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn pnpm_remove_is_raw_shell() {
-        let intent = classify_command("pnpm remove lodash");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
     fn npm_run_build_is_build() {
-        let intent = classify_command("npm run build");
-        assert_eq!(intent.kind, CommandIntentKind::Build);
+        let cases = ["npm run build", "pnpm run build"];
+        for case in cases {
+            let intent = classify_command(case);
+            assert_eq!(intent.kind, CommandIntentKind::Build, "case {case:?}");
+        }
     }
 
     #[test]
@@ -2098,35 +1625,5 @@ mod tests {
     fn npm_run_format_is_format() {
         let intent = classify_command("npm run format");
         assert_eq!(intent.kind, CommandIntentKind::Format);
-    }
-
-    #[test]
-    fn pnpm_run_build_is_build() {
-        let intent = classify_command("pnpm run build");
-        assert_eq!(intent.kind, CommandIntentKind::Build);
-    }
-
-    #[test]
-    fn npm_test_is_still_test() {
-        let intent = classify_command("npm test");
-        assert_eq!(intent.kind, CommandIntentKind::Test);
-    }
-
-    #[test]
-    fn pnpm_test_is_still_test() {
-        let intent = classify_command("pnpm test");
-        assert_eq!(intent.kind, CommandIntentKind::Test);
-    }
-
-    #[test]
-    fn brew_install_is_raw_shell() {
-        let intent = classify_command("brew install wget");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
-    }
-
-    #[test]
-    fn apt_install_is_raw_shell() {
-        let intent = classify_command("apt install curl");
-        assert_eq!(intent.kind, CommandIntentKind::RawShell);
     }
 }

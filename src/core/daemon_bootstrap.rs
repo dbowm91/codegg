@@ -1,4 +1,4 @@
-//! M003: `CoreDaemon` bootstrap and recovery ownership.
+//! `CoreDaemon` bootstrap and recovery ownership.
 //!
 //! `CoreDaemon` remains the single daemon composition/lifecycle authority.
 //! This module owns startup bootstrap and recovery only: workspace hydration,
@@ -13,11 +13,15 @@
 //!   2. start_event_bridge (spawn global-bus -> event-log forwarder)
 //!   3. recover_state (interrupted turns -> TurnFailed; stale perms/questions logged)
 //!   4. recover_jobs (prior-generation attempts -> Interrupted/requeue)
-//!   5. reconcile_git_index_publications (C007: unresolved index publications
+//!   5. reconcile_git_index_publications (unresolved index publications
 //!      -> committed / aborted / ambiguous, from the recorded evidence)
+//!   6. start_remote_host_supervisor (active durable SSH hosts reconnect
+//!      from scratch; tombstones stay hidden)
 //!
-//! Socket/daemon entry points (`crates/codegg-cli/src/main.rs`) currently run steps 2-4 without
-//! step 1. Do not reorder startup merely because extraction makes it possible.
+//! Socket/daemon entry points (`crates/codegg-cli/src/main.rs`) run the
+//! bridge, recovery, reconciliation and remote host startup without step 1
+//! (workspace hydration). Do not reorder startup merely because extraction
+//! makes it possible.
 //! ```
 
 use std::sync::Arc;
@@ -177,6 +181,20 @@ impl CoreDaemon {
         self.event_log.subscribe()
     }
 
+    async fn workspace_id_for_file_changed_path(&self, path: &str) -> Option<String> {
+        let path = std::path::Path::new(path);
+        if !path.is_absolute() {
+            return None;
+        }
+        let canonical_path = tokio::fs::canonicalize(path).await.ok()?;
+        for candidate in canonical_path.ancestors() {
+            if let Some(workspace) = self.workspaces.resolve_root(candidate).await {
+                return Some(workspace.id.as_str().to_owned());
+            }
+        }
+        None
+    }
+
     /// Apply the bridge fallback to a single `AppEvent` and return the
     /// resulting `(session_id, turn_id, core_event)` triple, or `None` if
     /// the event has no corresponding `CoreEvent`. If the bridged event
@@ -192,6 +210,12 @@ impl CoreDaemon {
     )> {
         let app_event_session_id = super::app_event_session_scope(&app_event);
         let mut core_event = super::map_app_event_to_core_event(app_event)?;
+        if let crate::protocol::core::CoreEvent::FileChanged {
+            path, workspace_id, ..
+        } = &mut core_event
+        {
+            *workspace_id = self.workspace_id_for_file_changed_path(path).await;
+        }
         let (session_id, mut turn_id) = super::core_event_metadata(&core_event);
         let session_id = session_id.or(app_event_session_id);
         // A session update publishes the session's own summary, so a
@@ -238,7 +262,7 @@ impl CoreDaemon {
     }
 
     /// Recover daemon state after restart.
-    /// Marks previously active turns as failed and logs stale permissions/questions.
+    /// Marks turns left active by the prior process as failed and logs stale permissions/questions.
     pub async fn recover_state(&self) {
         let Some(ref pool) = self.pool else {
             return;
@@ -318,20 +342,20 @@ impl CoreDaemon {
                     .await;
 
                 // Clear runtime state for this session and release
-                // the M004 controller lease (terminal wins: the failed
-                // turn no longer has a controller).
+                // the controller lease (terminal wins: the failed
+                // turn has no controller).
                 self.release_turn_controller(session_id, turn_id).await;
             }
         }
 
-        // M004: reconcile the controller domain against terminal
+        // Reconcile the controller domain against terminal
         // state and trustworthy origin attribution (stale leases for
         // terminal turns are released; active turns without a lease
         // derive one only from trustworthy attribution, otherwise
         // control fails closed until explicit takeover).
         self.reconcile_session_controllers(&active_turns).await;
 
-        // M003 (ADR-0038): the bounded restart twin. Reconciling stranded
+        // The bounded restart twin. Reconciling stranded
         // `delivering` rows and delivering what is now claimable must run
         // **after** the controller reconciliation above, because delivery
         // requires the session to be free: the claim and the admission both
@@ -345,7 +369,7 @@ impl CoreDaemon {
         // receipt that had not yet been told the truth about itself.
         self.reconcile_stranded_queue_deliveries().await;
 
-        // M007 (ADR-0039): the bounded queue advance task, spawned once the
+        // The bounded queue advance task, spawned once the
         // restart twin has finished so the two never race over the same row.
         //
         // It parks on `queue_schedule_changed` with no timer armed while nothing
@@ -440,14 +464,14 @@ impl CoreDaemon {
                 }
             }
         }
-        // C004 crash-gap healing first: republish live hints lost between
+        // Crash-gap healing first: republish live hints lost between
         // the durable notice commit and the forwarder publish. Failure
         // only warns; job recovery below proceeds regardless.
         let hints = self.reconcile_idle_completion_hints().await;
         if hints > 0 {
             tracing::info!(hints, "idle completion hints republished during recovery");
         }
-        // C005 (ADR-0031) restart twin: re-evaluate delegated wakes for
+        // Restart twin: re-evaluate delegated wakes for
         // recent terminals that may have missed their fanout wake (crash
         // between commit and fanout, forwarder abort). CAS-gated and
         // bounded; missed wakes otherwise heal the same way on the next
@@ -531,7 +555,7 @@ impl CoreDaemon {
         }
     }
 
-    /// C004 crash-gap healing (ADR-0031 §Decision.5): republish persisted
+    /// Crash-gap healing (ADR-0031 Decision.5): republish persisted
     /// `BackgroundJobCompleted` hints for durable terminal notices that
     /// have no hint in `core_event_log`.
     ///
@@ -583,7 +607,14 @@ impl CoreDaemon {
         self.event_log.replay_from(from_event_seq, filter).await
     }
 
+    /// Start the remote host supervisor once. Active durable hosts each get
+    /// one background reconnect worker; tombstones are never loaded.
+    pub fn start_remote_host_supervisor(self: &Arc<Self>) {
+        self.remote_hosts.start();
+    }
+
     pub fn start_event_bridge(self: &Arc<Self>) {
+        self.start_attention_forwarder();
         let daemon = Arc::clone(self);
         tokio::spawn(async move {
             let mut bus_rx = crate::bus::global::GlobalEventBus::subscribe();
@@ -934,7 +965,7 @@ impl CoreDaemon {
         });
     }
 
-    /// C007: resolve the private Git index publications that a prior daemon
+    /// Resolve the private Git index publications that a prior daemon
     /// generation left unresolved.
     ///
     /// A publication is resolved from the **recorded evidence** — the gitdir
@@ -972,10 +1003,9 @@ impl CoreDaemon {
 
     /// Canonical in-process bootstrap sequence: hydrate, bridge, recover.
     ///
-    /// Preserves the exact order previously inline in
-    /// `InprocCoreClient::initialize_recovery` (hydrate -> bridge ->
-    /// recover_state -> recover_jobs). Socket/daemon paths keep their
-    /// pre-existing 2-4 shape; this helper does not change them.
+    /// Runs the canonical order (hydrate -> bridge -> recover_state ->
+    /// recover_jobs) for the in-process path. Socket/daemon paths keep
+    /// their existing 2-4 shape; this helper does not change them.
     pub async fn initialize_recovery_sequence(self: &Arc<Self>) -> Result<(), AppError> {
         self.hydrate_workspace_registry()
             .await
@@ -986,6 +1016,7 @@ impl CoreDaemon {
             tracing::error!("durable job recovery produced no report during core initialization");
         }
         self.reconcile_git_index_publications().await;
+        self.start_remote_host_supervisor();
         Ok(())
     }
 
@@ -993,13 +1024,14 @@ impl CoreDaemon {
     ///
     /// Pinned by `bootstrap_phases_match_documented_order`.
     #[cfg(test)]
-    pub(crate) fn bootstrap_phase_names() -> [&'static str; 5] {
+    pub(crate) fn bootstrap_phase_names() -> [&'static str; 6] {
         [
             "hydrate_workspace_registry",
             "start_event_bridge",
             "recover_state",
             "recover_jobs",
             "reconcile_git_index_publications",
+            "start_remote_host_supervisor",
         ]
     }
 }
@@ -1064,6 +1096,78 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn file_changed_bridge_resolves_registered_workspace_and_fails_closed() {
+        let workspace_root = tempfile::tempdir().expect("workspace root");
+        let changed_path = workspace_root.path().join("written.txt");
+        std::fs::write(&changed_path, "written\n").expect("write fixture");
+        let outside_root = tempfile::tempdir().expect("unregistered root");
+        let outside_path = outside_root.path().join("outside.txt");
+        std::fs::write(&outside_path, "outside\n").expect("write outside fixture");
+        let daemon = CoreDaemon::new(None, None, None);
+        let registered = daemon
+            .workspaces
+            .get_or_register(workspace_root.path())
+            .await
+            .expect("register workspace");
+
+        let (_, _, scoped) = daemon
+            .bridge_app_event(crate::bus::events::AppEvent::FileChanged {
+                path: changed_path.display().to_string(),
+                action: "Modified".to_string(),
+                old_content: None,
+            })
+            .await
+            .expect("file change maps");
+        let scoped_envelope = crate::protocol::core::EventEnvelope {
+            protocol_version: crate::protocol::core::PROTOCOL_VERSION,
+            event_seq: 1,
+            timestamp_ms: 0,
+            session_id: None,
+            turn_id: None,
+            payload: scoped,
+        };
+        assert!(matches!(
+            &scoped_envelope.payload,
+            crate::protocol::core::CoreEvent::FileChanged {
+                workspace_id: Some(id),
+                ..
+            } if id == registered.id.as_str()
+        ));
+        assert!(crate::core::event_log::event_matches_raw_filter(
+            &crate::core::event_log::EventFilter::default(),
+            &scoped_envelope,
+        ));
+
+        let (_, _, unresolved) = daemon
+            .bridge_app_event(crate::bus::events::AppEvent::FileChanged {
+                path: outside_path.display().to_string(),
+                action: "Modified".to_string(),
+                old_content: None,
+            })
+            .await
+            .expect("unregistered file change still maps");
+        let unresolved_envelope = crate::protocol::core::EventEnvelope {
+            protocol_version: crate::protocol::core::PROTOCOL_VERSION,
+            event_seq: 2,
+            timestamp_ms: 0,
+            session_id: None,
+            turn_id: None,
+            payload: unresolved,
+        };
+        assert!(matches!(
+            unresolved_envelope.payload,
+            crate::protocol::core::CoreEvent::FileChanged {
+                workspace_id: None,
+                ..
+            }
+        ));
+        assert!(!crate::core::event_log::event_matches_raw_filter(
+            &crate::core::event_log::EventFilter::default(),
+            &unresolved_envelope,
+        ));
+    }
+
     #[test]
     fn bootstrap_phases_match_documented_order() {
         assert_eq!(
@@ -1074,6 +1178,7 @@ mod tests {
                 "recover_state",
                 "recover_jobs",
                 "reconcile_git_index_publications",
+                "start_remote_host_supervisor",
             ]
         );
     }
@@ -1137,6 +1242,7 @@ mod tests {
                 "project-recovery",
                 "workspace-recovery",
                 &[],
+                None,
                 now,
             )
             .await

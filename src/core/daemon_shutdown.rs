@@ -1,4 +1,4 @@
-//! M003: daemon shutdown and join ownership.
+//! Daemon shutdown and join ownership.
 //!
 //! Stop and join scheduler jobs before runtime teardown, then abort remaining
 //! background tasks and release singleton metadata in `main.rs`.
@@ -31,6 +31,9 @@ impl CoreDaemon {
                 tracing::warn!(%error, "scheduler loop failed while joining during daemon shutdown");
             }
         }
+        // Remote host workers cancel their connect attempts, terminate the
+        // node proxy process groups and remove askpass/config handoffs.
+        self.remote_hosts.shutdown().await;
     }
 
     /// Abort daemon-owned background tasks in shutdown order.
@@ -39,13 +42,16 @@ impl CoreDaemon {
     /// runtime is live. Taking each `Option<JoinHandle>` here guarantees
     /// at-most-once abort even if `drop` runs twice during unwinding.
     pub(crate) fn abort_background_handles(&mut self) {
+        // Cancel and abort remote host workers synchronously; dropping the
+        // node clients kills their process groups via the drop guards.
+        self.remote_hosts.abort_all();
         if let Some(handle) = self._projection_maintenance_handle.take() {
             handle.abort();
         }
         if let Some(handle) = self._worktree_reconcile_handle.take() {
             handle.abort();
         }
-        // C001 idle driver: request cooperative shutdown first so the loop
+        // Idle driver: request cooperative shutdown first so the loop
         // finishes its current bounded tick, then abort the handle.
         if let Some(driver) = self.ci_watch_driver.take() {
             driver.request_shutdown();
@@ -53,7 +59,7 @@ impl CoreDaemon {
         if let Some(handle) = self._ci_watch_driver_handle.take() {
             handle.abort();
         }
-        // M004 schedule driver: request cooperative shutdown first so the
+        // Schedule driver: request cooperative shutdown first so the
         // loop finishes its current bounded tick, then abort the handle.
         // An occurrence that was materialized but not yet recorded stays
         // due and is retried on the next daemon's first tick.
@@ -63,7 +69,7 @@ impl CoreDaemon {
         if let Some(handle) = self._schedule_driver_handle.take() {
             handle.abort();
         }
-        // C004 completion fanout: abort the forwarder; the unbounded
+        // Completion fanout: abort the forwarder; the unbounded
         // channel is dropped with the notifier, so in-flight terminals
         // already committed stay durable and are recovered via the notice
         // row + next-turn session event on restart.

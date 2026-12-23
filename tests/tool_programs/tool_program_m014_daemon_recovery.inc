@@ -1,4 +1,4 @@
-//! M014 real daemon process and failpoint harness tests.
+//! Real daemon process and failpoint harness tests.
 //!
 //! Covers C-45 through C-49: a real daemon process accepts a Tool Program
 //! through a public protocol boundary, tests kill the daemon at deterministic

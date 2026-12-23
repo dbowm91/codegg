@@ -9,7 +9,7 @@ use crate::app::state::ProjectTabId;
 use crate::app::types::SessionStatus;
 use codegg::protocol::projection::controller::ControllerApplyOutcome;
 use codegg::protocol::projection::event::ProjectionEnvelope;
-use codegg::protocol::projection::replay::ProjectionSubscriptionId;
+use codegg::protocol::projection::replay::{ProjectionStreamId, ProjectionSubscriptionId};
 use std::path::PathBuf;
 
 impl App {
@@ -18,13 +18,13 @@ impl App {
     ) -> Result<crate::app::state::ProjectExecutionContext, String> {
         if self.dialog_state.session_activation_request.is_loading() {
             return Err(
-                "session workspace is being resolved; wait before starting new work".into(),
+                "The session's project and checkout are still being resolved; wait before starting new work".into(),
             );
         }
         crate::app::state::resolve_active_execution_context(&self.project_tabs)
     }
 
-    /// M005: chat/composer target project. While the Workspace primary
+    /// Chat/composer target project. While the Workspace primary
     /// view is active, the selected project owns routing; otherwise the
     /// active tab. `None` when the view has no selection or no tab is
     /// active. Never falls back to cwd or hidden state.
@@ -125,7 +125,7 @@ impl App {
         if self.session_state.session.is_some() {
             return;
         }
-        // M005: the launch tab is a draft, not a row. Creating the session
+        // The launch tab is a draft, not a row. Creating the session
         // here is what filled the catalog with empty "Untitled" rows; the
         // first prompt creates it through the lazy path, and the draft state
         // answers /models, /sessions and the tree until then.
@@ -146,9 +146,9 @@ impl App {
         if restore_prompt {
             if let Some(pending) = pending_session {
                 self.prompt_state.restore_prompt_with_stash(&pending.prompt);
-                self.messages_state.toasts.warning(
-                    "Session creation was interrupted; review the prompt and press Enter to retry",
-                );
+                self.messages_state
+                    .toasts
+                    .warning("Session creation was interrupted");
             } else if let Some(prompt) = pending_turn {
                 // A submit interrupted by a dropped connection is restored the
                 // same way a refused one is. The daemon may well have accepted
@@ -157,9 +157,9 @@ impl App {
                 // second transcript entry and daemon-side turn admission keeps
                 // it from becoming a second turn.
                 self.prompt_state.restore_prompt_with_stash(&prompt);
-                self.messages_state.toasts.warning(
-                    "Turn submission was interrupted; review the prompt and press Enter to retry",
-                );
+                self.messages_state
+                    .toasts
+                    .warning("Turn submission was interrupted");
             }
         }
         self.prompt_state.pending_send = false;
@@ -173,12 +173,13 @@ impl App {
     pub fn switch_active_tab(&mut self, tab_id: &ProjectTabId) -> bool {
         let switched = self.project_tabs.set_active(tab_id);
         if switched {
+            self.workspace_changes_state.reset();
             self.cancel_lsp_diagnostics_stream();
-            // M004: a tab switch moves the project context out from under
+            // A tab switch moves the project context out from under
             // the popup's scope binding, so the popup closes even though
             // the attachment itself survives.
             self.editor_state.completion.clear();
-            // C001: dropping the transient trigger bearer on scope loss.
+            // Dropping the transient trigger bearer on scope loss.
             // Metadata stays cached; the secret is never carried across
             // projects/tabs.
             crate::commands::work_orders::clear_trigger_secret_on_scope_loss(self);
@@ -188,7 +189,7 @@ impl App {
             self.projection_client
                 .set_active_tab(Some(tab_id.as_str().to_string()));
             self.refresh_project_command_registry();
-            // Presence M002: bounded refresh for the newly active
+            // Bounded refresh for the newly active
             // project; routing stays keyed by project_id.
             if let Some(pid) = self.active_project_id().map(str::to_string) {
                 if self.presence.needs_refresh(&pid) {
@@ -199,7 +200,7 @@ impl App {
                     );
                 }
             }
-            // Project Collaboration M002: bounded chat refresh for the
+            // Bounded chat refresh for the
             // newly active project; drafts/messages stay per-project so
             // rapid switching never cross-routes.
             if let Some(pid) = self.active_project_id().map(str::to_string) {
@@ -208,6 +209,7 @@ impl App {
                 }
             }
             crate::commands::primary_projection::bind_active_session(self);
+            crate::commands::manifest_restore::maybe_restore_editor(self);
         }
         switched
     }
@@ -216,20 +218,20 @@ impl App {
     /// reconnect completed. Drops all subscription state and bumps
     /// the reconnect epoch.
     ///
-    /// Interactive terminal attachments are transport-bound (M002
-    /// `handle_disconnect`): the daemon released them server-side, so
+    /// Interactive terminal attachments are transport-bound
+    /// (`handle_disconnect`): the daemon released them server-side, so
     /// every live view moves to reconnecting with scrollback retained.
     /// Re-attach (`/terminal attach`) resumes from the last cursor when
     /// the process still lives.
     pub fn on_projection_reconnect(&mut self) {
         self.invalidate_pending_session_submit(true);
-        // C001: reconnect drops the transient bearer without logging it;
+        // Reconnect drops the transient bearer without logging it;
         // later metadata shows configuration and offers rotation.
         crate::commands::work_orders::clear_trigger_secret_on_scope_loss(self);
         self.projection_client.on_reconnect();
-        // The prior snapshot is no longer authoritative for the new
-        // transport epoch. Do not keep session work rows or an addressed
-        // child visible while the replacement snapshot is loading.
+        // A snapshot from the prior transport epoch cannot authorize the new
+        // epoch. Hide session work rows and addressed children while the
+        // replacement snapshot is loading.
         self.ui_state.subagents.set_rows(Vec::new());
         // The fetched transcript rows were authorized under the **old**
         // transport epoch, and the reconnect may have changed who owns the
@@ -237,7 +239,7 @@ impl App {
         self.ui_state.subagents.tabs.clear_transcript_caches();
         self.prompt_state.subagent_addressee = None;
         self.interactive_terminals.note_transport_disconnect();
-        // Presence M002: lag/resync replaces stale presentation from the
+        // Lag/resync replaces stale presentation from the
         // authoritative snapshot. Bump the presence epoch (drops
         // pre-reconnect completions) and re-fetch the active project.
         self.presence.on_reconnect();
@@ -249,7 +251,7 @@ impl App {
                 crate::commands::presence::PresenceRefresh::User,
             );
         }
-        // Presence M003: observer reconnect replays from the authoritative
+        // Observer reconnect replays from the authoritative
         // cursor. Bump the observer epoch (drops pre-reconnect
         // completions) and resume the active observation when present.
         // Revoked grants deny as `project_not_found` and clean transient
@@ -259,10 +261,10 @@ impl App {
         if self.observer.target().is_some() {
             crate::commands::observe::resume_observe(self);
         }
-        // Project Collaboration M002: reconnect resumes the M001 cursor
+        // Reconnect resumes the cursor
         // (`next_cursor`) or resyncs the bounded window. Bump the chat
         // epoch (drops pre-reconnect completions) and re-fetch the
-        // chat target (M005: Workspace selection while the view is
+        // chat target (Workspace selection while the view is
         // active, otherwise the active project); an observer-target
         // disconnect leaves chat usable because chat refresh is
         // independent of observation.
@@ -270,26 +272,35 @@ impl App {
         if let Some(project_id) = self.chat_target_project_id() {
             crate::commands::chat::start_chat_history(self, project_id);
         }
-        // Project Work Orders M004: reconnect rebuilds the open
+        // Reconnect rebuilds the open
         // dashboard from the daemon projection (fresh generation, one
         // bounded request); stale cached counts never survive an
         // epoch change and revocation clears via whole-page replace.
         crate::commands::workspace_dashboard::resync_dashboard_after_reconnect(self);
-        // TUI editor C001: a reconnect may have replaced the daemon replica.
+        // A reconnect may have replaced the daemon replica.
         // Stale semantic spans must never paint against the resynced text;
         // diagnostics are marked stale rather than cleared so the last
         // complete set remains visible until the next refresh.
         self.editor_state.lsp.clear_semantic();
-        // M004: a reconnect invalidates the popup and its pending request
+        // A reconnect invalidates the popup and its pending request
         // outright — suggestions carry no resync semantics worth keeping.
         self.editor_state.completion.clear();
         if !self.editor_state.lsp.diagnostics.is_empty() {
             self.editor_state.lsp.diagnostics_stale = true;
         }
+        let active_session_id = self.active_session_id().map(str::to_owned);
+        let active_project_id = self.active_project_id().map(str::to_owned);
+        crate::commands::mcp_sidebar::refresh_for_session(self, active_session_id.clone(), true);
+        crate::commands::skills_sidebar::refresh_for_binding(
+            self,
+            active_session_id,
+            active_project_id,
+            true,
+        );
         crate::commands::primary_projection::bind_active_session(self);
     }
 
-    /// Presence M002: route a daemon `PresenceUpdated { project_id }`
+    /// Route a daemon `PresenceUpdated { project_id }`
     /// liveness hint into the bounded presence reducer. No collaborator
     /// detail is carried; the active project re-fetches through the
     /// authorized snapshot path. Inactive projects flag resync and
@@ -323,7 +334,7 @@ impl App {
     pub fn apply_projection_envelope_on_stream(
         &mut self,
         subscription_id: &ProjectionSubscriptionId,
-        stream_id: &codegg_protocol::projection::replay::ProjectionStreamId,
+        stream_id: &ProjectionStreamId,
         tab_id: &str,
         envelope: ProjectionEnvelope,
     ) -> ControllerApplyOutcome {
@@ -335,10 +346,65 @@ impl App {
         )
     }
 
+    /// Apply a projection envelope received over the remote attach transport
+    /// and record its disposition.
+    ///
+    /// `Applied`, `Duplicate`, and `Reconciled` are normal reducer outcomes
+    /// already reflected in the controller's cursor and tab summary.
+    /// `ResyncRequested` is counted by the controller and the server-driven
+    /// `ProjectionResync` message owns rebuild on this transport.
+    /// `ScopeMismatch` and `Error` mean the envelope was rejected; they are
+    /// logged through the existing diagnostic channel rather than reported as
+    /// applied.
+    pub fn apply_remote_projection_envelope(
+        &mut self,
+        subscription_id: &ProjectionSubscriptionId,
+        stream_id: Option<&ProjectionStreamId>,
+        tab_id: &str,
+        envelope: ProjectionEnvelope,
+    ) -> ControllerApplyOutcome {
+        let outcome = match stream_id {
+            Some(stream_id) => self.apply_projection_envelope_on_stream(
+                subscription_id,
+                stream_id,
+                tab_id,
+                envelope,
+            ),
+            None => self.apply_projection_envelope(subscription_id, tab_id, envelope),
+        };
+        match &outcome {
+            ControllerApplyOutcome::Applied { .. }
+            | ControllerApplyOutcome::Duplicate { .. }
+            | ControllerApplyOutcome::Reconciled { .. } => {}
+            ControllerApplyOutcome::ResyncRequested { reason, .. } => {
+                tracing::warn!(
+                    ?subscription_id,
+                    ?reason,
+                    "remote projection envelope requested resync"
+                );
+            }
+            ControllerApplyOutcome::ScopeMismatch { .. } => {
+                tracing::warn!(
+                    ?subscription_id,
+                    "remote projection envelope rejected by session scope"
+                );
+            }
+            ControllerApplyOutcome::Error(error) => {
+                tracing::warn!(
+                    ?subscription_id,
+                    ?error,
+                    "remote projection envelope rejected by the reducer"
+                );
+            }
+        }
+        outcome
+    }
+
     /// Enter raw compatibility mode. Called when the daemon does not
     /// advertise projection capability or when the user explicitly
     /// disables projection-primary mode.
     pub fn enter_projection_raw_compatibility(&mut self, reason: impl Into<String>) {
         self.projection_client.enter_raw_compatibility(reason);
+        crate::commands::observe::stop_observing_for_unsupported_projection(self);
     }
 }

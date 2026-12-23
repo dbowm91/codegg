@@ -1,15 +1,17 @@
-//! The composer's keymap consistency: the hint row, the help, and the three
-//! surfaces' shared assets.
+//! The composer's keymap consistency: the space menu, the help, and the
+//! three surfaces' shared assets.
 //!
-//! M007 is the workstream's closing sweep. Its subject is not a new verb but
+//! Is the workstream's closing sweep. Its subject is not a new verb but
 //! the *agreement* between the surfaces that describe the verbs: the claim
-//! table, the hint row above the composer, and the help box. All three are
-//! **derived** from the same table, so none of them can drift from it.
+//! table, the contextual space menu above the composer, and the help box.
+//! All three are **derived** from the same table, so none of them can drift
+//! from it.
 
 use codegg_tui::app::App;
 use codegg_tui::components::dialogs::help::{HelpDialog, HelpRoute};
 use codegg_tui::composer_claims::{composer_verb_entries, COMPOSER_CLAIMS};
 use codegg_tui::input::{build_help_lines, default_help_entries, HelpMode, InputMode};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::Arc;
 
 fn test_app() -> App {
@@ -23,212 +25,137 @@ fn compose(app: &mut App, text: &str, caret: usize) {
     app.ui_state.input_mode = InputMode::Normal;
 }
 
-/// The hint row above the composer.
-fn hint(app: &mut App) -> String {
-    app.composer_hint_text()
-        .expect("the composer holds the keyboard")
-}
-
-/// The keys the hint row names, read back out of the row.
+/// Open the composer's contextual space menu and read its entries.
 ///
-/// The row is read rather than inspected, because the row is what the user
-/// sees: a key that is in the table but not in the row is a key the user
-/// cannot find. A **key** is a single-letter part of the row — the prose
-/// around it ("space help", "type", "Esc normal") is not a key.
-fn keys_in(row: &str) -> Vec<char> {
-    row.split(" · ")
-        .filter_map(|part| {
-            let mut chars = part.chars();
-            let first = chars.next()?;
-            if chars.next().is_none() && first.is_ascii_alphabetic() {
-                Some(first)
-            } else {
-                None
-            }
-        })
+/// Space is the composer's one key-discovery surface now: the menu lists every
+/// live verb with its concise label and whether it can run in the current
+/// state, plus help and the selection copy gesture.
+fn menu_entries(app: &mut App) -> Vec<(String, String, bool)> {
+    app.on_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+    let view = app
+        .space_menu_view()
+        .expect("space opens the composer menu");
+    assert_eq!(view.path, "space", "the composer menu title");
+    app.on_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+    assert!(
+        app.space_menu_view().is_none(),
+        "a second space toggles the composer menu closed"
+    );
+    view.entries
+        .into_iter()
+        .map(|entry| (entry.key, entry.label, entry.available))
         .collect()
 }
 
+/// Press one bare key on the app.
+fn press_key(app: &mut App, code: KeyCode) {
+    app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+}
+
 // ---------------------------------------------------------------------------
-// The hint row
+// The contextual space menu
 // ---------------------------------------------------------------------------
 
-/// The row names **no** verb: the `space help` chord carries them.
-///
-/// The row used to list fourteen bare letters without saying what any of them
-/// did, which taught the vocabulary and left the user unable to act on it.
-/// It is now the buffer's *situational* surface — a latched failure, an armed
-/// exit — and the only thing it points at is the chord that opens the help
-/// where every verb is described.
+/// The menu names every live composer verb, with the claim table's concise
+/// label and availability verdict.
 #[test]
-fn the_hint_names_no_verb_and_points_at_the_help() {
+fn the_space_menu_lists_every_live_composer_verb_and_help() {
     let mut app = test_app();
     compose(&mut app, "one\ntwo", 0);
-
-    let row = hint(&mut app);
+    let entries = menu_entries(&mut app);
+    let fit = app.prompt_state.prompt.content_fit();
+    for verb in composer_verb_entries() {
+        let entry = entries
+            .iter()
+            .find(|(key, _, _)| key == verb.key_text)
+            .unwrap_or_else(|| panic!("menu missing live verb {:?}", verb.key_text));
+        assert_eq!(entry.1, verb.menu_label(), "label for {:?}", verb.key_text);
+        assert_eq!(
+            entry.2,
+            verb.condition.holds(fit),
+            "availability for {:?}",
+            verb.key_text
+        );
+    }
     assert!(
-        keys_in(&row).is_empty(),
-        "the hint row names bare keys: {row:?}"
+        entries
+            .iter()
+            .any(|(key, label, _)| key == "?" && label == "help"),
+        "the menu keeps `?` help reachable: {entries:?}"
     );
     assert!(
-        row.contains("space help"),
-        "the row must point at the help that describes the verbs: {row:?}"
+        entries
+            .iter()
+            .any(|(key, label, _)| key == "y" && label == "copy selection"),
+        "the copy gesture is a composer menu entry: {entries:?}"
     );
-}
-
-/// On a single-line buffer the row claims nothing either.
-///
-/// There `j` and `k` are the transcript's, and a row that claimed them would
-/// teach a gesture that scrolls the transcript instead of moving the caret.
-/// The row names no key at all now, so the conditional verbs cannot leak into
-/// it whatever the buffer holds.
-#[test]
-fn the_hint_claims_no_key_on_a_single_line_buffer() {
-    let mut app = test_app();
-    compose(&mut app, "one", 0);
-
-    let row = hint(&mut app);
     assert!(
-        keys_in(&row).is_empty(),
-        "the hint row names bare keys: {row:?}"
-    );
-    // The row is the same in both: it names no key, so the conditional verbs
-    // cannot appear on one buffer and not the other.
-    assert_eq!(row, hint(&mut app));
-    assert!(
-        row.contains("space help"),
-        "the row must point at the help that describes the verbs: {row:?}"
+        !entries.iter().any(|(key, _, _)| key == "space"),
+        "space toggles the menu instead of being an entry: {entries:?}"
     );
 }
 
-/// The row's **presence** does not depend on the mode.
-///
-/// The layout must not jump on `Esc`: the row is reserved in Normal mode and
-/// in Insert mode alike, and only its *text* changes.
+/// The copy entry is unavailable until a selection exists, and becomes
+/// available once the composer holds one.
 #[test]
-fn the_hints_presence_is_the_same_in_normal_and_insert_mode() {
+fn the_copy_entry_follows_the_composer_selection() {
+    let mut app = test_app();
+    compose(&mut app, "hello world", 0);
+    let unavailable = menu_entries(&mut app)
+        .into_iter()
+        .find(|(key, _, _)| key == "y")
+        .expect("a copy entry");
+    assert!(!unavailable.2, "copy needs a selection: {unavailable:?}");
+
+    press_key(&mut app, KeyCode::Char('v'));
+    press_key(&mut app, KeyCode::Char('l'));
+    let available = menu_entries(&mut app)
+        .into_iter()
+        .find(|(key, _, _)| key == "y")
+        .expect("a copy entry");
+    assert!(available.2, "a held selection enables copy: {available:?}");
+}
+
+/// Space opens the menu in Normal and stays text in Insert.
+#[test]
+fn space_opens_the_menu_in_normal_and_inserts_text_in_insert() {
     let mut app = test_app();
     compose(&mut app, "one", 0);
+    assert!(!menu_entries(&mut app).is_empty());
 
-    let normal = app.composer_hint_text();
+    compose(&mut app, "one", 3);
     app.ui_state.input_mode = InputMode::Insert;
-    let insert = app.composer_hint_text();
-
+    press_key(&mut app, KeyCode::Char(' '));
     assert!(
-        normal.is_some() && insert.is_some(),
-        "the row's presence changed with the mode: normal {normal:?}, insert {insert:?}"
+        app.space_menu_view().is_none(),
+        "space must not open the menu while typing"
     );
-    assert_ne!(
-        normal, insert,
-        "the row's text did not change with the mode; the mode is what changes it"
-    );
+    assert_eq!(app.prompt_state.prompt.text(), "one ");
 }
 
-/// The row names no verb that is not a live composer claim.
-///
-/// The row names no *key* at all, so this holds by construction — the test is
-/// what makes that a fact rather than an intention. The claim table still
-/// decides what the **help** lists, and the help's own tests below pin that.
+/// The composer menu names the composer's verbs, not another surface's.
 #[test]
-fn the_hint_names_no_verb_that_is_not_a_live_claim() {
+fn the_composer_menu_names_no_surface_s_verbs() {
     let mut app = test_app();
     compose(&mut app, "one\ntwo", 0);
-
-    let row = hint(&mut app);
-    let live: Vec<char> = COMPOSER_CLAIMS
-        .iter()
-        .filter(|claim| claim.status == codegg_tui::composer_claims::ClaimStatus::Live)
-        .map(|claim| claim.key)
-        .collect();
-
-    // The row's prose is "space help"; the words carry letters of their own,
-    // so the check is over the row's *key* positions.
-    for key in keys_in(&row) {
+    let entries = menu_entries(&mut app);
+    for (key, label, _) in &entries {
         assert!(
-            live.contains(&key),
-            "the hint row names {key:?}, which is not a live composer claim: {row:?}"
+            key != "COMP" && key != "NOR" && key != "INS",
+            "the menu carries keys only: {key} {label}"
+        );
+        assert!(
+            label != "scroll",
+            "the composer menu advertises a transcript gesture: {key} {label}"
+        );
+        assert!(
+            !(key == "hjkl"
+                || (key == "v" && label == "chars")
+                || (key == "x" && label == "lines")
+                || (key == "i" && label == "type")),
+            "the composer menu advertises the terminal panel's verbs: {key} {label}"
         );
     }
-    assert!(
-        keys_in(&row).is_empty(),
-        "the hint row names keys at all: {row:?}"
-    );
-}
-
-/// The row fits the width it is given, and never renders half a key.
-///
-/// A row cut in the middle of a key names a key that does not exist.
-#[test]
-fn the_hint_is_truncated_to_the_width_without_cutting_a_key() {
-    let mut app = test_app();
-    compose(&mut app, "one\ntwo", 0);
-
-    let full = app.composer_hint_text().expect("a row");
-    for budget in [8usize, 16, 24, 40, 60] {
-        let bounded = app.composer_hint_text_bounded(budget).expect("a row");
-        assert!(
-            unicode_width::UnicodeWidthStr::width(bounded.as_str()) <= budget,
-            "the row is wider than its budget at {budget}: {bounded:?}"
-        );
-        // Every part the row kept is a whole part.
-        for part in bounded.split(" · ") {
-            if part.is_empty() {
-                // Nothing fit the budget. The row is empty rather than cut,
-                // which is the honest answer at a width that cannot hold a
-                // whole key — but it is only allowed when the unbounded row
-                // would not have fit either.
-                assert!(
-                    unicode_width::UnicodeWidthStr::width(full.as_str()) > budget,
-                    "the row must not be emptied while a whole part would fit: {bounded:?}"
-                );
-                continue;
-            }
-            assert!(
-                part.chars().count() == 1
-                    || matches!(
-                        part,
-                        "COMP" | "NOR" | "INS" | "space help" | "type" | "Esc normal"
-                    ),
-                "the row was cut in the middle of a part: {part:?} in {bounded:?}"
-            );
-        }
-        assert!(
-            bounded.len() <= full.len(),
-            "the bounded row is longer than the unbounded one"
-        );
-    }
-}
-
-/// The row names the composer's verbs, not another surface's.
-///
-/// The terminal panel's verbs (`v chars · x lines · d delete`) are the
-/// terminal's, and the composer's row is the composer's.
-///
-/// The row carries **keys only**. It used to open with `COMP · NOR`, which
-/// named the surface and the mode — and both are already said elsewhere: the
-/// badge directly above the input box carries the mode, and the row's
-/// position under that badge says whose keys these are. A row that restated
-/// them was the same fact said twice, and the second copy was the one that
-/// could disagree with the first.
-#[test]
-fn the_hint_names_no_surface_s_verbs() {
-    let mut app = test_app();
-    compose(&mut app, "one\ntwo", 0);
-
-    let row = hint(&mut app);
-    assert!(
-        !row.starts_with("COMP") && !row.starts_with("NOR") && !row.starts_with("INS"),
-        "the row carries keys only: the badge above the input box owns the \
-         mode and the surface name: {row:?}"
-    );
-    assert!(
-        !row.contains("scroll"),
-        "the hint row advertises a transcript gesture: {row:?}"
-    );
-    assert!(
-        !row.contains("chars") && !row.contains("lines") && !row.contains("delete"),
-        "the hint row advertises the terminal panel's verbs: {row:?}"
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -301,41 +228,41 @@ fn a_conditional_verbs_row_states_its_condition() {
     }
 }
 
-/// The chord route's box lists the copy gesture; the command route's does not.
+/// The copy gesture lives in the composer space menu, not the help box.
 ///
-/// The copy gesture is the second step of the `space` chord, and only the box
-/// the `space` chord opens performs it. A `/help` box is opened to type a
-/// query, and `y` there is a filter character.
+/// The old `space` chord route is retired; `?` opens `/help` for documentation,
+/// and `space` then `y` copies the composer selection from the menu.
 #[test]
-fn the_copy_gesture_is_listed_only_in_the_chord_routes_box() {
-    let chord = build_help_lines(false, HelpMode::Normal, HelpRoute::Chord);
-    let command = build_help_lines(false, HelpMode::Normal, HelpRoute::Command);
-
+fn the_copy_gesture_lives_in_the_composer_menu_not_the_help() {
+    let mut app = test_app();
+    compose(&mut app, "hello", 0);
+    let entries = menu_entries(&mut app);
     assert!(
-        chord.iter().any(|line| line.contains("space+y")),
-        "the chord route's box does not list the copy gesture: {chord:?}"
+        entries
+            .iter()
+            .any(|(key, label, _)| key == "y" && label == "copy selection"),
+        "the composer menu does not list the copy gesture: {entries:?}"
     );
+    let command = build_help_lines(false, HelpMode::Normal, HelpRoute::Command);
     assert!(
         !command.iter().any(|line| line.contains("space+y")),
-        "the command route's box lists a gesture it does not perform: {command:?}"
+        "the help box lists a retired chord: {command:?}"
     );
 }
 
-/// The composer's own verbs are in **both** routes.
+/// The composer's own verbs are in the help box.
 ///
 /// They are documentation: a user who opens `/help` is exactly the user who
 /// needs to know what `w` does.
 #[test]
-fn the_composers_verbs_are_in_both_routes() {
-    for route in [HelpRoute::Chord, HelpRoute::Command] {
-        let lines = build_help_lines(false, HelpMode::Normal, route);
-        for entry in composer_verb_entries() {
-            assert!(
-                lines.iter().any(|line| line.contains(entry.label)),
-                "the {route:?} route's box does not describe {:?}",
-                entry.key_text
-            );
-        }
+fn the_composers_verbs_are_in_the_help() {
+    let lines = build_help_lines(false, HelpMode::Normal, HelpRoute::Command);
+    for entry in composer_verb_entries() {
+        assert!(
+            lines.iter().any(|line| line.contains(entry.label)),
+            "the help box does not describe {:?}",
+            entry.key_text
+        );
     }
 }
 

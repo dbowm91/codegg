@@ -1,6 +1,6 @@
 //! Release selection and verified managed-runfile self-update.
 //!
-//! M005 (dependency-security workspace consolidation) hardening:
+//! (Dependency-security workspace consolidation) hardening:
 //!
 //! - CodeGG owns release/version/target/archive policy and uses Eggup for
 //!   bounded acquisition contracts and verified local multi-runfile

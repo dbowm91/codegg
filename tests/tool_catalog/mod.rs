@@ -1,4 +1,4 @@
-//! Generated tool-surface catalog (harness-practice-adoption M004).
+//! Generated tool-surface catalog.
 //!
 //! The model-facing tool surface is emitted by **constructing the real
 //! registry**, committed as `architecture/tool-catalog.md`, and compared on

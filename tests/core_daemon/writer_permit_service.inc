@@ -1,14 +1,14 @@
-//! C002 qualification: the daemon-side writer permit adapter.
+//! Qualification: the daemon-side writer permit adapter.
 //!
-//! The store's own tests live in `crates/codegg-core/tests/writer_permit.rs`.
+//! The store's own tests live in `crates/codegg-core/tests/core_execution/writer_permit.inc`.
 //! These cover what the adapter adds: authoritative scope resolution, the
 //! bounded per-checkout waiter, the guard's release contract, and the operator
 //! surface.
 //!
 //! # What these tests do not claim
 //!
-//! No writer is routed through the permit here, and none is anywhere yet. C002
-//! builds the authority; C003 and C004 route writers through it. A green suite
+//! No writer is routed through the permit here, and none is anywhere yet. This
+//! layer builds the authority; the writer paths route through it. A green suite
 //! here means the permit is *correct*, not that shared mutation exists.
 
 use std::str::FromStr;

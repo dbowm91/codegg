@@ -607,7 +607,7 @@ impl AgentLoop {
     }
 }
 
-// Ownership note (M003): turn-lifecycle compaction (`compact_if_needed`)
+// Ownership note: turn-lifecycle compaction (`compact_if_needed`)
 // and the pack-observation phase live here because context/compaction is
 // already the canonical owner; the orchestrator only sequences them.
 
@@ -634,7 +634,7 @@ pub(super) enum ContextPackObservationPhase {
 }
 
 impl AgentLoop {
-    /// Underlying SQLite pool for durable continuation checkpoints (M004).
+    /// Underlying SQLite pool for durable continuation checkpoints.
     /// Reuses the session-owned pool (`todo_pool` or the event-store pool);
     /// `None` means in-memory-only compaction with no durable install.
     fn continuation_pool(&self) -> Option<sqlx::SqlitePool> {
@@ -648,7 +648,7 @@ impl AgentLoop {
     }
 
     /// Capture host-owned source revisions for stale-source validation
-    /// (M004 §6.3, M004 work package A). Only goal/plan/todo/work-plan/
+    /// Only goal/plan/todo/work-plan/
     /// parent fields participate; unrelated telemetry never rejects
     /// installation.
     async fn capture_rollover_revisions(
@@ -684,7 +684,7 @@ impl AgentLoop {
     /// Load the active WorkPlan identity/revision for rollover revalidation.
     ///
     /// Returns `(None, None)` for legacy sessions without a plan or when the
-    /// store is unavailable; revalidation then degrades to the pre-M004
+    /// store is unavailable; revalidation then degrades to the older
     /// goal/plan/todo/parent check rather than blocking compaction.
     async fn load_work_plan_revision(&self) -> (Option<String>, Option<i64>) {
         let Some(pool) = self.continuation_pool() else {
@@ -726,8 +726,8 @@ impl AgentLoop {
         }
     }
 
-    /// Load and validate the latest installed checkpoint for resume (M004
-    /// §6.5). Returns `None` when no pool, no installed row, or the row is
+    /// Load and validate the latest installed checkpoint for resume.
+    /// Returns `None` when no pool, no installed row, or the row is
     /// corrupt (caller falls back to durable goal/todo/session state with a
     /// diagnostic). `Prepared`/`Aborted` rows are never resume authority.
     async fn load_usable_installed_checkpoint(
@@ -759,10 +759,10 @@ impl AgentLoop {
         }
     }
 
-    /// Turn-start continuation injection (M004 §6.5).
+    /// Turn-start continuation injection.
     ///
     /// Loads the latest installed checkpoint, merges a newer active goal
-    /// revision using M002 precedence (never hidden by stale checkpoint next
+    /// revision using precedence (never hidden by stale checkpoint next
     /// steps), and injects exactly one bounded continuation block before the
     /// current user turn. Current user input always outranks checkpoint next
     /// steps. Missing optional evidence degrades per-ref at read time and
@@ -775,7 +775,7 @@ impl AgentLoop {
         let Some(checkpoint) = self.load_usable_installed_checkpoint().await else {
             return;
         };
-        // Newer active goal outranks the checkpoint (M002 precedence).
+        // Newer active goal outranks the checkpoint.
         let (goal_override, goal_tools_active) = match self.services.goal_store.clone() {
             Some(store) => match store.active_for_session(&self.session_id).await {
                 Ok(Some(goal)) if goal.status == crate::goal::model::GoalStatus::Active => {
@@ -1010,7 +1010,7 @@ impl AgentLoop {
             tracing::info!("Skipping context compaction after cancellation");
             return;
         }
-        // C002 (ADR-0060): a frontend's compaction request is honoured at the
+        // A frontend's compaction request is honoured at the
         // daemon's next compaction opportunity. Taking it and spending it are one
         // atomic step, so a request that arrives after this point is a new one.
         let requested = self
@@ -1071,7 +1071,7 @@ impl AgentLoop {
             }
         }
 
-        // M004 step A captures host-owned state and the installed checkpoint
+        // Step A captures host-owned state and the installed checkpoint
         // before compaction; the prepared row remains non-authoritative until
         // its evidence and payload digest are verified and installation commits.
         let previous_installed = self.load_usable_installed_checkpoint().await;
@@ -1136,7 +1136,7 @@ impl AgentLoop {
                 .as_deref()
                 .map(|content| crate::context::stable_hash_hex(content.as_bytes()));
             let current_user = self.current_user_prompt.clone();
-            // M004: bounded WorkPlan provenance for the checkpoint handoff.
+            // Bounded WorkPlan provenance for the checkpoint handoff.
             // Loaded from the same pool as continuation checkpoints; legacy
             // sessions without a plan degrade to `None`.
             let active_work_plan = self.load_active_work_plan_for_snapshot().await;
@@ -1195,7 +1195,7 @@ impl AgentLoop {
                 "honouring a frontend's compaction request"
             );
         }
-        // M004 step B: deterministic compaction + optional semantic
+        // Deterministic compaction + optional semantic
         // enrichment through the canonical owner. No history is mutated
         // here; the owned result is verified before replacement (step H).
         let result = compact_context(ContextCompactionRequest {
@@ -1256,7 +1256,7 @@ impl AgentLoop {
             CompactionStatus::Compacted => {}
         }
 
-        // M004 steps C-I: verify the owned replacement before mutating the
+        // Verify the owned replacement before mutating the
         // active history.
         let crate::context::compaction::ContextCompactionResult {
             tokens_before,
@@ -1492,7 +1492,7 @@ impl AgentLoop {
                     None => None,
                 }
             };
-            // M004: current WorkPlan revision participates in staleness so a
+            // Current WorkPlan revision participates in staleness so a
             // stale handoff with a superseded plan revision cannot install.
             let (current_work_plan_id, current_work_plan_revision) =
                 self.load_work_plan_revision().await;
@@ -1576,7 +1576,7 @@ impl AgentLoop {
                         None => (None, None),
                     };
                 let cur_user = self.current_user_prompt.clone();
-                // M004: fresh baseline carries the current WorkPlan provenance
+                // Fresh baseline carries the current WorkPlan provenance
                 // so the retry handoff cannot install a stale plan revision.
                 let fresh_work_plan = self.load_active_work_plan_for_snapshot().await;
                 let fresh_work_plan_ref = fresh_work_plan.as_ref().map(|(plan, items)| {
@@ -1696,15 +1696,15 @@ impl AgentLoop {
         .await;
         // The shared frame/todo/event tail is handled inside
         // `finish_prepared_install` and the early-path helpers above; the
-        // legacy in-place normalization was removed (M004 §6.7-6.8). The
+        // legacy in-place normalization was removed. The
         // resolved policy engine already emits exactly one versioned frame.
     }
 
     /// Shared tail: enforce exactly one current continuation frame.
     /// The hybrid engine already emits one authoritative frame; this pass
     /// collapses any stacked legacy/current frames to the newest versioned
-    /// frame and preserves unrelated system instructions (M002 §6.4, M004
-    /// §6.8). No legacy summary accumulation.
+    /// frame and preserves unrelated system instructions.
+    /// No legacy summary accumulation.
     async fn normalize_single_frame_tail(
         loop_ref: &mut Self,
         messages: &mut Vec<Message>,
@@ -1914,7 +1914,6 @@ impl AgentLoop {
     }
 
     /// Attempt a fresh provider-visible context epoch at a safe turn boundary
-    /// (long-horizon M004).
     ///
     /// This is a consumer of the existing compaction/rollover owners, not a
     /// second engine: policy comes from

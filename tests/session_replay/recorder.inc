@@ -1,4 +1,4 @@
-//! Work package D: the recorder.
+//! Recording and content-safety tests.
 //!
 //! A fixture should be **recorded** from a real run rather than invented. The
 //! recorder is a decorator that tees a provider's stream, and its writer
@@ -7,8 +7,7 @@
 //! no network, and nothing in the routine sweep records anything.
 //!
 //! The live workflow — a real provider, a key, a human — is documented in
-//! `architecture/testing.md`; the closure record states that it was not
-//! executed here.
+//! `architecture/testing.md`; it was not executed here.
 
 use std::sync::Arc;
 

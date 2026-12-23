@@ -1,8 +1,12 @@
 [agent]
 name = "general"
 role = "executor"
+capability = "full"
 description = "Subagent without todo/goal management"
 mode = "Subagent"
+selectable = true
+subagent = true
+default = false
 
 [agent.permissions]
 todowrite = "deny"

@@ -1,4 +1,4 @@
-//! M007-I (work package C): the daemon-owned publication.
+//! The daemon-owned publication.
 //!
 //! The publication is daemon-owned and **store-free**: the caller holds the
 //! exact proposal revision it approved, and the service performs the
@@ -6,7 +6,7 @@
 //!
 //! These tests exercise the service directly, because the service is where
 //! the filesystem authority lives. The daemon's own handler — the one that
-//! owns the record and the C004 gate — is exercised in
+//! owns the record and the gate — is exercised in
 //! `tests/core_daemon/m007i_daemon_promotion.inc`.
 
 use codegg::memory::habit::{

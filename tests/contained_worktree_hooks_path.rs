@@ -1,4 +1,4 @@
-//! C009's chosen disposition — **defence in depth**: the contained worktree
+//! The chosen disposition — **defence in depth**: the contained worktree
 //! child must not run the repository's own hooks.
 //!
 //! ADR-0048 grants the child a **shared** administration root, so the child can

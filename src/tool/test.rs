@@ -88,7 +88,7 @@ impl TestTool {
     }
 }
 
-/// Execution mode for the `test` tool (M001).
+/// Execution mode for the `test` tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestExecutionMode {
     Foreground,
@@ -113,6 +113,10 @@ impl Default for TestTool {
 
 #[async_trait]
 impl Tool for TestTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::MustRefuse
+    }
+
     fn name(&self) -> &str {
         "test"
     }
@@ -209,7 +213,7 @@ impl Tool for TestTool {
         input: serde_json::Value,
         ctx: Option<ToolExecutionContext>,
     ) -> Result<StructuredToolResult, ToolError> {
-        // M005 C005: refuse a process launch under the restricted shared
+        // Refuse a process launch under the restricted shared
         // profile, before the tool runs and before any process exists.
         crate::tool::process_admission::admit_tool_process("test", ctx.as_ref()).await?;
         use crate::live_execution_audit as live;
@@ -268,6 +272,7 @@ impl Tool for TestTool {
                 output,
                 value: Some(value),
                 success: true,
+                attachments: Vec::new(),
                 provenance: Some(provenance),
             });
         }
@@ -307,7 +312,7 @@ impl Tool for TestTool {
         let (output, status) = match self.run_scheduled_test(request, Some(profile)).await {
             Ok(pair) => pair,
             Err(ToolError::Timeout(message)) => {
-                // M002: dispatched then reaped by the deadline — emit
+                // Dispatched then reaped by the deadline — emit
                 // the timeout outcome, then propagate.
                 emit_test_audit(ctx.as_ref(), &digest, live::OUTCOME_TIMEOUT).await;
                 return Err(ToolError::Timeout(message));
@@ -319,7 +324,7 @@ impl Tool for TestTool {
             .unwrap_or(output);
         let elapsed_ms = start.elapsed().as_millis() as u64;
 
-        // M002: one structural `command_execute` event (family `test`)
+        // One structural `command_execute` event (family `test`)
         // for the real scheduler-owned dispatch. Denied/pre-dispatch
         // failures return above without emitting.
         let terminal = match status {
@@ -371,7 +376,7 @@ impl TestTool {
         input
     }
 
-    /// M001 background path: validate, submit durably, subscribe for terminal
+    /// Background path: validate, submit durably, subscribe for terminal
     /// delivery, and return a stable `JobHandle` without blocking.
     ///
     /// The handle is returned only after both durable acceptance and durable
@@ -591,25 +596,33 @@ impl TestTool {
         let summary = completion.summary;
         let completion_status = test_completion_status(completion.status, &summary);
         let is_no_tests = completion_status == "no_tests";
-        let marker = serde_json::json!({
-            "job_id": job.job_id.as_str(),
-            "kind": "test",
-            "status": completion_status,
-            "summary": summary,
-            "no_tests": is_no_tests,
-        });
-        Ok((
-            format!(
-                "{}\nCODEGG_VALIDATION_RESULT:{}",
-                marker["summary"].as_str().unwrap_or_default(),
-                marker
-            ),
-            status,
-        ))
+        let output = format_scheduled_test_result(
+            job.job_id.as_str(),
+            completion_status,
+            &summary,
+            is_no_tests,
+        );
+        Ok((output, status))
     }
 }
 
-/// M002: emit one structural `command_execute` event (family `test`)
+fn format_scheduled_test_result(
+    job_id: &str,
+    completion_status: &str,
+    prose_summary: &str,
+    no_tests: bool,
+) -> String {
+    let marker = json!({
+        "job_id": job_id,
+        "kind": "test",
+        "status": completion_status,
+        "summary": completion_status,
+        "no_tests": no_tests,
+    });
+    format!("{prose_summary}\nCODEGG_VALIDATION_RESULT:{marker}")
+}
+
+/// Emit one structural `command_execute` event (family `test`)
 /// for a real scheduler-owned test dispatch, or stay silent without
 /// the threaded audit pair.
 async fn emit_test_audit(ctx: Option<&ToolExecutionContext>, digest_hex: &str, outcome: &str) {
@@ -1147,6 +1160,26 @@ mod tests {
     }
 
     #[test]
+    fn test_result_marker_summary_is_one_line_and_prose_is_emitted_once() {
+        use crate::scheduler::ExecutorStatus;
+        let prose = "no_tests: 0 tests selected\nfull runner report details";
+        let status = test_completion_status(ExecutorStatus::Completed, prose);
+        assert_eq!(status, "no_tests");
+        let output = format_scheduled_test_result("job-1", status, prose, status == "no_tests");
+        let (tool_text, marker_text) = output
+            .split_once("\nCODEGG_VALIDATION_RESULT:")
+            .expect("validation result marker");
+        assert_eq!(tool_text, prose);
+        assert_eq!(output.matches(prose).count(), 1);
+        let marker: serde_json::Value = serde_json::from_str(marker_text).expect("marker JSON");
+        let summary = marker["summary"].as_str().expect("marker summary");
+        assert!(summary.len() < prose.len());
+        assert!(!summary.contains('\n'));
+        assert_eq!(marker["status"], "no_tests");
+        assert_eq!(marker["no_tests"], true);
+    }
+
+    #[test]
     fn test_tool_registered_in_default_registry() {
         let registry = crate::tool::ToolRegistry::with_defaults();
         assert!(
@@ -1281,10 +1314,9 @@ mod tests {
         );
     }
 
-    /// Regression: the `test` tool had no workspace authority at all, so an
-    /// omitted `workdir` defaulted to the process cwd. Under the daemon that
-    /// is the directory the daemon was launched from, so a session's tests ran
-    /// in an unrelated tree.
+    /// The `test` tool resolves an omitted `workdir` against the session's
+    /// workspace root, never the daemon process cwd; otherwise a session's
+    /// tests would run in the directory the daemon was launched from.
     #[test]
     fn an_omitted_workdir_defaults_to_the_workspace_root() {
         let root = tempfile::tempdir().expect("workspace fixture");
@@ -1476,7 +1508,7 @@ mod tests {
 
     #[test]
     fn test_tool_custom_rejects_semicolon_suffix() {
-        // Bypass regression: an allowlisted prefix followed by `;` must NOT pass.
+        // An allowlisted prefix followed by `;` must NOT pass.
         let cmd = validate_custom_command_for_tool("cargo test; rm -rf target/tmp");
         assert!(cmd.is_err(), "semicolon suffix should be rejected");
     }
@@ -1528,7 +1560,7 @@ mod tests {
 
     /// Helper that runs the strict custom-command validator the same
     /// way `parse_test_request` does, but without spinning up a full
-    /// test execution. Used by tool-layer bypass regression tests.
+    /// test execution. Used by tool-layer bypass guard tests.
     fn validate_custom_command_for_tool(
         cmd: &str,
     ) -> Result<(), crate::test_runner::custom::CustomCommandValidationError> {

@@ -113,7 +113,6 @@ pub async fn bootstrap_search_backend(
 
 /// Bootstrap the search backend and return an explicit runtime-owned
 /// [`super::context::SearchRuntimeContext`] plus the diagnostic report
-/// (M005).
 ///
 /// Production turn/session construction must use this instead of
 /// `bootstrap_search_backend`: the returned context carries the freshly
@@ -177,11 +176,16 @@ pub async fn bootstrap_eggsearch(config: &Config) -> BootstrapReport {
     report.server_name = Some(server_name.clone());
 
     // Step 2: build the McpService and connect.
-    // Resolution contract (M002):
+    // Resolution contract:
     // 1. explicit [mcp.eggsearch] remains authoritative (handled below);
     // 2. explicit [search.eggsearch].command remains an advanced override;
     // 3. otherwise the installation-owned codegg-eggsearch sibling wins;
     // 4. legacy PATH `eggsearch` is source-build compatibility only.
+    let explicit_disabled = config
+        .mcp
+        .as_ref()
+        .and_then(|entries| entries.get(&server_name))
+        .is_some_and(|entry| entry.enabled == Some(false));
     let mut mcp_service = McpService::new();
     connect_explicit_if_present(config, &mut mcp_service, &server_name, &mut report).await;
 
@@ -194,7 +198,7 @@ pub async fn bootstrap_eggsearch(config: &Config) -> BootstrapReport {
         report.resolution_source = Some("explicit-mcp".to_string());
     }
 
-    if !report.already_connected {
+    if !report.already_connected && !explicit_disabled {
         let resolution = crate::install::resolve_eggsearch_command(&egg_cfg);
         report.resolution_source = Some(resolution.source_label().to_string());
         let command = resolution.command();
@@ -385,6 +389,8 @@ async fn connect_explicit_if_present(
         return;
     };
     if entry.enabled == Some(false) {
+        mcp_service.register_disabled_configured_server(server_name);
+        report.note = Some(format!("explicit MCP server {server_name} is disabled"));
         return;
     }
     let Some(server_cfg) = entry.inner.as_ref() else {
@@ -628,7 +634,7 @@ impl BootstrapReport {
                     lines.push(format!("  Missing required: {}", missing.join(", ")));
                 }
             }
-            // Ten-tool bundled surface (M002 closure expectation for the
+            // Ten-tool bundled surface ( closure expectation for the
             // pinned sidecar). MCP discovery stays authoritative.
             if let Some(complete) = self.bundled_surface_complete {
                 if complete {

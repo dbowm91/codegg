@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ WARNING ─────────────────────────────────────────────────┐
+│                                                        codegg                           │Snippet list unavailable: snippet list request timed out  │
+│                                                                                         │after 3 seconds              │                            │
+│                                                Type a prompt to begin                   └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │  No subagents              │
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Snippets ──────────────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │  snippets unavailable                                                                  ││                            │
+│                             │  snippet list request timed out after 3 seconds                                        ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │                                                                                        ││  snippets unavailable: sni…│
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │i to filter snippets   NOR                                                              ││                            │
+│                             └ esc close · a add · e edit · d delete · enter insert · i filter · hjkl move ───────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   scratch  build  default                                                                                  ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

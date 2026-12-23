@@ -1,10 +1,10 @@
-//! Integration fixtures for M001: scheduler-owned PTY engine.
+//! Integration fixtures for the scheduler-owned PTY engine.
 //!
 //! These tests exercise the real supported-host PTY backend (Unix
 //! `openpty`): genuinely interactive round-trips, resize observation,
 //! bounded scrollback under large output, scheduler admission release,
 //! workspace/environment policy, process-group cleanup, TERM/KILL
-//! escalation, shutdown, and failure semantics. They are the M001
+//! escalation, shutdown, and failure semantics. They are the
 //! "supported platform fixture" evidence.
 
 use std::ffi::OsString;

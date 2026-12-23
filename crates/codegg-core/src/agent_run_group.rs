@@ -732,8 +732,8 @@ impl AgentRunGroupService {
 
     /// Return durable groups containing this run. The run ID is the
     /// authorization scope: callers can only enumerate groups that already
-    /// include that exact member. Used to restore bounded peer visibility
-    /// after a child loop or daemon reconnects.
+    /// include that exact member. Restores bounded peer visibility after a
+    /// child loop or daemon reconnects.
     pub async fn groups_for_member(
         &self,
         member_run_id: &AgentRunId,
@@ -746,7 +746,7 @@ impl AgentRunGroupService {
     /// The shape matches `RunControl::wait`: a timeout returns the *current*
     /// summary with `timed_out: true` — the same snapshot `status` would
     /// return, never a bare timeout. The legacy `WaitTimedOut` error is kept
-    /// for compatibility but is no longer constructed on this path; callers
+    /// for compatibility; callers
     /// branch on `summary.timed_out` instead of the error variant.
     pub async fn wait(
         &self,

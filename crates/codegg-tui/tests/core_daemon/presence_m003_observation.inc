@@ -1,4 +1,4 @@
-//! Presence and Observation M003 — authorized read-only session observation.
+//! Authorized read-only session observation.
 //!
 //! Boundary proof for the plan: observation is an authorized specialization
 //! of the existing projection subscription path. The daemon gate plus the
@@ -406,8 +406,7 @@ async fn target_owner_disconnect_grants_no_control_and_observer_survives() {
     let (sub_after, _d, _c) =
         subscribed_parts(subscribe_as(&daemon, "client-watcher", "session-owned").await);
     assert!(!sub_after.0.is_empty());
-    // The disconnected owner can no longer act; the watcher still cannot
-    // invoke (Viewer) — disconnect transferred no authority.
+    // Disconnect does not transfer authority; the watcher cannot invoke (Viewer).
     let denied = Box::pin(daemon.handle_request_for_client(
         new_request(
             "req-watcher-turn".to_owned(),
@@ -797,10 +796,10 @@ fn tui_collaborator_panel_links_to_observe_action() {
     app.presence.set_capability(true);
     let req = app.presence.begin_refresh("proj-1");
     let epoch = app.presence.reconnect_epoch;
-    app.apply_presence_snapshot(
-        req,
-        "proj-1".to_string(),
-        Some(PresenceSnapshotDto {
+    app.apply_presence_snapshot(codegg_tui::app::PresenceSnapshotCompletion {
+        request_id: req,
+        project_id: "proj-1".to_string(),
+        snapshot: Some(PresenceSnapshotDto {
             project_id: "proj-1".to_string(),
             as_of_ms: 42,
             principals: vec![PresencePrincipalDto {
@@ -812,11 +811,11 @@ fn tui_collaborator_panel_links_to_observe_action() {
             }],
             truncated: false,
         }),
-        None,
-        false,
-        false,
-        epoch,
-    );
+        error: None,
+        unauthorized: false,
+        unsupported: false,
+        reconnect_epoch: epoch,
+    });
     // The chooser-to-action seam: session locators plus the bounded
     // `/observe` hint, with no content or secrets.
     let lines = app.presence.panel_lines("proj-1");

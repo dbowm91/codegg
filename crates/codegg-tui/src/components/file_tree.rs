@@ -1,4 +1,4 @@
-//! M006-D: project-scoped file-tree widget.
+//! Project-scoped file-tree widget.
 //!
 //! Renders one row per visible tree entry: an indent guide by depth, a
 //! per-type icon, and the selected row highlighted. A truncation notice
@@ -9,7 +9,7 @@
 //!
 //! This widget draws directory *entries* only. It has no API for reading a
 //! file, and opening an entry is the caller's job through `open_editor`.
-//! Document text stays owned by the M005 controller
+//! Document text stays owned by the controller
 //! (`scripts/check_tui_editor_text_authority.py`).
 //!
 //! ## Bounded work
@@ -35,9 +35,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
-use crate::app::state::file_tree::{FileTreeState, FileTreeStatus};
+use crate::app::state::file_tree::{FileTreeState, FileTreeStatus, InlineEdit, InlineEditKind};
 use crate::file_icons::{self, FileIconStyle};
-use crate::file_tree::TreeRow;
+use crate::file_tree::{TreeNodeKind, TreeRow};
 use crate::theme::Theme;
 
 /// Minimum width for the tree pane. Below this the caller renders the editor
@@ -79,6 +79,8 @@ pub struct FileTreeView<'a> {
     pub state: &'a FileTreeState,
     pub focused: bool,
     pub theme: Arc<Theme>,
+    /// Daemon-owned uncommitted-change projection, when available.
+    pub changes: Option<&'a crate::app::state::workspace_changes::WorkspaceChangesState>,
 }
 
 /// What the pane measured while drawing itself.
@@ -88,13 +90,254 @@ pub struct PaneLayout {
     pub viewport_rows: usize,
 }
 
+/// Where an inline name field belongs in a surface's visible rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InlineRowPlacement {
+    /// Index in the visible row slice the field is drawn at.
+    pub index: usize,
+    /// Whether the field replaces that row (rename) or is inserted before it.
+    pub replaces_row: bool,
+    /// Depth the row is indented at.
+    pub depth: usize,
+    /// The row kind whose icon the field wears.
+    pub kind: TreeNodeKind,
+    /// Whether an open directory's icon is drawn open (rename).
+    pub expanded: bool,
+}
+
+/// Resolve where `edit` draws against a surface's visible rows.
+///
+/// The scope is the listing's root (`""` for the workspace root). A rename
+/// replaces its original row in place. A create is the first child under the
+/// target directory: right after the parent row at `parent.depth + 1`, or at
+/// the top of the listing when the parent is the scope itself.
+pub(crate) fn inline_row_placement(
+    rows: &[TreeRow],
+    scope: &str,
+    edit: &InlineEdit,
+) -> Option<InlineRowPlacement> {
+    match edit.kind {
+        InlineEditKind::Rename => {
+            let original = edit.original.as_deref()?;
+            let index = rows.iter().position(|row| row.path == original)?;
+            let row = &rows[index];
+            Some(InlineRowPlacement {
+                index,
+                replaces_row: true,
+                depth: row.depth,
+                kind: row.kind,
+                expanded: row.expanded,
+            })
+        }
+        InlineEditKind::NewFile | InlineEditKind::NewDirectory => {
+            let kind = match edit.kind {
+                InlineEditKind::NewFile => TreeNodeKind::File,
+                InlineEditKind::NewDirectory => TreeNodeKind::Directory,
+                InlineEditKind::Rename => unreachable!("handled above"),
+            };
+            let scope = scope.trim_matches('/');
+            let parent = edit.parent.trim_matches('/');
+            if parent == scope {
+                return Some(InlineRowPlacement {
+                    index: 0,
+                    replaces_row: false,
+                    depth: 1,
+                    kind,
+                    expanded: false,
+                });
+            }
+            if let Some(index) = rows.iter().position(|row| row.path == parent) {
+                let parent_depth = rows[index].depth;
+                return Some(InlineRowPlacement {
+                    index: index + 1,
+                    replaces_row: false,
+                    depth: parent_depth.saturating_add(1),
+                    kind,
+                    expanded: false,
+                });
+            }
+            // The parent row is hidden by a surface filter while its children
+            // still show: place the field ahead of the first visible descendant
+            // at the child depth. With nothing visible under it, draw at the end.
+            let descendant_prefix = format!("{parent}/");
+            if let Some((index, row)) = rows
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.path.starts_with(&descendant_prefix))
+            {
+                return Some(InlineRowPlacement {
+                    index,
+                    replaces_row: false,
+                    depth: row.depth,
+                    kind,
+                    expanded: false,
+                });
+            }
+            if scope.is_empty() || parent.starts_with(&format!("{scope}/")) {
+                let scope_components = scope.split('/').filter(|p| !p.is_empty()).count();
+                let parent_components = parent.split('/').filter(|p| !p.is_empty()).count();
+                let depth = parent_components.saturating_sub(scope_components) + 1;
+                return Some(InlineRowPlacement {
+                    index: rows.len(),
+                    replaces_row: false,
+                    depth,
+                    kind,
+                    expanded: false,
+                });
+            }
+            None
+        }
+    }
+}
+
+/// Whether an effective drawing position is the inline field's row.
+pub(crate) fn inline_row_at(
+    placement: Option<InlineRowPlacement>,
+    effective: usize,
+    total: usize,
+) -> bool {
+    match placement {
+        Some(placement) if placement.replaces_row => placement.index == effective,
+        Some(placement) => placement.index.min(total) == effective,
+        None => false,
+    }
+}
+
+/// Map an effective drawing position to the visible row it draws.
+///
+/// `None` at a create field's insertion position: that slot is the field.
+pub(crate) fn row_index_at(
+    placement: Option<InlineRowPlacement>,
+    effective: usize,
+    total: usize,
+) -> Option<usize> {
+    match placement {
+        Some(placement) if !placement.replaces_row => {
+            let insert = placement.index.min(total);
+            if effective == insert {
+                None
+            } else if effective < insert {
+                (effective < total).then_some(effective)
+            } else {
+                let index = effective - 1;
+                (index < total).then_some(index)
+            }
+        }
+        _ => (effective < total).then_some(effective),
+    }
+}
+
+/// Effective row count once the inline field is accounted for.
+pub(crate) fn effective_row_count(placement: Option<InlineRowPlacement>, total: usize) -> usize {
+    match placement {
+        Some(placement) if !placement.replaces_row => total.saturating_add(1),
+        _ => total,
+    }
+}
+
+/// Scroll offset that keeps the inline field inside a `height`-row window.
+pub(crate) fn inline_visible_scroll(
+    placement: Option<InlineRowPlacement>,
+    total: usize,
+    height: usize,
+    scroll: usize,
+) -> usize {
+    let effective_total = effective_row_count(placement, total);
+    let mut scrolled = scroll.min(effective_total.saturating_sub(height));
+    if let Some(placement) = placement {
+        if height > 0 {
+            let focus = if placement.replaces_row {
+                placement.index
+            } else {
+                placement.index.min(total)
+            };
+            if focus < scrolled {
+                scrolled = focus;
+            } else if focus >= scrolled + height {
+                scrolled = focus + 1 - height;
+            }
+        }
+    }
+    scrolled
+}
+
+/// The line drawn for an inline name field by the file/folder icon.
+///
+/// Both surfaces draw the same field: the same indent guide, the icon chosen
+/// by the row kind and the typed name, the editable buffer and a block caret.
+pub(crate) fn inline_edit_line(
+    rows: &[TreeRow],
+    placement: InlineRowPlacement,
+    edit: &InlineEdit,
+    inner_width: usize,
+    theme: &Theme,
+    selected: bool,
+) -> Line<'static> {
+    let next = if placement.replaces_row {
+        rows.get(placement.index + 1)
+    } else {
+        rows.get(placement.index)
+    };
+    let last = match next {
+        None => true,
+        Some(next) => {
+            next.depth < placement.depth
+                || (placement.replaces_row && next.depth == placement.depth)
+        }
+    };
+    let name_width = unicode_width::UnicodeWidthStr::width(edit.buffer.as_str());
+    let indent = file_icons::inline_indent(
+        placement.depth,
+        last,
+        name_width.saturating_add(1),
+        inner_width,
+    );
+    let (glyph, icon_style) = file_icons::icon_style(
+        placement.kind,
+        &edit.buffer,
+        placement.expanded,
+        FileIconStyle::active(),
+        theme,
+    );
+    let name_style = if selected {
+        Style::default()
+            .bg(theme.selection)
+            .fg(theme.foreground)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.foreground)
+    };
+    let caret_style = Style::default()
+        .fg(theme.primary)
+        .add_modifier(Modifier::BOLD);
+    let mut spans = vec![
+        Span::raw(indent),
+        Span::styled(format!("{glyph} "), icon_style),
+    ];
+    if !edit.buffer.is_empty() {
+        spans.push(Span::styled(edit.buffer.clone(), name_style));
+    }
+    spans.push(Span::styled("█", caret_style));
+    Line::from(spans)
+}
+
 impl<'a> FileTreeView<'a> {
     pub fn new(state: &'a FileTreeState, focused: bool, theme: Arc<Theme>) -> Self {
         Self {
             state,
             focused,
             theme,
+            changes: None,
         }
+    }
+
+    /// Attach the daemon-owned workspace change projection for highlighting.
+    pub fn with_changes(
+        mut self,
+        changes: &'a crate::app::state::workspace_changes::WorkspaceChangesState,
+    ) -> Self {
+        self.changes = Some(changes);
+        self
     }
 
     /// Draw the pane, returning how many rows the listing area could show.
@@ -104,8 +347,7 @@ impl<'a> FileTreeView<'a> {
     /// measurement next to the layout that produced it.
     pub fn render(self, frame: &mut Frame, area: Rect) -> PaneLayout {
         let theme = Arc::clone(&self.theme);
-        // One separator, and only where there is something to separate: an
-        // empty status used to leave a double space.
+        // Add a separator only when status text is present.
         let mut title = format!(" {} ·", self.root_label());
         let status = self.status_label();
         if !status.is_empty() {
@@ -153,20 +395,50 @@ impl<'a> FileTreeView<'a> {
             .saturating_sub(field_rows) as usize;
 
         let total = rows.len();
+        let inline_placement = self
+            .state
+            .inline_edit
+            .as_ref()
+            .and_then(|edit| inline_row_placement(rows, self.state.root_prefix(), edit));
+        let effective_total = effective_row_count(inline_placement, total);
         // Clamped against the **viewport**, not the row count: an offset
-        // left over from a longer listing leaves the pane half blank.
-        let scroll = self.state.scroll.min(total.saturating_sub(visible_height));
-        let end = (scroll + visible_height).min(total);
+        // left over from a longer listing leaves the pane half blank. While an
+        // inline field is open its row is kept inside the window.
+        let scroll =
+            inline_visible_scroll(inline_placement, total, visible_height, self.state.scroll);
+        let end = (scroll + visible_height).min(effective_total);
 
         let mut lines: Vec<Line> = Vec::with_capacity(visible_height + 1);
-        if total == 0 {
+        if effective_total == 0 {
             lines.push(Line::from(Span::styled(
                 self.empty_label(),
                 Style::default().fg(theme.muted),
             )));
         }
-        for (offset, row) in rows[scroll..end].iter().enumerate() {
-            lines.push(self.row_line(row, rows, scroll + offset, inner.width));
+        for effective in scroll..end {
+            if inline_row_at(inline_placement, effective, total) {
+                if let (Some(placement), Some(edit)) =
+                    (inline_placement, self.state.inline_edit.as_ref())
+                {
+                    let selected = edit
+                        .original
+                        .as_deref()
+                        .is_some_and(|original| self.state.selected.as_deref() == Some(original));
+                    lines.push(inline_edit_line(
+                        rows,
+                        placement,
+                        edit,
+                        inner.width as usize,
+                        theme.as_ref(),
+                        selected,
+                    ));
+                }
+                continue;
+            }
+            let Some(index) = row_index_at(inline_placement, effective, total) else {
+                continue;
+            };
+            lines.push(self.row_line(&rows[index], rows, index, inner.width));
         }
         // The listing is drawn in the rows **above** the filter field, so the
         // field does not push the notice row out of the pane.
@@ -241,11 +513,22 @@ impl<'a> FileTreeView<'a> {
         // colour is the only thing distinguishing a `.rs` from a `.md` at a
         // glance, and dropping it on the row the cursor is standing on would
         // hide it exactly when the user is deciding.
+        let changed = self.changes.is_some_and(|changes| {
+            changes.is_changed_file(&row.path) || changes.is_changed_directory(&row.path)
+        });
+        // Selection still owns the row background; the change highlight only
+        // replaces the foreground of the name cell.
         let name_style = if selected {
             Style::default()
                 .bg(theme.selection)
-                .fg(theme.foreground)
+                .fg(if changed {
+                    theme.changed
+                } else {
+                    theme.foreground
+                })
                 .add_modifier(Modifier::BOLD)
+        } else if changed {
+            icon_style.fg(theme.changed)
         } else {
             icon_style
         };
@@ -264,7 +547,7 @@ impl<'a> FileTreeView<'a> {
             .as_ref()
             .and_then(|root| root.file_name())
             .and_then(|name| name.to_str())
-            .unwrap_or("workspace");
+            .unwrap_or("project");
         match self.state.root_prefix() {
             "" => workspace.to_string(),
             scope => format!("{scope} · {workspace}"),
@@ -275,7 +558,7 @@ impl<'a> FileTreeView<'a> {
         match &self.state.status {
             FileTreeStatus::Idle => String::new(),
             FileTreeStatus::Loading => "loading…".to_string(),
-            // C004: explicit busy state while a prior blocking scan drains.
+            // Explicit busy state while a prior blocking scan drains.
             FileTreeStatus::Waiting => "waiting for prior scan…".to_string(),
             FileTreeStatus::Ready => String::new(),
             FileTreeStatus::Error(message) => message.clone(),
@@ -285,9 +568,9 @@ impl<'a> FileTreeView<'a> {
     fn empty_label(&self) -> String {
         match &self.state.status {
             FileTreeStatus::Error(message) => message.clone(),
-            FileTreeStatus::Loading => "Scanning workspace…".to_string(),
+            FileTreeStatus::Loading => "Scanning project…".to_string(),
             FileTreeStatus::Waiting => "Waiting for prior scan to stop…".to_string(),
-            _ => "Empty workspace".to_string(),
+            _ => "Empty project".to_string(),
         }
     }
 }
@@ -296,6 +579,7 @@ impl<'a> FileTreeView<'a> {
 mod tests {
     use super::*;
     use crate::app::state::file_tree::FileTreeState;
+    use crate::app::state::workspace_changes::WorkspaceChangesState;
     use crate::file_tree::{build_tree, TreeNodeKind};
     use crate::theme::Theme;
     use ratatui::backend::TestBackend;
@@ -513,7 +797,7 @@ mod tests {
             root.path().to_path_buf(),
             build_tree(root.path()),
         );
-        assert!(render_to_lines(&state, true, 40, 20).contains("Empty workspace"));
+        assert!(render_to_lines(&state, true, 40, 20).contains("Empty project"));
     }
 
     #[test]
@@ -554,6 +838,319 @@ mod tests {
             status: FileTreeStatus::Loading,
             ..FileTreeState::default()
         };
-        assert!(render_to_lines(&state, true, 40, 20).contains("Scanning workspace"));
+        assert!(render_to_lines(&state, true, 40, 20).contains("Scanning project"));
+    }
+
+    fn line_index_of(text: &str, needle: &str) -> Option<usize> {
+        text.lines().position(|line| line.contains(needle))
+    }
+
+    #[test]
+    fn inline_create_draws_by_its_icon_under_the_selected_directory() {
+        let (_root, mut state) = populated();
+        state.selected = Some("src".to_string());
+        assert!(state.begin_inline_create(InlineEditKind::NewFile));
+        for ch in "draft.rs".chars() {
+            state.inline_push(ch);
+        }
+        let text = render_to_lines(&state, true, 48, 16);
+        let icon = file_icons::glyph(
+            TreeNodeKind::File,
+            "draft.rs",
+            false,
+            FileIconStyle::active(),
+        );
+        let draft_line = text
+            .lines()
+            .find(|line| line.contains("draft.rs"))
+            .unwrap_or_else(|| panic!("the inline name renders, got:\n{text}"));
+        assert!(
+            draft_line.contains(icon),
+            "the inline name sits by its file icon {icon:?}:\n{text}"
+        );
+        assert!(
+            draft_line.contains('█'),
+            "the field shows its caret:\n{text}"
+        );
+        assert!(state.expanded.contains("src"), "the target directory opens");
+        let src_line = line_index_of(&text, " src").expect("the directory row");
+        let draft_index = line_index_of(&text, "draft.rs").expect("the inline row");
+        let lib_index = line_index_of(&text, "lib.rs").expect("the existing child row");
+        assert!(
+            draft_index > src_line && draft_index < lib_index,
+            "a new child is the first row under its parent:\n{text}"
+        );
+
+        assert!(state.cancel_inline_edit());
+        let after = render_to_lines(&state, true, 48, 16);
+        assert!(!after.contains("draft.rs"));
+        assert!(!after.contains('█'));
+    }
+
+    #[test]
+    fn inline_new_directory_at_the_root_draws_a_folder_icon_before_the_first_row() {
+        let (_root, mut state) = populated();
+        state.selected = None;
+        assert!(state.begin_inline_create(InlineEditKind::NewDirectory));
+        for ch in "docs".chars() {
+            state.inline_push(ch);
+        }
+        let text = render_to_lines(&state, true, 48, 16);
+        let icon = file_icons::glyph(
+            TreeNodeKind::Directory,
+            "docs",
+            false,
+            FileIconStyle::active(),
+        );
+        let docs_line = text
+            .lines()
+            .find(|line| line.contains("docs"))
+            .unwrap_or_else(|| panic!("the inline folder renders, got:\n{text}"));
+        assert!(
+            docs_line.contains(icon),
+            "the folder icon is drawn:\n{text}"
+        );
+        let docs_index = line_index_of(&text, "docs").expect("the inline row");
+        let first_index = line_index_of(&text, "README.md").expect("the first row");
+        assert!(
+            docs_index < first_index,
+            "a root create leads the listing:\n{text}"
+        );
+    }
+
+    #[test]
+    fn inline_rename_replaces_its_row_in_place_and_cancel_restores_it() {
+        let (_root, mut state) = populated();
+        state.selected = Some("README.md".to_string());
+        let before = render_to_lines(&state, true, 48, 16);
+        let before_index = line_index_of(&before, "README.md").expect("the original row");
+
+        assert!(state.begin_inline_rename());
+        for _ in 0.."README.md".len() {
+            state.inline_backspace();
+        }
+        for ch in "NOTES.txt".chars() {
+            state.inline_push(ch);
+        }
+        let during = render_to_lines(&state, true, 48, 16);
+        let during_index = line_index_of(&during, "NOTES.txt").expect("the renamed buffer");
+        assert_eq!(during_index, before_index, "rename stays on the same row");
+        assert!(!during.contains("README.md"));
+        assert!(during
+            .lines()
+            .any(|line| line.contains("NOTES.txt") && line.contains('█')));
+        let icon = file_icons::glyph(
+            TreeNodeKind::File,
+            "NOTES.txt",
+            false,
+            FileIconStyle::active(),
+        );
+        assert!(
+            during
+                .lines()
+                .any(|line| line.contains("NOTES.txt") && line.contains(icon)),
+            "the renamed row keeps its icon by the name:\n{during}"
+        );
+
+        assert!(state.cancel_inline_edit());
+        let after = render_to_lines(&state, true, 48, 16);
+        assert_eq!(line_index_of(&after, "README.md"), Some(before_index));
+        assert!(!after.contains("NOTES.txt"));
+    }
+
+    #[test]
+    fn an_inline_row_scrolls_into_the_viewport() {
+        let placement = InlineRowPlacement {
+            index: 12,
+            replaces_row: false,
+            depth: 1,
+            kind: TreeNodeKind::File,
+            expanded: false,
+        };
+        assert_eq!(
+            inline_visible_scroll(Some(placement), 20, 5, 0),
+            8,
+            "a create below the viewport scrolls just enough to show its row"
+        );
+        assert_eq!(
+            inline_visible_scroll(Some(placement), 20, 5, 12),
+            12,
+            "a visible field is not scrolled away"
+        );
+    }
+
+    fn apply_changes(state: &mut WorkspaceChangesState, files: &[(&str, &[(u32, u32)])]) {
+        use codegg_protocol::git::{
+            GitChangeKindDto, GitLineRangeDto, GitReadConsistencyDto, GitWorkspaceChangedFileDto,
+            GitWorkspaceChangesDto,
+        };
+        let key = ("project-test".to_string(), "workspace-test".to_string());
+        let generation = state
+            .begin_request(key.clone(), std::time::Instant::now())
+            .expect("no request in flight");
+        let dto = GitWorkspaceChangesDto {
+            files: files
+                .iter()
+                .map(|(path, ranges)| GitWorkspaceChangedFileDto {
+                    path: (*path).to_string(),
+                    kind: GitChangeKindDto::Modified,
+                    line_ranges: ranges
+                        .iter()
+                        .map(|(start, end)| GitLineRangeDto {
+                            start: *start,
+                            end: *end,
+                        })
+                        .collect(),
+                    line_ranges_total: ranges.len(),
+                    line_ranges_truncated: false,
+                })
+                .collect(),
+            total_files: files.len(),
+            truncated: false,
+            consistency: GitReadConsistencyDto::ImmutableGeneration,
+        };
+        assert!(state.apply_response(generation, &key, Some(dto), None));
+    }
+
+    fn changes_with(files: &[(&str, &[(u32, u32)])]) -> WorkspaceChangesState {
+        let mut state = WorkspaceChangesState::new();
+        apply_changes(&mut state, files);
+        state
+    }
+
+    fn render_buffer_with_changes(
+        state: &FileTreeState,
+        changes: Option<&WorkspaceChangesState>,
+        focused: bool,
+        width: u16,
+        height: u16,
+    ) -> ratatui::buffer::Buffer {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let mut view = FileTreeView::new(state, focused, theme());
+                if let Some(changes) = changes {
+                    view = view.with_changes(changes);
+                }
+                view.render(frame, frame.area());
+            })
+            .expect("draw");
+        terminal.backend().buffer().clone()
+    }
+
+    fn find_text(buffer: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
+        let chars: Vec<char> = needle.chars().collect();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                let fits = (0..chars.len()).all(|offset| {
+                    let column = usize::from(x) + offset;
+                    let Ok(column) = u16::try_from(column) else {
+                        return false;
+                    };
+                    column < buffer.area.width
+                        && buffer[(column, y)].symbol() == chars[offset].to_string()
+                });
+                if fits {
+                    return (x, y);
+                }
+            }
+        }
+        panic!("{needle:?} is not on screen");
+    }
+
+    #[test]
+    fn changed_files_and_ancestor_directories_are_highlighted_and_clean_rows_are_not() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(root.path().join("src")).expect("mkdir");
+        std::fs::write(root.path().join("src/lib.rs"), b"x").expect("write");
+        std::fs::write(root.path().join("README.md"), b"x").expect("write");
+        std::fs::write(root.path().join("notes.txt"), b"x").expect("write");
+        let mut state = FileTreeState {
+            visible: true,
+            ..FileTreeState::default()
+        };
+        let (generation, request_id) = state.begin_rebuild(root.path().to_path_buf());
+        state.apply_listing(
+            generation,
+            request_id,
+            root.path().to_path_buf(),
+            build_tree(root.path()),
+        );
+
+        let changes = changes_with(&[("src/lib.rs", &[(2, 2)]), ("README.md", &[(1, 1)])]);
+        let highlighted = render_buffer_with_changes(&state, Some(&changes), true, 48, 20);
+        let clean = render_buffer_with_changes(&state, None, true, 48, 20);
+        let theme = Theme::default();
+
+        let (readme_x, readme_y) = find_text(&highlighted, "README.md");
+        assert_eq!(
+            highlighted[(readme_x, readme_y)].fg,
+            theme.changed,
+            "a changed file name uses the changed token"
+        );
+        let (clean_readme_x, clean_readme_y) = find_text(&clean, "README.md");
+        assert_ne!(clean[(clean_readme_x, clean_readme_y)].fg, theme.changed);
+
+        let (src_x, src_y) = find_text(&highlighted, "src");
+        assert_eq!(
+            highlighted[(src_x, src_y)].fg,
+            theme.changed,
+            "the ancestor directory row uses the changed token"
+        );
+
+        let (notes_x, notes_y) = find_text(&highlighted, "notes.txt");
+        let (clean_notes_x, clean_notes_y) = find_text(&clean, "notes.txt");
+        assert_ne!(highlighted[(notes_x, notes_y)].fg, theme.changed);
+        assert_eq!(
+            (
+                highlighted[(notes_x, notes_y)].fg,
+                highlighted[(notes_x, notes_y)].bg,
+                highlighted[(notes_x, notes_y)].modifier,
+            ),
+            (
+                clean[(clean_notes_x, clean_notes_y)].fg,
+                clean[(clean_notes_x, clean_notes_y)].bg,
+                clean[(clean_notes_x, clean_notes_y)].modifier,
+            ),
+            "a clean file row keeps its normal style"
+        );
+
+        state.selected = Some("README.md".to_string());
+        let selected_clean = render_buffer_with_changes(&state, None, true, 48, 20);
+        let selected_changed = render_buffer_with_changes(&state, Some(&changes), true, 48, 20);
+        let (x, y) = find_text(&selected_changed, "README.md");
+        assert_eq!(selected_changed[(x, y)].fg, theme.changed);
+        assert_eq!(
+            selected_changed[(x, y)].bg,
+            theme.selection,
+            "selection keeps its background on a changed row"
+        );
+        assert!(selected_changed[(x, y)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD));
+        let (cx, cy) = find_text(&selected_clean, "README.md");
+        assert_eq!(selected_clean[(cx, cy)].bg, theme.selection);
+        assert_ne!(selected_clean[(cx, cy)].fg, theme.changed);
+
+        let empty = changes_with(&[]);
+        let clean_projection = render_buffer_with_changes(&state, Some(&empty), true, 48, 20);
+        let clean_plain = render_buffer_with_changes(&state, None, true, 48, 20);
+        for y in 0..clean_projection.area.height {
+            for x in 0..clean_projection.area.width {
+                let projected = &clean_projection[(x, y)];
+                let plain = &clean_plain[(x, y)];
+                assert_eq!(
+                    (
+                        projected.symbol(),
+                        projected.fg,
+                        projected.bg,
+                        projected.modifier,
+                    ),
+                    (plain.symbol(), plain.fg, plain.bg, plain.modifier),
+                    "an empty projection is byte-identical to no projection at ({x}, {y})"
+                );
+            }
+        }
     }
 }

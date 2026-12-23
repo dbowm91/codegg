@@ -1,0 +1,45 @@
+┌ Terminal ──────────────────┐┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+│                            │││ Read notes.txt in the workspace, then reply with exactly DONE-CAP and nothing else.
+│no terminal attached to this││I'll read the file first.
+│workspace                   ││  ✓ read /private/tmp/a009fix-20261208T1832Z/workspace/notes.txt (9ms) (+3 lines) expand
+│                            ││DONE-CAP
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││
+│                            ││ ▌ Esc normal · type
+│                            ││[INS] [build][LLM]  ❯
+│                            ││Ask anything…
+│                            ││
+│                            ││ idle   workspace  /private/tmp/a009fix-20261208T1832Z/workspace                                    ↓26.2k ↑6 20%  20%
+└────────────────────────────┘└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

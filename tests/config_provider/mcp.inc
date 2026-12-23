@@ -1,14 +1,8 @@
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-    // The IP classifier under test is production's. This file used to
-    // carry a *copy* of `codegg::security::ssrf::is_internal_ip`, and the
-    // copy had drifted from it in three predicates (IPv4 multicast, the
-    // IPv6 unique-local range, IPv6 multicast). Two green tests then
-    // asserted opposite answers to the same question: this file asserted
-    // that `fc01::` is not internal, while
-    // `tests/security_permission/ssrf.inc` asserted against production
-    // that it is. Only one can be true of the production predicate.
+    // These tests use production's IP classifier so address checks share
+    // one policy across the test suites.
     use codegg::security::ssrf::is_internal_ip;
 
     // IPv4 multicast (`224.0.0.0/4`) is blocked by production. The
@@ -66,14 +60,8 @@ mod tests {
 
     #[test]
     fn test_mcp_ipv6_not_ula() {
-        // `fc01::` is inside the `fc00::/7` unique-local range, so
-        // production blocks it. This file used to assert that it was *not*
-        // internal — a consequence of the drifted local copy of the
-        // classifier, and contradicted by
-        // `tests/security_permission/ssrf.inc`, which asserts the
-        // opposite against production. The corrected assertion lives in
-        // `test_mcp_ipv6_ula_beyond_exact_values`. What remains here is
-        // the address genuinely outside the unique-local range.
+        // `fe00::` lies outside the `fc00::/7` unique-local range, so
+        // production accepts it.
         assert!(!is_internal_ip(&IpAddr::V6(Ipv6Addr::new(
             0xfe00, 0, 0, 0, 0, 0, 0, 0
         ))));

@@ -1,4 +1,4 @@
-//! M002 — the authorized delegated-run transcript page read.
+//! The authorized delegated-run transcript page read.
 //!
 //! Boundary proof for the plan: the read is gated twice, and the two gates
 //! are different facts.

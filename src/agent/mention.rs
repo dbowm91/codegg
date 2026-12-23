@@ -30,12 +30,19 @@ pub fn filter_agents(agents: &[Agent], query: &str) -> Vec<Agent> {
     let query = query.trim_start_matches('@').to_lowercase();
 
     if query.is_empty() {
-        return agents.to_vec();
+        return agents
+            .iter()
+            .filter(|agent| agent.resolved_axes().0)
+            .cloned()
+            .collect();
     }
 
     agents
         .iter()
         .filter(|a| {
+            if !a.resolved_axes().0 {
+                return false;
+            }
             let name_match = a.name.to_lowercase().contains(&query);
             let desc_match = a.description.to_lowercase().contains(&query);
             name_match || desc_match
@@ -59,12 +66,14 @@ pub fn find_mention_trigger(input: &str, cursor: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::AgentCapability;
     use crate::agent::AgentMode;
     use std::collections::HashMap;
 
     fn make_agent(name: &str, description: &str) -> Agent {
         Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: name.to_string(),
             role: None,
             description: description.to_string(),
@@ -79,6 +88,9 @@ mod tests {
             system_prompt: None,
             permissions: HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,

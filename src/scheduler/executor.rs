@@ -161,7 +161,7 @@ pub struct JobExecutionContext {
     pub cancellation: CancellationToken,
     pub progress: Arc<dyn JobProgressSink>,
     pub resources: ResourcePermitGuard,
-    /// M005 corrective C005: the daemon's process admission authority.
+    /// The daemon's process admission authority.
     ///
     /// The final executor consults it before it starts a process, so a
     /// process-class job cannot slip past the submission-time check by
@@ -218,7 +218,7 @@ impl JobExecutionContext {
         let Some(started) = self.source_subject_started.as_ref() else {
             return Err("missing started subject provenance".into());
         };
-        // C001: seal through the same v2 helper so an Eggplan-digest change
+        // Seal through the same v2 helper so an Eggplan-digest change
         // between start and seal surfaces as Drifted.
         let end = crate::execution_subject_capture::capture_attempt_revision(
             &self.workspace_root,
@@ -451,20 +451,15 @@ pub fn executor_kind_for_job(job: &JobRecord) -> Option<ExecutorKind> {
         (JobKind::Subagent, _) => Some(ExecutorKind::Subagent),
         (JobKind::Python, _) => Some(ExecutorKind::Python),
         (JobKind::ToolProgram, _) => Some(ExecutorKind::ToolProgram),
-        // The bash-dispatch path uses TestRunner but with a
-        // BashDispatch payload, so the executor is distinct.
-        (_, PayloadVariant::BashDispatch) => Some(ExecutorKind::BashDispatch),
         _ => None,
     }
 }
 
 /// Discriminator for a `JobPayload` variant. Kept internal so the
-/// dispatcher can treat `Test` and `BashDispatch` distinctly.
+/// dispatcher can distinguish the payload shapes it maps to executors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum PayloadVariant {
     Test,
-    BashDispatch,
     ManagedArgv,
     Subagent,
     Python,

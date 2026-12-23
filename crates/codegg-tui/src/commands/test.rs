@@ -8,6 +8,14 @@ use crate::commands::close_command_mode;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::test_runner::custom::validate_custom_command;
 
+/// Match the catalog's `/test` form case-insensitively without changing the
+/// general form parser.
+pub(crate) fn split_test_command_form(raw: &str) -> (&'static str, bool) {
+    let normalized = raw.trim().to_ascii_lowercase();
+    let (form, rest) = crate::command_route::split_form("test", &normalized);
+    (form, rest.is_empty())
+}
+
 /// Parse the raw arguments after `/test` into a scope string and extra args.
 pub(crate) fn parse_test_slash_args(raw: &str) -> (String, String) {
     let trimmed = raw.trim();
@@ -105,7 +113,7 @@ pub(crate) fn start_test_run(app: &mut App, scope: String, args: String) {
         return;
     };
     let request_id = app.dialog_state.test_run_request.begin();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let command_scope = crate::command_route::scope_for(app);
 
     spawn_registered_tui_task(
@@ -254,7 +262,7 @@ pub(crate) fn start_test_run(app: &mut App, scope: String, args: String) {
                     });
                 }
             };
-            // M007-D: the daemon owns the effect. The argument carries the
+            // The daemon owns the effect. The argument carries the
             // job id and, when the frontend asked for a bound, that bound
             // in milliseconds.
             let timeout_ms = request
@@ -324,7 +332,10 @@ pub(crate) fn apply_test_run_finished(
     if let Some(output) = summary {
         let lines: Vec<String> = output.lines().map(|s| s.to_string()).collect();
         if lines.len() <= 3 {
-            app.messages_state.toasts.info(&output);
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::DoctorReport,
+                lines,
+            );
         } else {
             app.open_info_dialog(
                 crate::components::dialogs::info::InfoType::DoctorReport,
@@ -335,7 +346,10 @@ pub(crate) fn apply_test_run_finished(
         let output = codegg::test_runner::format_test_report(&report);
         let lines: Vec<String> = output.lines().map(|s| s.to_string()).collect();
         if lines.len() <= 3 {
-            app.messages_state.toasts.info(&output);
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::DoctorReport,
+                lines,
+            );
         } else {
             app.open_info_dialog(
                 crate::components::dialogs::info::InfoType::DoctorReport,
@@ -345,12 +359,6 @@ pub(crate) fn apply_test_run_finished(
     }
 }
 
-pub(crate) fn dispatch_tests(app: &mut App, argument: &str) {
-    let subcmd = argument;
-    app.ui_state.command_mode = false;
-    app.handle_tests_command(subcmd);
-}
-
 pub(crate) fn dispatch_test(app: &mut App, argument: &str) {
     let raw_args = argument.to_string();
     let (scope, args) = crate::commands::test::parse_test_slash_args(&raw_args);
@@ -358,14 +366,19 @@ pub(crate) fn dispatch_test(app: &mut App, argument: &str) {
     if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(tx, TuiCommand::TestRun { scope, args });
     }
-    app.messages_state
-        .toasts
-        .info("Starting supervised test run...");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_test_command_form_matches_history_case_insensitively_and_keeps_extra_args() {
+        assert_eq!(split_test_command_form("HISTORY"), ("history", true));
+        let (form, no_rest) = split_test_command_form(" History extra ");
+        assert_eq!(form, "history");
+        assert!(!no_rest);
+    }
 
     #[test]
     fn slash_test_no_args_maps_to_auto() {
@@ -454,7 +467,7 @@ mod tests {
 
     #[test]
     fn tui_test_custom_rejects_semicolon_suffix() {
-        // Bypass regression: TUI /test custom must use the strict validator.
+        // The custom command must use the strict validator.
         assert!(build_test_request("custom", "cargo test; rm -rf /", "/tmp".into()).is_err());
     }
 

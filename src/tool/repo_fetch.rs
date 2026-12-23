@@ -25,6 +25,10 @@ impl RepoFetchTool {
 
 #[async_trait]
 impl Tool for RepoFetchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "repo_fetch"
     }
@@ -96,7 +100,7 @@ impl Tool for RepoFetchTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: specialist fetch variant is deferred; discover via `tool_search`.
+    /// Specialist fetch variant is deferred; discover via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }

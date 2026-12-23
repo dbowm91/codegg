@@ -19,6 +19,8 @@ pub use codegg_sandbox::{
 };
 #[cfg(target_os = "linux")]
 pub use codegg_sandbox::{linux_launch, linux_mount_view, linux_seccomp};
+// The helper protocol's fixed descriptor numbers are Unix-only, so the re-export is gated to
+// match their definition instead of publishing a Windows contract that does not exist.
 #[cfg(unix)]
 pub use codegg_sandbox::{SANDBOX_ACK_FD, SANDBOX_STATUS_FD};
 

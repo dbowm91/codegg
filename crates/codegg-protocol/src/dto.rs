@@ -197,7 +197,7 @@ impl<'de> Deserialize<'de> for RemoteResourceLimitDto {
 /// A set of remote resource limits on the wire.
 ///
 /// An absent dimension means the dimension is *not requested*. The whole
-/// set is optional: omitting it preserves the pre-M003 behavior of running
+/// set is optional: omitting it preserves the older behavior of running
 /// remote work without resource limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
@@ -426,6 +426,292 @@ pub struct ProjectDetailsDto {
     pub health: Option<ProjectHealthRecordDto>,
 }
 
+// ── Repositories panel (ADR-0103) ─────────────────────────────────────────
+
+/// Number of pinned rows that carry a quick-switch label.
+pub const REPOS_PIN_LABEL_COUNT: usize = 24;
+
+/// Quick-switch labels for the first 24 visible pins, in stack order:
+/// `1..9`, `0`, then `-`, `=`, and the shifted-QWERTY symbol row.
+pub const REPOS_PIN_LABELS: [&str; REPOS_PIN_LABEL_COUNT] = [
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "!", "@", "#", "$", "%", "^", "&",
+    "*", "(", ")", "_", "+",
+];
+
+/// The label for one zero-based visible pin ordinal, or `None` beyond slot 24.
+pub fn repos_pin_label(ordinal: usize) -> Option<&'static str> {
+    REPOS_PIN_LABELS.get(ordinal).copied()
+}
+
+/// Whether a panel row belongs to a local or remote repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RepoKindDto {
+    #[default]
+    Local,
+    Remote,
+}
+
+/// Live, non-persisted activity indicator for one session row (ADR-0103 D6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionActivityStateDto {
+    /// No recorded outcome for the current runtime, or an active turn with no
+    /// subagent completion: rendered grey.
+    #[default]
+    Open,
+    /// Latest turn completed successfully: rendered green.
+    Completed,
+    /// Latest turn failed: rendered red.
+    Error,
+    /// A turn is active and at least one subagent finished during that turn:
+    /// rendered blue.
+    Partial,
+}
+
+/// One session row's live activity. Never persisted; a daemon restart resets
+/// every session to open/grey.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SessionActivityDto {
+    pub state: SessionActivityStateDto,
+    /// True while the session has an active turn (drives the spinner).
+    pub active_turn: bool,
+    /// Currently running subagent tasks for this session.
+    #[serde(default)]
+    pub active_subagents: u32,
+}
+
+/// One session row under a repository or in the pinned section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelSessionRowDto {
+    pub session_id: String,
+    pub title: String,
+    pub project_id: String,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    /// The checkout directory recorded on the session (display only; the TUI
+    /// never touches the filesystem).
+    pub directory: String,
+    pub updated_at: i64,
+    pub pinned: bool,
+    /// Zero-based position among all pins (not only visible ones).
+    #[serde(default)]
+    pub pin_order: Option<u32>,
+    /// Quick-switch label when this row is among the first 24 visible pins.
+    #[serde(default)]
+    pub pin_label: Option<String>,
+    #[serde(default)]
+    pub activity: SessionActivityDto,
+}
+
+/// One visible pinned row in stack order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedSessionRowDto {
+    /// Zero-based position among visible pinned rows; drives the label.
+    pub ordinal: u32,
+    /// The quick-switch label for the first 24 visible pins; `None` beyond.
+    #[serde(default)]
+    pub label: Option<String>,
+    pub session: PanelSessionRowDto,
+}
+
+/// One repository group ("repo" in the panel wording) with its sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoGroupDto {
+    pub project_id: String,
+    /// Repository display name: the basename of its containing folder.
+    pub label: String,
+    /// Canonical root of the repository's primary local checkout.
+    pub root: String,
+    #[serde(default)]
+    pub root_workspace_id: Option<String>,
+    pub kind: RepoKindDto,
+    #[serde(default)]
+    pub remote_host_id: Option<String>,
+    /// Sessions for this repository, newest-updated first.
+    #[serde(default)]
+    pub sessions: Vec<PanelSessionRowDto>,
+}
+
+/// One active remote host group with its remote repositories. Empty until a
+/// remote host has registered repositories (RP003).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteHostGroupDto {
+    pub host_id: String,
+    pub label: String,
+    /// connection status token (`connected`, `error`, `disconnected`).
+    pub status: String,
+    #[serde(default)]
+    pub status_detail: Option<String>,
+    #[serde(default)]
+    pub repos: Vec<RepoGroupDto>,
+}
+
+/// Add or revive one durable remote SSH host. The optional password is
+/// write-only: it is never echoed in a response, event or audit record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteHostAddRequestDto {
+    #[serde(default)]
+    pub display_name: String,
+    pub host: String,
+    #[serde(default = "default_remote_host_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default = "default_remote_config_source")]
+    pub config_source: String,
+    #[serde(default)]
+    pub identity_kind: Option<String>,
+    #[serde(default)]
+    pub identity_path: Option<String>,
+    #[serde(default)]
+    pub node_binary: Option<String>,
+    #[serde(default)]
+    pub password: Option<crate::provider::SecretInput>,
+}
+
+fn default_remote_host_port() -> u16 {
+    22
+}
+
+fn default_remote_config_source() -> String {
+    "codegg".to_string()
+}
+
+/// Register one host-canonicalized remote directory as a workspace and bind
+/// its logical project. The root is validated remote text, never a local path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceRegisterRemoteRequestDto {
+    pub host_id: String,
+    pub root: String,
+}
+
+/// Bounded, secret-free view of one durable remote host plus its live
+/// connection status. Never carries a password or raw remote diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteHostSummaryDto {
+    pub host_id: String,
+    pub display_name: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub user: Option<String>,
+    pub config_source: String,
+    #[serde(default)]
+    pub identity_kind: Option<String>,
+    #[serde(default)]
+    pub identity_path: Option<String>,
+    #[serde(default)]
+    pub node_binary: Option<String>,
+    #[serde(default)]
+    pub has_password: bool,
+    /// Live connection status token (`connected`, `error`, `disconnected`).
+    pub status: String,
+    /// Typed failure code when `status == "error"`; never raw stderr.
+    #[serde(default)]
+    pub status_detail: Option<String>,
+    /// Unauthenticated SHA256 host-key fingerprints shown for an
+    /// `unknown_host_key` failure so the reader can compare them and run
+    /// `codegg remote trust`. Empty for every other status and never persisted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unauthenticated_fingerprints: Vec<String>,
+}
+
+/// Bounded repositories-panel snapshot (ADR-0103 D1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ReposPanelSnapshotDto {
+    /// Monotonic daemon revision for this snapshot; older replies are stale.
+    pub generation: u64,
+    #[serde(default)]
+    pub pinned: Vec<PinnedSessionRowDto>,
+    #[serde(default)]
+    pub repositories: Vec<RepoGroupDto>,
+    #[serde(default)]
+    pub remote_hosts: Vec<RemoteHostGroupDto>,
+}
+
+/// One directory entry returned by the daemon-mediated local directory picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReposDirectoryEntryDto {
+    pub name: String,
+    /// Absolute path of the entry.
+    pub path: String,
+    pub is_dir: bool,
+}
+
+/// One bounded directory listing for the repository picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReposDirectoryListDto {
+    /// Remote host whose node answered the listing; absent for the local
+    /// daemon filesystem.
+    #[serde(default)]
+    pub host_id: Option<String>,
+    /// Canonical absolute directory listed.
+    pub path: String,
+    /// Parent directory, absent only at a filesystem root.
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub entries: Vec<ReposDirectoryEntryDto>,
+    /// True when the entry cap omitted additional entries.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// One selectable worktree option in the new-session box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoWorktreeOptionDto {
+    /// `local`, `new`, or `existing`.
+    pub kind: String,
+    #[serde(default)]
+    pub worktree_id: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    pub label: String,
+    /// Checked-out branch for `local`/`existing` (read-only display).
+    #[serde(default)]
+    pub current_branch: Option<String>,
+}
+
+/// One branch choice for the new-session box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBranchOptionDto {
+    pub name: String,
+    #[serde(default)]
+    pub is_current: bool,
+    /// True for the `New branch…` entry that opens an inline name field.
+    #[serde(default)]
+    pub is_new_branch: bool,
+}
+
+/// Daemon-resolved new-session options for one repository (ADR-0103 D7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReposNewSessionOptionsDto {
+    pub project_id: String,
+    pub repo_label: String,
+    pub root: String,
+    #[serde(default)]
+    pub root_workspace_id: Option<String>,
+    #[serde(default)]
+    pub worktrees: Vec<RepoWorktreeOptionDto>,
+    /// Base branches offered when `New worktree` is chosen; includes the
+    /// `New branch…` entry first.
+    #[serde(default)]
+    pub branches: Vec<RepoBranchOptionDto>,
+    #[serde(default)]
+    pub default_branch: Option<String>,
+    /// Default worktree selection resolved from configuration (`new` or
+    /// `local`).
+    #[serde(default)]
+    pub default_worktree_kind: String,
+    /// Human-readable limitation for a remote repository whose branch list is
+    /// not available until R006.
+    #[serde(default)]
+    pub limitation: Option<String>,
+}
+
 /// Local registration input. A workspace must already be registered; paths
 /// are intentionally absent so a locator cannot become project identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,20 +788,20 @@ pub struct Session {
     pub permission: Option<serde_json::Value>,
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Provider Connections Milestone 3: stable daemon-owned connection
+    /// stable daemon-owned connection
     /// identity for this session. `None` for sessions that still use the
     /// legacy `agent`/`model` compatibility adapter.
     #[serde(default)]
     pub provider_connection_id: Option<String>,
-    /// Provider Connections Milestone 3: revision of the selected connection
+    /// revision of the selected connection
     /// at the time of selection. Stale revisions are rejected on update.
     #[serde(default)]
     pub provider_connection_revision: Option<u64>,
-    /// Provider Connections Milestone 3: revision of the model catalog that
+    /// revision of the model catalog that
     /// contained the selected model ID.
     #[serde(default)]
     pub model_catalog_revision: Option<String>,
-    /// Provider Connections Milestone 3: model ID selected for this session.
+    /// model ID selected for this session.
     #[serde(default)]
     pub selected_model_id: Option<String>,
     /// Legacy agent name. Retained for compatibility only.
@@ -688,7 +974,7 @@ pub struct NodeNetworkDto {
     pub tx_bytes_per_sec: Option<u64>,
 }
 
-/// One node's sanitized host telemetry (Eggwork M002).
+/// One node's sanitized host telemetry.
 ///
 /// The shape is CodeGG-owned. It projects the node's authenticated
 /// telemetry document into a bounded operator view and deliberately carries
@@ -1057,6 +1343,17 @@ pub enum PartData {
     Image {
         url: String,
     },
+    Media {
+        media_type: String,
+        handle: String,
+        size_bytes: u64,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
+    },
     File {
         path: String,
         content: String,
@@ -1152,8 +1449,21 @@ impl Default for ProviderMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ContentPart {
-    Text { text: String },
-    Image { image_url: ImageUrl },
+    Text {
+        text: String,
+    },
+    Image {
+        image_url: ImageUrl,
+    },
+    Audio {
+        data: String,
+        media_type: String,
+    },
+    Document {
+        data: String,
+        media_type: String,
+        name: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1186,37 +1496,48 @@ pub struct SessionTemplate {
     pub tags: Option<Vec<String>>,
 }
 
+fn default_workspace_target_kind() -> String {
+    "local".to_string()
+}
+
 /// Wire-format snapshot of a registered workspace.
 ///
-/// Phase 2 of the single-daemon plan adds this as a first-class peer of
-/// `SessionSnapshot`. Phase 3 adds optional service-health fields so
-/// remote clients can show whether a workspace has an active service
-/// bundle and what its current lease accounting looks like.
+/// Carries workspace identity, execution target, session count, and optional service-health and lease-accounting fields for remote clients.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceSnapshot {
     pub workspace_id: String,
+    /// Local canonical path only. Empty for a remote workspace target.
     pub canonical_root: String,
     pub display_name: String,
+    /// Execution target kind: `local` or `ssh`.
+    #[serde(default = "default_workspace_target_kind")]
+    pub target_kind: String,
+    /// Stable remote host id when `target_kind == "ssh"`.
+    #[serde(default)]
+    pub remote_host_id: Option<String>,
+    /// Host-canonicalized remote root when `target_kind == "ssh"`.
+    #[serde(default)]
+    pub remote_root: Option<String>,
     pub created_at: i64,
     pub last_opened_at: i64,
     #[serde(default)]
     pub archived_at: Option<i64>,
     pub active_sessions: usize,
-    /// Phase 3: true when a workspace service bundle is currently
+    /// true when a workspace service bundle is currently
     /// active in the daemon. False when only the registry row exists.
     #[serde(default)]
     pub services_active: bool,
-    /// Phase 3: active-lease count for the workspace service bundle.
+    /// active-lease count for the workspace service bundle.
     #[serde(default)]
     pub active_leases: usize,
-    /// Phase 3: configuration snapshot revision.
+    /// configuration snapshot revision.
     #[serde(default)]
     pub config_revision: u64,
 }
 
 /// Wire-format health snapshot for a workspace service bundle.
 ///
-/// Phase 3: a single, redacted view of an active workspace service's
+/// a single, redacted view of an active workspace service's
 /// state. Includes the workspace id, the canonical root, the current
 /// config revision, and active-lease accounting. Remote clients can
 /// render this in their status bar without ever asking the daemon for
@@ -1314,7 +1635,7 @@ pub struct RunArtifactSummaryDto {
     pub sha256: Option<String>,
 }
 
-// ── Phase 4: Durable Jobs and Schedules DTOs ────────────────────────
+// ── Durable Jobs and Schedules DTOs ────────────────────────────────
 
 /// Compact job summary for `JobList`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1459,7 +1780,7 @@ pub struct ScheduleRecordDto {
     pub target_node_id: Option<String>,
 }
 
-/// C005 (ADR-0031): durable host grant for one background wait, as
+/// Durable host grant for one background wait, as
 /// projected to clients. Identity fields are server-resolved at grant
 /// time; the client never supplies them, so the request shapes carry
 /// only locators and bounds (see `CoreRequest::ContinuationGrantCreate`).
@@ -1799,7 +2120,7 @@ mod execution_target_tests {
         assert_eq!(decoded, target);
     }
 
-    // ── M003: remote resource limits ────────────────────────────────────
+    // ── Remote resource limits ──────────────────────────────────────────
 
     #[test]
     fn remote_limits_decode_into_their_dimensions() {

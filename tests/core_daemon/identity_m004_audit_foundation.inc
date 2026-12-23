@@ -1,4 +1,4 @@
-//! Identity M004 — append-only audit foundation.
+//! Append-only audit foundation.
 //!
 //! Boundary proof for the plan: the coordinator assigns a deterministic
 //! unique sequence across concurrent appends, duplicate event IDs are

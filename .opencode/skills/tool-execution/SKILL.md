@@ -10,6 +10,9 @@ tags: [tools, scheduler, execution]
 Production model tool calls enter through `ToolBroker`. Do not add a second
 direct execution path for a tool that the broker already owns.
 
+Glob patterns follow `architecture/tool.md`: `src/tool/glob.rs::GlobTool::execute`
+keeps `*` within one path segment and `**` recursive.
+
 A process-capable tool is refused **before** it runs, at two boundaries that
 must both hold: the tool's own `execute_structured` and the broker's final
 dispatch. The broker is the single production tool-call boundary, so a tool
@@ -22,11 +25,34 @@ classifies it by its runtime kind. When you add a tool that starts a process,
 add it to the capability table and to `docs/writer-disposition.toml`; the
 `scripts/check_process_denial.py` guard fails when either is missing.
 
+Remote-workspace calls (R005) keep that boundary: every `Tool` declares exactly
+one `RemoteToolClass` via `Tool::remote_class` (`Forwarded`,
+`ForwardedProcess`, `CoordinatorOnly`, `PerTarget`, `MustRefuse`), and
+`scripts/check_remote_tool_classification.py --self-test` fails when a
+production declaration is missing or misregistered. A remote registry
+(`ToolRegistry::into_remote_registry`) exchanges forwarded tools for
+`RemoteProxyTool` values carrying node metadata, keeps coordinator-only tools
+local, and replaces per-target/must-refuse tools with hidden
+`RemoteRefusalTool` stubs that return `ToolError::Disabled`. Forwarded calls
+still cross `ToolBroker` (the local `ctx.cwd.is_dir()` check is skipped only when
+`registry.is_remote()`), use a valid `ToolExecutionContext.invocation_key` as
+the node invocation id when available, and on a dropped connection resume the
+same invocation id through `SupervisorAttachmentReconnector`: `invoke_status`
+first, reissue `invoke` only if still running, and never re-execute a lost
+invocation. Node output is bounded inline or fetched from a bounded artifact;
+cancellation sends `cancel` and kills the node process group. Do not add a
+local fallback for a remote tool failure.
+
 Heavy work such as tests, managed processes, subagent dispatch, and tool
 programs is submitted through `JobSubmissionService` to `JobScheduler`.
 Preserve the typed job request, permission decision, cancellation, and durable
 result path when changing those capabilities. Human shell commands are a
 separate TUI feature and do not become model tools.
+
+For test verdicts, `src/test_runner/parse.rs::TestParseState::is_no_tests`
+requires recognized output, and `src/test_runner/runner.rs::build_report`
+preserves `TestStatus::NoTests` (`no_tests` in JSON), never `Passed`; see
+`architecture/tool.md`.
 
 A native writer on a checkout shared by more than one run is serialized by
 the checkout's durable writer permit. The fence that takes it resolves the
@@ -172,42 +198,4 @@ sync. Skills describe contracts; they do not grant execution permission.
 
 ## Source verification
 
-Verified 2026-10-23 against `src/tool/broker.rs`,
-`src/tool/process_capability.rs`, `src/tool/process_admission.rs`,
-`src/tool/bash.rs`, `src/scheduler/submission.rs`,
-`src/scheduler/tool_program_executor.rs`, `src/managed_process.rs`,
-`crates/codegg-core/src/process_admission.rs`,
-`crates/codegg-core/src/writer_permit.rs`,
-`crates/codegg-core/src/run_placement.rs`,
-`docs/execution-ownership.toml`, `docs/writer-disposition.toml`,
-`scripts/check_process_denial.py`, `scripts/check_shared_checkout.py`, and
-`scripts/check_execution_ownership.py`.
-
-Confirmed unchanged: `src/tool/process_capability.rs` as the
-effective-runtime-effect classification table; `docs/writer-disposition.toml`
-as the writer-surface disposition manifest; the existence and role of
-`scripts/check_process_denial.py` (fails when either the capability table or
-the disposition manifest is missing an entry) and
-`scripts/check_shared_checkout.py`; the C006 shared-checkout contract
-described in `architecture/writer_permit.md`; the Windows Job Object boundary
-as **process supervision only, not filesystem enforcement**; and the C010
-test-only ACL lease fixture's explicit non-activation of the production
-daemon-owned journal and the Windows constrained backend.
-
-Removed: a verbatim duplicate of the raw-model-shell compilation paragraph.
-The block beginning "Raw model-shell text is compiled to platform-specific
-execution inputs" appeared twice, byte-identical (verified by diff), once
-before and once after the Windows raw-shell paragraph. One copy was removed;
-no claim changed.
-
-Added 2026-10-27: two pointers for the session-cwd milestone (`5194e543a`).
-`session_working_directory` (`src/tool/session_working_directory.rs`) is a
-workspace-bound mutating tool — a new writer surface needs an explicit
-disposition in `docs/writer-disposition.toml` (see
-`architecture/tool.md`). Bash, test, and Python execution resolve a missing
-`workdir` from the session default, falling back to the workspace root; the
-workspace root stays the authorization and sandbox ceiling. And the build
-admission bound is now dual — required per-workspace `Build` plus opt-in
-per-repository `RepositoryBuild` (`crates/codegg-core/src/jobs/quota.rs`,
-`architecture/build_admission.md`, scheduler skill).
-
+Verified 2026-12-20 for R005 remote tool classes and proxy dispatch against `src/tool/remote.rs::{RemoteToolClass,RemoteProxyTool,RemoteRefusalTool}`, `src/tool/mod.rs::ToolRegistry::into_remote_registry`, `src/tool/broker.rs` remote-registry cwd check, and `scripts/check_remote_tool_classification.py`; earlier 2026-12-06 checks covered `src/tool/glob.rs::GlobTool::execute`, `src/test_runner/parse.rs::TestParseState::is_no_tests`, `src/test_runner/runner.rs::build_report`, and `src/test_runner/types.rs::TestStatus` — re-verify symbols before relying on a line number.

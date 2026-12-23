@@ -12,27 +12,17 @@ use codegg_config::schema::{ProjectionPolicyKind, ProjectionRedactPolicy, ShellO
 
 use crate::shell::rtk::RtkProjector;
 
-/// Where a projection will be consumed.
-///
-/// This drives selection: model context is stricter about redaction and
-/// token budget than the local TUI detail view.
+/// Where a projection will be consumed; drives selection strictness and redaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProjectionTarget {
-    /// Output that will be inserted into the model conversation context.
     ModelContext,
-    /// Output that will be appended to the local TUI transcript.
     TuiTranscript,
-    /// Output that will be displayed in a TUI detail / scroll dialog.
     TuiDetail,
-    /// Output that will be embedded inside an expansion tool call result.
     ToolExpansion,
 }
 
 impl ProjectionTarget {
-    /// Whether this target requires the redaction hook to be applied.
-    ///
-    /// Local TUI views may show unredacted raw bytes; model context and
-    /// tool-expansion paths must always be redacted.
+    /// Whether this target requires the redaction hook.
     pub fn requires_redaction(self) -> bool {
         matches!(
             self,
@@ -41,15 +31,10 @@ impl ProjectionTarget {
     }
 
     /// Whether this target may use lossy projectors.
-    ///
-    /// Local TUI detail can show more raw output and tolerate lossy
-    /// views; model context still permits them when budget is exhausted
-    /// but TUI transcript rows prefer exact text when available.
     pub fn permits_lossy(self) -> bool {
         true
     }
 
-    /// Short label for diagnostics.
     pub fn label(self) -> &'static str {
         match self {
             ProjectionTarget::ModelContext => "model",
@@ -60,16 +45,11 @@ impl ProjectionTarget {
     }
 }
 
-/// Budget for a single projection.
-///
-/// Byte limits are primary; token limits use approximate byte conversion.
+/// Budget for a single projection; byte limits primary, tokens approximated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProjectionBudget {
-    /// Maximum bytes allowed in the projected text.
     pub max_output_bytes: usize,
-    /// Optional hard cap on output tokens (approximate).
     pub max_output_tokens: Option<usize>,
-    /// Optional soft target for output tokens (approximate).
     pub preferred_output_tokens: Option<usize>,
 }
 
@@ -84,7 +64,6 @@ impl Default for ProjectionBudget {
 }
 
 impl ProjectionBudget {
-    /// Construct a budget from an explicit byte cap.
     pub fn bytes(max_output_bytes: usize) -> Self {
         Self {
             max_output_bytes,
@@ -93,14 +72,11 @@ impl ProjectionBudget {
         }
     }
 
-    /// Approximate tokens from a byte count using a 4-bytes-per-token
-    /// heuristic. This is intentionally rough; the goal is to establish
-    /// the budget plumbing, not perfect estimation.
+    /// Approximate tokens from bytes using the rough 4-bytes-per-token heuristic.
     pub fn approx_tokens_from_bytes(bytes: usize) -> usize {
         bytes / APPROX_BYTES_PER_TOKEN
     }
 
-    /// Build a budget from shell output config.
     pub fn from_config(config: &ShellOutputConfig) -> Self {
         let max_tokens = config.max_model_output_tokens();
         Self {
@@ -111,13 +87,9 @@ impl ProjectionBudget {
     }
 }
 
-/// Default byte budget for [`ProjectionBudget::default`] and
-/// [`crate::shell::projection::default_command_projection`].
-///
 /// Default byte budget for model-facing command projection.
 pub const DEFAULT_PROJECTION_BUDGET_BYTES: usize = 8 * 1024;
 
-/// Approximate bytes per token used by the rough token estimator.
 pub const APPROX_BYTES_PER_TOKEN: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -128,27 +100,19 @@ pub enum RtkProjectionPolicy {
     Both,
 }
 
-/// Policy fields that are stable across a session.
-///
-/// A policy is constructed once (or once per session) and passed into
-/// every [`ProjectionRequest`]. It is distinct from the per-call
-/// [`ProjectionRequest`] fields such as `exact_requested`.
+/// Policy fields stable across a session, distinct from per-call request fields.
 #[derive(Debug, Clone, Default)]
 pub struct ProjectionPolicy {
-    /// Allow projectors to produce output that is marked as lossy
-    /// (`ProjectionExactness::Lossy` or `Parsed`).
+    /// Allow projectors to mark output as lossy.
     pub allow_lossy: bool,
-    /// Allow projectors to call external backends (RTK, external tools,
-    /// model-generated summaries).
+    /// Allow projectors to call external backends (RTK, external tools, summaries).
     pub allow_external_backend: bool,
-    /// When true, the redaction hook is invoked for model-facing
-    /// projections regardless of policy defaults.
+    /// When true, redact model-facing projections regardless of policy defaults.
     pub redact_model_visible: bool,
 }
 
 impl ProjectionPolicy {
-    /// Conservative default: lossy output is allowed, external backends are disabled,
-    /// and model-visible output is redacted.
+    /// Conservative default: lossy allowed, external disabled, model-visible redacted.
     pub fn conservative() -> Self {
         Self {
             allow_lossy: true,
@@ -157,13 +121,8 @@ impl ProjectionPolicy {
         }
     }
 
-    /// Build a policy from shell output config.
-    ///
-    /// The `projection_kind` determines the base policy:
-    /// - `Off`: no lossy, no external, no redaction
-    /// - `Safe`: conservative (lossy allowed, no external, redaction on)
-    /// - `Rtk`: lossy allowed, external if rtk.enabled, redaction on
-    /// - `Aggressive`: lossy allowed, no external, redaction on
+    /// Build a policy from shell output config: `projection_kind` selects the base
+    /// policy (Off disables lossy/external/redaction; Safe/Rtk/Aggressive enable redaction).
     pub fn from_config(config: &ShellOutputConfig) -> Self {
         match config.projection_kind() {
             ProjectionPolicyKind::Off => Self {
@@ -199,8 +158,7 @@ impl ProjectionPolicy {
         }
     }
 
-    /// Apply redaction based on the config's redaction policy and the
-    /// given target.
+    /// Apply redaction based on config policy and target.
     pub fn should_redact(&self, config: &ShellOutputConfig, target: ProjectionTarget) -> bool {
         if !self.redact_model_visible {
             return false;
@@ -213,28 +171,19 @@ impl ProjectionPolicy {
     }
 }
 
-/// Borrowed inputs and options for one projection request.
 #[derive(Debug, Clone, Copy)]
 pub struct ProjectionRequest<'a> {
-    /// The command run being projected.
     pub run: &'a CommandRun,
-    /// Where the projection will be consumed.
     pub target: ProjectionTarget,
-    /// Stable policy for the request.
     pub policy: &'a ProjectionPolicy,
-    /// Byte/token budget for the output.
     pub budget: ProjectionBudget,
-    /// Whether the caller has explicitly requested exact (raw) text
-    /// output. When true, lossy projectors should be avoided.
+    /// Whether the caller explicitly requested exact (raw) text; avoid lossy projectors.
     pub exact_requested: bool,
-    /// Allow projectors to produce lossy output for this request.
     pub allow_lossy: bool,
-    /// Allow projectors to invoke external backends.
     pub allow_external_backend: bool,
 }
 
 impl<'a> ProjectionRequest<'a> {
-    /// Convenience constructor with sensible defaults.
     pub fn for_target(
         run: &'a CommandRun,
         target: ProjectionTarget,
@@ -251,44 +200,30 @@ impl<'a> ProjectionRequest<'a> {
         }
     }
 
-    /// Whether the request must avoid lossy projectors.
     pub fn requires_exact(&self) -> bool {
         self.exact_requested || self.target == ProjectionTarget::TuiDetail
     }
 }
 
-/// How strongly a projector supports a given request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectionSupport {
-    /// The projector cannot produce a useful result for this request.
     Unsupported,
-    /// The projector can produce a fallback view (e.g. lossy truncation).
     Fallback,
-    /// The projector can produce a high-quality view.
     Supported,
-    /// The projector is the preferred choice for this request.
     Preferred,
 }
 
-/// Identifies the kind of view produced by a projector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectionKind {
-    /// Exact raw stdout/stderr.
     Raw,
-    /// Bounded head/tail view with explicit omission markers.
     Truncated,
-    /// Lines matching error/failure patterns plus bounded context.
     ErrorRetention,
-    /// Native structured view.
     Structured,
-    /// Output produced by an external compressor.
     ExternalCompressed,
-    /// Model-generated summary.
     Summary,
 }
 
 impl ProjectionKind {
-    /// Short label for diagnostics and metadata banners.
     pub fn label(self) -> &'static str {
         match self {
             ProjectionKind::Raw => "raw",
@@ -302,27 +237,16 @@ impl ProjectionKind {
 }
 
 /// Describes which raw bytes the expansion handles refer to.
-///
-/// Native projectors and RTK post-process mode retain the original
-/// command's raw stdout/stderr; wrapper mode may or may not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ProjectionRawSemantics {
-    /// Expansion handles point to the original command's raw output.
-    /// Used by native projectors and RTK post-process mode.
     OriginalCommandRaw,
-    /// RTK wrapper mode where original output was retained before
-    /// wrapper invocation (i.e. `CommandRun.is_partial()` is false).
     WrappedCommandRaw,
-    /// RTK wrapper mode where original output was NOT retained
-    /// (i.e. `CommandRun.is_partial()` is true).
     OriginalRawUnavailable,
-    /// Semantics not yet determined.
     #[default]
     Unknown,
 }
 
 impl ProjectionRawSemantics {
-    /// Short label for diagnostics and metadata.
     pub fn label(&self) -> &'static str {
         match self {
             ProjectionRawSemantics::OriginalCommandRaw => "original-command-raw",
@@ -333,30 +257,19 @@ impl ProjectionRawSemantics {
     }
 }
 
-/// How much of the original raw output the projection faithfully
-/// represents.
+/// How faithfully the projection represents the retained raw output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProjectionExactness {
-    /// The projection is byte-identical to the retained raw output
-    /// (modulo lossy UTF-8 decoding for non-UTF-8 streams).
     Exact,
-    /// The projection covers a contiguous byte range of the retained
-    /// raw output.
     ExactRange,
-    /// The projection shows a head and tail with omitted middle.
     Truncated,
-    /// The projection discards parts of the raw output that may have
-    /// been informative.
     Lossy,
-    /// The projection was parsed into structured form and reserialized.
     Parsed,
-    /// The retained raw output is itself only a partial prefix/tail.
     PartialRawArtifact,
 }
 
 impl ProjectionExactness {
-    /// Whether this exactness is safe to surface to the model without
-    /// a warning that information was lost.
+    /// Whether this exactness can be surfaced to the model without a loss warning.
     pub fn is_exact(self) -> bool {
         matches!(
             self,
@@ -364,7 +277,6 @@ impl ProjectionExactness {
         )
     }
 
-    /// Short label for diagnostics.
     pub fn label(self) -> &'static str {
         match self {
             ProjectionExactness::Exact => "exact",
@@ -377,53 +289,33 @@ impl ProjectionExactness {
     }
 }
 
-/// A byte or line range that was omitted from a projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OmittedRange {
-    /// Which stream the omission came from.
     pub stream: CommandOutputStream,
-    /// Inclusive start of the omission in the retained raw output, in
-    /// bytes from the start of the stream.
     pub start_byte: usize,
-    /// Exclusive end of the omission in the retained raw output.
     pub end_byte: usize,
-    /// Inclusive start line, when projectors compute line boundaries.
     pub start_line: Option<usize>,
-    /// Exclusive end line.
     pub end_line: Option<usize>,
-    /// Total retained bytes for the stream at projection time. Useful
-    /// when the omitted range is relative to a partial prefix.
     pub total_retained_bytes: usize,
-    /// Optional human-readable label for diagnostics.
     pub note: Option<String>,
 }
 
 impl OmittedRange {
-    /// Number of omitted bytes.
     pub fn omitted_bytes(&self) -> usize {
         self.end_byte.saturating_sub(self.start_byte)
     }
 }
 
-/// Handle that the model or TUI can use to expand a portion of the
-/// original raw output.
-///
-/// The URL form is the same `cmd://<id>/<stream>` URL used by
-/// [`crate::shell::projection::OutputHandle`], optionally extended with
-/// a byte range fragment (`#start-end`).
+/// Expansion handle for a portion of raw output (`cmd://<id>/<stream>[#start-end]`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExpansionHandle {
-    /// Command run being expanded.
     pub command_id: CommandRunId,
-    /// Stream to expand.
     pub stream: CommandOutputStream,
-    /// Optional byte range within the stream. `None` means "the whole
-    /// retained stream".
+    /// Optional byte range within the stream; `None` means the whole retained stream.
     pub byte_range: Option<std::ops::Range<usize>>,
 }
 
 impl ExpansionHandle {
-    /// Construct a handle for a full stream.
     pub fn full(command_id: CommandRunId, stream: CommandOutputStream) -> Self {
         Self {
             command_id,
@@ -432,7 +324,6 @@ impl ExpansionHandle {
         }
     }
 
-    /// Canonical URL form, e.g. `cmd://42/stdout` or `cmd://42/stdout#0-1024`.
     pub fn as_url(&self) -> String {
         let mut s = format!("cmd://{}/{}", self.command_id.0, self.stream.as_str());
         if let Some(range) = &self.byte_range {
@@ -448,17 +339,11 @@ impl std::fmt::Display for ExpansionHandle {
     }
 }
 
-// ── Unified projection contract types ─────────────────────────────────
-
-/// Unique identifier for a projection result.
-///
-/// Used to track projections across the pipeline and in persisted
-/// run manifests for auditability.
+/// Unique identifier for a projection result, persisted in run manifests.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ProjectionId(pub String);
 
 impl ProjectionId {
-    /// Generate a new random projection ID.
     pub fn new() -> Self {
         Self(uuid::Uuid::new_v4().to_string())
     }
@@ -477,27 +362,17 @@ impl std::fmt::Display for ProjectionId {
 }
 
 /// Role played by an artifact span in a projection.
-///
-/// Spans with different roles carry different guarantees about what
-/// the consumer can expect from the referenced raw bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SpanRole {
-    /// An exact excerpt copied verbatim from the raw artifact.
     ExactExcerpt,
-    /// A diagnostic span (error, warning) with actionable location info.
     SupportingDiagnostic,
-    /// A summary of a failure (e.g. test failure name + location).
     FailureSummary,
-    /// A diff hunk with addition/deletion context.
     DiffHunk,
-    /// A region omitted from the projection (repetitive or noisy).
     OmittedRepetitive,
-    /// A region that was redacted (sensitive content).
     RedactedRegion,
 }
 
 impl SpanRole {
-    /// Short label for diagnostics.
     pub fn label(self) -> &'static str {
         match self {
             SpanRole::ExactExcerpt => "exact-excerpt",
@@ -511,141 +386,82 @@ impl SpanRole {
 }
 
 /// A reference to a specific byte range within an artifact.
-///
-/// Every non-trivial projection should map claims or excerpts back to
-/// raw artifacts so consumers can expand to the exact source.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArtifactSpanRef {
-    /// The artifact containing the span.
     pub artifact_id: String,
-    /// Inclusive byte offset from the start of the artifact.
     pub byte_start: u64,
-    /// Exclusive byte offset.
     pub byte_end: u64,
-    /// Inclusive line number (1-based), when computable.
     pub line_start: Option<u64>,
-    /// Exclusive line number.
     pub line_end: Option<u64>,
-    /// Role this span plays in the projection.
     pub role: SpanRole,
 }
 
 impl ArtifactSpanRef {
-    /// Number of bytes in this span.
     pub fn byte_len(&self) -> u64 {
         self.byte_end.saturating_sub(self.byte_start)
     }
 }
 
 /// Record of a single redaction operation applied during projection.
-///
-/// Retained in projection metadata so the pipeline is auditable without
-/// exposing the redacted content.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RedactionRecord {
-    /// Name of the rule that matched.
     pub rule: String,
-    /// Number of replacements made by this rule.
     pub replacements: usize,
 }
 
 /// Metadata about RTK compression applied to a projection.
-///
-/// `None` fields indicate RTK was not invoked or the information
-/// is unavailable.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RtkResultMetadata {
-    /// Whether RTK was invoked.
     pub invoked: bool,
-    /// RTK binary version string, if known.
     pub version: Option<String>,
-    /// Invocation mode used (PostProcess or Wrapper).
     pub mode: Option<String>,
-    /// Original input size in bytes before RTK processing.
     pub input_bytes: Option<u64>,
-    /// Output size in bytes after RTK processing.
     pub output_bytes: Option<u64>,
-    /// Compression ratio (input / output), when computable.
     pub compression_ratio: Option<f64>,
 }
 
-/// Where a projection should be promoted in the context hierarchy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PromotionTarget {
-    /// Insert into the model conversation context.
     ModelContext,
-    /// Store locally only, do not promote to model.
     LocalOnly,
-    /// Include a specific artifact range (not the full projection).
     ArtifactRange,
 }
 
 /// Deterministic promotion decision for a projection.
-///
-/// Produced by evaluating the projection result against the current
-/// session context budget, redaction state, and run metadata.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PromotionDecision {
-    /// Do not include this output in context.
     Exclude,
-    /// Include the full projected text.
     IncludeProjection,
-    /// Include only selected artifact spans (e.g. failure summaries).
     IncludeSelectedSpans(Vec<ArtifactSpanRef>),
-    /// Store the artifact for later expansion but do not promote now.
     StoreOnly,
-    /// The output requires explicit user confirmation before promotion
-    /// (e.g. unredacted sensitive content).
     RequireUserConfirmation,
 }
 
-/// The result of a projection.
-///
-/// Every projector returns this struct; model-visible consumers should
-/// always go through [`ProjectionResult::text`] and the metadata banner
-/// rather than rendering raw retained bytes.
+/// The result of a projection; consumers render via `text()` and the metadata banner.
 #[derive(Debug, Clone)]
 pub struct ProjectionResult {
-    /// Unique identifier for this projection.
     pub projection_id: ProjectionId,
-    /// The projected text. Always valid UTF-8 (lossy decoding is used
-    /// for non-UTF-8 streams; the encoding is recorded separately).
+    /// Projected text, always valid UTF-8 (lossy decoding for non-UTF-8 streams).
     pub text: String,
-    /// Name of the projector that produced the result. Used in the
-    /// metadata banner and in tests.
+    /// Name of the projector that produced the result.
     pub projector: String,
-    /// Kind of view that was produced.
     pub kind: ProjectionKind,
-    /// Exactness of the view.
     pub exactness: ProjectionExactness,
-    /// Whether redaction was applied.
     pub redaction: RedactionState,
-    /// Omitted ranges that were not shown to the consumer.
     pub omitted: Vec<OmittedRange>,
-    /// Handles the consumer can use to expand omitted ranges.
     pub expansion_handles: Vec<ExpansionHandle>,
-    /// Total bytes observed on stdout + stderr.
     pub input_bytes: u64,
-    /// Length of the projected text in bytes.
     pub output_bytes: usize,
-    /// Approximate input tokens (post-lossy-decoding), if estimated.
     pub estimated_input_tokens: Option<usize>,
-    /// Approximate output tokens, if estimated.
     pub estimated_output_tokens: Option<usize>,
-    /// Non-fatal warnings emitted by the projector.
     pub warnings: Vec<String>,
-    /// Describes which raw bytes the expansion handles refer to.
     pub raw_semantics: ProjectionRawSemantics,
-    /// Source spans mapping projection claims back to raw artifacts.
     pub source_spans: Vec<ArtifactSpanRef>,
-    /// Records of individual redaction operations applied.
     pub redaction_records: Vec<RedactionRecord>,
-    /// Metadata about RTK compression, if any was applied.
     pub rtk_metadata: RtkResultMetadata,
 }
 
 impl ProjectionResult {
-    /// Empty projection for synthetic / missing runs.
     pub fn empty(projector: &str, kind: ProjectionKind) -> Self {
         Self {
             text: String::new(),
@@ -668,17 +484,12 @@ impl ProjectionResult {
         }
     }
 
-    /// Builder helper to set raw semantics on a result.
     pub fn with_raw_semantics(mut self, semantics: ProjectionRawSemantics) -> Self {
         self.raw_semantics = semantics;
         self
     }
 
-    /// Stable metadata banner suitable for prefixing model-visible text.
-    ///
-    /// The banner identifies the projector and exactness so the model
-    /// can reason about whether the projection is lossless. It is
-    /// intentionally compact; later phases may extend it.
+    /// Stable metadata banner identifying projector and exactness for model-visible text.
     pub fn banner(&self, run: &CommandRun) -> String {
         format!(
             "[cmd {} | exit: {} | duration: {:.2}s | projection: {} ({}/{}) | input: {} B | output: {} B | redaction: {}]",
@@ -714,14 +525,8 @@ impl ProjectionResult {
         )
     }
 
-    /// Extract context metadata for compaction preservation.
-    ///
-    /// This method inspects the projection result and extracts critical
-    /// facts (failed tests, error codes, diagnostics, file changes) that
-    /// the compaction system should preserve during context window
-    /// management. The metadata also carries a flag indicating whether
-    /// this output has already been projected, preventing double
-    /// compression.
+    /// Extract compaction-preserving facts (failed tests, errors, diagnostics, changes)
+    /// and flag already-projected output to prevent double compression.
     pub fn to_context_metadata(
         &self,
         command: &str,
@@ -730,10 +535,8 @@ impl ProjectionResult {
     ) -> ProjectionContextMetadata {
         let mut critical_facts = Vec::new();
 
-        // Extract facts from the projected text
         extract_critical_facts(&self.text, &mut critical_facts);
 
-        // Record redaction state as a fact
         if let RedactionState::Applied { replacements } = self.redaction {
             critical_facts.push(ProjectionFact::RedactionApplied {
                 rule_count: replacements,
@@ -762,47 +565,38 @@ impl ProjectionResult {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Context budget and compaction integration
-// ---------------------------------------------------------------------------
-
-/// Critical facts extracted from command output for compaction
-/// preservation.
-///
-/// These facts represent the minimal information that must survive
-/// compaction cycles so that the model retains actionable command
-/// evidence across long sessions.
+/// Critical facts extracted from command output for compaction preservation.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProjectionFact {
-    /// A test that failed, with optional source location.
     FailedTest {
         name: String,
         location: Option<String>,
     },
-    /// A diagnostic span (file, line, column) from error output.
     DiagnosticSpan {
         file: String,
         line: usize,
         column: usize,
     },
-    /// A file that was changed (e.g. by git or cargo).
-    ChangedFile { path: String },
-    /// A summary of a diff hunk with addition/deletion counts.
+    ChangedFile {
+        path: String,
+    },
     HunkSummary {
         file: String,
         additions: usize,
         deletions: usize,
     },
-    /// An error code (e.g. E0308, ESLINT).
-    ErrorCode { code: String },
-    /// A captured stderr excerpt when no other fact matches.
-    StderrExcerpt { text: String },
-    /// Redaction was applied, replacing sensitive content.
-    RedactionApplied { rule_count: usize },
+    ErrorCode {
+        code: String,
+    },
+    StderrExcerpt {
+        text: String,
+    },
+    RedactionApplied {
+        rule_count: usize,
+    },
 }
 
 impl ProjectionFact {
-    /// Short label for diagnostics.
     pub fn label(&self) -> &'static str {
         match self {
             ProjectionFact::FailedTest { .. } => "failed-test",
@@ -817,79 +611,49 @@ impl ProjectionFact {
 }
 
 /// Metadata for context packing and compaction.
-///
-/// Produced by [`ProjectionResult::to_context_metadata`], this struct
-/// carries everything the compaction system needs to make informed
-/// decisions about what to preserve, what to compress, and how to
-/// prevent duplicate or excessive compression of already-projected output.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProjectionContextMetadata {
-    /// Stable command run identifier.
     pub command_id: String,
-    /// The original command string.
     pub command: String,
-    /// Exit label (e.g. "exit 0", "timeout", "spawn failed").
     pub exit_label: String,
-    /// Name of the projector that produced the output.
     pub projector: String,
-    /// How faithfully the projection represents raw output.
     pub exactness: ProjectionExactness,
-    /// Whether raw output handles are available for expansion.
     pub raw_available: bool,
-    /// Handles for expanding omitted ranges.
     pub expansion_handles: Vec<ExpansionHandle>,
-    /// Critical facts the compaction system must preserve.
     pub critical_facts: Vec<ProjectionFact>,
-    /// Non-fatal warnings from the projection.
     pub warnings: Vec<String>,
-    /// Approximate tokens consumed by this projection.
     pub token_budget_used: usize,
-    /// Whether this output was already projected (not raw).
-    ///
-    /// When `true`, compaction should not re-truncate or re-project
-    /// this output — it has already been compressed once.
+    /// Whether this output was already projected (compaction must not re-truncate it).
     pub is_already_projected: bool,
 }
 
 impl ProjectionContextMetadata {
-    /// Whether this command failed (non-zero exit, timeout, etc.).
     pub fn is_failure(&self) -> bool {
         self.exit_label != "exit 0"
     }
 
-    /// Whether the output has critical facts worth preserving.
     pub fn has_critical_facts(&self) -> bool {
         !self.critical_facts.is_empty()
     }
 
-    /// Total number of critical facts.
     pub fn fact_count(&self) -> usize {
         self.critical_facts.len()
     }
 
-    /// Whether raw expansion is available.
     pub fn can_expand(&self) -> bool {
         self.raw_available && !self.expansion_handles.is_empty()
     }
 }
 
 /// Model tier for budget selection.
-///
-/// Different model tiers have different context window sizes and
-/// processing costs. The tier determines the preferred and maximum
-/// token budgets for command output projections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModelTier {
-    /// Small/cheap model with limited context (e.g. 8K-16K tokens).
     Mini,
-    /// Mid-range model with moderate context (e.g. 32K-64K tokens).
     Workhorse,
-    /// Large/frontier model with ample context (e.g. 128K+ tokens).
     Frontier,
 }
 
 impl ModelTier {
-    /// Short label for diagnostics.
     pub fn label(self) -> &'static str {
         match self {
             ModelTier::Mini => "mini",
@@ -900,31 +664,18 @@ impl ModelTier {
 }
 
 /// Budget configuration derived from model tier and context state.
-///
-/// This struct translates model tier and shell output config into
-/// concrete token budgets and behavioral flags that the projection
-/// selector uses to choose projectors and set truncation limits.
 #[derive(Debug, Clone)]
 pub struct ContextAwareBudget {
-    /// Preferred token count for projected output.
     pub preferred_tokens: usize,
-    /// Maximum token count before the projector must truncate.
     pub max_tokens: usize,
-    /// Whether lossy projectors are acceptable.
     pub allow_lossy: bool,
-    /// Whether to prefer structured/projected output over raw.
     pub prefer_structured: bool,
-    /// Whether to preserve failure details even at higher cost.
     pub preserve_failure_details: bool,
-    /// Whether to include raw expansion handles in output.
     pub include_raw_handles: bool,
 }
 
 impl ContextAwareBudget {
     /// Build a budget from a model tier, applying config overrides.
-    ///
-    /// The tier sets baseline values; the config can adjust the max
-    /// token cap and redaction policy.
     pub fn from_model_tier(tier: ModelTier, config: &ShellOutputConfig) -> Self {
         let config_max = config.max_model_output_tokens();
         match tier {
@@ -955,7 +706,6 @@ impl ContextAwareBudget {
         }
     }
 
-    /// Convert to a [`ProjectionBudget`] for use in projection requests.
     pub fn to_projection_budget(&self) -> ProjectionBudget {
         let max_output_bytes = self.max_tokens * APPROX_BYTES_PER_TOKEN;
         ProjectionBudget {
@@ -966,19 +716,13 @@ impl ContextAwareBudget {
     }
 }
 
-/// Extract critical facts from projected text.
-///
-/// Scans for common patterns: failed tests, error codes, file paths,
-/// diagnostic spans, and stderr excerpts. Handles the `L0:` line
-/// prefix format used by the error-retention projector.
+/// Extract critical facts from projected text: failed tests, error codes, diagnostic
+/// spans, file changes, and stderr excerpts.
 fn extract_critical_facts(text: &str, facts: &mut Vec<ProjectionFact>) {
-    // Check for failed test patterns
     for line in text.lines() {
-        // Strip optional line number prefix (e.g., "L0: ", "L42: ")
         let stripped = if let Some(rest) = line.strip_prefix('L') {
             if let Some(colon_pos) = rest.find(':') {
                 let after_colon = &rest[colon_pos + 1..];
-                // Verify the part before colon is all digits
                 if rest[..colon_pos].chars().all(|c| c.is_ascii_digit()) {
                     after_colon.trim_start()
                 } else {
@@ -992,7 +736,6 @@ fn extract_critical_facts(text: &str, facts: &mut Vec<ProjectionFact>) {
         };
         let trimmed = stripped;
 
-        // cargo test failure: "test parser::handles_nested_blocks ... FAILED"
         if trimmed.contains(" ... FAILED") {
             if let Some(test_name) = trimmed.split(" ... FAILED").next() {
                 let test_name = test_name.trim().to_string();
@@ -1003,7 +746,6 @@ fn extract_critical_facts(text: &str, facts: &mut Vec<ProjectionFact>) {
             }
         }
 
-        // pytest failure: "FAILED tests/test_foo.py::test_bar"
         if let Some(rest) = trimmed.strip_prefix("FAILED ") {
             let parts: Vec<&str> = rest.splitn(2, " - ").collect();
             let test_name = parts[0].trim().to_string();
@@ -1018,7 +760,6 @@ fn extract_critical_facts(text: &str, facts: &mut Vec<ProjectionFact>) {
             });
         }
 
-        // Rust error code: "error[E0308]"
         if let Some(rest) = trimmed.strip_prefix("error[") {
             if let Some(idx) = rest.find(']') {
                 let code = rest[..idx].to_string();
@@ -1026,7 +767,6 @@ fn extract_critical_facts(text: &str, facts: &mut Vec<ProjectionFact>) {
             }
         }
 
-        // Diagnostic span: "--> src/main.rs:42:10"
         if let Some(rest) = trimmed.strip_prefix("--> ") {
             let parts: Vec<&str> = rest.splitn(3, ':').collect();
             if parts.len() >= 2 {
@@ -1037,7 +777,6 @@ fn extract_critical_facts(text: &str, facts: &mut Vec<ProjectionFact>) {
             }
         }
 
-        // Git changed file: "modified: src/foo.rs" or "new file: src/bar.rs"
         for prefix in &["modified:", "new file:", "deleted:", "renamed:", "copied:"] {
             if let Some(path) = trimmed.strip_prefix(prefix) {
                 let path = path.trim().to_string();
@@ -1047,7 +786,6 @@ fn extract_critical_facts(text: &str, facts: &mut Vec<ProjectionFact>) {
             }
         }
 
-        // Diff hunk header: "@@ -10,5 +15,7 @@"
         if let Some(rest) = trimmed.strip_prefix("@@ ") {
             if let Some(rest) = rest.split(" @@@").next() {
                 let parts: Vec<&str> = rest.split(" +").collect();
@@ -1065,8 +803,6 @@ fn extract_critical_facts(text: &str, facts: &mut Vec<ProjectionFact>) {
                             s.parse::<usize>().ok()
                         })
                         .unwrap_or(0);
-                    // The file name is typically after "@@" on the same line
-                    // or the next line, but we don't extract it here
                     facts.push(ProjectionFact::HunkSummary {
                         file: String::new(),
                         additions,
@@ -1077,9 +813,7 @@ fn extract_critical_facts(text: &str, facts: &mut Vec<ProjectionFact>) {
         }
     }
 
-    // If no specific facts were found but there's stderr content, capture excerpt
     if facts.is_empty() && text.contains("stderr") {
-        // Look for content after "--- stderr ---" markers
         if let Some(start) = text.find("--- stderr") {
             let excerpt: String = text.chars().skip(start).take(200).collect();
             if !excerpt.is_empty() {
@@ -1089,10 +823,7 @@ fn extract_critical_facts(text: &str, facts: &mut Vec<ProjectionFact>) {
     }
 }
 
-/// Public wrapper for `extract_critical_facts` for use in tests.
-///
-/// This allows integration tests to verify fact extraction without
-/// going through the full projection pipeline.
+/// Public wrapper for `extract_critical_facts` used by tests.
 pub fn extract_critical_facts_for_test(text: &str, facts: &mut Vec<ProjectionFact>) {
     extract_critical_facts(text, facts);
 }
@@ -1100,16 +831,12 @@ pub fn extract_critical_facts_for_test(text: &str, facts: &mut Vec<ProjectionFac
 /// Errors raised by projectors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectionError {
-    /// The retained raw bytes for the requested stream could not be
-    /// decoded as UTF-8 and the projector refused to produce lossy
-    /// text. Callers should fall back to a projector that can handle
-    /// binary output (or surface the raw handle).
+    /// Retained raw bytes could not be decoded as UTF-8 and the projector refused
+    /// lossy text; callers may fall back or surface the raw handle.
     NonUtf8NotRepresentable { handle: String },
-    /// The projection requested a feature the projector does not
-    /// implement (e.g. external backend while policy forbids it).
+    /// The projection requested a feature this projector does not implement.
     Unsupported { feature: &'static str },
-    /// An external backend (e.g. RTK) was unavailable or failed.
-    /// The selector should fall back to safe native/generic projection.
+    /// An external backend was unavailable or failed; fall back to native/generic projection.
     BackendUnavailable {
         backend: &'static str,
         reason: String,
@@ -1134,28 +861,17 @@ impl std::fmt::Display for ProjectionError {
 
 impl std::error::Error for ProjectionError {}
 
-/// The projector trait.
-///
-/// Projectors convert raw command artifacts (the [`CommandRun`] metadata
-/// plus the bytes retained in [`CommandOutputStore`]) into a structured
-/// [`ProjectionResult`]. The trait is independent of any specific
-/// backend (RTK, native parsers, model-generated summaries).
-///
-/// All implementations must be `Send + Sync` so the selector can be
-/// stored on shared application state.
+/// Projectors convert raw command artifacts into a structured [`ProjectionResult`],
+/// independent of backend (RTK, native parsers, model summaries).
+/// All implementations must be `Send + Sync`.
 pub trait CommandOutputProjector: Send + Sync {
-    /// Stable identifier of the projector. Used in metadata banners and
-    /// tests.
+    /// Stable identifier of the projector, used in metadata banners and tests.
     fn name(&self) -> &'static str;
 
-    /// Classify whether the projector can handle this request.
     fn supports(&self, request: &ProjectionRequest<'_>) -> ProjectionSupport;
 
-    /// Produce a projection for this request.
-    ///
-    /// Implementations must not panic on non-UTF-8 retained bytes; they
-    /// should either lossy-decode and label the result, or return
-    /// [`ProjectionError::NonUtf8NotRepresentable`].
+    /// Produce a projection for this request. Implementations must not panic on
+    /// non-UTF-8 bytes: lossy-decode and label, or return NonUtf8NotRepresentable.
     fn project(
         &self,
         request: ProjectionRequest<'_>,
@@ -1163,11 +879,8 @@ pub trait CommandOutputProjector: Send + Sync {
     ) -> Result<ProjectionResult, ProjectionError>;
 }
 
-/// Built-in projector that returns the exact retained stdout/stderr.
-///
-/// Used when the output is small or when the request explicitly asked
-/// for exact output. Never lossy; on budget exhaustion it falls back to
-/// truncation via [`TruncatedProjector`] rather than truncating itself.
+/// Built-in projector returning exact retained stdout/stderr; never lossy. On
+/// budget exhaustion the selector falls back to truncation.
 pub struct RawProjector;
 
 impl RawProjector {
@@ -1301,12 +1014,8 @@ impl CommandOutputProjector for RawProjector {
     }
 }
 
-/// Built-in projector that preserves a bounded head and tail with
-/// explicit omission markers.
-///
-/// Used when total retained output exceeds the request budget. Stderr
-/// is always preserved in full because hiding it tends to hide the
-/// actual cause of failures.
+/// Built-in projector preserving a bounded head/tail with omission markers;
+/// stderr is always preserved in full.
 pub struct TruncatedProjector;
 
 impl TruncatedProjector {
@@ -1319,8 +1028,7 @@ impl CommandOutputProjector for TruncatedProjector {
     }
 
     fn supports(&self, _request: &ProjectionRequest<'_>) -> ProjectionSupport {
-        // TruncatedProjector is the generic fallback whenever a
-        // bounded view is acceptable.
+        // TruncatedProjector is the generic fallback whenever a bounded view is acceptable.
         ProjectionSupport::Fallback
     }
 
@@ -1422,11 +1130,7 @@ impl CommandOutputProjector for TruncatedProjector {
     }
 }
 
-/// Built-in projector that retains only lines matching common
-/// failure / error patterns plus bounded context around them.
-///
-/// Conservative fallback for failed commands; structured projectors provide
-/// more specific views when available.
+/// Built-in projector retaining failure/error lines with bounded context.
 pub struct ErrorRetentionProjector;
 
 impl ErrorRetentionProjector {
@@ -1542,10 +1246,6 @@ impl CommandOutputProjector for ErrorRetentionProjector {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Native Git & Cargo projectors
-// ---------------------------------------------------------------------------
-
 fn base_command_name(run: &CommandRun) -> Option<String> {
     if let Some(argv) = &run.argv {
         argv.first().map(|s| {
@@ -1578,7 +1278,6 @@ fn command_args(run: &CommandRun) -> Vec<String> {
     }
 }
 
-/// Build a native [`ProjectionResult`] with structured kind and parsed exactness.
 fn make_native_result(
     projector_name: &'static str,
     text: String,
@@ -1612,12 +1311,7 @@ fn make_native_result(
     }
 }
 
-// --- GitStatusProjector --------------------------------------------------
-
-/// Structured projector for `git status` commands.
-///
-/// Parses porcelain v1 format and produces a grouped summary of
-/// staged, unstaged, untracked, and conflicted files.
+/// Structured projector for `git status`; parses porcelain v1/v2 output.
 pub struct GitStatusProjector;
 
 impl GitStatusProjector {
@@ -1640,8 +1334,7 @@ impl CommandOutputProjector for GitStatusProjector {
         if args[0] != "status" {
             return ProjectionSupport::Unsupported;
         }
-        // Allow: git status, git status --short, git status --porcelain,
-        // git status --porcelain=v1, git status --branch, and combinations.
+        // Allow `git status` with common short/porcelain/branch flags.
         let allowed_flags = [
             "--short",
             "-s",
@@ -1700,7 +1393,6 @@ impl CommandOutputProjector for GitStatusProjector {
             }
 
             if is_v2 {
-                // Porcelain v2 parsing
                 if let Some(rest) = line.strip_prefix("# branch.oid ") {
                     branch_info = Some(format!("HEAD {}", rest.trim()));
                     continue;
@@ -1728,9 +1420,7 @@ impl CommandOutputProjector for GitStatusProjector {
                     }
                     continue;
                 }
-                // File status lines
                 if let Some(rest) = line.strip_prefix("1 ") {
-                    // Regular file: 1 XY mH mI mW hH hI path
                     let parts: Vec<&str> = rest.splitn(8, ' ').collect();
                     if parts.len() >= 8 {
                         let xy = parts[0];
@@ -1745,7 +1435,6 @@ impl CommandOutputProjector for GitStatusProjector {
                         }
                     }
                 } else if let Some(inner) = line.strip_prefix("2 ") {
-                    // Rename: 2 XY ... source dest (last two fields)
                     let parts: Vec<&str> = inner.splitn(11, ' ').collect();
                     if parts.len() >= 4 {
                         let xy = parts[0];
@@ -1761,7 +1450,6 @@ impl CommandOutputProjector for GitStatusProjector {
                         }
                     }
                 } else if let Some(inner) = line.strip_prefix("3 ") {
-                    // Copy: 3 XY ... source dest (last two fields)
                     let parts: Vec<&str> = inner.splitn(11, ' ').collect();
                     if parts.len() >= 4 {
                         let xy = parts[0];
@@ -1777,29 +1465,23 @@ impl CommandOutputProjector for GitStatusProjector {
                         }
                     }
                 } else if let Some(rest) = line.strip_prefix("u ") {
-                    // Unmerged: u XY m1 m2 m3 mW h1 h2 h3 path
                     let parts: Vec<&str> = rest.splitn(10, ' ').collect();
                     if parts.len() >= 10 {
                         let path = parts[9];
                         conflicted.push(format!("UU {}", path));
                     } else if !rest.is_empty() {
-                        // Fallback: take the last token as the path
                         let path = rest.rsplit_once(' ').map_or(rest, |(_, p)| p);
                         conflicted.push(format!("UU {}", path));
                     }
                 } else if let Some(rest) = line.strip_prefix("? ") {
                     untracked.push(rest.to_string());
                 } else if line.starts_with("! ") {
-                    // Ignored — skip
                 }
             } else {
-                // Porcelain v1 parsing
-                // Branch info line: ## branch...upstream [ahead N, behind M]
                 if let Some(rest) = line.strip_prefix("## ") {
                     branch_info = Some(rest.to_string());
                     continue;
                 }
-                // Porcelain v1: XY filename
                 if line.len() >= 3 {
                     let xy: Vec<char> = line.chars().take(2).collect();
                     let filename = line[3..].to_string();
@@ -1868,12 +1550,7 @@ impl CommandOutputProjector for GitStatusProjector {
     }
 }
 
-// --- GitDiffProjector ----------------------------------------------------
-
-/// Structured projector for `git diff` and `git show` commands.
-///
-/// Parses unified diff output, extracting file stats and optionally
-/// including hunks for small diffs.
+/// Structured projector for `git diff` and `git show`; parses unified diff stats/hunks.
 pub struct GitDiffProjector;
 
 impl GitDiffProjector {
@@ -1895,14 +1572,10 @@ impl CommandOutputProjector for GitDiffProjector {
         }
         match args[0].as_str() {
             "diff" => {
-                // git diff [options] [pathspec...]
-                // git diff --cached, --staged, --stat, --name-only, etc.
                 for arg in &args[1..] {
                     if arg.starts_with('-') && !arg.starts_with("--") {
-                        // Single-char flags are fine (e.g. -u, -p, --stat)
                         continue;
                     }
-                    // Double-dash flags: allow common diff flags
                     if arg.starts_with("--") {
                         let flag = arg.split_once('=').map_or(arg.as_str(), |(k, _)| k);
                         let allowed = [
@@ -1943,13 +1616,10 @@ impl CommandOutputProjector for GitDiffProjector {
                         }
                         continue;
                     }
-                    // Non-flag args after the first subcommand are paths —
-                    // allow them.
                 }
                 ProjectionSupport::Preferred
             }
             "show" => {
-                // git show [options] [commit]
                 for arg in &args[1..] {
                     if arg.starts_with("--") {
                         let flag = arg.split_once('=').map_or(arg.as_str(), |(k, _)| k);
@@ -2005,7 +1675,6 @@ impl CommandOutputProjector for GitDiffProjector {
 
         for line in output.lines() {
             if line.starts_with("diff --git ") {
-                // Save previous file
                 if let Some(mut f) = current_file.take() {
                     if !current_hunk_lines.is_empty() {
                         if let Some(mut h) = current_hunk.take() {
@@ -2031,7 +1700,6 @@ impl CommandOutputProjector for GitDiffProjector {
                     deletions = 0;
                 }
                 in_hunk = false;
-                // Extract filename from "diff --git a/path b/path"
                 let path_part = line.strip_prefix("diff --git ").unwrap_or("");
                 let path = if let Some(idx) = path_part.rfind(" b/") {
                     &path_part[idx + 3..]
@@ -2054,7 +1722,6 @@ impl CommandOutputProjector for GitDiffProjector {
                 || line.starts_with("copy from ")
                 || line.starts_with("copy to ")
             {
-                // rename to / copy from / copy to — skip, we already have old_path
             } else if line == "Binary files differ"
                 || (line.starts_with("Binary files ") && line.ends_with(" differ"))
             {
@@ -2062,7 +1729,6 @@ impl CommandOutputProjector for GitDiffProjector {
                     f.is_binary = true;
                 }
             } else if line.starts_with("@@") {
-                // Close current hunk
                 if !current_hunk_lines.is_empty() {
                     if let Some(mut h) = current_hunk.take() {
                         h.lines = current_hunk_lines.clone();
@@ -2076,9 +1742,7 @@ impl CommandOutputProjector for GitDiffProjector {
                     current_hunks.push(h);
                     current_hunk_lines.clear();
                 }
-                // Parse hunk header: @@ -old_start,old_lines +new_start,new_lines @@
-                // Skip hunks with unparsable headers rather than
-                // fabricating misleading (1, 1) metadata.
+                // Parse hunk header; skip unparsable headers rather than fabricate (1, 1).
                 if let Some((old_start, old_lines, new_start, new_lines)) = parse_hunk_header(line)
                 {
                     current_hunk = Some(DiffHunk {
@@ -2105,7 +1769,6 @@ impl CommandOutputProjector for GitDiffProjector {
                 current_hunk_lines.push(line.to_string());
             }
         }
-        // Save last hunk
         if !current_hunk_lines.is_empty() {
             if let Some(mut h) = current_hunk.take() {
                 h.lines = current_hunk_lines.clone();
@@ -2119,7 +1782,6 @@ impl CommandOutputProjector for GitDiffProjector {
             current_hunks.push(h);
             current_hunk_lines.clear();
         }
-        // Save last file
         if let Some(mut f) = current_file.take() {
             if !current_hunks.is_empty() {
                 f.hunks = current_hunks;
@@ -2149,7 +1811,6 @@ impl CommandOutputProjector for GitDiffProjector {
                 } else {
                     let _ = writeln!(text, "{} (+{}/-{}):", f.path, f.additions, f.deletions);
                 }
-                // For diffs with ≤5 files, show up to 3 hunks per file.
                 if files.len() <= 5 && !f.is_binary {
                     let shown_hunks = f.hunks.iter().take(3);
                     for hunk in shown_hunks {
@@ -2188,11 +1849,8 @@ impl CommandOutputProjector for GitDiffProjector {
     }
 }
 
-/// Parse a `@@ -old_start,old_lines +new_start,new_lines @@` hunk
-/// header. Tolerates a trailing function-context section but returns
-/// `None` when the numeric fields cannot be parsed so callers can skip
-/// the hunk instead of fabricating misleading `(1, 1)` metadata from
-/// adversarial git output.
+/// Parse a `@@ -old_start,old_lines +new_start,new_lines @@` hunk header; returns
+/// `None` when numeric fields cannot be parsed so callers skip the hunk.
 fn parse_hunk_header(line: &str) -> Option<(u32, u32, u32, u32)> {
     let inner = line.strip_prefix("@@ ")?.trim();
     let inner = inner.strip_suffix("@@").unwrap_or(inner).trim_end();
@@ -2213,8 +1871,7 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32, u32, u32)> {
     Some((old_start, old_lines, new_start, new_lines))
 }
 
-/// Extract decorations from a log line like "subject (HEAD -> main, origin/main)".
-/// Returns (subject, optional_decorations_string).
+/// Extract (subject, optional decorations) from a log line.
 fn extract_decorations(line: &str) -> (&str, Option<String>) {
     if let Some(idx) = line.rfind(" (") {
         let candidate = &line[idx + 1..];
@@ -2245,11 +1902,7 @@ struct DiffFile {
     hunks: Vec<DiffHunk>,
 }
 
-// --- GitLogProjector -----------------------------------------------------
-
-/// Structured projector for `git log` commands.
-///
-/// Parses commit entries and produces a compact summary capped at 20 commits.
+/// Structured projector for `git log`; parses commit entries, capped at 20.
 pub struct GitLogProjector;
 
 impl GitLogProjector {
@@ -2270,9 +1923,6 @@ impl CommandOutputProjector for GitLogProjector {
         if args.is_empty() || args[0] != "log" {
             return ProjectionSupport::Unsupported;
         }
-        // All args after "log" are accepted broadly — flags or revision
-        // specs (`git log` has many options). The key rejection is when
-        // the subcommand isn't "log" (checked above).
         ProjectionSupport::Preferred
     }
 
@@ -2296,8 +1946,7 @@ impl CommandOutputProjector for GitLogProjector {
         let mut current: Option<CommitEntry> = None;
 
         for line in output.lines() {
-            // Detect commit hash line: "commit <hex>" or just a bare hex hash
-            // (oneline format).
+            // Detect commit hash line (`commit <hex>` or bare hex on oneline format).
             if let Some(rest) = line.strip_prefix("commit ") {
                 let (hash_part, decos) = extract_decorations(rest.trim());
                 let hash = hash_part.trim().to_string();
@@ -2327,7 +1976,6 @@ impl CommandOutputProjector for GitLogProjector {
                     c.date = date.trim().to_string();
                 }
             } else if !line.starts_with(' ') && !line.is_empty() && current.is_some() {
-                // Non-indented, non-empty line after commit header = subject
                 if let Some(c) = &mut current {
                     if c.subject.is_empty() {
                         let (subject, decos) = extract_decorations(line.trim());
@@ -2338,7 +1986,6 @@ impl CommandOutputProjector for GitLogProjector {
                     }
                 }
             } else if !line.starts_with(' ') && !line.is_empty() && current.is_none() {
-                // Oneline format: bare "<hex> <subject>" without "commit " prefix.
                 let trimmed = line.trim();
                 if let Some(space_idx) = trimmed.find(' ') {
                     let hex_part = &trimmed[..space_idx];
@@ -2426,13 +2073,7 @@ struct CommitEntry {
     decorations: Option<String>,
 }
 
-// --- CargoCheckProjector -------------------------------------------------
-
-/// Structured projector for `cargo check`, `cargo build`, and `cargo clippy`.
-///
-/// Parses Rust compiler diagnostics from stderr, extracting error codes,
-/// file locations, and messages. Produces a compact summary for successful
-/// builds and detailed diagnostics for failures.
+/// Structured projector for `cargo check`/`build`/`clippy` diagnostics from stderr.
 pub struct CargoCheckProjector;
 
 impl CargoCheckProjector {
@@ -2456,14 +2097,10 @@ impl CommandOutputProjector for CargoCheckProjector {
             "check" | "build" | "clippy" => {}
             _ => return ProjectionSupport::Unsupported,
         }
-        // Allow common flags: --release, --all-features, -p, --package,
-        // --message-format, --target, --lib, --bins, --tests, etc.
         for arg in &args[1..] {
             if arg.starts_with('-') || arg.starts_with("--") {
                 continue;
             }
-            // Non-flag args: --package takes a value, but we allow any
-            // non-flag as a path/package name.
         }
         ProjectionSupport::Preferred
     }
@@ -2474,7 +2111,6 @@ impl CommandOutputProjector for CargoCheckProjector {
         store: &CommandOutputStore,
     ) -> Result<ProjectionResult, ProjectionError> {
         let run = request.run;
-        // Cargo diagnostics go to stderr.
         let handle = run.stderr_handle().ok_or(ProjectionError::Unsupported {
             feature: "no stderr handle",
         })?;
@@ -2490,30 +2126,11 @@ impl CommandOutputProjector for CargoCheckProjector {
         let mut in_diagnostic = false;
 
         for line in output.lines() {
-            // Detect error/warning/note/help lines:
-            //   error[E0308]: mismatched types
-            //   warning: unused variable: `x`
-            //   --> src/main.rs:5:10
-            //   = note: ...
-            //   = help: ...
             if line.starts_with("error[")
                 || line.starts_with("error:")
                 || line.starts_with("error ")
+                || line.starts_with("warning")
             {
-                // Save previous diagnostic
-                if let Some(diag_lines) = current_diag.take() {
-                    diagnostics.push(parse_diagnostic(&diag_lines));
-                }
-                current_diag = Some(vec![line.to_string()]);
-                in_diagnostic = true;
-            } else if line.starts_with("warning") && !line.starts_with("warning[") {
-                // Generic warning line
-                if let Some(diag_lines) = current_diag.take() {
-                    diagnostics.push(parse_diagnostic(&diag_lines));
-                }
-                current_diag = Some(vec![line.to_string()]);
-                in_diagnostic = true;
-            } else if line.starts_with("warning[") {
                 if let Some(diag_lines) = current_diag.take() {
                     diagnostics.push(parse_diagnostic(&diag_lines));
                 }
@@ -2549,7 +2166,6 @@ impl CommandOutputProjector for CargoCheckProjector {
             text.push_str("Build succeeded.\n");
         } else {
             text.push('\n');
-            // Show errors first, then warnings (capped at 20 each).
             let shown_errors = errors.len().min(20);
             for d in &errors[..shown_errors] {
                 format_diagnostic(&mut text, d);
@@ -2710,12 +2326,7 @@ fn format_diagnostic(text: &mut String, diag: &Diagnostic) {
     }
 }
 
-// --- CargoTestProjector --------------------------------------------------
-
-/// Structured projector for `cargo test` commands.
-///
-/// Parses test result lines and produces a compact summary of pass/fail
-/// counts with failure details.
+/// Structured projector for `cargo test`; summarizes pass/fail counts and failures.
 pub struct CargoTestProjector;
 
 impl CargoTestProjector {
@@ -2754,7 +2365,6 @@ impl CommandOutputProjector for CargoTestProjector {
             })?;
         let output = String::from_utf8_lossy(bytes);
 
-        // Also read stderr for panic backtraces.
         let stderr_output = run
             .stderr_handle()
             .and_then(|h| store.get_stream(h))
@@ -2771,16 +2381,11 @@ impl CommandOutputProjector for CargoTestProjector {
         let mut failure_lines: Vec<String> = Vec::new();
 
         for line in output.lines() {
-            // test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; 0 filtered out; 0.00s
-            // test result: FAILED. 40 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; 0.00s
             if let Some(rest) = line.strip_prefix("test result: ") {
                 has_result_line = true;
-                // Parse: "ok. 42 passed; 0 failed; 0 ignored; 0 measured; ..."
                 let parts: Vec<&str> = rest.split(';').collect();
                 for part in &parts {
                     let part = part.trim();
-                    // Find the first numeric token in the part
-                    // e.g., "ok. 42 passed" → "42", "0 failed" → "0"
                     for token in part.split_whitespace() {
                         if let Ok(n) = token.parse::<u32>() {
                             if part.contains("passed") {
@@ -2799,7 +2404,6 @@ impl CommandOutputProjector for CargoTestProjector {
                 continue;
             }
 
-            // Detect failed test lines: "test module::test_name ... FAILED"
             if line.contains("... FAILED") {
                 if let Some(test_name) = line.split_whitespace().nth(1) {
                     if let Some(prev) = current_test.take() {
@@ -2814,25 +2418,21 @@ impl CommandOutputProjector for CargoTestProjector {
                 continue;
             }
 
-            // Detect panic output
             if line.starts_with("thread ") && line.contains("panicked at") {
                 failure_lines.push(line.to_string());
                 continue;
             }
 
-            // Capture failure context lines (indented after test name)
             if current_test.is_some() && (line.starts_with("  ") || line.starts_with('\t')) {
                 failure_lines.push(line.to_string());
                 continue;
             }
 
-            // test ok lines — skip
             if line.contains("... ok") || line.contains("... IGNORED") {
                 continue;
             }
         }
 
-        // Save last failure
         if let Some(prev) = current_test.take() {
             test_failures.push(TestFailure {
                 name: prev,
@@ -2850,7 +2450,6 @@ impl CommandOutputProjector for CargoTestProjector {
                 total_passed, total_failed, total_ignored, total_measured
             );
         } else {
-            // Fallback: try to count "test ... ok" / "test ... FAILED" lines
             let mut passed_count = 0u32;
             let mut failed_count = 0u32;
             for line in output.lines() {
@@ -2879,7 +2478,6 @@ impl CommandOutputProjector for CargoTestProjector {
             for f in &test_failures {
                 let _ = writeln!(text, "\nFAILED: {}", f.name);
                 if !f.output.is_empty() {
-                    // Show at most 10 lines of failure output.
                     let lines: Vec<&str> = f.output.lines().take(10).collect();
                     for l in &lines {
                         let _ = writeln!(text, "  {l}");
@@ -2892,7 +2490,6 @@ impl CommandOutputProjector for CargoTestProjector {
             }
         }
 
-        // Also capture panics from stderr if any.
         if !stderr_output.is_empty() {
             let has_panic = stderr_output.contains("panicked at")
                 || stderr_output.contains("thread '") && stderr_output.contains("panicked");
@@ -2963,33 +2560,24 @@ impl Default for ProjectionSelector {
 }
 
 impl ProjectionSelector {
-    /// Built-in projectors in priority order:
-    /// [`RawProjector`] → native projectors (preferred for matching commands)
-    /// → [`ErrorRetentionProjector`] → [`TruncatedProjector`].
+    /// Built-in priority: Raw → native projectors → ErrorRetention → Truncated.
     pub fn with_defaults() -> Self {
         Self {
             projectors: vec![
                 Box::new(RawProjector),
-                // Native projectors first (they return Preferred for matching commands)
                 Box::new(GitStatusProjector),
                 Box::new(GitDiffProjector),
                 Box::new(GitLogProjector),
                 Box::new(CargoCheckProjector),
                 Box::new(CargoTestProjector),
-                // Generic fallbacks
                 Box::new(ErrorRetentionProjector),
                 Box::new(TruncatedProjector),
             ],
         }
     }
 
-    /// Selector with RTK support optionally included.
-    ///
-    /// When `rtk_config` is `Some` and RTK is enabled, inserts the
-    /// [`RtkProjector`] into the priority list ahead of generic
-    /// fallbacks. RTK is placed after native projectors but before
-    /// `ErrorRetentionProjector` and `TruncatedProjector` so native
-    /// structured projectors still win when they match.
+    /// Selector with optional RTK support placed after native projectors but before
+    /// generic fallbacks.
     pub fn with_rtk(rtk_config: Option<codegg_config::schema::ShellOutputRtkConfig>) -> Self {
         let mut projectors: Vec<Box<dyn CommandOutputProjector>> = vec![
             Box::new(RawProjector),
@@ -3008,9 +2596,6 @@ impl ProjectionSelector {
     }
 
     /// Selector built from full shell output config.
-    ///
-    /// Reads `prefer_native_projectors` and RTK config to build the
-    /// appropriate projector priority list.
     pub fn with_config(config: &ShellOutputConfig) -> Self {
         let rtk = if config.projection_kind() == ProjectionPolicyKind::Rtk {
             config.rtk.clone()
@@ -3020,26 +2605,21 @@ impl ProjectionSelector {
         Self::with_rtk(rtk)
     }
 
-    /// Empty selector for tests.
     pub fn empty() -> Self {
         Self {
             projectors: Vec::new(),
         }
     }
 
-    /// Append a projector to the end of the priority list.
     pub fn push<P: CommandOutputProjector + 'static>(&mut self, projector: P) {
         self.projectors.push(Box::new(projector));
     }
 
-    /// List projector names in priority order.
     pub fn projector_names(&self) -> Vec<&'static str> {
         self.projectors.iter().map(|p| p.name()).collect()
     }
 
-    /// Pick the first projector that returns anything other than
-    /// [`ProjectionSupport::Unsupported`] for the request, preferring
-    /// `Preferred` over `Supported` over `Fallback`.
+    /// Pick the highest-support projector (`Preferred` > `Supported` > `Fallback`).
     pub fn pick<'a>(
         &'a self,
         request: &ProjectionRequest<'_>,
@@ -3066,22 +2646,14 @@ impl ProjectionSelector {
             .map(|p| p.as_ref())
     }
 
-    /// Apply the selector and project the request.
-    ///
-    /// If no projector supports the request, returns an empty
-    /// `ProjectionResult` so the caller can still surface the raw
-    /// handles.
-    ///
-    /// When a supported projector returns an error (e.g. an external
-    /// backend is unavailable), the selector falls back to the next
-    /// supported projector and records the error as a warning.
+    /// Apply the selector and project the request. If no projector supports it, returns
+    /// an empty result; a supported projector error falls back and records a warning.
     pub fn project(
         &self,
         request: ProjectionRequest<'_>,
         store: &CommandOutputStore,
     ) -> ProjectionResult {
-        // Collect all projectors that support this request, in priority
-        // order: preferred first, then supported, then fallback.
+        // Collect supported projectors in priority order.
         let supported: Vec<_> = self
             .projectors
             .iter()
@@ -3130,7 +2702,6 @@ impl ProjectionSelector {
             }
         }
 
-        // All supported projectors failed.
         ProjectionResult {
             projector: "none".to_string(),
             kind: ProjectionKind::Raw,
@@ -3170,15 +2741,8 @@ fn format_unprojectable(request: &ProjectionRequest<'_>) -> String {
     s
 }
 
-/// Apply redaction to a model-facing projection.
-///
-/// The [`Redactor`] scans for secrets (API keys, passwords, tokens, PEM
-/// blocks, cloud credentials, etc.) and replaces them with stable markers.
-/// The result's [`RedactionState`] reflects what happened so the metadata
-/// banner can report it.
-///
-/// The model-facing path applies this hook after projector selection, so
-/// native and external projectors cannot bypass redaction.
+/// Apply redaction to a model-facing projection after projector selection so no
+/// projector can bypass it; the result reflects what was redacted.
 pub fn apply_redaction_hook(result: &mut ProjectionResult, _target: ProjectionTarget) {
     if result.text.is_empty() {
         return;
@@ -3197,8 +2761,7 @@ pub fn apply_redaction_hook(result: &mut ProjectionResult, _target: ProjectionTa
     }
 }
 
-/// Projects command output for model context using the default policy and budget.
-/// Returns the rendered text from the selected [`ProjectionResult`].
+/// Project command output for model context using default policy and budget.
 pub fn default_command_projection(run: &CommandRun, store: &CommandOutputStore) -> String {
     let policy = ProjectionPolicy::conservative();
     let request = ProjectionRequest::for_target(run, ProjectionTarget::ModelContext, &policy);
@@ -3207,8 +2770,7 @@ pub fn default_command_projection(run: &CommandRun, store: &CommandOutputStore) 
     result.text
 }
 
-/// Like [`default_command_projection`] but with an explicit per-output
-/// byte budget.
+/// Like `default_command_projection` with an explicit byte budget.
 pub fn default_command_projection_with_budget(
     run: &CommandRun,
     store: &CommandOutputStore,
@@ -3222,14 +2784,8 @@ pub fn default_command_projection_with_budget(
     result.text
 }
 
-/// Config-driven projection entry point.
-///
-/// Uses [`ShellOutputConfig`] to determine policy, budget, and redaction
-/// behavior. Returns the full [`ProjectionResult`] so callers can access
-/// metadata (projector name, exactness, expansion handles, etc.).
-///
-/// Redaction is applied inside [`ProjectionSelector::project`] when the
-/// target requires it; this function does NOT apply a second pass.
+/// Config-driven projection entry point returning the full `ProjectionResult`;
+/// redaction is applied inside the selector, never again here.
 pub fn config_command_projection(
     run: &CommandRun,
     store: &CommandOutputStore,
@@ -3248,19 +2804,12 @@ pub fn config_command_projection(
         allow_external_backend: policy.allow_external_backend,
     };
     let selector = ProjectionSelector::with_defaults();
-    // Redaction is applied inside selector.project() when
-    // target.requires_redaction() && policy.redact_model_visible.
-    // Do NOT apply it again here — a second pass would overwrite
-    // RedactionState::Applied { replacements: N } with
-    // AppliedNoMatches, losing the replacement count metadata.
+    // Redaction runs inside selector.project(); a second pass here would overwrite
+    // `RedactionState::Applied` with `AppliedNoMatches` and lose the replacement count.
     selector.project(request, store)
 }
 
-/// Render a metadata header for model-facing command output.
-///
-/// When `show_projection_metadata` is true, this prepends projection
-/// information to the model-visible text so the model knows which
-/// projector was used and whether the output is exact or lossy.
+/// Render the metadata header for model-facing command output when enabled.
 pub fn render_metadata_header(
     run: &CommandRun,
     result: &ProjectionResult,
@@ -3276,7 +2825,6 @@ pub fn render_metadata_header(
     let _ = writeln!(header, "exit: {}", run.exit.label());
     let _ = writeln!(header, "duration: {:.2}s", run.duration.as_secs_f64());
 
-    // Projection info
     let raw_handle = result.expansion_handles.first().map(|h| h.as_url());
     let _ = write!(
         header,
@@ -3289,7 +2837,6 @@ pub fn render_metadata_header(
     }
     let _ = writeln!(header);
 
-    // Byte counts
     let stdout_url = run.stdout_handle().map(|h| h.as_url());
     let stderr_url = run.stderr_handle().map(|h| h.as_url());
     let _ = write!(
@@ -3309,7 +2856,6 @@ pub fn render_metadata_header(
     header
 }
 
-/// Format a byte count as a human-readable string (KiB, MiB).
 pub fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{} B", bytes)
@@ -3319,8 +2865,6 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
     }
 }
-
-// --- helpers ---------------------------------------------------------
 
 fn append_header(text: &mut String, run: &CommandRun) {
     let _ = writeln!(
@@ -3502,12 +3046,10 @@ fn append_error_filtered_stream(
     let label = format!("\n--- {} ({} bytes) ---\n", stream.as_str(), total);
     text.push_str(&label);
 
-    // Split retained bytes into lines (lossy UTF-8 conversion is
-    // acceptable for error-line matching).
+    // Split retained bytes into lines for error-line matching (lossy UTF-8).
     let s = String::from_utf8_lossy(bytes);
     let lines: Vec<&str> = s.split('\n').collect();
 
-    // Find lines that match any error pattern.
     let mut kept: Vec<(usize, &str)> = Vec::new();
     let mut last_kept: Option<usize> = None;
     for (idx, line) in lines.iter().enumerate() {
@@ -3530,8 +3072,7 @@ fn append_error_filtered_stream(
     kept.sort_by_key(|(k, _)| *k);
 
     if kept.is_empty() {
-        // Fall back to showing the full stream for stderr (it usually
-        // fits), or the head/tail of stdout.
+        // Fall back to full stderr or the head/tail of stdout.
         if matches!(stream, CommandOutputStream::Stderr) && bytes.len() <= budget {
             text.push_str(&s);
         } else {
@@ -3624,16 +3165,10 @@ fn matches_error_pattern(line: &str) -> bool {
     false
 }
 
-// ── Typed projector registry ──────────────────────────────────────────
-
 use codegg_core::run_store::RunKind;
 
-/// Maps `RunKind` to the preferred projector name.
-///
-/// This allows the selector to be pre-configured based on what kind of
-/// run is being projected, rather than relying solely on runtime command
-/// inspection. The mapping is a hint — the selector still checks
-/// `supports()` on each registered projector.
+/// Maps `RunKind` to the preferred projector name; a hint, since the selector
+/// still checks `supports()` on each registered projector.
 pub fn preferred_projector_for_run_kind(kind: &RunKind) -> &'static str {
     match kind {
         RunKind::Test => "cargo-test",
@@ -3641,8 +3176,7 @@ pub fn preferred_projector_for_run_kind(kind: &RunKind) -> &'static str {
         RunKind::Search => "raw",
         RunKind::Python => "python",
         RunKind::RawShell | RunKind::ManagedProcess | RunKind::NativeTool => "raw",
-        // M007-D: a daemon-effect command run is projected like a raw
-        // execution: its output is text the frontend renders.
+        // A daemon-effect run is projected like raw execution.
         RunKind::Command => "raw",
     }
 }
@@ -3655,12 +3189,7 @@ pub fn rtk_eligible_for_run_kind(kind: &RunKind) -> bool {
     )
 }
 
-// ── Promotion policy ──────────────────────────────────────────────────
-
 /// Evaluate a promotion decision for a projection result.
-///
-/// Considers the target, redaction state, budget, output size, and
-/// whether the output contains actionable failure information.
 pub fn evaluate_promotion(
     result: &ProjectionResult,
     target: ProjectionTarget,
@@ -3672,7 +3201,6 @@ pub fn evaluate_promotion(
         .estimated_output_tokens
         .unwrap_or_else(|| ProjectionBudget::approx_tokens_from_bytes(result.output_bytes));
 
-    // Check if redaction is required but not applied
     if target.requires_redaction()
         && !matches!(
             result.redaction,
@@ -3682,18 +3210,15 @@ pub fn evaluate_promotion(
         return PromotionDecision::RequireUserConfirmation;
     }
 
-    // Check if output fits within budget
     let remaining = session_context_budget.saturating_sub(session_context_used);
     if output_tokens > remaining {
         return PromotionDecision::Exclude;
     }
 
-    // Successful commands with small output → include
     if result.output_bytes <= budget.max_output_bytes {
         return PromotionDecision::IncludeProjection;
     }
 
-    // Large output with critical facts → include selected spans
     if !result.source_spans.is_empty() {
         let selected: Vec<ArtifactSpanRef> = result
             .source_spans
@@ -3711,7 +3236,6 @@ pub fn evaluate_promotion(
         }
     }
 
-    // Large output without critical spans → store only
     PromotionDecision::StoreOnly
 }
 
@@ -3903,10 +3427,6 @@ mod tests {
     #[test]
     fn selector_picks_error_retention_for_failure_when_output_oversized() {
         let mut store = CommandOutputStore::new();
-        // Build a small error + a large prefix so the failure run
-        // does NOT fit in the default budget and the selector must
-        // prefer ErrorRetentionProjector over RawProjector's
-        // Fallback rating.
         let mut stderr = Vec::new();
         for _ in 0..2000 {
             stderr.extend_from_slice(b"some context line that is not an error\n");
@@ -3943,9 +3463,6 @@ mod tests {
         request.budget = ProjectionBudget::bytes(64);
         let selector = ProjectionSelector::with_defaults();
         let picked = selector.pick(&request).unwrap();
-        // Both RawProjector (Fallback) and TruncatedProjector (Fallback) match;
-        // the selector prefers RawProjector (registered first) and then
-        // falls back to TruncatedProjector when RawProjector is omitted.
         assert!(matches!(
             picked.name(),
             RawProjector::NAME | TruncatedProjector::NAME
@@ -4083,7 +3600,6 @@ mod tests {
         let selector = ProjectionSelector::with_defaults();
         let result = selector.project(request, &store);
         assert!(!result.text.is_empty());
-        // Either we get a warning or the result is labelled exact.
         assert!(!result.warnings.is_empty() || result.exactness == ProjectionExactness::Exact);
     }
 
@@ -4104,9 +3620,6 @@ mod tests {
         request.exact_requested = true;
         request.budget = ProjectionBudget::bytes(64);
         let selector = ProjectionSelector::with_defaults();
-        // exact_requested does not currently override RawProjector,
-        // but TruncatedProjector stays available for callers that
-        // pass exact_requested and want exact-range views.
         let picked = selector.pick(&request).unwrap();
         assert!(matches!(
             picked.name(),
@@ -4243,12 +3756,6 @@ mod tests {
         assert!(matches_error_pattern("segfault at 0x0"));
         assert!(!matches_error_pattern("all good"));
     }
-
-    // -----------------------------------------------------------------------
-    // Native Git & Rust projector tests
-    // -----------------------------------------------------------------------
-
-    // --- GitStatusProjector ------------------------------------------------
 
     #[test]
     fn git_status_projector_selects_on_matching_command() {
@@ -4410,8 +3917,6 @@ mod tests {
         assert!(result.text.contains(&format!("cmd://{}/stdout", run.id.0)));
     }
 
-    // --- GitDiffProjector --------------------------------------------------
-
     #[test]
     fn git_diff_projector_selects_on_matching_command() {
         let mut store = CommandOutputStore::new();
@@ -4554,8 +4059,6 @@ mod tests {
         assert!(result.text.contains("(no diff output)"));
     }
 
-    // --- GitLogProjector ---------------------------------------------------
-
     #[test]
     fn git_log_projector_selects_on_matching_command() {
         let mut store = CommandOutputStore::new();
@@ -4653,8 +4156,6 @@ mod tests {
         assert!(result.text.contains("showing first 20"));
         assert!(!result.warnings.is_empty());
     }
-
-    // --- CargoCheckProjector -----------------------------------------------
 
     #[test]
     fn cargo_check_projector_selects_on_matching_command() {
@@ -4818,7 +4319,6 @@ mod tests {
         use crate::shell::projection::RawStream;
         let store = CommandOutputStore::new();
         let id = store.alloc_id();
-        // Build a CommandRun with stderr.handle = None
         let run = CommandRun {
             id,
             command: "cargo check".to_string(),
@@ -4847,14 +4347,11 @@ mod tests {
             projection: None,
             redaction: crate::shell::projection::RedactionState::NotApplied,
         };
-        // No stderr handle — should return an error
         let policy = ProjectionPolicy::conservative();
         let request = ProjectionRequest::for_target(&run, ProjectionTarget::ModelContext, &policy);
         let result = CargoCheckProjector.project(request, &store);
         assert!(result.is_err());
     }
-
-    // --- CargoTestProjector ------------------------------------------------
 
     #[test]
     fn cargo_test_projector_selects_on_matching_command() {
@@ -4974,8 +4471,6 @@ mod tests {
         assert!(result.text.contains(&format!("cmd://{}/stdout", run.id.0)));
     }
 
-    // --- Selector integration tests ----------------------------------------
-
     #[test]
     fn selector_prefers_native_git_status_over_raw() {
         let mut store = CommandOutputStore::new();
@@ -4993,23 +4488,12 @@ mod tests {
         let request = ProjectionRequest::for_target(&run, ProjectionTarget::ModelContext, &policy);
         let selector = ProjectionSelector::with_defaults();
         let picked = selector.pick(&request).unwrap();
-        // RawProjector returns Preferred for small output, but native
-        // projectors also return Preferred. Since RawProjector is first
-        // in the list, it gets picked. But the projected result should
-        // use native-git-status because the selector tries native first
-        // when they are registered after RawProjector.
-        // Actually, with current registration: Raw → GitStatus → ...
-        // RawProjector returns Preferred (small output), so it's picked.
-        // This is correct behavior: for small output, raw is fine.
-        // The native projector adds value for LARGE outputs or when
-        // structured parsing is beneficial.
         assert!(picked.name() == RawProjector::NAME || picked.name() == GitStatusProjector::NAME);
     }
 
     #[test]
     fn selector_prefers_cargo_check_native_for_large_output() {
         let mut store = CommandOutputStore::new();
-        // Large stderr that would trigger truncation with generic projectors
         let mut stderr = Vec::new();
         for i in 0..1000 {
             stderr.extend_from_slice(
@@ -5037,7 +4521,6 @@ mod tests {
     #[test]
     fn selector_falls_through_to_error_retention_for_unknown_failure() {
         let mut store = CommandOutputStore::new();
-        // Large stderr that exceeds raw budget so RawProjector falls back
         let mut stderr = b"error: recipe for target failed\n".to_vec();
         stderr.extend_from_slice(&vec![b'x'; 16 * 1024]);
         let run = make_run_with_cmd(
@@ -5077,15 +4560,11 @@ mod tests {
         request.budget = ProjectionBudget::bytes(64);
         let selector = ProjectionSelector::with_defaults();
         let picked = selector.pick(&request).unwrap();
-        // Both RawProjector (Fallback) and TruncatedProjector (Fallback) match;
-        // the selector prefers RawProjector (registered first) when it's Fallback
         assert!(matches!(
             picked.name(),
             RawProjector::NAME | TruncatedProjector::NAME
         ));
     }
-
-    // --- Config conversion tests ---
 
     #[test]
     fn policy_from_config_off_disables_lossy_and_redaction() {
@@ -5220,8 +4699,6 @@ mod tests {
         assert_eq!(format_bytes(1536), "1.5 KiB");
         assert_eq!(format_bytes(1048576), "1.0 MiB");
     }
-
-    // ── Projection contract tests ────────────────────────────────────
 
     #[test]
     fn projection_id_is_unique() {
@@ -5402,10 +4879,6 @@ mod tests {
             evaluate_promotion(&result, ProjectionTarget::ModelContext, &budget, 0, 10000);
         assert_eq!(decision, PromotionDecision::RequireUserConfirmation);
     }
-
-    // -----------------------------------------------------------------------
-    // Git projector porcelain v2 tests
-    // -----------------------------------------------------------------------
 
     #[test]
     fn git_status_projector_v2_clean_repo() {
@@ -5701,8 +5174,6 @@ mod tests {
         assert!(result.text.contains("another_file.log"));
     }
 
-    // --- GitDiffProjector: binary, rename, hunk headers, empty ----------
-
     #[test]
     fn git_diff_binary_file_shows_binary_indicator() {
         let mut store = CommandOutputStore::new();
@@ -5798,8 +5269,6 @@ mod tests {
         assert!(result.text.contains("@@ -20,3 +21,4 @@"));
         assert!(result.text.contains("+2/-0"));
     }
-
-    // --- GitLogProjector: author/date, merge, decorations, oneline ------
 
     #[test]
     fn git_log_with_author_date() {

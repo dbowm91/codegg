@@ -1,4 +1,4 @@
-//! M005 C005 — the effective-runtime-effect classification of a tool.
+//! The effective-runtime-effect classification of a tool.
 //!
 //! # Why a table and not a flag
 //!
@@ -41,7 +41,7 @@
 
 use codegg_core::process_admission::ProcessKind;
 
-/// The effective runtime effect of a tool, as C005 classifies it.
+/// The effective runtime effect of a tool, as classifies it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolProcessCapability {
     /// The tool starts no process and creates no process-capable child.
@@ -98,6 +98,14 @@ impl ToolProcessCapability {
 /// advertised metadata is not evidence of its effect.
 const BUILTIN_PROCESS_CAPABILITIES: &[(&str, ToolProcessCapability)] = &[
     ("bash", ToolProcessCapability::Spawns(ProcessKind::Command)),
+    (
+        "browser",
+        ToolProcessCapability::Spawns(ProcessKind::ManagedProcess),
+    ),
+    (
+        "browser_act",
+        ToolProcessCapability::Spawns(ProcessKind::ManagedProcess),
+    ),
     ("terminal", ToolProcessCapability::Spawns(ProcessKind::Pty)),
     (
         "python_script",

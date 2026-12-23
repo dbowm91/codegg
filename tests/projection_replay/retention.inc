@@ -49,7 +49,7 @@ async fn retention_prunes_old_events() {
 }
 
 #[tokio::test]
-async fn checkpoint_written_when_interval_reached() {
+async fn checkpoint_row_is_readable_and_maintenance_reports_only_writes() {
     let pool = common::projection_replay::test_pool().await;
     let store = Arc::new(ProjectionReplayStore::new(pool));
     let (desc, _) = store
@@ -74,14 +74,43 @@ async fn checkpoint_written_when_interval_reached() {
         store.update_high_water(sid, seq).await.unwrap();
     }
 
-    let policy = RetentionPolicy {
-        checkpoint_event_interval: 100,
-        ..Default::default()
-    };
+    let snapshot_json = r#"{"event_seq":300,"generated_at_ms":1000}"#;
+    store
+        .write_checkpoint(sid, 300, desc.projection_version, snapshot_json)
+        .await
+        .unwrap();
+    let checkpoint_count_before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM projection_checkpoint WHERE stream_id = ?")
+            .bind(sid)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    let report = RetentionPolicy::default()
+        .maintenance_tick(&store, 0)
+        .await
+        .unwrap();
+    let checkpoint_count_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM projection_checkpoint WHERE stream_id = ?")
+            .bind(sid)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
 
-    let report = policy.maintenance_tick(&store, 0).await.unwrap();
-
-    assert!(report.checkpoints_written > 0);
+    assert_eq!(
+        i64::try_from(report.checkpoints_written).unwrap(),
+        checkpoint_count_after - checkpoint_count_before
+    );
+    assert_eq!(checkpoint_count_after, checkpoint_count_before);
+    let checkpoint = store
+        .load_checkpoint_at_or_before(sid, 300)
+        .await
+        .unwrap()
+        .expect("the explicit checkpoint write leaves a readable row");
+    assert_eq!(checkpoint.checkpoint_seq, 300);
+    assert_eq!(checkpoint.projection_version, desc.projection_version);
+    assert_eq!(checkpoint.snapshot_bytes, snapshot_json.len() as i64);
+    let snapshot: serde_json::Value = serde_json::from_str(&checkpoint.snapshot_json).unwrap();
+    assert_eq!(snapshot["event_seq"], 300);
 }
 
 #[tokio::test]

@@ -129,8 +129,8 @@ impl ManifestPersistence {
         self.pending = None;
     }
 
-    /// Re-enable persistence after `disable`. Does not flush
-    /// previously pending snapshots.
+    /// Re-enable persistence after `disable`; snapshots queued before
+    /// disabling are discarded.
     pub fn enable(&mut self) {
         self.disabled = false;
         self.metrics.disabled = false;

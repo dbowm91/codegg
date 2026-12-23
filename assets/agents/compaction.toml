@@ -1,8 +1,12 @@
 [agent]
 name = "compaction"
 role = "compactor"
+capability = "read"
 description = "Context compaction agent"
 mode = "Subagent"
+selectable = false
+subagent = false
+default = false
 hidden = true
 runtime_kind = "compaction"
 

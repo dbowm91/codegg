@@ -216,7 +216,7 @@ impl fmt::Debug for CreateEggpoolConnectionRequest {
     }
 }
 
-// ── Provider reasoning control (M004): per-model capability payload ────
+// ── Provider reasoning control: per-model capability payload ────
 
 /// The status of one reasoning-capability dimension.
 ///
@@ -251,7 +251,7 @@ impl ReasoningCapabilityAxis {
     ///
     /// Only `Supported` qualifies. `Unsupported` is an established
     /// *refusal* and is answered separately; `Unknown`, `Mixed`, and
-    /// `Conflicting` are all "not established" and take the fallback path.
+    /// `Conflicting` are all "not established" and provide no effort labels.
     pub fn is_supported(self) -> bool {
         matches!(self, Self::Supported)
     }
@@ -266,8 +266,7 @@ impl ReasoningCapabilityAxis {
 ///
 /// **An absent payload means the peer predates the capability.** It reads
 /// as "not established" — never as "this model accepts nothing", and never
-/// as "this model accepts everything". A frontend without a payload falls
-/// back to the known-label ladder and says that it is a fallback; see
+/// as "this model accepts everything". It supplies no effort labels; see
 /// [`reasoning_options`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ReasoningCapabilityDto {
@@ -339,11 +338,10 @@ impl ReasoningCapabilityDto {
 pub struct ReasoningOptionSet {
     /// The options, in the order the frontend cycles them.
     pub options: Vec<crate::core::ReasoningMode>,
-    /// Whether the effort options are the known-label **fallback** rather
-    /// than the model's published accepted labels.
+    /// Compatibility marker for an effort axis with no declared labels.
     ///
-    /// A frontend that shows a fallback must say so: the known-label ladder
-    /// is a convenience vocabulary, not a statement about the model.
+    /// When true, `options` carries no effort label; this field never
+    /// supplies a vocabulary or a fallback ladder.
     pub fallback: bool,
     /// Whether the model always reasons, so there is no off switch.
     pub always_reasons: bool,
@@ -370,9 +368,8 @@ impl ReasoningOptionSet {
 /// The rules, one per dimension:
 ///
 /// - **effort** — established (`Supported`): the accepted labels, in the
-///   capability's own order. Refused (`Unsupported`): no effort option at
-///   all. Not established (`Unknown`, `Mixed`, `Conflicting`): the
-///   known-label ladder, marked as a fallback.
+///   capability's own order. Refused (`Unsupported`) and not established
+///   (`Unknown`, `Mixed`, `Conflicting`): no effort label is offered.
 /// - **disable** — established: an off option, *unless* the model always
 ///   reasons. Refused: no off option. Not established: the historic off
 ///   option, which the known-label vocabulary carried before the
@@ -389,21 +386,18 @@ pub fn reasoning_options(capability: Option<&ReasoningCapabilityDto>) -> Reasoni
     let mut always_reasons = false;
 
     match capability {
-        // No payload at all: the peer predates the capability, so every
-        // dimension is not established and every dimension takes its
-        // fallback.
+        // No payload at all: the peer predates the capability, so there
+        // are no published effort labels to offer. The fallback flag is
+        // provenance only; the model's own default remains available.
         None => {
             fallback = true;
-            options.extend(
-                crate::core::KNOWN_REASONING_EFFORT_LABELS
-                    .iter()
-                    .map(|label| crate::core::ReasoningMode::Effort((*label).to_string())),
-            );
             options.push(crate::core::ReasoningMode::Off);
         }
         Some(capability) => {
             match capability.effort {
-                axis if axis.is_supported() && !capability.accepted_effort_labels.is_empty() => {
+                ReasoningCapabilityAxis::Supported
+                    if !capability.accepted_effort_labels.is_empty() =>
+                {
                     options.extend(
                         capability
                             .accepted_effort_labels
@@ -411,25 +405,17 @@ pub fn reasoning_options(capability: Option<&ReasoningCapabilityDto>) -> Reasoni
                             .map(|label| crate::core::ReasoningMode::Effort(label.clone())),
                     );
                 }
-                // A supported effort axis with no published label is not a
-                // published contract: fall back rather than offer nothing.
-                axis if axis.is_supported() => {
-                    fallback = true;
-                    options.extend(
-                        crate::core::KNOWN_REASONING_EFFORT_LABELS
-                            .iter()
-                            .map(|label| crate::core::ReasoningMode::Effort((*label).to_string())),
-                    );
-                }
+                // A supported axis without labels, or an axis that is not
+                // established, offers no effort choice. The model's default
+                // is represented by Inherit; fallback records provenance only.
+                ReasoningCapabilityAxis::Supported => fallback = true,
                 ReasoningCapabilityAxis::Unsupported => {}
-                _ => {
-                    fallback = true;
-                    options.extend(
-                        crate::core::KNOWN_REASONING_EFFORT_LABELS
-                            .iter()
-                            .map(|label| crate::core::ReasoningMode::Effort((*label).to_string())),
-                    );
-                }
+                // Not established: nobody published a contract, or the
+                // sources disagree. Each is named so a new variant is a
+                // compile error here rather than a silent fallback.
+                ReasoningCapabilityAxis::Unknown => fallback = true,
+                ReasoningCapabilityAxis::Mixed => fallback = true,
+                ReasoningCapabilityAxis::Conflicting => fallback = true,
             }
 
             always_reasons = capability.always_reasons.unwrap_or(false);
@@ -439,9 +425,17 @@ pub fn reasoning_options(capability: Option<&ReasoningCapabilityDto>) -> Reasoni
                 // offering a control the provider would refuse.
             } else {
                 match capability.disable {
-                    axis if axis.is_supported() => options.push(crate::core::ReasoningMode::Off),
+                    ReasoningCapabilityAxis::Supported => {
+                        options.push(crate::core::ReasoningMode::Off)
+                    }
                     ReasoningCapabilityAxis::Unsupported => {}
-                    _ => options.push(crate::core::ReasoningMode::Off),
+                    ReasoningCapabilityAxis::Unknown => {
+                        options.push(crate::core::ReasoningMode::Off)
+                    }
+                    ReasoningCapabilityAxis::Mixed => options.push(crate::core::ReasoningMode::Off),
+                    ReasoningCapabilityAxis::Conflicting => {
+                        options.push(crate::core::ReasoningMode::Off)
+                    }
                 }
             }
 
@@ -583,7 +577,7 @@ pub struct ConnectionProvisioningStatusDto {
     pub reason_code: Option<String>,
 }
 
-// ── Provider-neutral provisioning (M002) ─────────────────────────────
+// ── Provider-neutral provisioning ────────────────────────────────────
 // The Eggpool-named request above remains only as a temporary compatibility
 // adapter. New production callers must use `CreateProviderConnectionRequest`
 // through `CoreRequest::ProviderConnectionCreate`.
@@ -686,7 +680,9 @@ pub struct CreateProviderConnectionRequest {
     #[serde(default)]
     pub tls_policy: Option<ProviderTlsPolicy>,
     /// The credential secret. Never logged, never stored in SQLite.
-    pub credential: SecretInput,
+    /// Absent for endpoints whose catalog entry does not require a credential.
+    #[serde(default)]
+    pub credential: Option<SecretInput>,
     /// Which credential kind `credential` carries.
     #[serde(default)]
     pub credential_kind: ProviderCredentialKind,
@@ -723,7 +719,7 @@ impl From<CreateEggpoolConnectionRequest> for CreateProviderConnectionRequest {
             endpoint: Some(request.host),
             port: request.port,
             tls_policy: Some(request.tls_policy.into()),
-            credential: request.api_key,
+            credential: Some(request.api_key),
             credential_kind: ProviderCredentialKind::ApiKey,
             display_name: request.display_name,
             scope: request.scope.into(),
@@ -751,6 +747,11 @@ pub struct ProviderSetupEntryDto {
     pub connectable: bool,
     /// Accepted credential kinds, e.g. `["api_key"]` or `["api_key", "bearer"]`.
     pub credential_kinds: Vec<String>,
+    /// How the credential is obtained: `credential` (static form),
+    /// `oauth_device` (device-code flow), or `oauth_loopback` (browser
+    /// authorization-code flow with a localhost callback).
+    #[serde(default = "default_auth_flow")]
+    pub auth_flow: String,
     /// Endpoint policy: `fixed`, `optional_override`, `required`, or
     /// `proxy_preset`.
     pub endpoint_policy: String,
@@ -760,9 +761,98 @@ pub struct ProviderSetupEntryDto {
     pub requires_endpoint: bool,
     #[serde(default)]
     pub env_var: Option<String>,
+    /// Whether provisioning requires a credential. Local and custom
+    /// OpenAI-compatible endpoints accept a blank credential.
+    #[serde(default = "default_true")]
+    pub credential_required: bool,
 }
 
-// ── Provider Connections Milestone 3: session selection ────────────────
+fn default_true() -> bool {
+    true
+}
+
+fn default_auth_flow() -> String {
+    "credential".to_string()
+}
+
+/// Non-secret lifecycle state of one daemon-owned provider OAuth flow.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthFlowStateDto {
+    Starting,
+    Pending,
+    Completed,
+    Failed,
+    Cancelled,
+    Expired,
+}
+
+impl OAuthFlowStateDto {
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Expired
+        )
+    }
+}
+
+/// Secret-free projection of one daemon-owned OAuth sign-in flow.
+///
+/// Carries only presentation and lifecycle state: authorization URL,
+/// verification URI, user code, instructions, the resulting connection id,
+/// and typed failure metadata. Tokens, authorization codes, device codes,
+/// PKCE verifiers, and client secrets never appear here; `authorization_url`
+/// necessarily carries the public state and PKCE challenge the browser echoes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderOAuthFlowDto {
+    pub flow_id: String,
+    pub provider_id: String,
+    pub state: OAuthFlowStateDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+}
+
+/// What one import run did, or would have done.
+///
+/// The import is the one-time migration of the rows that predate the
+/// configuration file. The report names what the file gained, what the file
+/// already declared, and what was left alone. It never carries a credential.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderConnectionImportReportDto {
+    /// The run's identifier, recorded in the receipt beside the file.
+    pub run_id: String,
+    /// True when the run reported and wrote nothing.
+    pub dry_run: bool,
+    /// The configuration file the run read and wrote.
+    pub file: String,
+    /// The connection ids whose declaration this run wrote into the file.
+    pub declarations_written: Vec<String>,
+    /// The connection ids the file already declared and this run took over.
+    pub adopted: Vec<String>,
+    /// The connection ids this run did not import, with the reason.
+    pub skipped: Vec<ProviderConnectionImportSkipDto>,
+}
+
+/// One connection the import did not take, and why.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderConnectionImportSkipDto {
+    pub id: String,
+    pub reason: String,
+}
+
+// ── Session selection ────────────────────────────────────────────────
 
 /// Wire-level model descriptor returned alongside a session's selected
 /// connection. Mirrors `ProviderModelDto` plus a `catalog_revision` so
@@ -1029,29 +1119,90 @@ mod tests {
         assert!(matches!(decoded, CoreRequest::ModelsRefresh));
     }
 
-    /// An absent capability offers the known-label ladder **and says it is
-    /// a fallback**: the ladder is a convenience vocabulary, not a statement
-    /// about the model.
+    /// An absent capability carries no effort-label declaration, so no
+    /// effort label is offered. The fallback flag marks that provenance.
     #[test]
-    fn absent_capability_falls_back_to_the_known_label_ladder() {
+    fn absent_capability_offers_no_effort_label() {
         let set = reasoning_options(None);
-        assert!(set.fallback, "an absent payload must read as a fallback");
+        assert!(
+            set.fallback,
+            "an absent payload has no declared effort labels"
+        );
         assert!(!set.always_reasons);
-        for label in crate::core::KNOWN_REASONING_EFFORT_LABELS {
-            assert!(
-                set.options
-                    .contains(&ReasoningMode::Effort(label.to_string())),
-                "the fallback offers the known label '{label}'"
-            );
-        }
         assert_eq!(set.options.first(), Some(&ReasoningMode::Inherit));
-        // The fallback is not the model's full option set: it is flagged, and
-        // it carries no budget, because the known-label vocabulary declares
-        // no budget contract.
+        assert!(
+            !set.options
+                .iter()
+                .any(|option| matches!(option, ReasoningMode::Effort(_))),
+            "an absent capability must not offer an effort label"
+        );
         assert!(!set
             .options
             .iter()
             .any(|option| matches!(option, ReasoningMode::Budget(_))));
+    }
+
+    #[test]
+    fn an_unestablished_effort_axis_offers_no_effort_labels() {
+        for axis in [
+            ReasoningCapabilityAxis::Unknown,
+            ReasoningCapabilityAxis::Mixed,
+            ReasoningCapabilityAxis::Conflicting,
+        ] {
+            let capability = capability(
+                axis,
+                &[],
+                ReasoningCapabilityAxis::Unknown,
+                ReasoningCapabilityAxis::Unknown,
+            );
+            let set = reasoning_options(Some(&capability));
+            assert!(set.fallback, "an unestablished axis records its provenance");
+            assert!(
+                !set.options
+                    .iter()
+                    .any(|option| matches!(option, ReasoningMode::Effort(_))),
+                "an unestablished effort axis must not offer an effort label"
+            );
+        }
+    }
+
+    #[test]
+    fn a_supported_effort_axis_with_no_labels_offers_no_effort_labels() {
+        let capability = capability(
+            ReasoningCapabilityAxis::Supported,
+            &[],
+            ReasoningCapabilityAxis::Unsupported,
+            ReasoningCapabilityAxis::Unsupported,
+        );
+        let set = reasoning_options(Some(&capability));
+        assert!(set.fallback, "an empty effort set carries no offer");
+        assert!(
+            !set.options
+                .iter()
+                .any(|option| matches!(option, ReasoningMode::Effort(_))),
+            "a supported axis with zero labels must not offer an effort label"
+        );
+    }
+
+    #[test]
+    fn an_unsupported_effort_axis_offers_no_effort_label() {
+        let capability = capability(
+            ReasoningCapabilityAxis::Unsupported,
+            &[],
+            ReasoningCapabilityAxis::Unknown,
+            ReasoningCapabilityAxis::Unknown,
+        );
+        let set = reasoning_options(Some(&capability));
+        assert!(
+            !set.fallback,
+            "an unsupported axis is a declared disposition"
+        );
+        assert!(
+            !set.options
+                .iter()
+                .any(|option| matches!(option, ReasoningMode::Effort(_))),
+            "an unsupported effort axis must not offer an effort label"
+        );
     }
 
     /// capability's order.
@@ -1074,6 +1225,28 @@ mod tests {
                 ReasoningMode::Effort("high".to_string()),
                 ReasoningMode::Effort("xhigh".to_string()),
                 ReasoningMode::Effort("max".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_openscale_ladder_offers_its_efforts_and_disable() {
+        let capability = capability(
+            ReasoningCapabilityAxis::Supported,
+            &["low", "high", "max"],
+            ReasoningCapabilityAxis::Supported,
+            ReasoningCapabilityAxis::Unknown,
+        );
+        let set = reasoning_options(Some(&capability));
+        assert!(!set.fallback);
+        assert_eq!(
+            set.options,
+            vec![
+                ReasoningMode::Inherit,
+                ReasoningMode::Effort("low".to_string()),
+                ReasoningMode::Effort("high".to_string()),
+                ReasoningMode::Effort("max".to_string()),
+                ReasoningMode::Off,
             ]
         );
     }
@@ -1200,6 +1373,85 @@ mod tests {
                 ),
                 ReasoningMode::Off => assert!(capability.disable.is_supported()),
                 ReasoningMode::Inherit => {}
+            }
+        }
+    }
+
+    #[test]
+    fn every_offered_effort_label_is_declared_for_all_axis_combinations() {
+        fn all_ordered_lists(
+            current: &mut Vec<String>,
+            alphabet: &[&str],
+            max_len: usize,
+            lists: &mut Vec<Vec<String>>,
+        ) {
+            lists.push(current.clone());
+            if current.len() == max_len {
+                return;
+            }
+            for label in alphabet {
+                current.push((*label).to_string());
+                all_ordered_lists(current, alphabet, max_len, lists);
+                current.pop();
+            }
+        }
+
+        fn assert_axis_is_enumerated(axis: ReasoningCapabilityAxis) {
+            match axis {
+                ReasoningCapabilityAxis::Unknown => {}
+                ReasoningCapabilityAxis::Supported => {}
+                ReasoningCapabilityAxis::Unsupported => {}
+                ReasoningCapabilityAxis::Mixed => {}
+                ReasoningCapabilityAxis::Conflicting => {}
+            }
+        }
+
+        let axes = [
+            ReasoningCapabilityAxis::Unknown,
+            ReasoningCapabilityAxis::Supported,
+            ReasoningCapabilityAxis::Unsupported,
+            ReasoningCapabilityAxis::Mixed,
+            ReasoningCapabilityAxis::Conflicting,
+        ];
+        for axis in axes {
+            assert_axis_is_enumerated(axis);
+        }
+        let alphabet = ["minimal", "low", "xhigh", "none", "vendor-tier"];
+        let mut label_lists = Vec::new();
+        all_ordered_lists(&mut Vec::new(), &alphabet, 3, &mut label_lists);
+
+        for effort in axes {
+            for disable in axes {
+                for budget in axes {
+                    for accepted_effort_labels in &label_lists {
+                        let capability = ReasoningCapabilityDto {
+                            effort,
+                            accepted_effort_labels: accepted_effort_labels.clone(),
+                            disable,
+                            budget,
+                            min_budget_tokens: None,
+                            max_budget_tokens: None,
+                            always_reasons: None,
+                        };
+                        let offered = reasoning_options(Some(&capability));
+                        for option in &offered.options {
+                            match option {
+                                ReasoningMode::Effort(label) => assert!(
+                                    accepted_effort_labels.iter().any(|accepted| accepted == label),
+                                    "offered {:?} outside declared labels {:?} for axes {:?}/{:?}/{:?}",
+                                    label,
+                                    accepted_effort_labels,
+                                    effort,
+                                    disable,
+                                    budget,
+                                ),
+                                ReasoningMode::Budget(_) => {}
+                                ReasoningMode::Off => {}
+                                ReasoningMode::Inherit => {}
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -1,7 +1,7 @@
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use std::sync::Arc;
 
@@ -45,17 +45,31 @@ impl ConfirmDialog {
 }
 
 /// The content rows of each of the dialog's three boxes. `Section` adds the
-/// border, so counting it here as well would shrink the box by two rows.
+/// border, so counting it here as well would shrink the box by two rows. The
+/// options box holds the two choices; the keymap is its bottom-edge hint and
+/// costs no row of its own.
 const TITLE_ROWS: u16 = 2;
 const MESSAGE_ROWS: u16 = 2;
-const OPTIONS_ROWS: u16 = 3;
+const OPTIONS_ROWS: u16 = 2;
 
 impl Component for ConfirmDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     fn preferred_area(&self, available: Rect) -> Rect {
+        let chrome = Section::owned_height(TITLE_ROWS)
+            + Section::owned_height(MESSAGE_ROWS)
+            + Section::owned_height(OPTIONS_ROWS);
+        let base = crate::components::dialog_size::preferred_rows(available, chrome);
+        let inner_width = base.width.saturating_sub(2).max(1);
+        let message_rows = Paragraph::new(self.message.clone())
+            .wrap(Wrap { trim: true })
+            .line_count(inner_width)
+            .max(1) as u16;
         crate::components::dialog_size::preferred_rows(
             available,
             Section::owned_height(TITLE_ROWS)
-                + Section::owned_height(MESSAGE_ROWS)
+                + Section::owned_height(message_rows.max(MESSAGE_ROWS))
                 + Section::owned_height(OPTIONS_ROWS),
         )
     }
@@ -115,11 +129,12 @@ impl Component for ConfirmDialog {
             Paragraph::new(Line::from(Span::styled(
                 &self.message,
                 Style::default().fg(theme.foreground),
-            ))),
+            )))
+            .wrap(Wrap { trim: true }),
             message_inner,
         );
 
-        let mut options: Vec<Line> = ["Yes", "No"]
+        let options: Vec<Line> = ["Yes", "No"]
             .iter()
             .enumerate()
             .map(|(i, opt)| {
@@ -129,9 +144,7 @@ impl Component for ConfirmDialog {
                     "  "
                 };
                 let style = if i == self.selected_option {
-                    // `accent_text`, not white: the option is drawn on the
-                    // accent *fill*, and white-on-white is what this used to
-                    // render under a light theme.
+                    // Keep the option legible over the `primary` fill in light themes.
                     Style::default().fg(theme.accent_text).bg(theme.primary)
                 } else {
                     Style::default().fg(theme.foreground)
@@ -140,19 +153,16 @@ impl Component for ConfirmDialog {
             })
             .collect();
 
-        // The keymap stays inside the box rather than on its bottom edge.
-        // A border hint is painted in the section's title style — muted when
-        // the section is unfocused — and this dialog paints no other muted
-        // text, so moving the keymap onto the edge would add six
-        // `muted`-on-background contrast pairs across the bundled themes for a
-        // string that was previously foreground-coloured. The primitive's
-        // hint arm is used where the surface already paints muted text.
-        options.push(Line::from(Span::styled(
-            HintLine::from_items(&[("Esc", "cancel"), ("↑↓", "select"), ("Enter", "confirm")])
-                .render(0),
-            Style::default().fg(theme.foreground),
-        )));
-        let options_inner = Section::plain(theme).draw(chunks[2], frame.buffer_mut());
+        // The three gestures are chrome, so they ride the options box's
+        // bottom edge — which is this dialog's bottom edge — instead of
+        // costing the box a third interior row. The box itself stays: it holds
+        // the two choices.
+        let hint =
+            HintLine::from_items(&[("Esc", "cancel"), ("↑↓", "select"), ("Enter", "confirm")]);
+        let hint_text = hint.render(0);
+        let options_inner = Section::plain(theme)
+            .hint(&hint_text)
+            .draw(chunks[2], frame.buffer_mut());
         frame.render_widget(Paragraph::new(options), options_inner);
     }
 
@@ -186,6 +196,38 @@ mod tests {
     use ratatui::Terminal;
 
     #[test]
+    fn a_long_repository_removal_message_wraps_inside_the_confirm_dialog() {
+        let theme = Arc::new(Theme::dark());
+        let message = "Remove repository beta? Its sessions are archived; files and worktrees are not deleted. Add it again to restore.";
+        let mut dialog = ConfirmDialog::new("Remove Repository".to_string(), message.to_string());
+        let screen = Rect::new(0, 0, 150, 45);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let mut terminal =
+            Terminal::new(TestBackend::new(screen.width, screen.height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, rect, &theme))
+            .expect("draw");
+
+        let mut drawn = String::new();
+        for y in rect.y..rect.y + rect.height {
+            for x in rect.x + 1..rect.x + rect.width.saturating_sub(1) {
+                if let Some(cell) = terminal.backend().buffer().cell((x, y)) {
+                    drawn.push_str(cell.symbol());
+                }
+            }
+            drawn.push('\n');
+        }
+        let normalized = drawn.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            normalized.contains(message),
+            "the full repository-removal message must be visible; it drew:\n{drawn}"
+        );
+        assert!(normalized.contains("Yes"));
+        assert!(normalized.contains("No"));
+    }
+
+    #[test]
     fn both_options_and_the_keymap_fit_the_stated_preference_at_24_rows() {
         let theme = Arc::new(Theme::dark());
         let mut dialog = ConfirmDialog::new("Delete".to_string(), "Are you sure?".to_string());
@@ -213,5 +255,61 @@ mod tests {
                 "a 24-row Confirm must show {row:?} without scrolling; it drew:\n{drawn}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn rows(dialog: &mut ConfirmDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_confirm_verbs_ride_the_options_boxs_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = ConfirmDialog::new("Delete".to_string(), "Are you sure?".to_string());
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Enter confirm"),
+            "the confirm box's verbs must be on its bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the options box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter confirm")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("Yes")) && rows.iter().any(|row| row.contains("No")),
+            "collapsing the keymap must not remove the selectable options: {rows:#?}"
+        );
     }
 }

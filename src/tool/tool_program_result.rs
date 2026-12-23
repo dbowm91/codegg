@@ -4,7 +4,7 @@
 //! inspection API all read the same bounded record. Human-readable executor
 //! summaries are presentation only and are never parsed for semantics.
 //!
-//! M012-F07: Result records now carry bounded artifact handles and verify
+//! Result records now carry bounded artifact handles and verify
 //! their stored digest on every load. Corrupt or mismatched records fail
 //! closed and remain diagnostically inspectable.
 
@@ -108,7 +108,7 @@ pub async fn resolve_program_artifact(
 
 /// Bounded artifact handle for a tool call or child job result.
 ///
-/// M012-F07: Replaces the unconditional empty `program_artifacts` array.
+/// Replaces the unconditional empty `program_artifacts` array.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgramArtifactHandle {
     /// Tool name that produced this artifact (for call artifacts).
@@ -151,10 +151,10 @@ pub struct ProgramResultRecord {
     pub attempt_id: String,
     pub selected_backend: String,
     pub result: ProgramResult,
-    /// Bounded call artifact handles (M012-F07).
+    /// Bounded call artifact handles.
     #[serde(default)]
     pub call_artifacts: Vec<ProgramArtifactHandle>,
-    /// Bounded child job artifact handles (M012-F07).
+    /// Bounded child job artifact handles.
     #[serde(default)]
     pub child_artifacts: Vec<ChildArtifactHandle>,
     /// Output artifact handle, if the output was spilled to an artifact.
@@ -206,7 +206,7 @@ impl ToolProgramResultStore {
             result_digest: String::new(),
             recorded_at: Utc::now().timestamp_millis(),
         };
-        // M013-H1: Compute digest over the complete semantic record
+        // Compute digest over the complete semantic record
         // excluding the digest field itself. Every field that consumers
         // depend on (result, call_artifacts, child_artifacts,
         // output_artifact, selected_backend, schema identity) is part
@@ -289,11 +289,11 @@ impl ToolProgramResultStore {
         if record.program_id != program_id {
             return Err(ToolProgramResultError::IdentityMismatch);
         }
-        // M012-F07: Verify schema version.
+        // Verify schema version.
         if record.schema_version != 2 {
             return Err(ToolProgramResultError::VersionMismatch);
         }
-        // M013-H1: Recompute digest over the full semantic record and
+        // Recompute digest over the full semantic record and
         // reject mismatch. The full-record digest covers every field a
         // consumer reads (result, call_artifacts, child_artifacts,
         // output_artifact, selected_backend, identities), so any tamper
@@ -432,7 +432,7 @@ fn validate_identity(identity: &str) -> Result<(), ToolProgramResultError> {
     Ok(())
 }
 
-/// M013-H1: Compute the SHA-256 digest over every semantic field of the
+/// Compute the SHA-256 digest over every semantic field of the
 /// result record (schema version, identities, backend, terminal result,
 /// call artifacts, child artifacts, output artifact). The digest field
 /// itself is excluded by serialising a canonical projection that

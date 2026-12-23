@@ -1,4 +1,4 @@
-//! M006-E: agent change-review commands.
+//! Agent change-review commands.
 //!
 //! The review surface is a second *step* in front of an apply that already
 //! exists — not a new apply. Both this module and the editor preview-apply
@@ -7,19 +7,17 @@
 //! structural fact about the code rather than a convention someone has to
 //! remember.
 //!
-//! Since M016 the editor's own previews reach the same path. A preview read
-//! can return a **candidate** — the patches, their base hashes, and the
-//! digest that binds a request to them — and the editor carries it to the
-//! review. The candidate is *resolved* in two ways (the frontend's registry,
-//! or the carried material), but the request is still built in one place.
+//! A preview read can return a **candidate** — patches, base hashes and the
+//! digest binding a request to them — which the editor carries to the review;
+//! where the candidate is resolved varies, but the request is built in one place.
 //!
 //! ## What this surface does not do
 //!
 //! It does not decide whether an apply is legal. The daemon does, and its
 //! answer is recorded verbatim in the review so the user can read it. The
-//! dirty-buffer half of M006-E — whether an apply may merge into a *dirty*
-//! buffer — is a deferred ADR; the rejection in `src/lsp/mutation.rs` is
-//! correct as written and this milestone does not touch it.
+//! dirty-buffer half — whether an apply may merge into a *dirty* buffer — is
+//! a deferred ADR; the rejection in `src/lsp/mutation.rs` is correct as
+//! written and is not touched here.
 
 use crate::app::App;
 use crate::unified_diff::parse_review;
@@ -42,10 +40,10 @@ pub enum ApplyRefusal {
 impl ApplyRefusal {
     pub fn message(&self) -> &'static str {
         match self {
-            ApplyRefusal::SessionUnavailable => "applying this change requires an active session",
-            ApplyRefusal::WorkspaceUnavailable => {
-                "applying this change requires an active workspace"
+            ApplyRefusal::SessionUnavailable => {
+                "the apply request cannot resolve its conversation identity"
             }
+            ApplyRefusal::WorkspaceUnavailable => "applying this change requires an active project",
             ApplyRefusal::CoreClientUnavailable => "the daemon core client is unavailable",
             ApplyRefusal::PreviewUnknown => {
                 "this candidate is unknown or already applied — generate a fresh one"
@@ -145,26 +143,25 @@ pub fn open_carried(app: &mut App, candidate: LspPreviewCandidateDto) {
         .map(|patch| (patch.path.clone(), patch.patch.clone()))
         .collect();
     let parsed = parse_review(&patches);
-    let title = candidate.title.clone();
-    let file_count = patches.len();
     app.change_review_state.open_carried(candidate, parsed);
-    app.messages_state.toasts.info(&format!(
-        "Reviewing \"{title}\" — {file_count} file(s). [a]pply or Esc to reject."
-    ));
 }
 
 /// Read a pending candidate from the daemon and open its review.
 ///
-/// M007-H (D4): the daemon owns the preview store, so the TUI reads the
+/// The daemon owns the preview store, so the TUI reads the
 /// candidate from it instead of from a local `LspTool` that is never
 /// installed. The daemon's answer is rendered in place: a refusal is the
 /// daemon's typed refusal, never a local approximation.
 pub fn open_via_daemon(app: &mut App, preview_id: &str) {
     let id = preview_id.trim().to_string();
     if id.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /review-change <preview-id>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            "Usage: /review-change <preview-id>"
+                .split('\n')
+                .map(str::to_string)
+                .collect(),
+        );
         return;
     }
     let Some(core_client) = app.core_client.clone() else {
@@ -173,10 +170,16 @@ pub fn open_via_daemon(app: &mut App, preview_id: &str) {
             .warning("The daemon is unavailable, so the preview cannot be read");
         return;
     };
+    let Some(tx) = app.tui_cmd_tx.clone() else {
+        app.messages_state
+            .toasts
+            .warning("The TUI command channel is unavailable, so the preview cannot be read");
+        return;
+    };
+    let request_id = app.change_review_state.request.begin();
     let scope = crate::command_route::scope_for(app);
-    let tx = app.tui_cmd_tx.clone();
     crate::async_cmd::spawn_registered_tui_task(
-        tx,
+        Some(tx),
         &mut app.task_registry,
         crate::task_lifecycle::TuiTaskKind::Command,
         "review_change_open",
@@ -187,17 +190,37 @@ pub fn open_via_daemon(app: &mut App, preview_id: &str) {
                 Ok(response) => (Some(response), None),
                 Err(error) => (None, Some(error.to_string())),
             };
-            Some(crate::app::TuiCommand::ChangeReviewOpened { response, error })
+            Some(crate::app::TuiCommand::ChangeReviewOpened {
+                request_id,
+                response,
+                error,
+            })
         },
     );
 }
 
-/// Render the daemon's answer to a preview read.
-pub fn apply_opened(app: &mut App, response: Option<CoreResponse>, error: Option<String>) {
+/// Render the daemon's answer to a preview read if it still belongs to the
+/// current open request.
+pub fn apply_opened(
+    app: &mut App,
+    request_id: u64,
+    response: Option<CoreResponse>,
+    error: Option<String>,
+) {
     if let Some(error) = error {
+        if !app
+            .change_review_state
+            .request
+            .fail(request_id, error.clone())
+        {
+            return;
+        }
         app.messages_state
             .toasts
             .warning(&format!("The preview could not be read: {error}"));
+        return;
+    }
+    if !app.change_review_state.request.finish(request_id) {
         return;
     }
     let Some(response) = response else {
@@ -233,7 +256,16 @@ pub fn apply_opened(app: &mut App, response: Option<CoreResponse>, error: Option
 /// This sends exactly the request the preview-apply path sends. It does not
 /// weaken, extend, or bypass any daemon precondition.
 pub fn accept(app: &mut App) {
-    if !app.change_review_state.is_open() {
+    if app.observer.is_observing() || !app.change_review_state.is_open() {
+        return;
+    }
+    if app.active_session_id().is_none() {
+        let action = crate::commands::session_seam::DeferredAction::ApplyChangeReview {
+            generation: app.change_review_state.generation,
+        };
+        if !app.pending_session_actions.contains(&action) {
+            crate::commands::session_seam::with_session(app, action);
+        }
         return;
     }
     let preview_id = app.change_review_state.preview_id.clone();
@@ -313,13 +345,10 @@ pub fn accept(app: &mut App) {
 
 /// Reject the reviewed change. Sends nothing and changes nothing.
 pub fn reject(app: &mut App) {
-    if !app.change_review_state.is_open() {
+    if app.observer.is_observing() || !app.change_review_state.is_open() {
         return;
     }
     app.change_review_state.reject();
-    app.messages_state
-        .toasts
-        .info("Change rejected — nothing was applied");
 }
 
 /// Apply an accept completion, if it belongs to this review.
@@ -348,11 +377,7 @@ pub fn apply_completion(
         app.change_review_state.request.cancel();
         return;
     }
-    if refused {
-        app.messages_state
-            .toasts
-            .warning("The daemon refused this change — see the review for details");
-    } else {
+    if !refused {
         reload_editor_after_apply(app);
     }
 }
@@ -373,10 +398,9 @@ fn reload_editor_after_apply(app: &mut App) {
         return;
     }
     if app.editor_state.status != crate::app::state::editor::EditorStatus::Synced {
-        app.messages_state.toasts.warning(
-            "The applied file changed on disk and this buffer still has unsaved edits — \
-             save or reload before editing it further",
-        );
+        app.messages_state
+            .toasts
+            .warning("The applied file changed on disk and this buffer still has unsaved edits");
         return;
     }
     crate::commands::editor::reload_editor(app);
@@ -388,7 +412,10 @@ fn reload_editor_after_apply(app: &mut App) {
 /// through to the rest of the TUI unchanged.
 pub fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
     use crossterm::event::KeyCode;
-    if !app.change_review_state.is_open() || !app.change_review_state.focused {
+    if app.observer.is_observing()
+        || !app.change_review_state.is_open()
+        || !app.change_review_state.focused
+    {
         return false;
     }
     match key.code {
@@ -432,14 +459,15 @@ pub(crate) fn dispatch_review(app: &mut App, tail: &str) {
             codegg_core::frontend_action::FrontendAction::OpenReviewDialog,
             "",
         ),
-        _ if rest.is_empty() => app
-            .messages_state
-            .toasts
-            .info("Usage: /review-change <form> [args]\nforms: patch [path], files, <preview-id>"),
+        _ if rest.is_empty() => app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            "Usage: /review-change <form> [args]\nforms: patch [path], files, <preview-id>"
+                .split('\n')
+                .map(str::to_string)
+                .collect(),
+        ),
         _ => {
-            // M007-H (D4): the daemon owns the preview store, so the
-            // candidate is read from it. The TUI's own `LspTool` copy is
-            // never installed, so the old arm could not work.
+            // The daemon owns the preview store; read the candidate there.
             open_via_daemon(app, rest);
         }
     }
@@ -454,6 +482,29 @@ mod tests {
 
     /// The on-disk content the staged change is computed against.
     const BASE_CONTENT: &str = "fn main() {\n    old();\n}\n";
+
+    #[test]
+    fn stale_review_open_completion_is_dropped() {
+        let mut app = App::new_for_testing(std::env::temp_dir().to_string_lossy().into_owned());
+        let stale_request = app.change_review_state.request.begin();
+        let _current_request = app.change_review_state.request.begin();
+
+        apply_opened(
+            &mut app,
+            stale_request,
+            Some(CoreResponse::LspPreviewRead { candidate: None }),
+            None,
+        );
+
+        assert!(
+            app.change_review_state.request.is_loading(),
+            "a stale response must not finish the newer open request"
+        );
+        assert!(
+            !app.change_review_state.is_open(),
+            "a stale response must not open or replace the review"
+        );
+    }
 
     /// SHA-256 hex, matching `egglsp::edit::sha256_hex` — the same algorithm
     /// the registry's staleness refresh uses. Recomputed here rather than
@@ -521,7 +572,7 @@ mod tests {
 
     /// The daemon path's shape, over the local fixture.
     ///
-    /// M007-H (D4): the daemon mints the candidate and the review opens from
+    /// The daemon mints the candidate and the review opens from
     /// the carried material. The fixture mints it locally, so the test drives
     /// the same open the daemon's answer reaches.
     fn open_carried_from_registry(app: &mut App, preview_id: &str) -> bool {
@@ -871,5 +922,122 @@ mod tests {
         assert!(frontend.message().contains("candidate"));
         assert!(daemon.contains("unsaved"));
         assert_ne!(frontend.message(), daemon);
+    }
+
+    #[test]
+    fn sessionless_apply_waits_for_binding_without_marking_the_review_refused() {
+        use crate::app::state::change_review::ReviewVerdict;
+        use codegg_protocol::lsp::LspPreviewPatchDto;
+
+        let mut app = App::new_for_testing(std::env::temp_dir().to_string_lossy().into_owned());
+        open_carried(
+            &mut app,
+            LspPreviewCandidateDto {
+                preview_id: "sessionless-preview".to_string(),
+                preview_revision: 1,
+                preview_digest: "c".repeat(64),
+                kind: "formatting".to_string(),
+                title: "Format src/lib.rs".to_string(),
+                provenance: "editor:format:src/lib.rs".to_string(),
+                patches: vec![LspPreviewPatchDto {
+                    path: "src/lib.rs".to_string(),
+                    patch: PATCH.to_string(),
+                    original_hash: base_hash(),
+                }],
+            },
+        );
+        assert!(app.change_review_state.is_open());
+        let generation = app.change_review_state.generation;
+        app.session_seam_create_started = true;
+
+        accept(&mut app);
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(&crate::commands::session_seam::DeferredAction::ApplyChangeReview { generation })
+        );
+        assert!(app.change_review_state.is_open());
+        assert_eq!(app.change_review_state.verdict, ReviewVerdict::Pending);
+        assert!(app.messages_state.toasts.is_empty());
+    }
+
+    #[test]
+    fn observing_keeps_a_hidden_change_review_unchanged_until_stop() {
+        use crate::app::state::change_review::{ReviewStatus, ReviewVerdict};
+        use codegg_protocol::lsp::LspPreviewPatchDto;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = App::new_for_testing(std::env::temp_dir().to_string_lossy().into_owned());
+        open_carried(
+            &mut app,
+            LspPreviewCandidateDto {
+                preview_id: "observed-preview".to_string(),
+                preview_revision: 1,
+                preview_digest: "c".repeat(64),
+                kind: "formatting".to_string(),
+                title: "Format src/lib.rs".to_string(),
+                provenance: "editor:format:src/lib.rs".to_string(),
+                patches: vec![LspPreviewPatchDto {
+                    path: "src/lib.rs".to_string(),
+                    patch: PATCH.to_string(),
+                    original_hash: base_hash(),
+                }],
+            },
+        );
+        assert!(app.change_review_state.is_open());
+        assert!(app.active_session_id().is_none());
+        let generation = app.change_review_state.generation;
+        let before = (
+            app.change_review_state.status.clone(),
+            app.change_review_state.preview_id.clone(),
+            app.change_review_state.file_index,
+            app.change_review_state.verdict.clone(),
+            app.change_review_state.generation,
+            app.change_review_state.focused,
+        );
+        app.session_seam_create_started = true;
+        app.observer
+            .begin_observe("project-1", "observed-session")
+            .expect("valid observation target");
+        assert!(app.observer.is_observing());
+
+        app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(
+            !handle_key(
+                &mut app,
+                KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)
+            ),
+            "direct review key handling must also yield during observation"
+        );
+        accept(&mut app);
+        reject(&mut app);
+
+        assert!(
+            app.pending_session_actions.is_empty(),
+            "no apply may be deferred"
+        );
+        assert_eq!(
+            (
+                app.change_review_state.status.clone(),
+                app.change_review_state.preview_id.clone(),
+                app.change_review_state.file_index,
+                app.change_review_state.verdict.clone(),
+                app.change_review_state.generation,
+                app.change_review_state.focused,
+            ),
+            before,
+            "hidden review input must leave its decision state untouched"
+        );
+
+        app.observer.stop();
+        app.ui_state.input_mode = crate::input::InputMode::Normal;
+        app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+
+        let deferred =
+            crate::commands::session_seam::DeferredAction::ApplyChangeReview { generation };
+        assert_eq!(app.pending_session_actions.back(), Some(&deferred));
+        assert_eq!(app.change_review_state.status, ReviewStatus::Reviewing);
+        assert_eq!(app.change_review_state.verdict, ReviewVerdict::Pending);
     }
 }

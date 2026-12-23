@@ -63,9 +63,9 @@ pub struct QuestionDialog {
     pub cursor_pos: usize,
 }
 
-/// The content rows of the title and hint boxes, and the body's floor.
+/// The title row's height and the body's floor. The verbs cost no row: they
+/// ride the outer edge and the body's own edge.
 const TITLE_ROWS: u16 = 1;
-const HINT_ROWS: u16 = 1;
 const MIN_BODY_ROWS: u16 = 3;
 
 impl QuestionDialog {
@@ -281,65 +281,61 @@ impl QuestionDialog {
     }
 
     pub fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
-        let chunks = Layout::vertical([
-            Constraint::Length(Section::owned_height(TITLE_ROWS)),
-            Constraint::Min(Section::owned_height(MIN_BODY_ROWS)),
-            Constraint::Length(Section::owned_height(HINT_ROWS)),
-        ])
-        .split(area);
+        let mut footer = HintLine::new();
+        footer
+            .push_required("Esc", "decline")
+            .push("Backspace/Del", "edit")
+            .push("Enter", "submit")
+            .push(
+                &format!(
+                    "Question {}/{}",
+                    self.selected_question + 1,
+                    self.questions.len()
+                ),
+                "",
+            );
+        let budget = usize::from(area.width.saturating_sub(4)).max(1);
+        let footer_text = footer.render(budget);
 
-        let title_inner = Section::new("Question", theme)
+        // The outer edge carries exit verbs; the question box carries its navigate/type hint.
+        let inner = Section::new("Question", theme)
             .focused(true)
-            .draw(chunks[0], frame.buffer_mut());
+            .hint(&footer_text)
+            .draw(area, frame.buffer_mut());
+
+        let chunks = Layout::vertical([
+            Constraint::Length(TITLE_ROWS),
+            Constraint::Min(Section::owned_height(MIN_BODY_ROWS)),
+        ])
+        .split(inner);
+
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "Agent has questions",
                 Style::default().fg(theme.warning),
             ))),
-            title_inner,
+            chunks[0],
         );
 
         let lines = self.body_lines(theme);
-
+        let body_hint = HintLine::from_items(&[
+            ("↑↓", "navigate"),
+            ("type", "answer"),
+            ("←→", "cursor"),
+            ("Enter", "submit"),
+        ]);
+        let body_budget = usize::from(chunks[1].width.saturating_sub(4)).max(1);
         let questions_inner = Section::plain(theme)
-            .hint(
-                &HintLine::from_items(&[
-                    ("↑↓", "navigate"),
-                    ("type", "answer"),
-                    ("←→", "cursor"),
-                    ("Enter", "submit"),
-                ])
-                .render(0),
-            )
+            .hint(&body_hint.render(body_budget))
             .draw(chunks[1], frame.buffer_mut());
         frame.render_widget(Paragraph::new(lines), questions_inner);
-
-        let hint_inner = Section::plain(theme).draw(chunks[2], frame.buffer_mut());
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                {
-                    let mut hint = HintLine::new();
-                    hint.push_required("Esc", "close")
-                        .push("Backspace/Del", "edit")
-                        .push("Enter", "submit")
-                        .push(
-                            &format!(
-                                "Question {}/{}",
-                                self.selected_question + 1,
-                                self.questions.len()
-                            ),
-                            "",
-                        );
-                    hint.render(0)
-                },
-                Style::default().fg(theme.muted),
-            ))),
-            hint_inner,
-        );
     }
 }
 
 impl Component for QuestionDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::AuthorizationAnswer
+    }
     fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
         match key.code {
             crossterm::event::KeyCode::Up => {
@@ -376,8 +372,9 @@ impl Component for QuestionDialog {
                 });
             }
             crossterm::event::KeyCode::Esc => {
-                self.answers.clear();
-                return Some(TuiMsg::CloseDialog);
+                return Some(TuiMsg::SubmitQuestionAnswers {
+                    answers_json: r#"{"declined":true}"#.to_string(),
+                });
             }
             _ => {}
         }
@@ -392,9 +389,9 @@ impl Component for QuestionDialog {
     }
 
     fn preferred_area(&self, available: Rect) -> Rect {
-        let rows = Section::owned_height(TITLE_ROWS)
-            + Section::owned_height(self.body_rows().max(MIN_BODY_ROWS))
-            + Section::owned_height(HINT_ROWS);
+        let rows = Section::owned_height(
+            TITLE_ROWS + Section::owned_height(self.body_rows().max(MIN_BODY_ROWS)),
+        );
         crate::components::dialog_size::preferred_rows(available, rows)
     }
 
@@ -465,14 +462,95 @@ mod vim_key_tests {
     }
 
     #[test]
+    fn escape_submits_the_explicit_decline_outcome() {
+        let mut d = QuestionDialog::new(vec![spec("Continue?")]);
+        d.handle_key(key('n'));
+        assert_eq!(
+            d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Some(TuiMsg::SubmitQuestionAnswers {
+                answers_json: r#"{"declined":true}"#.to_string(),
+            }),
+            "Esc is a typed decline response, not a silent close"
+        );
+    }
+
+    #[test]
     fn arrow_keys_still_move_between_questions() {
-        // Up/Down remain the unambiguous way to change question, which is
-        // exactly what j/k used to duplicate in this dialog.
+        // Up/Down change questions; j/k type into the active answer.
         let mut d = QuestionDialog::new(vec![spec("first"), spec("second")]);
         d.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         assert_eq!(
             d.selected_question, 1,
             "Down must still move between questions"
+        );
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+
+    fn painted(dialog: &mut QuestionDialog, width: u16, height: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Arc::new(Theme::default());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_question_verbs_ride_the_outer_and_inner_edges() {
+        let mut dialog = QuestionDialog::new(vec![QuestionSpec {
+            question: "Continue?".to_string(),
+            options: None,
+            initial: None,
+        }]);
+        let rows = painted(&mut dialog, 80, 20);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc decline · Backspace/Del edit · Enter submit · Question 1/1"),
+            "the outer box's verbs must ride its bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the dialog's bottom border: {last:?}"
+        );
+
+        let inner: Vec<&String> = rows
+            .iter()
+            .filter(|row| row.contains("↑↓ navigate"))
+            .collect();
+        assert_eq!(
+            inner.len(),
+            1,
+            "the inner box must carry its own hint exactly once: {rows:#?}"
+        );
+        assert!(
+            inner[0].contains('└') && inner[0].contains('┘'),
+            "the inner hint must be on the inner box's own edge, not a body row: {inner:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Esc decline")),
+            "a body row still carries the outer verbs: {rows:#?}"
+        );
+        assert!(
+            rows.iter()
+                .filter(|row| row.contains("Continue?"))
+                .all(|row| !row.contains("navigate")),
+            "the question row must not carry the inner hint: {rows:#?}"
         );
     }
 }

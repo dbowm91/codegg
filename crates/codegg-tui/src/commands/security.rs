@@ -57,8 +57,8 @@ pub(crate) fn handle_security_review_run(
 
 /// Apply a completed security review to the App: store the latest
 /// receipt, push the rendered report into the message timeline, and
-/// surface a success toast. Shared by the inline `SecurityReviewRun`
-/// handler and the `SecurityReviewFinished` completion arm.
+/// open the requested panel or retain its short Usage instruction. Shared by
+/// the inline `SecurityReviewRun` handler and the `SecurityReviewFinished` arm.
 pub(crate) fn apply_security_review_receipt(
     app: &mut App,
     receipt: codegg::security::workflow::SecurityReviewReceipt,
@@ -80,12 +80,13 @@ pub(crate) fn apply_security_review_receipt(
     app.set_latest_security_review(receipt);
     if open_panel {
         app.open_dialog(crate::Dialog::SecurityReview);
-        app.messages_state
-            .toasts
-            .success("Security review complete — result panel opened.");
     } else {
-        app.messages_state.toasts.success(
-            "Security review complete — run /security-review show to open the result panel.",
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec![
+                "Security review complete — run /security-review show to open the result panel."
+                    .to_string(),
+            ],
         );
     }
 }
@@ -137,16 +138,12 @@ pub(crate) fn dispatch_security_review(app: &mut App, argument: &str) {
     if app.security_review_running.is_some() {
         app.messages_state
             .toasts
-            .warning("Security review already running. Wait for it to finish or cancel it.");
+            .warning("Security review already running");
         return;
     }
 
     let id = codegg::security::workflow::SecurityReviewRunId::new();
     let lsp_tool = app.lsp_tool.clone();
-
-    app.messages_state
-        .toasts
-        .info("Security review started. The result will appear in the message log when complete.");
 
     // Spawn the review in a tokio task so the renderer stays
     // responsive. The completion path sends
@@ -210,7 +207,7 @@ pub(crate) fn dispatch_security_review_show(app: &mut App) {
     } else {
         app.messages_state
             .toasts
-            .warning("No security review result available yet. Run /security-review first.");
+            .warning("No security review result available yet");
     }
 }
 

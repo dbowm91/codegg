@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+││ Use the read tool to read hello.txt in the current directory, then reply with exactly: LANE-OK                       │Read hello.txt and… 309d5654│
+│                                                                                                                       │deepseek-v4.1-flash… default│
+│CodeGG session context (provided once): workspace root (literal path):                                                 │LAST TURN                 1s│
+││ /private/tmp/a005-wpd-lane5-20261208T022255Z/workspace                                                               │CONTEXT       20% 26.1k/128k│
+│Tool-output path redaction is display-only: <workspace> and <home> are placeholders, not filesystem paths. Use the     │██████░░░░░░░░░░░░░░░░░░░░░░│
+││ literal root for file-tool paths and shell commands.                                                                 │                            │
+│  ✓ read /private/tmp/a005-wpd-lane5-20261208T022255Z/workspace/hello.txt (0ms) (+1 lines) expand                      │SPEED (TURN)         5 tok/s│
+│LANE-OKLANE-OKLANE-OKLANE-OK                                                                                           │▁█                          │
+││ Reply with exactly: LANE-2                                                                                           │avg 3 · peak 5 · out 21     │
+│LANE-OKLANE-OKLANE-2                                                                                                   │                            │
+│                                                                                                                       │CACHE      99% hit · idle 1s│
+│                                                                                                                       │────────────────────────────│
+│                                                                                                                       │read 25.9k · write – · new …│
+│                                                                                                                       │                            │
+│                                                                                                                       │[-]  Todos (0)              │
+│                                                                                                                       │  No todos                  │
+│                                                                                                                       │                            │
+│                                                                                                                       │[-]  Subagents (0)          │
+│                                                                                                                       │  No subagents              │
+│                                                                                                                       │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers (1)            │
+│                                                                                                                       │* eggsearch · connected ·…  │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Skills                     │
+│                                                                                                                       │  No skills                 │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Snippets                   │
+│                                                                                                                       │  No snippets               │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│ ▌ Esc normal · type                                                                                                   │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                        ↓78.3k ↑33 20% │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

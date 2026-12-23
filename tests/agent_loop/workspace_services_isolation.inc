@@ -342,6 +342,7 @@ async fn production_factory_builds_filesystem_run_store() {
     let now = Utc::now();
     let workspace = Arc::new(WorkspaceRecord {
         id: WorkspaceId::new_unchecked("11111111-1111-1111-1111-111111111111"),
+        target: codegg_core::workspace::WorkspaceTarget::Local,
         canonical_root: dir.path().canonicalize().unwrap(),
         display_name: "prod".into(),
         created_at: now,

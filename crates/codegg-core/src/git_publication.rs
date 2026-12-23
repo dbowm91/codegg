@@ -1,6 +1,6 @@
-//! C007: the durable journal for private Git index publication.
+//! The durable journal for private Git index publication.
 //!
-//! The C004 production vertical stages an authorized `git add` into a
+//! The production vertical stages an authorized `git add` into a
 //! **private** index in daemon-owned scratch and only then publishes that
 //! index into the real repository index. Publication is a compare-and-swap
 //! against the index generation the staging observed, so the window between

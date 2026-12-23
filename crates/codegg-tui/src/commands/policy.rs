@@ -1,4 +1,4 @@
-//! Runtime-policy (approval/sandbox) TUI commands (M007).
+//! Runtime-policy (approval/sandbox)Runtime-policy (approval/sandbox) TUI commands.
 //!
 //! The TUI is never the source of security truth: every read goes through
 //! the daemon-owned `ApprovalPreferenceGet` / `ExecutionPolicyGet`
@@ -26,8 +26,7 @@ use crate::commands::close_command_mode;
 use crate::components::dialogs::policy_selector::{PolicySelectorDialog, PolicySelectorKind};
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::policy_surface::{
-    format_policy_detail, format_policy_line, format_restore_summary, warning_for,
-    EffectivePolicyView,
+    format_policy_detail, format_restore_summary, warning_for, EffectivePolicyView,
 };
 use codegg::protocol::core::{
     CoreRequest, CoreResponse, ExecutionPolicySnapshotDto, RuntimePreferenceDto,
@@ -74,9 +73,45 @@ pub struct PolicyUiState {
 
 impl PolicyUiState {
     /// One-line status-bar rendering of the cached effective state.
+    ///
+    /// The compact spelling, not the diagnostics one: a footer column says the
+    /// two facts a user acts on, and `/policy`'s detail view still names every
+    /// field. Both the row and the `/policy` toast read this formatter, so there
+    /// is one producer and no second spelling to drift.
     pub fn status_line(&self) -> Option<String> {
-        self.cached.as_ref().map(format_policy_line)
+        self.cached.as_ref().map(compact_policy_line)
     }
+}
+
+/// The compact one-line policy: `<mode> · <profile>`, plus the markers that
+/// mean the effective state is not the requested one.
+///
+/// The profile's wire spelling is snake_case; the row reads hyphenated, so the
+/// enum's own name is the source and only its separator changes.
+pub fn compact_policy_line(view: &EffectivePolicyView) -> String {
+    let mut line = String::new();
+    line.push_str(view.effective_mode.as_str());
+    if view.requested_mode != view.effective_mode {
+        line.push_str(" (narrowed)");
+    }
+    line.push_str(" · ");
+    line.push_str(&view.effective_profile.as_str().replace('_', "-"));
+    if view.requested_profile != view.effective_profile {
+        line.push_str(" (narrowed)");
+    }
+    // The restrictive network intent is the one a reader must not have to ask
+    // for: the default is unrestricted, so its absence is the common case and
+    // its presence is the fact worth the columns.
+    if view.effective_network_intent == NetworkIntent::OfflineRequired {
+        line.push_str(" · offline");
+    }
+    if view.effective_profile == SandboxProfile::FullHost {
+        line.push_str(" (no containment)");
+    }
+    if view.effective_mode == ApprovalMode::Automatic && !view.reviewer_available {
+        line.push_str(" (reviewer unavailable)");
+    }
+    line
 }
 
 /// Build the frontend-neutral view from daemon DTOs. Unknown wire names
@@ -136,7 +171,7 @@ pub(crate) fn start_snapshot_refresh(app: &mut App, reason: PolicySnapshotReason
     };
     let request_id = app.policy_ui.request.begin();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The approval preference and the
+    // The daemon owns the effect. The approval preference and the
     // effective policy are two catalog commands, so they are executed as
     // two `command.execute` requests. The scope names the session the
     // reading is made in; neither row reads a session out of it.
@@ -292,7 +327,8 @@ pub(crate) fn apply_snapshot_loaded(
     if !app.policy_ui.request.finish(request_id) {
         return;
     }
-    let view = view_from_dtos(&preference, &snapshot);
+    let mut view = view_from_dtos(&preference, &snapshot);
+    view.revision = Some(app.adopt_runtime_preference_revision(preference.revision));
     app.policy_ui.cached_model = Some((
         preference.last_provider_connection_id.clone(),
         preference.last_model_id.clone(),
@@ -314,28 +350,25 @@ pub(crate) fn apply_snapshot_loaded(
                 );
             }
             let summary = format_restore_summary(&view, &fallbacks);
-            match &app.policy_ui.cached_model {
-                Some((connection, model)) => match (connection, model) {
-                    (Some(connection), Some(model)) => {
-                        app.messages_state.toasts.info(&format!(
-                            "{} Last model preference (daemon state): {}/{}",
-                            summary, connection, model
-                        ));
-                    }
-                    _ => {
-                        app.messages_state.toasts.info(&format!(
-                            "{} No last-used model preference stored.",
-                            summary
-                        ));
-                    }
-                },
-                None => app.messages_state.toasts.info(&summary),
-            }
+            let summary = match &app.policy_ui.cached_model {
+                Some((Some(connection), Some(model))) => format!(
+                    "{} Last model preference (daemon state): {}/{}",
+                    summary, connection, model
+                ),
+                Some(_) => format!("{} No last-used model preference stored.", summary),
+                None => summary,
+            };
+            tracing::info!(
+                target: "codegg::tui::policy",
+                summary = %summary,
+                "restored runtime policy at startup"
+            );
         }
         PolicySnapshotReason::SelectorRefresh => {
-            for line in format_policy_detail(&view) {
-                app.messages_state.toasts.info(&line);
-            }
+            app.open_info_dialog(
+                crate::components::dialogs::info::InfoType::Control,
+                format_policy_detail(&view),
+            );
         }
         PolicySnapshotReason::AfterUpdate => {}
     }
@@ -343,21 +376,14 @@ pub(crate) fn apply_snapshot_loaded(
 
 /// Open the `/approval` / `/sandbox` fast-select.
 ///
-/// Bare `/approval` previously only printed the cached status line, which
-/// left `yolo` reachable solely by remembering `/approval yolo`. The
-/// selector makes the strong option visible *and* requires a deliberate
-/// keystroke, which is the property the argument form also had.
+/// Bare `/approval` exposes the strong option as a deliberate selection.
 ///
 /// The cursor is seeded from the daemon-resolved effective value so Enter is
 /// a re-affirmation rather than a silent change, and committing a row hands
 /// off to [`request_policy_change`] — the warning matrix, the FullHost/Yolo
 /// double confirmation, and the revision CAS all still run.
 pub fn open_policy_selector(app: &mut App, kind: PolicySelectorKind) {
-    // Deliberately not gated on `core_client`. Refusing to open the box when
-    // the core connection is down is what made `/approval` feel broken in the
-    // first place; the selector is a pure view over cached state, and an
-    // unreachable daemon surfaces as a clear toast from `start_policy_update`
-    // at commit time instead of a dead keystroke here.
+    // Open from cached state even without a core connection; commit reports an unavailable daemon.
     let current = app.policy_ui.cached.as_ref().map(|view| match kind {
         PolicySelectorKind::Approval => view.effective_mode.as_str(),
         PolicySelectorKind::Sandbox => view.effective_profile.as_str(),
@@ -402,13 +428,7 @@ pub(crate) fn request_policy_change(
     sandbox_profile: Option<SandboxProfile>,
 ) {
     if approval_mode.is_none() && sandbox_profile.is_none() {
-        // Bare command: show the cached state, then refresh. Never opens
-        // a confirmation dialog for the already-active selection.
-        if let Some(line) = app.policy_ui.status_line() {
-            app.messages_state
-                .toasts
-                .info(&format!("Runtime policy: {}", line));
-        }
+        // The cached state is already visible in the status bar; refresh it.
         start_snapshot_refresh(app, PolicySnapshotReason::SelectorRefresh);
         return;
     }
@@ -478,7 +498,6 @@ pub(crate) fn apply_policy_confirm_result(app: &mut App, confirmed: bool) -> boo
     };
     if !confirmed {
         // Cancelling a mode-change dialog changes nothing.
-        app.messages_state.toasts.info("Runtime policy unchanged.");
         return true;
     }
     let done = pending.confirmations_done + 1;
@@ -524,7 +543,7 @@ pub(crate) fn start_policy_update(
     };
     let request_id = app.policy_ui.request.begin();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the refresh is the catalog's `policy` command.
+    // The refresh is the catalog's `policy` command.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -573,7 +592,7 @@ pub(crate) fn start_policy_update(
             // effective snapshot (enforcement + reviewer availability)
             // so the cache never shows a request as enforcement truth.
             //
-            // M007-D: the refresh is the catalog's `policy` command.
+            // The refresh is the catalog's `policy` command.
             match crate::command_route::send_command(&core_client, scope, "policy", "", "").await {
                 Ok(CoreResponse::ExecutionPolicy { snapshot }) => {
                     Some(TuiCommand::PolicyUpdateFinished {
@@ -605,7 +624,7 @@ pub(crate) fn request_network_intent_change(app: &mut App, intent: NetworkIntent
             .error("Network policy update unavailable: no core connection");
         return;
     };
-    // M007-D: the daemon owns the effect. The intent travels as the
+    // The daemon owns the effect. The intent travels as the
     // command's argument and the revision the caller holds as its second
     // token, so the compare-and-swap the policy read published survives
     // the migration.
@@ -719,7 +738,8 @@ pub(crate) fn apply_policy_updated(
     }
     // Prefer the refreshed effective snapshot; fall back to rendering the
     // confirmed preference with unknown enforcement (marked as such).
-    let view = match snapshot {
+    let adopted_revision = app.adopt_runtime_preference_revision(preference.revision);
+    let mut view = match snapshot {
         Some(ref snapshot) => view_from_dtos(&preference, snapshot),
         None => EffectivePolicyView {
             requested_mode: ApprovalMode::parse(preference.approval_mode.as_str())
@@ -735,35 +755,35 @@ pub(crate) fn apply_policy_updated(
             enforcement_summary: String::new(),
             reviewer_available: false,
             reviewer_detail: "effective snapshot refresh pending".to_string(),
-            revision: Some(preference.revision),
+            revision: Some(adopted_revision),
         },
     };
+    view.revision = Some(adopted_revision);
     app.policy_ui.cached_model = Some((
         preference.last_provider_connection_id.clone(),
         preference.last_model_id.clone(),
     ));
     app.policy_ui.cached = Some(view.clone());
-    let line = format_policy_line(&view);
+    // A live change to Automatic/Yolo re-evaluates pending daemon waits.
+    // Dialogs for those waits become unavailable; Automatic re-publishes if
+    // the reviewer defers to the human.
+    app.dismiss_pending_permissions_for_live_policy(view.effective_mode);
+    let line = compact_policy_line(&view);
     if view.is_degraded() {
         app.messages_state.toasts.warning(&format!(
-            "Runtime policy updated: {}. Effective state differs from the request — see /policy.",
+            "Runtime policy updated: {}. Effective state differs from the request.",
             line
         ));
-    } else {
-        app.messages_state
-            .toasts
-            .info(&format!("Runtime policy updated: {}", line));
     }
-    for detail in format_policy_detail(&view) {
-        app.messages_state.toasts.info(&detail);
-    }
+    app.open_info_dialog(
+        crate::components::dialogs::info::InfoType::Control,
+        format_policy_detail(&view),
+    );
 }
 
 fn policy_update_error_hint(code: &str, message: &str) -> String {
     if code == "preference_conflict" {
-        format!(
-            "Policy update rejected ({code}): {message}. Another frontend changed the policy; run /policy to reload and retry."
-        )
+        format!("Policy update rejected ({code}): {message}. Another frontend changed the policy.")
     } else {
         format!("Policy update failed ({}): {}", code, message)
     }
@@ -796,10 +816,7 @@ pub(crate) fn dispatch_approval(app: &mut App, argument: &str) {
     match codegg::policy_surface::parse_approval_mode(arg) {
         Ok(mode) => crate::commands::policy::request_policy_change(app, Some(mode), None),
         Err(e) => {
-            app.messages_state.toasts.warning(&format!(
-                "{} (usage: /approval [interactive|automatic|yolo])",
-                e
-            ));
+            app.messages_state.toasts.warning(&e);
         }
     }
 }
@@ -817,10 +834,7 @@ pub(crate) fn dispatch_sandbox(app: &mut App, argument: &str) {
     match codegg::policy_surface::parse_sandbox_profile(arg) {
         Ok(profile) => crate::commands::policy::request_policy_change(app, None, Some(profile)),
         Err(e) => {
-            app.messages_state.toasts.warning(&format!(
-                "{} (usage: /sandbox [read-only|workspace-write|full-host])",
-                e
-            ));
+            app.messages_state.toasts.warning(&e);
         }
     }
 }
@@ -856,7 +870,7 @@ pub(crate) fn dispatch_network(app: &mut App, argument: &str) {
             if active {
                 app.messages_state
                     .toasts
-                    .warning("Restoring network access requires `/network unrestricted confirm`.");
+                    .warning("Restoring network access requires confirmation.");
             } else {
                 crate::commands::policy::request_network_intent_change(
                     app,
@@ -864,9 +878,6 @@ pub(crate) fn dispatch_network(app: &mut App, argument: &str) {
                 );
             }
         }
-        _ => app
-            .messages_state
-            .toasts
-            .warning("Unknown network policy (usage: /network [offline|unrestricted confirm])"),
+        _ => app.messages_state.toasts.warning("Unknown network policy"),
     }
 }

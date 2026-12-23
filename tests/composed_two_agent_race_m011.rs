@@ -1,7 +1,7 @@
-//! M011 — the composed two-agent daemon race.
+//! The composed two-agent daemon race.
 //!
-//! M005's last remaining non-claim is that two bounded agents sharing **one**
-//! checkout cannot write it at the same time. C006 proved the writer permit
+//! The last remaining non-claim is that two bounded agents sharing **one**
+//! checkout cannot write it at the same time. proved the writer permit
 //! refuses a second writer while the first holds it — but it drove the fence
 //! **directly**, so it proved the mechanism and not the composition. This
 //! suite drives the composition:
@@ -29,7 +29,7 @@
 //! What it does **not** claim:
 //!
 //! * Nothing about containment. The checkout is created by a fixture that runs
-//!   Git directly; the C008 containment contract is proved by its own suite.
+//!   Git directly; the containment contract is proved by its own suite.
 //! * Nothing about merging. Integration remains an explicit, typed step that
 //!   CodeGG never performs on its own.
 
@@ -561,6 +561,7 @@ impl Race {
 fn named_agent(name: &str) -> Agent {
     Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: name.to_string(),
         role: None,
         description: format!("the {name} agent"),
@@ -575,6 +576,9 @@ fn named_agent(name: &str) -> Agent {
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,

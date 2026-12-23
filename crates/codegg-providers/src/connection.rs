@@ -329,9 +329,11 @@ impl SecretResolver for CredentialStoreAdapter {
                 account: AccountDescription(secret_ref.account_id.clone()),
             })?;
 
-        if record
-            .expires_at
-            .is_some_and(|expires_at| expires_at <= Utc::now())
+        let refreshable_oauth = record.encrypted_oauth.is_some();
+        if !refreshable_oauth
+            && record
+                .expires_at
+                .is_some_and(|expires_at| expires_at <= Utc::now())
         {
             return Err(SecretResolutionError::Expired {
                 provider_id: secret_ref.provider_id.clone(),
@@ -345,24 +347,26 @@ impl SecretResolver for CredentialStoreAdapter {
             });
         }
 
-        let secret = self
+        let credential = self
             .store
-            .get_plaintext(
-                &secret_ref.provider_id,
-                secret_ref.account_id.as_deref(),
-                |_| true,
-            )
+            .get_credential(&secret_ref.provider_id, secret_ref.account_id.as_deref())
             .map_err(SecretResolutionError::Store)?
             .ok_or_else(|| SecretResolutionError::Missing {
                 provider_id: secret_ref.provider_id.clone(),
                 account: AccountDescription(secret_ref.account_id.clone()),
             })?;
+        if credential.oauth.is_none()
+            && credential
+                .expires_at
+                .is_some_and(|expires_at| expires_at <= Utc::now())
+        {
+            return Err(SecretResolutionError::Expired {
+                provider_id: secret_ref.provider_id.clone(),
+                account: AccountDescription(secret_ref.account_id.clone()),
+            });
+        }
 
-        Ok(Credential {
-            kind: record.kind,
-            secret,
-            expires_at: record.expires_at,
-        })
+        Ok(credential)
     }
 }
 
@@ -400,7 +404,7 @@ pub trait ProviderFactory: Send + Sync {
 /// [`ProviderFactory::build`].
 pub struct ProviderConnectionFactory {
     resolver: Arc<dyn SecretResolver>,
-    /// C001 test-support origin override, applied per constructed provider
+    /// Test-support origin override, applied per constructed provider
     /// instance. `None` in every production build; see
     /// [`crate::opencode_go`] for the seam's constraints.
     #[cfg(any(test, feature = "capture-test-support"))]
@@ -420,7 +424,7 @@ impl ProviderConnectionFactory {
         Self::new(Arc::new(CredentialStoreAdapter::new(store)))
     }
 
-    /// C001 test-support: redirect only the capture origin for providers this
+    /// Test-support: redirect only the capture origin for providers this
     /// factory constructs from here on. Scoped to this factory instance, so
     /// concurrent tests cannot observe each other's origin, and absent from
     /// production builds.
@@ -437,15 +441,23 @@ impl ProviderFactory for ProviderConnectionFactory {
         descriptor: &ProviderConnectionDescriptor,
     ) -> Result<Box<dyn Provider>, ConnectionError> {
         descriptor.validate()?;
-        let credential = self.resolver.resolve(&descriptor.secret_ref)?;
         let provider_id = descriptor.provider.implementation_id().to_string();
+        let credential = match self.resolver.resolve(&descriptor.secret_ref) {
+            Ok(credential) => credential,
+            Err(SecretResolutionError::Missing { .. })
+                if credential_is_optional(descriptor, &provider_id) =>
+            {
+                Credential::api_key(String::new())
+            }
+            Err(error) => return Err(error.into()),
+        };
         let name = descriptor
             .display_name
             .as_deref()
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| descriptor.provider.default_name());
 
-        // C001 test-support: the only construction path that differs from the
+        // Test-support: the only construction path that differs from the
         // production one, and only in the capture origin.
         #[cfg(any(test, feature = "capture-test-support"))]
         if let Some(base) = &self.capture_base {
@@ -469,6 +481,17 @@ impl ProviderFactory for ProviderConnectionFactory {
             name,
         )
     }
+}
+
+fn credential_is_optional(
+    descriptor: &ProviderConnectionDescriptor,
+    implementation_id: &str,
+) -> bool {
+    let optional = |id: &str| {
+        crate::setup_catalog::setup_definition(id)
+            .is_some_and(|definition| !definition.credential_required)
+    };
+    optional(implementation_id) || optional(&descriptor.secret_ref.provider_id)
 }
 
 fn matches_secret_ref(record: &StoredCredentialRecord, secret_ref: &SecretRef) -> bool {
@@ -742,7 +765,7 @@ mod tests {
         assert!(!value.to_string().contains("encrypted_secret"));
     }
 
-    // ---- M010: durable bearer closure ----
+    // ---- Durable bearer capability tests ----
 
     #[test]
     fn capability_matrix_matches_registration_contract() {

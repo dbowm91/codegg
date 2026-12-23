@@ -23,6 +23,8 @@ stuck-agent loops, and provide mode-based permission envelopes
 | `ApprovalReviewer` (Automatic Escalate-only helper) | `src/permission/reviewer.rs` (see `architecture/approval_reviewer.md`) |
 | `RuntimePreferenceStore` (daemon-owned, principal-scoped) | `crates/codegg-core/src/approval.rs` (table `runtime_preferences`, v58) |
 | `ExecutionPolicySnapshot` (immutable turn/batch) | `crates/codegg-core/src/approval.rs` |
+| `LivePolicy`, `LivePolicyRegistry` (live principal-keyed revision projection) | `crates/codegg-core/src/approval.rs` |
+| `CommandPreflightEscalation` / `CommandPreflightResult` | `src/tool/authorization.rs` |
 | `PermissionDecision` (bus DTO) | `crates/codegg-core/src/bus/mod.rs` |
 | `ToolCategory` enum | `src/tool/mod.rs` |
 | Destructive bash patterns | `src/tool/destructive.rs` |
@@ -36,34 +38,79 @@ stuck-agent loops, and provide mode-based permission envelopes
 ### Tool-Category Short-Circuit
 
 Every `Tool` reports a `ToolCategory` (`ReadOnly | SafeMutating |
-Mutating | ShellExec`). Native model-surface resolution and catalog metadata
-use that instance-level category. The function `tool_category_for_name()` in
-`src/permission/mod.rs` is only the conservative name-based fallback for
-paths without a native instance; unknown names remain `Mutating`.
+Mutating | ShellExec`). A registered tool's declared `category()` is the
+classification authority: `ToolBatch::check_tool_permission_with_snapshot`
+passes that declaration to the permission checker, and
+`PermissionChecker::check_sandbox_scoped` dispatches a non-permission-free
+declaration to `check_with_category`. Native model-surface resolution and
+catalog metadata also use the instance-level category. The function
+`tool_category_for_name()` in `src/permission/mod.rs` is the name-based
+fallback for callers without a native instance; unknown names remain
+`Mutating`. `declared_tool_categories_match_the_permission_name_map`
+iterates `ToolRegistry::with_defaults()` and fails when any registered
+tool's declared category differs from the map, so the fallback cannot drift
+(including `math_eval`, `todoread` and `present`).
 
 Categories with `is_permission_free() == true` (`ReadOnly`,
 `SafeMutating`) short-circuit `PermissionChecker::check()` to `Allow`
 before any store/rule/glob lookup, unless a persistent `Deny` is in
-the store.
-
-`ReadOnly` (28 names): `read`, `glob`, `grep`, `list`, `webfetch`,
+the store; the sandbox-scoped path below also checks hard policy denials
+before allowing. The `ReadOnly` map covers file, repository, memory and
+deterministic tools such as `read`, `glob`, `grep`, `list`, `webfetch`,
 `websearch`, `codesearch`, `lsp`, `diff`, `security`, `skill`,
 `tool_search`, `plan_enter`, `plan_exit`, `repo_search`, `repo_fetch`,
 `repo_map`, `research`, `research_search`, `batch_fetch`,
 `security_search`, `evidence_bundle`, `mcp_resource_search`,
 `mcp_resource_read`, `memory_search`, `memory_get`, `context_read`,
-`extension_search`.
+`extension_search`, `todoread`, `present`, `unit_convert`, `browser`,
+`git_read`, `git_query`, `math_eval`, `review`, `lsp_read`,
+`tool_program`, and the deterministic validation helpers.
+`SafeMutating` covers `todowrite`, `question`, `invalid`,
+`extension_install_request` and `skill_proposal`.
 
-`SafeMutating` (5 names): `todowrite`, `todoread`, `question`,
-`invalid`, `extension_install_request`.
+The short-circuit in `check()` is name-based; the args-carrying entry point
+`check_with_args()` (used for `bash`, `terminal`, `test`, `git`)
+does **not** short-circuit — it has its own scope lookup and its own
+shell-specific fallback. In practice the only args-carrying callers are
+`bash` and `git` (`src/agent/tool_batch.rs`), neither of which is
+permission-free, so the two paths do not disagree.
 
-The short-circuit is **name-based** and lives only in `check()`. The
-args-carrying entry point `check_with_args()` (used for `bash`,
-`terminal`, `test`, `git`) does **not** short-circuit — it has its own
-scope lookup and its own shell-specific fallback. In practice the only
-args-carrying callers are `bash` and `git`
-(`src/agent/tool_batch.rs`), neither of which is permission-free, so the
-two paths do not disagree.
+### Sandbox-scoped approval policy
+
+`ToolBatch::check_tool_permission_with_snapshot` resolves tool permission
+through sandbox-aware entry points before normalizing the deterministic
+verdict:
+
+- **Permission-free tools** (`ReadOnly`, `SafeMutating`) use
+  `PermissionChecker::check_sandbox_scoped(tool, category, path, session_id,
+  allowed_roots)`. A stored `Deny` or a hard policy denial wins;
+  `SafeMutating` tools and calls with no filesystem target auto-allow; a
+  `ReadOnly` target under any allowed root (workspace, private scratch,
+  granted shared scratch) auto-allows. A read outside those roots consults
+  stored decisions, tool rules and path globs, then the effective default,
+  so an explicit Allow still wins and an unconfigured request escalates to
+  approval.
+- **Structured mutations** (`write`, `edit`, `apply_patch`, `replace`) use
+  `check_sandbox_scoped_mutation(tool, path, allowed_roots, session_id,
+  profile)`. The ordinary `check()` result is authoritative unless it is
+  the implicit `Ask`; a `ReadOnly` sandbox profile is not write-permitting
+  and keeps that `Ask`. The target must canonicalize beneath an allowed root
+  through `validate_target_path` (a relative path resolves only against the
+  workspace root). Stored Deny, effective policy Deny, canonicalized
+  agent/session/explicit-config tool rules and path globs are then evaluated,
+  and only an otherwise undecided in-root mutation auto-allows.
+  `check_trusted_root_mutation()` is the `WorkspaceWrite` compatibility
+  wrapper.
+- **Shell and git** keep `check_with_args` / `check_bash` / `check_git`
+  (including the destructive-pattern fallback and capability-scoped stored
+  decisions). A non-destructive shell command auto-allows; a destructive
+  pattern escalates.
+- Sensitive-path matching, security policy and typed command-preflight
+  escalation findings are applied after the permission result and before
+  routing, so they still escalate an auto-allowed call. Stored `Deny`, hard
+  security `Deny`, the configured `block_on_definite` preflight policy and
+  explicit policy rules remain terminal and are never bypassed by
+  sandbox auto-allow, `Automatic`, or `Yolo`.
 
 ### Check Flow
 
@@ -71,7 +118,7 @@ two paths do not disagree.
 ToolCallRequested
     │
     ▼
-PermissionChecker::check()  (or check_with_args for shell)
+PermissionChecker::check() / check_sandbox_scoped*()  (or check_with_args for shell)
     │
     ├──► Tool category short-circuit (ReadOnly / SafeMutating)   [check() only]
     │         │
@@ -107,7 +154,7 @@ PermissionChecker::check()  (or check_with_args for shell)
 
 --- If result is Ask, the tool batch handles the dialog: ---
 
-ToolBatch::check_tool_permission()  (src/agent/tool_batch.rs)
+ToolBatch::check_tool_permission_with_snapshot()  (src/agent/tool_batch.rs)
     │
     ├──► Create oneshot channel
     │
@@ -130,6 +177,58 @@ The single production human-wait owner is
 `ApprovalRouter::request_human_approval()` (`src/permission/approval.rs`),
 which performs the register → publish → wait → unregister sequence.
 `scripts/check_approval_router.py` enforces that it stays the only owner.
+`AgentLoop::new_approval_router` attaches the daemon's live policy registry
+and the turn cancellation token; the router reads the current mode through
+`ApprovalRouter::approval_mode()` (the live policy when attached, otherwise
+the captured snapshot) and the accepted snapshot supplies the receipt's
+`policy_revision`.
+
+### Live policy changes and pending approvals
+
+`LivePolicyRegistry` (`crates/codegg-core/src/approval.rs`) is the
+daemon-owned, principal-keyed in-memory projection of persisted runtime
+policy. `RuntimePreferenceStore` remains the compare-and-set persistence
+authority: a successful `RuntimePolicySet`, `ApprovalModeSet`,
+`SandboxProfileSet` or `NetworkIntentSet` publishes the returned preference
+to the registry, and turn admission calls
+`CoreDaemon::seed_live_policy_for_principal` (loading the stored row, or
+seeding Interactive/WorkspaceWrite/LegacyUnrestricted at revision 0 when no
+row exists). `LivePolicyRegistry::publish` / `publish_parts` accept a
+strictly newer revision (or an identical republish) and reject a stale or
+conflicting revision; the stored `LivePolicy` carries `approval_mode`,
+`sandbox_profile`, `network_intent` and `revision`, and
+`LivePolicy::policy_revision()` renders `runtime:<revision>`. Values are
+keyed by principal, so one principal's update cannot change another's
+session.
+
+Active loops read the current revision per permission decision through
+`AgentLoop::capture_execution_snapshot`; `ToolBatch` keeps the accepted
+snapshot, receipt and per-tool execution context bound to the same revision
+(`runtime:<n>` with a live policy, `config:<hex>` otherwise). Completed
+calls are never re-evaluated.
+
+`ApprovalRouter::request_human_approval` subscribes before reading the entry
+mode, returns immediately when already Yolo, and while waiting selects
+between the human response, a live policy change, the deadline and turn
+cancellation. On a live change:
+
+- `Yolo` resolves the wait as an eligible escalation within the ceiling
+  (source `yolo`), recording the current revision.
+- `Automatic` re-routes once to the bounded reviewer only when the wait began
+  outside Automatic; an Automatic reviewer-fallback dialog already waiting on
+  a human does not bounce back to the reviewer. If the reviewer defers or is
+  unavailable, the human fallback re-publishes the pending request.
+- `Interactive` (or an unrelated revision while still Interactive) keeps the
+  human wait and dialog in place.
+
+Turn cancellation resolves the wait as a typed deny with source
+`turn_cancelled_deny`. A scoped `PendingPermissionGuard` unregisters the
+pending entry on every normal and dropped exit (including abort/cancel), so
+a re-evaluated or cancelled approval never strands the registry or turn.
+In the TUI, `apply_policy_updated` updates the confirmed policy and status
+line and calls `App::dismiss_pending_permissions_for_live_policy` for
+Automatic/Yolo; a failed or stale update leaves the cached policy and pending
+approvals untouched.
 
 ### Orphan Guard
 
@@ -156,10 +255,13 @@ Structured native **mutations** (`write`, `edit`, `apply_patch`, `replace`)
 may target the authenticated workspace or the session's private
 or explicitly shared scratch directories. Mutations inside those
 host-validated roots do not trigger the general permission default, including
-`permission.default = "ask"` — `check_trusted_root_mutation()` relaxes
-*only* the implicit default `Ask`, and returns `Deny` outright for any
-tool outside that four-tool set. Stored decisions, explicit tool or path
-rules, and hard denials still apply.
+`permission.default = "ask"` — `check_sandbox_scoped_mutation()` relaxes
+*only* the implicit default `Ask`, requires an effective sandbox profile that
+permits writes (a `ReadOnly` profile keeps the `Ask`), and returns `Deny`
+outright for any tool outside that four-tool set
+(`check_trusted_root_mutation()` is its `WorkspaceWrite` compatibility
+wrapper). Stored decisions, explicit tool or path rules, and hard denials
+still apply.
 The broker supplies session identity; each tool resolves the CodeGG-managed
 directory and applies the same symlink-aware validator beneath that root.
 Relative paths continue to resolve from the workspace — a relative path is
@@ -295,18 +397,29 @@ to `SandboxProfile` plus Landlock.
 
 ### Command preflight is advisory
 
-`PreflightService` runs on every `bash` call and reports findings. Findings
-remain advisory and may add a reason to a request already requiring approval;
-they never create an escalation solely because the service ran. The resolved
-`block_on_definite` mode is a separate caller policy: its typed `blocked` result
-is enforced consistently at the agent boundary and in direct `bash` calls.
-Other modes carry only the bounded advisory summary. The service is wired by
-default, so `CommandPreflightResult` may be present for a clean command too.
+`PreflightService` runs on every `bash` call and reports findings.
+`PreflightDecision::escalation_finding()` selects the first finding whose
+severity is not `Annotate` (`Warn` or `Block`); `CommandPreflightResult`
+carries it as `escalation: Option<CommandPreflightEscalation>` (machine code,
+message, source tool) in `src/tool/authorization.rs`.
+`preflight_requires_escalation()` returns true only when
+`result.escalation.is_some()`: a clean run or an `Annotate`-only result
+never creates an escalation and never overrides a stored operator decision.
+When an explicit escalation finding is present, the bounded summary is
+attached as a reason on the approval request, which then prompts under
+Interactive, is reviewed under Automatic and auto-allows under Yolo within
+the ceiling (hard denies still win).
+
+The resolved `block_on_definite` mode is a separate caller policy: its typed
+`blocked` result is enforced consistently at the agent boundary and in direct
+`bash` calls. Other modes carry only the bounded advisory summary. The service
+is wired by default, so `CommandPreflightResult` may be present for a clean
+command too.
 
 That arm is also reached from `PermissionResult::Allow`, not only `Ask`, so a
 presence test silently discarded a stored `AlwaysAllow` grant. An advisory may
-add a reason to a request that is already escalating; it may never create one
-on its own or override a stored operator decision. Explicit permission Deny,
+add a reason to a request; only a typed escalation finding may create one, and
+neither may override a stored operator decision. Explicit permission Deny,
 security Deny, and the separately configured `block_on_definite` policy remain
 authoritative. Surfaced command-risk findings are labeled `advisory-block` and stay `Warn` so an advisory never reads as an enforcement verdict.
 
@@ -406,7 +519,13 @@ default never looks like a deliberate operator decision.
 redirect" set (see "The temp-root redirect offer" above).
 
 Key methods:
-- `check(tool, path, session_id)` — main entry point (async)
+- `check(tool, path, session_id)` — main entry point using the name map (async)
+- `check_with_category(tool, category, path, session_id)` — check using the
+  tool-declared category (the classification authority)
+- `check_sandbox_scoped(tool, category, path, session_id, allowed_roots)` —
+  sandbox-scoped decision for permission-free tools
+- `check_sandbox_scoped_mutation(tool, path, allowed_roots, session_id, profile)` —
+  sandbox-scoped decision for structured workspace mutations
 - `check_legacy(tool, path)` — no-session variant
 - `check_bash(path, command, session_id)` — bash-specific with
   destructive-pattern fallback
@@ -414,8 +533,8 @@ Key methods:
 - `check_git(path, subcommand, session_id)` — git-specific
 - `check_with_args(tool, path, args, session_id)` — generic with args
 - `check_trusted_root_mutation(tool, path, allowed_roots, session_id)` —
-  relaxes only the implicit default `Ask` for a structured mutation
-  addressed to an authenticated root
+  `WorkspaceWrite` compatibility wrapper around
+  `check_sandbox_scoped_mutation` for the four structured mutation tools
 - `temp_root_redirect_offer(tool, path, allowed_roots, private_scratch, session_id)` —
   returns the non-authoritative redirect message, or `None`
 - `with_session_rules(rules)` — per-session overrides
@@ -628,6 +747,24 @@ dialog down without answering strands the tool until the turn is cancelled.
 covers indirect dismissal (parent dialog close, focus change), because the
 dialog no longer has a close-only branch to fall through.
 
+**One approval is on screen; the rest wait in a queue.** `DialogState::permission_queue`
+holds every request that arrived while another was mounted. `show_permission_dialog`
+appends to that queue instead of assigning into `permission_dialog`: the
+assignment dropped the request already on screen together with its `perm_id`,
+which left the daemon waiting on an answer no surface pointed at until the tool
+timed out denied. The close path mirrors it — `close_dialog`'s
+`Dialog::Permission` arm calls `requeue_open_permission()`, because anything
+still mounted at close time was dismissed *unanswered*. Every answer path
+therefore clears the dialog fields **before** calling `close_dialog()`, or it
+requeues the request it has just answered. **`CoreEvent::PermissionPending`
+carries no `args`**, so `mount_permission_dialog` recovers them only when
+exactly one unresolved transcript call has the same tool name and is
+`Pending` or `Running` (`ToolCallStarted` marks it `Running` before permission
+evaluation). A missing or ambiguous match is never guessed: the dialog names
+the tool and permission request id and explains that the event omitted args
+and no unique transcript call matched. The mounted dialog owns answer keys
+even while the composer is in Insert mode; no Escape-to-Normal step is needed.
+
 ### Registration-Before-Publish Pattern
 
 ```rust
@@ -756,11 +893,27 @@ also names `diff`, `security`, `tool_search`, `context_read`,
    `Escalate` reaches the router. `Interactive` performs the single
    human wait, `Yolo` auto-allows only `Escalate` within the resolved
    ceiling, and `Automatic` safely defers to the human until M006 (never
-   fail-open, even with rollout enabled). The turn/batch captures an
-   immutable `ExecutionPolicySnapshot` (mode + sandbox + policy revision);
-   concurrent mode changes apply on the next boundary. Child loops narrow
-   via `narrow_for_child()` and can never broaden the parent. Approval
-   mode and sandbox profile are separate fields. Production `Always`
+   fail-open, even with rollout enabled); with a configured reviewer,
+   M006 routes Automatic escalations through the bounded reviewer instead.
+   The turn/batch captures an immutable `ExecutionPolicySnapshot` (mode +
+   sandbox + policy revision) at each decision boundary; when the daemon
+   attaches the principal-scoped `LivePolicyRegistry`, a live policy update
+   applies to the active turn at the next permission decision and
+   re-evaluates pending waits, while completed calls keep their captured
+   snapshot (see "Live policy changes and pending approvals"). Delegated
+   child loops inherit the dispatching turn's accepted approval mode via
+   `SubAgentRequest.parent_approval_mode` / durable
+   `JobPayload::{Subagent,SubagentRun}.parent_approval_mode`, clamped by
+   `codegg_core::approval::child_mode_allowed` so a child never broadens the
+   parent; legacy payloads without the field default to `Interactive`.
+   Child sandbox profiles narrow via `resolve_child_sandbox()`. A delegated
+   child has no interactive human approval channel
+   (`AgentLoop::set_human_approval_channel(false)`): any escalation that
+   would wait for a human (`resolve_escalation_via_human`, interactive
+   general `Ask`, interactive live reroute, Automatic human fallback) fails
+   closed with a typed denial and publishes no unanswerable
+   `PermissionPending`. Approval mode and sandbox profile are separate
+   fields. Production `Always`
    decisions use `canonical_permission_store_path()` (env
    `CODEGG_PERMISSIONS_PATH` override or `~/.config/codegg/permissions.json`);
    subagents use an ephemeral store. Write failure applies in-memory but
@@ -872,6 +1025,25 @@ of every nested syscall; see
     reviewer-cannot-mutate-sandbox, captured-snapshot wins on mode races,
     preference/permission restart durability, and child ceilings. No
     production change.
+13. **M007 live approval policy (ADR-0097).** Every successful
+    `RuntimePolicySet` (and legacy `ApprovalModeSet` / `SandboxProfileSet` /
+    `NetworkIntentSet`) publishes the persisted preference to the daemon's
+    principal-keyed `LivePolicyRegistry`; `publish_parts` rejects stale or
+    conflicting revisions, and turn admission calls
+    `seed_live_policy_for_principal` so restart or an absent row rebuilds the
+    snapshot. `AgentLoop::capture_execution_snapshot` reads the live
+    revision and `ToolBatch` attaches the registry plus the turn cancellation
+    token to `ApprovalRouter`. A pending wait resolves as Yolo, re-routes
+    once to Automatic when it began outside Automatic (never bouncing an
+    Automatic-fallback dialog), stays waiting in Interactive, or returns
+    `turn_cancelled_deny` on turn stop; the pending entry is removed on
+    every exit.
+14. **M007 sandbox-scoped approval (ADR-0097).** Read-only tools and
+    structured workspace writes inside the authenticated roots do not prompt
+    when the sandbox profile permits the operation; stored Deny, hard policy
+    or security Deny, out-of-root paths, sensitive paths, destructive shell
+    patterns and typed preflight escalation findings still gate or deny. See
+    "Sandbox-scoped approval policy".
 
 ## Testing
 
@@ -881,11 +1053,27 @@ cargo test -p codegg --lib permission::tests  # specific test module
 ```
 
 Key test patterns:
+- `declared_tool_categories_match_the_permission_name_map` — every default
+  registry declaration agrees with the fallback name map
+- `declared_permission_free_tools_do_not_prompt` — math_eval, unit_convert,
+  todoread, present, review, skill_proposal
+- `stored_deny_beats_declared_permission_free_allow` — a stored Deny still
+  wins over a declared permission-free tool
+- `sandbox_scoped_reads_allow_inside_and_ask_outside_roots` — in-root reads
+  auto-allow, out-of-root reads escalate
+- `stored_deny_beats_sandbox_scoped_allow` — stored Deny precedes the
+  sandbox auto-allow
+- `workspace_write_requires_a_profile_that_permits_writes` — ReadOnly keeps
+  the Ask; a write outside the roots escalates even under FullHost
 - `read_only_tools_short_circuit_to_allow` — 15 read-only tools
 - `safe_mutating_tools_short_circuit_to_allow` — todowrite, todoread,
   question, invalid
 - `destructive_bash_prompts` — rm -rf /, mkfs, fork bomb, shutdown
 - `non_destructive_bash_auto_allows` — ls, cat, cargo test, git status
+- `an_annotate_only_advisory_never_escalates` — Annotate-only preflight
+  findings never create an escalation
+- `a_command_preflight_escalation_finding_forces_a_human_decision` — a
+  typed Warn/Block finding does
 - `builtin_mode_review_blocks_mutation` — review mode Deny rules
 - `builtin_modes_all_allow_todo_tools` — all modes allow todos
 - `trusted_root_write_relaxes_only_the_default_ask` — the scratch-root
@@ -893,6 +1081,12 @@ Key test patterns:
 - `temp_root_redirect_offer_*` — the redirect offer is scoped to the
   implicit default, to unauthorized temp roots, and to one offer per
   (session, tool, target)
+- `live_policy_tests` — mid-turn mode/profile revision changes, pending
+  Yolo resolution, cancellation, sensitive-path and stored-Deny precedence
+- `runtime_policy_set_publishes_live_policy_and_rejects_stale_revisions`,
+  `legacy_approval_mode_set_still_publishes_live_policy`,
+  `runtime_policy_reloads_from_persisted_preference_on_daemon_restart` —
+  daemon live policy publish, stale-revision rejection and restart seeding
 
 ## Related Docs
 
@@ -910,6 +1104,13 @@ Verified 2026-10-23 against `src/permission/mod.rs`, `src/permission/modes.rs`,
 `src/agent/tool_batch.rs`, `crates/codegg-core/src/bus/mod.rs`,
 `crates/codegg-core/src/approval.rs`, `crates/codegg-config/src/schema.rs`,
 and `crates/codegg-protocol/src/core.rs`.
+
+Re-verified 2026-12-03 for the approval-dialog queue rule: it was stated only
+in `AGENTS.md` and is now here, checked against
+`crates/codegg-core/src/bus/mod.rs` (`PermissionRegistry::register`,
+`QuestionRegistry::register`) and `DialogState::permission_queue` in
+`crates/codegg-tui`. The rest of the document remains as the 2026-10-23 pass
+left it.
 
 - **Replaced drifting `file.rs:line` references with symbol names.** The
   module grew again since the 2026-10-06 pass; every remaining line
@@ -951,3 +1152,10 @@ and `crates/codegg-protocol/src/core.rs`.
   `runtime_preferences` v58 table, and
   `canonical_permission_store_path()`'s `CODEGG_PERMISSIONS_PATH`
   override with `~/.config/codegg/permissions.json` as the default.
+
+## Source verification
+
+Verified 2026-12-06 against `ToolBatch::check_tool_permission`, `App::mount_permission_dialog`, `MessagesWidget::unique_unresolved_tool_arguments`, `PermissionDialog::render`, and `App::on_key`.
+
+Re-verified 2026-12-16 for M007 against `PermissionChecker::check_with_category`, `check_sandbox_scoped`, `check_sandbox_scoped_mutation`, `declared_tool_categories_match_the_permission_name_map`, `declared_permission_free_tools_do_not_prompt`, `stored_deny_beats_declared_permission_free_allow`, `sandbox_scoped_reads_allow_inside_and_ask_outside_roots`, `stored_deny_beats_sandbox_scoped_allow`, `workspace_write_requires_a_profile_that_permits_writes`, `PreflightDecision::escalation_finding`, `CommandPreflightResult`, `preflight_requires_escalation`, `LivePolicyRegistry::publish_parts`, `ApprovalRouter::request_human_approval`, `PendingPermissionGuard`, `AgentLoop::capture_execution_snapshot`, `AgentLoop::new_approval_router`, `ToolBatch::reroute_after_live_policy_change`, `ToolBatch::resolve_automatic_escalation`, `CoreDaemon::seed_live_policy_for_principal`, `App::dismiss_pending_permissions_for_live_policy`, and `commands::policy::apply_policy_updated`.
+Re-verified 2026-12-16 for M012 against `src/agent/worker.rs::resolve_child_approval_mode`, `src/agent/tool_batch.rs::deny_without_human_approval_channel`, `src/agent/loop.rs::set_human_approval_channel`, `crates/codegg-core/src/approval.rs::{child_mode_allowed,resolve_child_sandbox}`, `crates/codegg-core/src/jobs/mod.rs::JobPayload`, and `src/tool/task.rs::parent_approval_mode_from_context`.

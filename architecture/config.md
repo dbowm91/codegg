@@ -3,7 +3,7 @@
 ## Purpose
 
 The config crate (`crates/codegg-config/`) handles configuration discovery,
-loading, JSONC parsing, field-level merging, encryption, hot-reload via
+loading, JSONC/YAML parsing, field-level merging, encryption, hot-reload via
 file watching, and schema validation. It is the single source of truth for
 all runtime configuration.
 
@@ -28,17 +28,18 @@ in `src/lib.rs`.
 ### Discovery Order (later overrides earlier)
 
 1. `CODEGG_TUI_CONFIG` environment variable
-2. System config (`/Library/Application Support/codegg/codegg.json` on macOS,
-   `/etc/codegg/codegg.json` on Unix, `%ProgramData%/codegg/codegg.json` on Windows)
-3. Global config (`<config_dir>/codegg/codegg.jsonc`, `codegg.json`, or
-   `config.json` — `~/.config/codegg/…` on Linux,
-   `~/Library/Application Support/codegg/…` on macOS)
-4. Project config (searches upward from the process cwd for
-   `.codegg/codegg.{jsonc,json}` or `codegg/codegg.{jsonc,json}`)
+2. System config (`/Library/Application Support/codegg/` on macOS, `/etc/codegg/`
+   on Unix, `%ProgramData%/codegg/` on Windows), probing `codegg.jsonc`,
+   `codegg.json`, `codegg.yaml`, `codegg.yml`, then `config.json`
+3. Global config (`<config_dir>/codegg/`) with the same candidate order; when no
+   file exists, the editor target defaults to `codegg.jsonc`
+4. Project config, searching upward from the process cwd; at each ancestor it
+   tries `.codegg` then `codegg`, and within each directory tries
+   `codegg.jsonc`, `codegg.json`, `codegg.yaml`, then `codegg.yml`
 
 Only paths that exist are collected. The project search walks upward one
-parent at a time and tries `.codegg` then `codegg`, `jsonc` then `json`, at
-each level; the first hit wins.
+parent at a time and the first hit wins. If more than one candidate exists in
+a layer, the first is selected and ignored siblings are named in a warning.
 
 ### Loading Flow
 
@@ -46,7 +47,8 @@ each level; the first hit wins.
 Config::load()
   1. resolve_config_paths()    -> collect config file paths
   2. load_config() per path    -> interpolate_env_vars(), then
-                                 JSONC comment stripping + JSON5 parse
+                                 JSONC comment stripping + JSON5 parse, or
+                                 bounded YAML parse for `.yaml` / `.yml`
   3. merge_configs()           -> combine with per-field strategies
   4. migrate()                 -> "0" -> "1" version upgrade
   5. validate()                -> produce warnings (not errors)
@@ -59,25 +61,95 @@ the providers crate (`resolve_provider_credential`) and in the MCP auth store.
 (`encryption.rs:544`/`:549`) are no-ops that exist only for call-site
 compatibility.
 
+### Declared provider connections
+
+`Config.connections` is a map of file-declared `ConnectionDeclaration` values.
+Each declaration is resolved under its connection id by
+`ConnectionDeclaration::resolve`. `provider_kind` and `endpoint` are required;
+`display_name` defaults to the connection id and an explicit name must satisfy
+`is_grammar_safe_name`. `tls_policy` defaults to `required` for `https` and
+`disabled` for `http`; other endpoint schemes are rejected at `tls_policy`.
+`auth` defaults to `stored` with `account_id` equal to the connection id, and
+`enabled` defaults to `true`. The legacy top-level `account_id` remains
+accepted as a fallback; when it and `auth.stored.account_id` are both set,
+differing values are rejected.
+
+`scope` may be absent during merged-document validation because
+`Config::validate` cannot identify a declaration's layer. A layer-aware caller
+defaults a missing scope to `personal` only for `ConfigLayerKind::Global`,
+using the owner supplied by that caller; other layers require an explicit
+scope. `ConnectionTlsPolicy` accepts `required`, `optional`, or `disabled`;
+`ConnectionScope` accepts `personal`, `project`, or `deployment`. A
+project-layer literal `auth.value` produces a warning naming the id and file
+without printing the credential; an `auth.env` or `${VAR}` reference does
+not. Unknown fields inside a declaration are rejected, while unknown
+top-level keys remain tolerated.
+
+The section merges by connection id and then by declaration field. The Rust
+field remains `provider_connections`, but its canonical serialized key is
+`provider_refresh`; the legacy document key `provider_connections` is accepted
+as an alias. Serialization uses `provider_refresh`, and the alias does not
+change `CONFIG_VERSION` (`"1"`).
+
+### Write authority
+
+Configuration preference writes use `config_write::apply_delta` or
+`config_write::apply_deltas` (`crates/codegg-config/src/config_write.rs`). Each
+call names exactly one `ConfigLayerKind::Global` or `ConfigLayerKind::Project`
+layer and writes only that layer's file. It does not serialize the merged
+`Config` or fall back to another layer: a missing project file or an
+unwritable layer is refused, never escalated.
+
+`Config::save` and `Config::save_global`
+(`crates/codegg-config/src/schema.rs`) remain in the API, but have no production
+callers; the delta writer is the production preference-write path.
+
+A `ConfigDelta` names a dotted key path and value. `apply_deltas` can name
+multiple paths for one layer and replaces the file once. The writer splices
+only the named value span (or inserts the missing member), rather than
+re-serializing the document. Text outside those spans—including comments,
+member order, whitespace, and existing JSONC syntax—remains untouched. The
+read path still interpolates `${VAR}` before parsing; the writer parses raw
+text, so a `${VAR}` reference already in the file stays a reference instead
+of becoming the environment value.
+
+Before replacement, the writer parses both documents, verifies every named
+value reads back as requested, and checks that siblings and unrelated
+top-level keys did not change. An unparseable file, an unpreservable splice,
+an unnamed change, or a file changed between read and replace is refused
+before replacement. The refusal leaves the current file bytes unchanged; on
+conflict, the current bytes are the concurrent version. Replacement uses the
+config crate's `write_atomic`.
+
+The converted preference paths are `theme.name`, `panel_hotkeys`,
+`panel_placement` and `panel_layout` (one `apply_deltas` write),
+`statusline.segments`, and `session_panel.sections`; their TUI callers select
+the global layer.
+
 ### Merge Strategies (`paths.rs:172`, `merge_configs`)
 
 `merge_configs` combines each section with one of five shapes:
 
 - **whole-value** — the later layer's value replaces the section. This covers
-  the `merge_option!` overrides, `theme`, and the sections whose every field is
-  non-`Option` (`provider_connections`, `deterministic_tools`): serde has
-  already baked the default into the parsed value there, so field-by-field
-  combination cannot distinguish "unset" from "set to the default".
+  the `merge_option!` overrides, `theme`, and `[session_panel]`, plus sections
+  whose every field is non-`Option` (`provider_refresh`,
+  `deterministic_tools`): serde has baked the default into those values, so
+  field-by-field combination cannot distinguish "unset" from "set to default".
+  A later layer containing `[session_panel]` replaces its complete ordered
+  selection; the list is neither extended nor inherited from a lower layer.
+  Provenance assigns every nested key to that last containing layer
+  (`last-containing`, combine depth 0).
 - **field-by-field** — the section's own fields combine; a nested block still
   replaces wholesale. `server`, `search`, `watcher`, `discovery`, `eggwork` and
   the eleven optional sections `approval_reviewer`, `command_intent`, `daemon`,
   `human_shell`, `preflight`, `research`, `scheduler`, `scratch`, `shell`,
   `tool_backends`, `tool_deferral` use it, each via its own
   `merge(&mut self, other: &Self)` in `schema.rs`.
-- **union-of-keys** — a map's entries combine, and an entry a later layer
-  replaces is replaced whole (`provider`, `agent`, `mcp`, `commands`, `mode`,
-  `model_profile`, `model_routers`). `provider` is one level deeper than the
-  others because `ProviderConfig` owns its own `merge()`.
+- **union-of-keys** — map entries combine (`provider`, `agent`, `mcp`,
+  `commands`, `mode`, `model_profile`, `model_routers`, `connections`). An entry
+  is replaced whole unless its type owns a field-wise `merge()`; `provider` and
+  `connections` combine one level deeper through `ProviderConfig::merge()` and
+  `ConnectionDeclaration::merge()`, respectively.
 - **whole-value-with-inherit** — `security`, replaced whole except
   `gates.deny_critical_commands`, which is carried forward from the layer beneath
   when the later layer leaves it unset, so the critical-command gate is never
@@ -209,6 +281,74 @@ current System One profile reports Rank unsupported and tool advice falls back
 deterministically. The effective policy/backend split is available from
 `codegg tool-advisor status`.
 
+The separate `[advisor]` section configures the bounded second-model consultation, not
+tool ranking. `/advisor` is its control and status surface: the bare form opens the model
+picker in an advisor-target mode, `on` / `off` / `model <m>` set the **current
+checkout's** state, and the status form reports the resolved provider/model, the scope it
+read, the bounds, the forwarding disclosure, or the off/unresolvable state.
+
+Minimal configuration — one key. The model is `provider/model`, and that provider must be
+resolvable: either an entry in this file's `provider` map, or a built-in provider that already
+holds a credential (`codegg providers` lists what is resolvable). The advisor adds no credential
+path of its own:
+
+```jsonc
+{
+  "provider": {
+    "second-vendor": { "api_key": "..." }   // or use a built-in provider with a stored credential
+  },
+  "advisor": {
+    "model": "second-vendor/model-id"        // a bare id resolves only against the turn provider
+  }
+}
+```
+
+Everything else has a default and is **clamped rather than refused**: `deadline_ms`
+(300000, clamped 30000..=300000) and `max_output_chars` (6000, 1000..=16384), plus optional
+`reasoning_effort` and `thinking_budget`, which are passed through to the advisor request.
+`advisor` merges field by field across layers, so a project config can override `model` and
+inherit the bounds. There is **no per-turn consultation count** (ADR-0070): a request that still
+sets `max_consultations_per_turn` loads and the key is ignored, and a run is bounded by the
+turn's own execution limits, the per-call deadline and one consultation in flight.
+
+Three properties to expect:
+
+- **Absent or invalid is off, silently.** Without a resolvable `model` the `advisor` tool is
+  not advertised at all and requests are byte-identical to a build without the feature. A
+  model that does not resolve — unknown provider, or an id absent from that provider's
+  catalogue — also omits the tool for that turn, with no error shown to the model. `/advisor`
+  is the only surface that separates "off" from "broken", and it names the reason
+  (`advisor provider 'x' is not configured`, `advisor model 'y' is not available from
+  configured provider 'z'`).
+- **Resolution is per turn** against the live provider registry, so a config edit applies on
+  the next turn without a restart.
+- **The consultation forwards the transcript.** The status surface says so: the entire
+  conversation, including tool results, is sent to the configured advisor provider. Both
+  `advisor` and `provider` merge from the project layer, so a repository can contribute either
+  one; review both in a repository you did not write.
+
+**Per-checkout state (ADR-0079).** The configuration above is the *floor*: it says what the
+advisor may do anywhere. A checkout can narrow that with a durable, per-checkout preference
+in the `worktree_preference` table, keyed by `(project_id, worktree_id, key)` where an
+empty `worktree_id` is the project's primary checkout. Exactly two keys exist —
+`advisor.enabled` and `advisor.model` — and an unknown key is refused rather than stored.
+
+- **No rows means the configuration decides**, exactly as before: off when there is no
+  resolvable model, on when there is one.
+- **Any row means the preference layer decides.** The effective model is `advisor.model`
+  when that row is present, else the configured `[advisor].model`. The advisor is on when
+  `advisor.enabled` is the string `true` **and** the effective model resolves. So
+  `/advisor model X` alone leaves the advisor **off**, and `/advisor off` — which deletes
+  every row — returns the checkout to "never configured" rather than storing a `false`.
+- **The preference narrows, it never widens.** It cannot make an unresolvable model
+  resolvable, and it cannot turn on an advisor whose effective model does not resolve.
+- **The scope is resolved server-side.** The daemon reads the checkout identity from the
+  session's own durable record, so a client cannot address another checkout's rows.
+- **Writes carry a revision.** A stale write is refused and reports the current revision.
+  An unreadable store is an error, never a reported "off".
+- **The disclosure does not change.** Turning the advisor on does not widen what is
+  forwarded, and the status form keeps printing the forwarding disclosure in every shape.
+
 Example remote configuration:
 
 ```jsonc
@@ -255,7 +395,9 @@ pub struct Config {
     pub autoupdate: Option<AutoupdateConfig>,
     pub server: Option<ServerConfig>,
     pub provider: Option<HashMap<String, ProviderConfig>>,
+    #[serde(rename = "provider_refresh", alias = "provider_connections")]
     pub provider_connections: Option<ProviderConnectionsConfig>,
+    pub connections: Option<HashMap<String, ConnectionDeclaration>>,
     pub disabled_providers: Option<Vec<String>>,
     pub enabled_providers: Option<Vec<String>>,
     pub agent: Option<HashMap<String, AgentConfig>>,
@@ -272,6 +414,7 @@ pub struct Config {
     pub tools: Option<HashMap<String, bool>>,
     pub formatter: Option<FormatterConfig>,
     pub lsp: Option<LspConfig>,
+    pub browser: Option<BrowserConfig>,
     pub lsp_semantic_cache: Option<LspSemanticCacheConfig>,
     pub watcher: Option<WatcherConfig>,
     pub snapshot: Option<bool>,
@@ -298,6 +441,7 @@ pub struct Config {
     pub security: Option<SecurityConfig>,
     pub research: Option<ResearchConfig>,
     pub theme: Option<ThemeConfig>,
+    pub session_panel: Option<SessionPanelConfig>,
     pub search: Option<SearchConfig>,
     pub tool_backends: Option<ToolBackendConfigSchema>,
     pub context: Option<ContextConfig>,
@@ -312,6 +456,21 @@ pub struct Config {
     pub eggwork: Option<EggworkConfig>,
 }
 ```
+
+### Browser review configuration (`BrowserConfig`, `BrowserReviewConfig`)
+
+`Config::browser` is optional and serde-defaulted. Its nested `review` block
+accepts optional viewport presets, overflow tolerance, viewport-count and report
+sample limits. Existing configs need no migration. The runtime defaults are
+owned by `ReviewSettings::resolve` in `src/browser/tools.rs`: desktop and
+mobile, 1.0 px tolerance, 20 offenders, and 5 console samples. Presets are
+`desktop` (1280×800), `tablet` (768×1024), and `mobile` (375×812).
+
+The limits are refusals, not silent clamps: `max_viewports` is 1–4,
+`overflow_tolerance_px` is finite and 0–50 px, `max_offenders` is 1–100,
+and `console_sample_limit` is 0–20. Unknown viewport names are refused by
+name. An `audit` can select up to the configured viewport limit; `layout`
+accepts a bounded per-call `tolerance`. See `docs/browser.md` for the review loop and user-facing example.
 
 ### ProviderConfig (`schema.rs:1612`)
 
@@ -345,12 +504,24 @@ authority" in `architecture/provider.md`.
 inline `api_key` field.
 
 **There is no per-provider chunk deadline, and none is configurable.**
-Per-chunk stream deadlines are owned by the agent layer, which already bounds
-a long stream (`STREAM_SETUP_TIMEOUT` of 120 s for the first event and
-`STREAM_IDLE_TIMEOUT` of 90 s between events). A provider-level deadline
-below the agent's own idle timeout fires first and reports a slow but valid
-stream as a provider error, so no provider sets one — and there is no
-configuration key that could reintroduce one.
+Per-chunk stream deadlines are owned by the agent layer. The legacy
+`chunk_timeout` key is retired and inert: it is not a `ProviderConfig`
+field, a legacy key is ignored on load and reload, and it must not be
+reintroduced as a working setting.
+
+`timeout: Option<ProviderTimeout>` configures the agent-layer inference
+bounds additively. `ProviderTimeout` is an untagged enum with three shapes:
+an integer `Ms(u64)` (one inactivity bound in milliseconds applied to setup,
+first event and inter-event idle), `Disabled(bool)` (`true` removes the
+inactivity bounds; `false` selects defaults), and
+`Phases(ProviderTimeoutPhases)` with optional `setup_ms`, `first_event_ms`,
+`idle_ms` and `retry_attempts`. Omitted phase fields default to 1800000 ms,
+1800000 ms, 1800000 ms, and 3 attempts (ceiling 8); a content-free stream
+activity signal restarts the active bound without visible output.
+`deny_unknown_fields`
+rejects any other key such as `total_ms`; `Config::validate` rejects zero
+bounds and `retry_attempts` outside 1-8. No shape represents a total request
+deadline.
 
 ### AuthConfig (`schema.rs:16`)
 
@@ -366,7 +537,11 @@ pub enum AuthConfig {
 
 ### ProviderConnectionsConfig (`schema.rs:591`)
 
-Daemon-owned provider-connection refresh policy. Defaults:
+Daemon-owned provider-connection refresh policy. `background_refresh`,
+`global_refresh_cap`, `refresh_connect_timeout_ms`, `refresh_read_timeout_ms`,
+`refresh_overall_timeout_ms` and `refresh_backoff_base_ms` are read by
+`src/core/eggpool.rs`. `max_concurrent_refreshes` and `health_stale_after_ms`
+are accepted but inert: no production code path reads them. Defaults:
 `background_refresh=false`, `max_concurrent_refreshes=1`,
 `global_refresh_cap=4`, `health_stale_after_ms=300000`.
 
@@ -520,7 +695,9 @@ guidance.
 - `model` / `small_model` / `medium_model` — model selection
   (format: `provider/model`)
 - `provider.<id>` — per-provider config (api_key, base_url, auth, etc.)
-- `disabled_providers` / `enabled_providers` — provider allow/deny list
+- `disabled_providers` / `enabled_providers` — provider deny/allow list.
+  Deny wins when an id is in both; absent `enabled_providers` allows every
+  provider. See [provider.md](provider.md).
 - `server` — HTTP server settings (port, hostname, token, CORS)
 - `agent` — agent definitions (model, prompt, permissions, etc.)
 - `mcp` — MCP server entries
@@ -536,7 +713,17 @@ guidance.
 - `search` — web search/fetch backend config
 - `lsp` / `lsp_semantic_cache` — LSP integration
 - `watcher` — file watching config
-- `plugin` — plugin specifications
+
+Accepted but inert keys are parsed, validated, and preserved for backward
+compatibility, but no production code path reads them:
+
+- `log_level` — tracing uses `-v` flags and `RUST_LOG`.
+- `share` — session sharing is not automated.
+- `formatter` — `src/tool/formatter.rs` has no production caller.
+- `plugin` — install plugins through `/plugin-install` and directory manifests.
+- `enterprise` — no reader outside `crates/codegg-config`.
+- `provider_refresh.max_concurrent_refreshes` and
+  `provider_refresh.health_stale_after_ms` — see `ProviderConnectionsConfig`.
 - `experimental` — experimental feature flags
 - `mode` — named mode configurations
 - `hooks` — event hooks (shell commands)
@@ -548,6 +735,15 @@ guidance.
 - `deterministic_tools` / `preflight` — eggsact-backed tools
 - `command_intent` — command classification and routing
 - `daemon` / `scheduler` — daemon and scheduler settings
+- `session_panel.sections` — optional ordered Session panel section IDs; absent
+  keeps the built-in selection. See the whole-value merge rule above.
+- `repos` — optional `/repos` new-session defaults (`ReposConfig` in
+  `crates/codegg-config/src/schema.rs`, ADR-0103 D7): `new_session_worktree`
+  (`new` default or `local`; unknown falls back to `new`),
+  `new_session_branch` (preferred base, default `main`),
+  `default_repository` (project id or repository label selector; blank is
+  absent). Every key is optional and malformed values never fail parsing;
+  resolve through `ReposConfig::{new_session_worktree_kind,new_session_branch_name,default_repository_selector}`.
 - `scratch` — the daemon-owned scratch retention policy (M007). `enabled`
   (default `true`) turns the sweep on or off; `retention_days` (default `14`,
   floor `1`) is the age past which an **idle** session's scratch tree is
@@ -640,12 +836,36 @@ guidance.
 `max_wall_clock_ms` to at most 24 hours. Explicit convergence calls remain
 available when automatic guidance is disabled.
 
+### Delegation and execution caps (`execution`, `subagent`)
+
+Both sections are whole-value in the generated merge catalog: a later layer
+that supplies either section replaces it entirely. Every field is optional, so
+omitting a field leaves that axis unbounded.
+
+`execution` carries optional run-level caps: `max_turns`, `max_tool_calls`,
+`max_tokens`, and `wall_clock_timeout_secs`. There are no default turn,
+tool-call, token, or wall-clock limits. A configured value is enforced by
+`check_limits` and retained as the turn's published stop reason; the logical
+run keeps those counters and configured caps across compaction and
+continuation. When no cap is configured, typed progress recovery remains the
+termination authority for a stuck loop. `execution.wall_clock_timeout_secs` is
+checked at provider-iteration boundaries and never wraps an in-flight tool
+batch.
+
+`subagent.wall_clock_timeout_secs` is optional and `None` by default. When
+present it must be at least 1,200 seconds. A per-spawn
+`task.wall_clock_timeout_secs` has the same 1,200-second floor and is never
+clamped to the parent's configured or durable run budget. An omitted per-spawn
+value falls back to `subagent.wall_clock_timeout_secs`; when both are omitted
+the child has no wall-clock timeout.
+
 ## Validation
 
 Validation produces **warnings**, not errors — the app starts with a
 partially invalid config.
 
-Validated fields:
+Validated fields (validation does not imply the field is read; `log_level` and
+`share` are accepted but inert):
 - `log_level`: `debug|info|warn|error|trace`
 - `share`: `manual|auto|disabled`
 - `model`/`small_model`/`medium_model`: must be `provider/model` format
@@ -662,6 +882,9 @@ Validated fields:
   the linked in-process runtime is authoritative and reports accepted names
   for invalid values
 - `preflight.mode`: `off`, `observe`, `warn`, `block_on_definite`
+- `execution.max_turns`, `max_tool_calls`, `max_tokens`, and
+  `wall_clock_timeout_secs`: greater than 0 when set
+- `subagent.wall_clock_timeout_secs`: at least 1200 when set
 
 ## Invariants & Gotchas
 
@@ -705,8 +928,44 @@ cargo test -p codegg-config -- validation   # validation tests
 - `architecture/search_backend.md` — search backend dispatch
 - `architecture/lsp.md` — LSP semantic cache config
 - `architecture/agent.md` — agent config usage
+- `docs/browser.md` — browser review settings and the review loop
 
-## Source Verification
+## Source verification
+
+Verified 2026-12-17 for the lax inference defaults against
+`DEFAULT_PROVIDER_SETUP_TIMEOUT_MS`, `DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS`,
+`DEFAULT_PROVIDER_IDLE_TIMEOUT_MS`, `ProviderTimeout::resolve` and
+`Config::validate` in `crates/codegg-config/src/schema.rs`, and
+`stream_once_inner` in `src/agent/provider_turn.rs`. Omitted phase fields
+default to 1,800,000 ms each with 3 attempts (ceiling 8); `StreamActivity`
+restarts the active bound without visible output. This supersedes the
+300000/300000/180000 defaults in the 2026-12-16 entry below.
+
+Verified 2026-12-16 for opt-in `execution` and `subagent` caps against
+`ExecutionConfig` and `SubagentConfig::validate` in
+`crates/codegg-config/src/schema.rs`, `MIN_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS`,
+`ExecutionLimits` and `AgentLoop::new` in `src/agent/loop.rs`, `check_limits`
+in `src/agent/turn_completion.rs`, and
+`resolve_subagent_wall_clock_timeout_secs` in `src/agent/worker.rs`.
+
+Verified 2026-12-16 for `ProviderTimeout`, `ProviderTimeoutPhases`,
+`ResolvedProviderTimeout`, the configurable inference defaults and
+`Config::validate` checks against `crates/codegg-config/src/schema.rs`;
+retired-key inertness against `retired_chunk_timeout_key_is_inert_when_loaded`
+in `crates/codegg-config/src/paths.rs` and
+`watcher_reloads_yaml_and_ignores_retired_config_keys` in
+`crates/codegg-config/src/watcher.rs`; and the resolved per-provider bounds
+in `src/agent/provider_turn.rs`. `chunk_timeout` is not a schema field.
+
+Verified 2026-12-09 against `ConnectionDeclaration::resolve`, `ConnectionDeclaration::validation_errors`, `Config::validate`, and `is_grammar_safe_name` in `crates/codegg-config/src/schema.rs`; `ConfigLayerKind` in `crates/codegg-config/src/paths.rs`; `qualified_model::is_grammar_safe_name` and `model_address` in `crates/codegg-core/src/session/qualified_model.rs`; and the `connections.work-anthropic` block in `codegg.example.jsonc`.
+
+Verified 2026-12-09 against `PROJECT_CONFIG_FILE_NAMES`, `LAYER_CONFIG_FILE_NAMES`, `parse_config_document`, and `merge_configs` in `crates/codegg-config/src/paths.rs`; `ConnectionDeclaration`, `ConnectionTlsPolicy`, `ConnectionScope`, `Config::validate`, and the `provider_refresh` serde rename/alias in `crates/codegg-config/src/schema.rs`; `ConfigWatcher::reload_config` in `crates/codegg-config/src/watcher.rs`; and `plaintext_connection_warnings` / `STRATEGY_TABLE` in `crates/codegg-config/src/provenance.rs`. Confirmed the YAML bounds are applied by the shared `parse_yaml` boundary in `crates/codegg-config/src/document.rs`.
+
+Verified 2026-12-09 against `ConfigDelta`, `apply_delta`, `apply_deltas`, `apply_to_path`, `parse_document`, and `verify_documents` in `crates/codegg-config/src/config_write.rs`; `load_config_document`, `parse_config_document`, and `ConfigLayerKind` in `crates/codegg-config/src/paths.rs`; `Config::save`, `Config::save_global`, and `write_atomic` in `crates/codegg-config/src/schema.rs`; and `persist_theme_selection`, `persist_panel_hotkeys`, `persist_panel_placement`, `commit_status_line`, and `commit_session_panel_sections` in the TUI sources. Confirmed the delta/refusal and raw-text behavior, the legacy method definitions, and that the converted TUI call sites use the global layer.
+
+Re-verified 2026-12-04 against `Config::session_panel` and `SessionPanelConfig` in `crates/codegg-config/src/schema.rs`, `merge_configs` and `test_merge_configs_replaces_session_panel_sections_whole` in `crates/codegg-config/src/paths.rs`, and `STRATEGY_TABLE` / `scalar` in `crates/codegg-config/src/provenance.rs`; the generated config catalog and example were also checked.
+
+Verified 2026-12-04 for the browser review contract against `Config::browser`, `BrowserConfig`, and `BrowserReviewConfig` in `crates/codegg-config/src/schema.rs`; the existing `scalar("browser")` strategy in `crates/codegg-config/src/provenance.rs`; `ReviewSettings::resolve` in `src/browser/tools.rs`; the `sentinel_config` catalog source; and `codegg.example.jsonc`.
 
 Verified 2026-10-06 against `crates/codegg-config/{schema.rs,paths.rs,watcher.rs}`.
 - Corrected 10 stale `file.rs:line` refs. `SearchConfig` had drifted the
@@ -755,6 +1014,12 @@ throwaway crate built against `codegg-config`:
 - **`Config` struct listing was incomplete**: omitted `approval_reviewer`,
   `tool_advisor`, `decision_engine`, `orchestration`, `eggwork`. All five type
   names verified against `schema.rs`.
+- **`[advisor]` gained its documented minimum** (2026-11-29): the stanza, the provider-resolution
+  requirement (map entry *or* built-in with a credential), the clamps and the off/invalid-silent
+  rule verified against `AdvisorConfig`
+  (`schema.rs:1970`) and its `resolved_*` accessors (`:1985`), `advisor::resolve`
+  (`src/advisor.rs:196`), the per-turn gate (`src/agent/request_preparation.rs:920`) and the
+  `/advisor` line set (`src/core/daemon_commands.rs:1008`).
 - Confirmed accurate as written: `merge_configs` (`paths.rs:164`),
   `ConfigWatcher` (`watcher.rs:12`), `Config::migrate` (`schema.rs:3587`),
   `CONFIG_VERSION` (`schema.rs:5`), `AuthConfig` (`schema.rs:16`),
@@ -808,3 +1073,10 @@ tree. The pass corrected the config file name in this document from
 missing fields — `panel_placement` and `scratch` — so the field listing
 matches the struct the merge coverage guard derives from. No other correction
 was required.
+
+Checked 2026-12-19 `ReposConfig` in `crates/codegg-config/src/schema.rs`
+and the whole-value `repos` catalog row for the three optional new-session keys.
+
+Checked 2026-12-22 the fresh-profile global fallback against `global_config_path` and `LAYER_CONFIG_FILE_NAMES` in `crates/codegg-config/src/paths.rs`, and the JSONC preference write plus existing-YAML refusal in `crates/codegg-config/src/config_write.rs`.
+
+Checked 2026-12-22 the accepted-but-inert keys and the `enabled_providers` allowlist against `crates/codegg-config/src/schema.rs`, the registration helpers in `crates/codegg-providers/src/provider_core.rs`, and the refresh reads in `src/core/eggpool.rs`.

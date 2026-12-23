@@ -5,6 +5,18 @@ use crate::permission::PermissionLevel;
 use crate::permission::{approval::ExecutionPolicySnapshot, PermissionDecisionReceipt};
 use codegg_core::approval::SandboxProfile;
 
+/// One explicit escalation finding emitted by the preflight service.
+///
+/// Only a typed escalation finding (`Warn` or `Block` severity) may create an
+/// approval request. An informational annotation is advisory and never escalates
+/// on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandPreflightEscalation {
+    pub machine_code: Option<String>,
+    pub message: String,
+    pub source_tool: String,
+}
+
 /// A bounded summary of command preflight already evaluated for this request.
 /// `Some` means the check was run; an empty summary is an affirmative clean
 /// result. It is advisory and never grants or denies resource authority.
@@ -14,6 +26,10 @@ pub struct CommandPreflightResult {
     /// Findings by themselves remain advisory and never confer authority.
     pub blocked: bool,
     pub summary: Option<String>,
+    /// Present only when preflight emitted an explicit escalation finding.
+    /// A result with no escalation finding never creates an approval request
+    /// and never overrides a stored operator decision.
+    pub escalation: Option<CommandPreflightEscalation>,
 }
 
 /// Authorization facts accepted for one logical tool invocation.

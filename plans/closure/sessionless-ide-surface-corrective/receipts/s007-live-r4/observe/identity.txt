@@ -1,0 +1,10 @@
+surface=observe
+seed_session_id=ff36c625-adf0-471c-9512-7bb4a2bfe393
+anchor_project_id=779c188d-3f88-42f2-9592-a0c240b21ba1
+target_project_id=996b2fbc-8600-4860-b2fd-9d6ecd58e99c
+target_workspace_id=8b3b9349-5514-4a8d-acac-961bec7f1949
+anchor_workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/anchor-observe
+target_workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/target-observe
+action_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/oa
+daemon_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/od
+seed_home_holds_daemon_catalog=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/os

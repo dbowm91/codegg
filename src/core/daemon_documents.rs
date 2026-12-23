@@ -1,21 +1,6 @@
-//! Additive document.v1 protocol handler.
-//!
-//! # Two authorities, deliberately not one
-//!
-//! Every handler below dispatches on [`DocumentScope`]. The
-//! `Workspace` arms are unchanged and remain workspace-contained: the path
-//! resolves against the bound workspace root under the usual relative-path
-//! rules, and every write is gated by that workspace's repository lock. The
-//! `GlobalAgent` arms resolve a *different* root through
-//! [`global_agent_authority`], take a different lock, accept only a bare
-//! `<name>.toml`, and skip every workspace-coupled behaviour — LSP managed
-//! documents, external-disk refresh, workspace service acquisition.
-//!
-//! Keeping them as separate match arms rather than one arm with a
-//! conditional root is the point: the two authorities have genuinely
-//! different containment, different locking, and different side effects,
-//! and folding them together is how a "just this once" LSP sync or lock
-//! ends up applied to a path outside the workspace it was written for.
+//! Additive document.v1 protocol handler. Handlers dispatch on [`DocumentScope`]:
+//! workspace, global-agent, and project-agent scopes keep separate roots,
+//! locks, gates, and side effects.
 
 use super::daemon::CoreDaemon;
 use crate::error::AppError;
@@ -30,20 +15,13 @@ use std::sync::{
 };
 
 use crate::core::global_agent_authority as global_agent;
+#[path = "project_agent_authority.rs"]
+mod project_agent_authority;
+use self::project_agent_authority as project_agent;
 
-/// C006: deterministic blocking-worker admission probe.
-///
-/// Counts **actual** `spawn_blocking` worker entry/exit, not Tokio
-/// task/handler counts or `Semaphore::available_permits()`. `active`
-/// is the current live-worker count, `peak` the maximum observed since
-/// construction or the last [`Self::reset_peak`]. Both are updated on
-/// the worker thread itself under a worker-owned RAII guard, so an
-/// aborted async waiter cannot distort them.
-///
-/// The optional test gate blocks (or fails/panics) the worker *after*
-/// it has entered and acquired admission, letting tests prove a second
-/// request answers `Busy` while the first worker is still alive.
-/// Production never installs a gate.
+/// Blocking-worker admission probe: counts actual `spawn_blocking` entry/exit
+/// on the worker thread under a worker-owned RAII guard. Production installs
+/// no test gate.
 #[derive(Debug)]
 pub struct DirectoryListingProbe {
     active: AtomicUsize,
@@ -53,7 +31,6 @@ pub struct DirectoryListingProbe {
 }
 
 impl DirectoryListingProbe {
-    /// Fresh probe with no gate and zeroed counters.
     pub fn new() -> Self {
         Self {
             active: AtomicUsize::new(0),
@@ -63,45 +40,37 @@ impl DirectoryListingProbe {
         }
     }
 
-    /// Current live blocking workers.
     pub fn active_workers(&self) -> usize {
         self.active.load(Ordering::SeqCst)
     }
 
-    /// Maximum live blocking workers observed since construction/reset.
     pub fn peak_workers(&self) -> usize {
         self.peak.load(Ordering::SeqCst)
     }
 
-    /// Reset the peak to the current active count.
     pub fn reset_peak(&self) {
         self.peak
             .store(self.active.load(Ordering::SeqCst), Ordering::SeqCst);
     }
 
-    /// Install a gate that blocks the next workers until released.
-    /// Returns the gate so tests can release it.
     pub fn install_blocking_gate(&self) -> Arc<DirectoryListingGate> {
         let gate = Arc::new(DirectoryListingGate::blocking());
         *self.gate.lock().expect("probe gate") = Some(gate.clone());
         gate
     }
 
-    /// Install a gate that panics the worker after entry.
     pub fn install_panicking_gate(&self) -> Arc<DirectoryListingGate> {
         let gate = Arc::new(DirectoryListingGate::panicking());
         *self.gate.lock().expect("probe gate") = Some(gate.clone());
         gate
     }
 
-    /// Install a gate that fails the worker after entry.
     pub fn install_failing_gate(&self) -> Arc<DirectoryListingGate> {
         let gate = Arc::new(DirectoryListingGate::failing());
         *self.gate.lock().expect("probe gate") = Some(gate.clone());
         gate
     }
 
-    /// Remove any installed gate.
     pub fn clear_gate(&self) {
         *self.gate.lock().expect("probe gate") = None;
     }
@@ -117,8 +86,7 @@ impl DirectoryListingProbe {
         WorkerActiveGuard { probe: self }
     }
 
-    /// Wait until `active == expected` or `timeout` elapses.
-    /// Barrier/notifier based; no fixed sleeps.
+    /// Wait until `active == expected` or `timeout` elapses (barrier/notifier, no fixed sleeps).
     pub async fn wait_for_active(&self, expected: usize, timeout: std::time::Duration) -> bool {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
@@ -143,8 +111,7 @@ impl Default for DirectoryListingProbe {
     }
 }
 
-/// RAII guard for one live blocking worker. Decrements `active` and
-/// notifies waiters on drop, including panic unwind.
+/// Decrements `active` and notifies waiters on drop, including panic unwind.
 struct WorkerActiveGuard<'a> {
     probe: &'a DirectoryListingProbe,
 }
@@ -156,21 +123,15 @@ impl Drop for WorkerActiveGuard<'_> {
     }
 }
 
-/// Test-only worker behaviour after entry. Production never installs one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectoryListingGateBehavior {
-    /// Block on a condvar until [`DirectoryListingGate::release`].
     BlockUntilReleased,
-    /// Panic after entry (tests permit release on unwind).
     PanicAfterEnter,
-    /// Return an injected I/O error after entry.
     FailAfterEnter,
 }
 
-/// Deterministic barrier for the blocking worker. The worker signals
-/// entry via the probe's `active` counter (async waiters use
-/// [`DirectoryListingProbe::wait_for_active`]); release is a blocking
-/// condvar wait so it works on the `spawn_blocking` thread.
+/// Worker signals entry via `active`; release is a blocking condvar wait so it
+/// works on the `spawn_blocking` thread.
 #[derive(Debug)]
 pub struct DirectoryListingGate {
     behavior: DirectoryListingGateBehavior,
@@ -222,27 +183,17 @@ impl DirectoryListingGate {
     }
 }
 
-/// Which publication policy a managed-document push uses.
-///
-/// ADR-0065 §3 separates these: the publication that gates an interactive
-/// `didOpen` must not wait for a diagnostic that this open has not caused,
-/// while qualification, restart, and the document-change paths keep the
-/// profile policy they already had.
+/// Which publication policy a managed-document push uses: interactive `didOpen`
+/// does not wait for diagnostics; other paths use the server profile policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PublicationPolicy {
-    /// The awaited document paths (change, save, reload, create). Uses the
-    /// server profile's readiness policy, exactly as before ADR-0065.
     Awaited,
-    /// The interactive open path. Does not wait on
-    /// `WaitForDiagnosticsOrTimeout`, so the requested file's `didOpen` is
-    /// not sequenced behind a diagnostic it would itself produce.
+    /// The interactive open path does not wait on `WaitForDiagnosticsOrTimeout`, so
+    /// the requested `didOpen` is not sequenced behind a diagnostic it would produce.
     Interactive,
 }
 
-/// One managed-document publication's outcome.
-///
-/// Three outcomes, not four: `Pending` is the absence of an outcome and
-/// `Legacy` is a decode-only sentinel, so neither can be produced here.
+/// Publication outcome; `Pending` means no outcome and `Legacy` is a decode-only sentinel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ManagedPublication {
     Synced,
@@ -261,19 +212,13 @@ impl ManagedPublication {
         }
     }
 
-    /// `lsp_degraded` reports a failure or an absent server, never a
-    /// successful push. A `Pending` open response is therefore `false`.
+    /// `lsp_degraded` reports a failed or absent server, never a successful push.
     fn degraded(self) -> bool {
         self.lsp_sync().is_degraded()
     }
 }
 
-/// The daemon-owned inputs one managed-document publication needs.
-///
-/// A separate owned handle rather than a `&CoreDaemon` method because an
-/// interactive open *schedules* publication and returns (ADR-0065): the
-/// scheduled task outlives the request that spawned it, so it cannot borrow
-/// the daemon. Clone is cheap — every field is an `Arc`.
+/// Owned handles for one publication; cheap to clone and outlives the request.
 #[derive(Clone)]
 pub(crate) struct ManagedPublisher {
     documents: Arc<crate::document_service::DocumentService>,
@@ -290,12 +235,8 @@ impl ManagedPublisher {
         }
     }
 
-    /// Clear the sync witness for this revision, unless a newer revision has
-    /// already superseded it.
-    ///
-    /// M006 §4: a failed or cancelled push clears the witness for the
-    /// revision it did not deliver; it does not clear a newer revision that a
-    /// later push already recorded.
+    /// Clear the sync witness for this revision unless a newer revision already
+    /// superseded it; a failed or cancelled push never clears a newer revision.
     fn clear_witness_if_current(&self, snapshot: &codegg_protocol::document::DocumentSnapshotDto) {
         if self
             .documents
@@ -305,22 +246,15 @@ impl ManagedPublisher {
         }
     }
 
-    /// Push `snapshot`'s text to the server that owns it.
-    ///
-    /// M003's sync witness is preserved exactly: a revision is recorded only
-    /// when the push below succeeds, and every other exit clears the witness,
-    /// so a revision that never reached a server can never later read as
-    /// synchronized. Eviction clears it too (see `DocumentService`),
-    /// matching the `didClose` the close path sends exactly on eviction.
+    /// Push `snapshot`'s text to its owning server. The witness records a revision
+    /// only on success; every other exit clears it, and eviction closes it.
     async fn publish(
         &self,
         snapshot: &codegg_protocol::document::DocumentSnapshotDto,
         policy: PublicationPolicy,
     ) -> ManagedPublication {
         let Some(service) = &self.lsp_service else {
-            // No language-server service at all: nothing was pushed and
-            // nothing failed. The witness is untouched because no server
-            // could have recorded it.
+            // No language-server service: nothing was pushed and nothing failed; leave the witness untouched.
             return ManagedPublication::Unavailable;
         };
         self.documents
@@ -346,12 +280,22 @@ impl ManagedPublisher {
         let result = match policy {
             PublicationPolicy::Awaited => {
                 service
-                    .set_managed_document(&path, &snapshot.text, snapshot.dirty)
+                    .set_managed_document_at_root(
+                        &workspace.canonical_root,
+                        &path,
+                        &snapshot.text,
+                        snapshot.dirty,
+                    )
                     .await
             }
             PublicationPolicy::Interactive => {
                 service
-                    .set_managed_document_interactive(&path, &snapshot.text, snapshot.dirty)
+                    .set_managed_document_interactive_at_root(
+                        &workspace.canonical_root,
+                        &path,
+                        &snapshot.text,
+                        snapshot.dirty,
+                    )
                     .await
             }
         };
@@ -372,10 +316,22 @@ impl ManagedPublisher {
                     snapshot.revision,
                     false,
                 );
+                match &error {
+                    egglsp::LspError::UnsupportedLanguage(_)
+                    | egglsp::LspError::ServerNotFound(_) => tracing::debug!(
+                        document_id = %snapshot.document_id,
+                        error = %error,
+                        "no language server claims this document"
+                    ),
+                    _ => tracing::warn!(
+                        document_id = %snapshot.document_id,
+                        workspace = %snapshot.workspace_id,
+                        error = %error,
+                        "language-server publication failed"
+                    ),
+                }
                 match error {
-                    // No server claims this document. That is the server's
-                    // absence, not a failed push, and it must not read as
-                    // "degraded" to a caller deciding whether to retry.
+                    // No server claims this document: that is absence, not a failed push, and must not read as degraded.
                     egglsp::LspError::UnsupportedLanguage(_)
                     | egglsp::LspError::ServerNotFound(_) => ManagedPublication::Unavailable,
                     _ => ManagedPublication::Degraded,
@@ -386,12 +342,8 @@ impl ManagedPublisher {
 }
 
 impl CoreDaemon {
-    /// Confirm `workspace_id` is one of `project_id`'s workspaces.
-    ///
-    /// Returns a ready-to-use error code so each call site keeps its existing
-    /// response shape. Pool-less daemons skip the check, as they always have:
-    /// they hold no catalog to check against.
-    async fn verify_project_workspace(
+    /// Confirm `workspace_id` belongs to `project_id`; pool-less daemons skip the check.
+    pub(crate) async fn verify_project_workspace(
         &self,
         project_id: &str,
         workspace_id: &codegg_core::workspace::WorkspaceId,
@@ -414,11 +366,7 @@ impl CoreDaemon {
         }
     }
 
-    /// Await one managed-document publication and report whether it failed.
-    ///
-    /// The change, save, and reload arms use this one. ADR-0065 §7 did not
-    /// make those asynchronous, so their `lsp_degraded` keeps the meaning it
-    /// had: the sync this response waited for did not succeed.
+    /// Await one publication and report whether it failed; sync paths use this.
     async fn sync_managed_document(
         &self,
         snapshot: &codegg_protocol::document::DocumentSnapshotDto,
@@ -426,11 +374,8 @@ impl CoreDaemon {
         self.publish_managed_document(snapshot).await.degraded()
     }
 
-    /// Await one managed-document publication and keep its full outcome.
-    ///
-    /// The paths that answer with a `DocumentSnapshot` need the three-way
-    /// outcome, because "no server claims this language" and "the push
-    /// failed" are different answers and a boolean cannot carry both.
+    /// Await one publication and keep its full outcome; `DocumentSnapshot` callers
+    /// need to distinguish "no server" from "push failed".
     async fn publish_managed_document(
         &self,
         snapshot: &codegg_protocol::document::DocumentSnapshotDto,
@@ -440,17 +385,9 @@ impl CoreDaemon {
             .await
     }
 
-    /// Schedule managed publication and return without awaiting it.
-    ///
-    /// ADR-0065 §1: the workspace `DocumentOpen` response deadline is
-    /// document authority — authorization, the open, and the disk refresh.
-    /// Publication continues here, on its own task, because the interactive
-    /// editor must paint the snapshot it was just handed.
-    ///
-    /// The task owns its inputs. A publication that fails after the response
-    /// has gone out does not roll the snapshot back: it clears the sync
-    /// witness (`ManagedPublisher::publish` does that) and the response that
-    /// already said `Pending` never claimed the outcome.
+    /// Schedule managed publication and return without awaiting it (ADR-0065). The
+    /// task owns its inputs; a late failure clears the sync witness but never rolls
+    /// back a response that already said `Pending`.
     fn schedule_managed_publication(
         &self,
         snapshot: codegg_protocol::document::DocumentSnapshotDto,
@@ -466,9 +403,7 @@ impl CoreDaemon {
         });
     }
 
-    /// Debounce the language-server notification that follows a committed
-    /// local edit. The document response is already committed and does not
-    /// wait for this work; the callback records only the pushed revision.
+    /// Debounce the language-server change notification after a committed local edit.
     fn schedule_managed_change_publication(
         &self,
         snapshot: codegg_protocol::document::DocumentSnapshotDto,
@@ -509,7 +444,13 @@ impl CoreDaemon {
                 record_managed_push_outcome(&documents, &document_id, revision, synced);
             };
             if service
-                .schedule_managed_document_change(&path, snapshot.text, snapshot.dirty, on_complete)
+                .schedule_managed_document_change(
+                    &workspace.canonical_root,
+                    &path,
+                    snapshot.text,
+                    snapshot.dirty,
+                    on_complete,
+                )
                 .await
                 .is_err()
             {
@@ -519,19 +460,17 @@ impl CoreDaemon {
     }
 
     /// Re-read the document's bytes from disk and reconcile the snapshot.
-    ///
-    /// `repository_lock_held` says the caller already holds the
-    /// workspace's repository lock. It must: the create path holds that
-    /// lock across create-then-open so a concurrent write to the same new
-    /// path cannot land between the two steps and be silently adopted as
-    /// our snapshot, and re-acquiring the same lock here would wait for
-    /// the guard the caller is still holding — a self-deadlock.
+    /// `repository_lock_held` says the caller already holds the workspace repository
+    /// lock across create-then-open; re-acquiring it here would self-deadlock.
     async fn refresh_external_disk(
         &self,
         mut snapshot: codegg_protocol::document::DocumentSnapshotDto,
         client_id: &str,
         repository_lock_held: bool,
     ) -> codegg_protocol::document::DocumentSnapshotDto {
+        if snapshot.scope.is_commit_message() {
+            return snapshot;
+        }
         let Ok(workspace_id) = codegg_core::workspace::WorkspaceId::parse(&snapshot.workspace_id)
         else {
             return snapshot;
@@ -591,9 +530,7 @@ impl CoreDaemon {
         snapshot
     }
 
-    /// M005 corrective C008: `request_id`, `authority` and `authz_decision`
-    /// are carried into the handler so the under-lock re-check can record a
-    /// refusal with the same durable evidence the pre-dispatch gate records.
+    /// `Request_id`, `authority`, and `authz_decision` let the under-lock re-check record refusal evidence.
     pub(crate) async fn handle_document_request(
         &self,
         request: CoreRequest,
@@ -602,8 +539,7 @@ impl CoreDaemon {
         authority: codegg_core::transport_auth::RequestAuthorityContext,
         authz_decision: codegg_core::authorization::AuthorizationDecision,
     ) -> Result<CoreResponse, AppError> {
-        // M005 corrective C008: the under-lock re-check records the refusal
-        // against the request that asked for the write.
+        // The under-lock re-check records the refusal against the requesting request.
         let audit_request = request.clone();
         match request {
             CoreRequest::DocumentCapabilities => Ok(CoreResponse::DocumentCapabilities {
@@ -622,6 +558,23 @@ impl CoreDaemon {
                 if scope.is_global_agent() {
                     return Ok(self
                         .open_global_agent(&project_id, &workspace_id, &relative_path, client_id)
+                        .await);
+                }
+                if scope.is_project_agent() {
+                    return Ok(self
+                        .open_project_agent(&project_id, &workspace_id, &relative_path, client_id)
+                        .await);
+                }
+                if scope.is_commit_message() {
+                    return Ok(self
+                        .open_commit_message(
+                            &project_id,
+                            &workspace_id,
+                            &relative_path,
+                            client_id,
+                            "",
+                            false,
+                        )
                         .await);
                 }
                 let workspace_id = match codegg_core::workspace::WorkspaceId::parse(&workspace_id) {
@@ -654,11 +607,8 @@ impl CoreDaemon {
                 {
                     Ok((snapshot, writer_lease)) => {
                         let snapshot = self.refresh_external_disk(snapshot, client_id, false).await;
-                        // ADR-0065: this response is document authority. The
-                        // publication that gates `didOpen` continues on its own
-                        // task under the interactive policy, so a cold server
-                        // cannot hold the editor on an empty buffer for the
-                        // profile's diagnostics timeout.
+                        // The response is document authority; publication of `didOpen` continues on its
+                        // own task under the interactive policy, so a cold server cannot block the editor.
                         self.schedule_managed_publication(snapshot.clone());
                         Ok(CoreResponse::DocumentSnapshot {
                             snapshot,
@@ -688,6 +638,29 @@ impl CoreDaemon {
                         )
                         .await);
                 }
+                if scope.is_project_agent() {
+                    return Ok(self
+                        .create_project_agent(
+                            &project_id,
+                            &workspace_id,
+                            &relative_path,
+                            &initial_text,
+                            client_id,
+                        )
+                        .await);
+                }
+                if scope.is_commit_message() {
+                    return Ok(self
+                        .open_commit_message(
+                            &project_id,
+                            &workspace_id,
+                            &relative_path,
+                            client_id,
+                            &initial_text,
+                            true,
+                        )
+                        .await);
+                }
                 let workspace_id = match codegg_core::workspace::WorkspaceId::parse(&workspace_id) {
                     Ok(id) => id,
                     Err(error) => {
@@ -703,9 +676,7 @@ impl CoreDaemon {
                 {
                     return Ok(doc_error(code, "project or workspace not found"));
                 }
-                // Hold the repository lock across create-then-open so a
-                // concurrent write to the same new path cannot land between
-                // the two steps and be silently adopted as our snapshot.
+                // Hold the repository lock across create-then-open so a concurrent write cannot land between the steps.
                 let services = match self.workspace_services.acquire(&workspace_id).await {
                     Ok(services) => services,
                     Err(_) => {
@@ -720,10 +691,7 @@ impl CoreDaemon {
                     .acquire_repository(&workspace.canonical_root)
                     .await;
 
-                // M005 corrective C008: the gate's answer is a fast
-                // pre-filter; the answer that counts is the one taken with
-                // the repository lock held. The window between the gate and
-                // the write is the lock wait, not the instruction gap.
+                // The gate is a fast pre-filter; the answer that counts is taken with the repository lock held.
                 if let Err(conflict) = self
                     .recheck_checkout_reservation(
                         &crate::core::daemon::CheckoutRefusalContext {
@@ -760,10 +728,7 @@ impl CoreDaemon {
                     }
                     crate::lsp::mutation::CheckedFileCreate::Created { .. } => {}
                 }
-                // The file now exists, so the ordinary open path attaches it
-                // with every containment and authorization check it always
-                // had. Creating the bytes and attaching the replica stay two
-                // auditable steps rather than one fused operation.
+                // Creating bytes and attaching the replica stay two auditable steps, not one fused operation.
                 match self
                     .documents
                     .open(
@@ -799,6 +764,15 @@ impl CoreDaemon {
                 if scope.is_global_agent() {
                     return Ok(self.delete_global_agent(&project_id, &relative_path).await);
                 }
+                if scope.is_project_agent() {
+                    return Ok(self.delete_project_agent(&project_id, &relative_path).await);
+                }
+                if scope.is_commit_message() {
+                    return Ok(doc_error(
+                        "document_unsupported",
+                        "the commit-message document cannot be deleted",
+                    ));
+                }
                 let workspace_id = match codegg_core::workspace::WorkspaceId::parse(&workspace_id) {
                     Ok(id) => id,
                     Err(error) => {
@@ -814,9 +788,7 @@ impl CoreDaemon {
                 {
                     return Ok(doc_error(code, "project or workspace not found"));
                 }
-                // Deleting a file that is currently attached would leave the
-                // replica writing to a path that no longer exists, so a live
-                // attachment is refused rather than silently broken.
+                // Refuse deleting a currently attached file rather than silently breaking its replica.
                 if self
                     .documents
                     .is_path_attached(&project_id, &relative_path, DocumentScope::Workspace)
@@ -841,10 +813,7 @@ impl CoreDaemon {
                     .acquire_repository(&workspace.canonical_root)
                     .await;
 
-                // M005 corrective C008: the gate's answer is a fast
-                // pre-filter; the answer that counts is the one taken with
-                // the repository lock held. The window between the gate and
-                // the write is the lock wait, not the instruction gap.
+                // The gate is a fast pre-filter; the answer that counts is taken with the repository lock held.
                 if let Err(conflict) = self
                     .recheck_checkout_reservation(
                         &crate::core::daemon::CheckoutRefusalContext {
@@ -897,6 +866,14 @@ impl CoreDaemon {
                     .snapshot(&document_id, &project_id, client_id)
                     .await
                 {
+                    Ok(snapshot) if snapshot.scope.is_commit_message() => {
+                        Ok(CoreResponse::DocumentSnapshot {
+                            snapshot,
+                            writer_lease: None,
+                            lsp_degraded: false,
+                            lsp_sync: codegg_protocol::core::DocumentLspSync::Unavailable,
+                        })
+                    }
                     Ok(snapshot) => {
                         let snapshot = self.refresh_external_disk(snapshot, client_id, false).await;
                         let publication = self.publish_managed_document(&snapshot).await;
@@ -973,6 +950,7 @@ impl CoreDaemon {
                             .snapshot(&document_id, &project_id, client_id)
                             .await;
                         let lsp_degraded = match snapshot {
+                            Ok(snapshot) if snapshot.scope.is_commit_message() => false,
                             Ok(snapshot) => {
                                 let unavailable = self.deps.lsp_service.is_none();
                                 self.schedule_managed_change_publication(snapshot);
@@ -1017,12 +995,28 @@ impl CoreDaemon {
                     Ok(save) => save,
                     Err(error) => return Ok(document_error(error)),
                 };
-                // The scope comes from the attachment, never from the
-                // request: a save must land under the same authority root the
-                // document was opened under, or a document opened in a
-                // workspace could be written into the global agent root.
+                if save.scope.is_commit_message() {
+                    let _ = self
+                        .documents
+                        .commit_save(
+                            &document_id,
+                            &project_id,
+                            expected_revision,
+                            save.expected_disk_digest.clone(),
+                        )
+                        .await;
+                    return Ok(CoreResponse::DocumentSaved {
+                        revision: expected_revision,
+                        disk_base_digest: save.expected_disk_digest,
+                        lsp_degraded: false,
+                    });
+                }
+                // The scope comes from the attachment, never the request: a save lands under its opened authority root.
                 if save.scope.is_global_agent() {
                     return Ok(self.save_global_agent(&save).await);
+                }
+                if save.scope.is_project_agent() {
+                    return Ok(self.save_project_agent(&save).await);
                 }
                 let workspace_id =
                     match codegg_core::workspace::WorkspaceId::parse(&save.workspace_id) {
@@ -1048,10 +1042,7 @@ impl CoreDaemon {
                     .acquire_repository(&workspace.canonical_root)
                     .await;
 
-                // M005 corrective C008: the gate's answer is a fast
-                // pre-filter; the answer that counts is the one taken with
-                // the repository lock held. The window between the gate and
-                // the write is the lock wait, not the instruction gap.
+                // The gate is a fast pre-filter; the answer that counts is taken with the repository lock held.
                 if let Err(conflict) = self
                     .recheck_checkout_reservation(
                         &crate::core::daemon::CheckoutRefusalContext {
@@ -1099,22 +1090,46 @@ impl CoreDaemon {
                                 new_hash.clone(),
                             )
                             .await;
+                        let changed_path = save.path.display().to_string();
                         crate::bus::global::GlobalEventBus::publish(
                             crate::bus::events::AppEvent::FileChanged {
-                                path: save.path.display().to_string(),
+                                path: changed_path.clone(),
                                 action: "Modified".to_string(),
                                 old_content: None,
                             },
                         );
+                        self.event_log
+                            .publish(
+                                None,
+                                None,
+                                crate::protocol::core::CoreEvent::FileChanged {
+                                    path: changed_path,
+                                    action: "Modified".to_string(),
+                                    workspace_id: Some(workspace_id.as_str().to_owned()),
+                                },
+                            )
+                            .await;
+                        let workspace_root = self
+                            .workspaces
+                            .resolve(&workspace_id)
+                            .await
+                            .map(|workspace| workspace.canonical_root.clone());
                         let lsp_degraded = if let Some(service) = &self.deps.lsp_service {
-                            if service
-                                .set_managed_document(&save.path, &save.text, false)
-                                .await
-                                .is_err()
-                            {
-                                true
-                            } else {
-                                service.save_file(&save.path, None).await.is_err()
+                            match workspace_root {
+                                Some(root) => {
+                                    if service
+                                        .set_managed_document_at_root(
+                                            &root, &save.path, &save.text, false,
+                                        )
+                                        .await
+                                        .is_err()
+                                    {
+                                        true
+                                    } else {
+                                        service.save_file(&save.path, None).await.is_err()
+                                    }
+                                }
+                                None => true,
                             }
                         } else {
                             false
@@ -1155,6 +1170,12 @@ impl CoreDaemon {
                         "document_stale_revision",
                         "document revision is stale",
                     ));
+                }
+                if current.scope.is_commit_message() {
+                    return Ok(CoreResponse::DocumentReloaded {
+                        revision: current.revision,
+                        lsp_degraded: false,
+                    });
                 }
                 let workspace_id =
                     match codegg_core::workspace::WorkspaceId::parse(&current.workspace_id) {
@@ -1275,6 +1296,9 @@ impl CoreDaemon {
                     .await;
                 if evicted {
                     if let Some(snapshot) = snapshot {
+                        if snapshot.scope.is_commit_message() {
+                            return Ok(CoreResponse::Ack);
+                        }
                         if let Ok(workspace_id) =
                             codegg_core::workspace::WorkspaceId::parse(&snapshot.workspace_id)
                         {
@@ -1295,6 +1319,33 @@ impl CoreDaemon {
             CoreRequest::WorkspaceDirectoryList { request } => {
                 Ok(self.directory_listing(request).await)
             }
+            CoreRequest::WorkspaceFileMutation { request } => Ok(self
+                .handle_workspace_file_mutation(
+                    request,
+                    &authority,
+                    &authz_decision,
+                    request_id,
+                    &audit_request,
+                )
+                .await),
+            CoreRequest::WorkspaceFileUndo { request } => Ok(self
+                .handle_workspace_file_undo(
+                    request,
+                    &authority,
+                    &authz_decision,
+                    request_id,
+                    &audit_request,
+                )
+                .await),
+            CoreRequest::WorkspaceFileRedo { request } => Ok(self
+                .handle_workspace_file_redo(
+                    request,
+                    &authority,
+                    &authz_decision,
+                    request_id,
+                    &audit_request,
+                )
+                .await),
             CoreRequest::EditorInlineGenerate {
                 request_id,
                 project_id,
@@ -1331,23 +1382,10 @@ impl CoreDaemon {
         }
     }
 
-    /// C005 (ADR-0022, accepted): daemon-owned workspace directory listing.
-    /// C006: worker-owned single-flight admission + full-response budget.
-    ///
-    /// Server-side authorization already passed in
-    /// `handle_request_with_client` before dispatch (`DirectProject` +
-    /// `FileRead`); denials for team principals are masked as not-found by
-    /// the `observe_private` rule, so this method never needs its own
-    /// role logic. It resolves the daemon-owned canonical root, enforces
-    /// prefix containment with the same sequence `DocumentOpen` uses,
-    /// then runs the single shared walk on a blocking worker under the
-    /// daemon's single-flight admission. It never reads file bytes.
-    ///
-    /// Admission: the `OwnedSemaphorePermit` is moved into the
-    /// `spawn_blocking` closure, so dropping/aborting the async waiter
-    /// cannot free a worker that is still scanning. The permit releases
-    /// only when the blocking closure exits, including error and panic
-    /// unwind. Contention answers `busy`, never queues.
+    /// Daemon-owned workspace directory listing, single-flight with a full-response
+    /// wire budget. Runs on a blocking worker under an owned semaphore permit moved
+    /// into the worker; contention answers `busy` rather than queuing. Never reads
+    /// file bytes.
     async fn directory_listing(&self, request: WorkspaceDirectoryListRequestDto) -> CoreResponse {
         let workspace_id = match codegg_core::workspace::WorkspaceId::parse(&request.workspace_id) {
             Ok(id) => id,
@@ -1368,12 +1406,8 @@ impl CoreDaemon {
             Ok(prefix) => prefix,
             Err(reason) => return doc_error("document_invalid_path", reason),
         };
-        // Single-flight admission, worker-owned (C006 F1): acquire here,
-        // move into the blocking closure below. An aborted async waiter
-        // cannot free the worker; a second request while the worker lives
-        // answers `busy`. No await sits between acquire and spawn, so an
-        // abort before spawn simply drops the still-handler-owned permit
-        // with no leak.
+        // Single-flight admission is worker-owned: acquire here and move the permit into
+        // the blocking task; no await sits between acquire and spawn.
         let permit = match self.directory_listing_permits.clone().try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
@@ -1393,12 +1427,9 @@ impl CoreDaemon {
         let root = workspace.canonical_root.clone();
         let probe = self.directory_listing_probe.clone();
         let worker = tokio::task::spawn_blocking(move || {
-            // Worker-owned admission: released only when this closure
-            // exits, including error return and panic unwind. Dropping
-            // or aborting the outer JoinHandle cannot release it early.
+            // Permit releases only when this worker exits, including error and panic unwind.
             let _permit = permit;
-            // Actual-worker instrumentation: counts live blocking
-            // workers, never handler/waiter counts.
+            // Count actual live blocking workers, never handlers or waiters.
             let _active = probe.enter();
             if let Some(gate) = probe.take_gate() {
                 match gate.behavior() {
@@ -1416,12 +1447,8 @@ impl CoreDaemon {
             blocking_directory_scan(&root, &prefix)
         });
         let scanned = worker.await;
-        // The walk never panics by construction and the containment
-        // checks above already passed, so any failure here is a mid-flight
-        // filesystem surprise (vanished root, I/O error), an injected test
-        // failure, or a worker panic. Fail closed with no daemon paths in
-        // the message. A worker panic also releases admission at actual
-        // exit via the worker-owned guard above.
+        // The walk never panics; a failure here is a filesystem surprise, injected test
+        // failure, or worker panic. Fail closed with no daemon paths in the message.
         let listing = match scanned {
             Ok(Ok(listing)) => listing,
             Ok(Err(_)) | Err(_) => {
@@ -1442,10 +1469,8 @@ impl CoreDaemon {
     }
 }
 
-/// Blocking half of the daemon directory listing. Runs on a `spawn_blocking`
-/// worker: canonicalizes the daemon-owned root, confines `prefix` with the
-/// same symlink/containment sequence `DocumentService::open` applies, then
-/// executes the single shared walk.
+/// Blocking half of directory listing: canonicalize the daemon root, confine
+/// `prefix`, and run the shared walk on a `spawn_blocking` worker.
 fn blocking_directory_scan(
     root: &std::path::Path,
     prefix: &str,
@@ -1466,12 +1491,8 @@ fn blocking_directory_scan(
     ))
 }
 
-/// Mirror of `DocumentService::reject_symlink_components` for the listing
-/// path: every component from the root to the target must exist without a
-/// symlink, checked on raw metadata so a resolved target can never hide
-/// one. Kept local (rather than sharing the private helper) so the
-/// document write path and the metadata read path cannot drift through a
-/// shared signature change unnoticed — both are pinned by their own tests.
+/// Mirror of `DocumentService::reject_symlink_components` for listing paths,
+/// kept local so the metadata path and document write path cannot drift unnoticed.
 fn reject_scan_symlink_components(
     root: &std::path::Path,
     target: &std::path::Path,
@@ -1491,22 +1512,15 @@ fn reject_scan_symlink_components(
     Ok(())
 }
 
-/// Serialized byte length of the exact object the native transport
-/// transmits for a listing: `CoreResponse::WorkspaceDirectoryList`,
-/// via the same `serde_json` serializer the socket/stdio transports use
-/// (`serde_json::to_string(&CoreFrame::Response)` wraps this payload with
-/// only a routing `request_id` echo outside the listing budget).
-/// Includes the response discriminator, `workspace_id`, `prefix`,
-/// `status`, `examined`, `truncated`/`truncated_reason`, and every
-/// retained node — never a nodes-only estimate.
+/// Serialized byte length of the exact `CoreResponse::WorkspaceDirectoryList`
+/// frame the native transport transmits, not a nodes-only estimate.
 pub fn serialized_listing_response_len(response: &CoreResponse) -> usize {
     serde_json::to_string(response)
         .map(|json| json.len())
         .unwrap_or(usize::MAX)
 }
 
-/// Assert a listing response fits the wire budget. Test seam: uses the
-/// same serialization as transport.
+/// Test seam: whether a listing response fits the wire budget under real serialization.
 pub fn listing_response_fits_budget(response: &CoreResponse) -> bool {
     serialized_listing_response_len(response) <= MAX_DIRECTORY_LISTING_RESPONSE_BYTES
 }
@@ -1541,29 +1555,12 @@ fn combined_wire_reason(walker_reason: Option<&str>, max_bytes: usize) -> String
     }
 }
 
-/// C006 (F2): enforce the wire cap on the **full serialized
-/// `CoreResponse::WorkspaceDirectoryList**, not the nodes vector alone.
-///
-/// Policy (ADR-0022 frozen): trim trailing whole top-level nodes,
-/// preserving prefix order, all the way to zero retained roots if even
-/// the last nested root cannot fit. A retained prefix always carries
-/// `truncated=true` with a bounded combined reason (walker + wire
-/// notices). Never keeps one oversized root "because one root always
-/// fits". Recursive child pruning requires an ADR amendment and is
-/// refused here.
-///
-/// Cost: one full serialization to test the untrimmed response, then a
-/// monotone binary search for the longest fitting top-level prefix
-/// (`O(log n)` full serializations, never `O(n)` pops each
-/// re-serializing an almost-entire 4096-entry tree). All candidates
-/// below `n` share the same combined reason, so fitted size is monotone
-/// in the retained count.
-///
-/// If even an empty `Ready` (with its truncation reason) cannot fit —
-/// pathological metadata only, since ids/prefix/reason are bounded —
-/// fails closed to `Unavailable` (tiny), and finally to a bounded
-/// `Error` that echoes no ids, rather than an oversize payload or panic.
-/// `Busy`/`Unavailable` shapes are tiny and always fit for validated ids.
+/// Enforce the wire cap on the full serialized `CoreResponse::WorkspaceDirectoryList`,
+/// not the nodes vector alone (ADR-0022): trim trailing whole top-level nodes to zero
+/// if needed. A retained prefix carries `truncated=true` with a bounded reason; never
+/// keep one oversized root. Uses a monotone binary search over top-level prefixes
+/// (`O(log n)` serializations) and fails closed to `Unavailable`/`Error` rather than
+/// emit oversize bytes.
 fn build_bounded_listing_response(
     workspace_id: String,
     prefix: String,
@@ -1573,9 +1570,8 @@ fn build_bounded_listing_response(
     response
 }
 
-/// Same as [`build_bounded_listing_response`] plus the number of full
-/// `CoreResponse` serializations performed. Exposed so tests can pin the
-/// `O(log n)` bound and catch an `O(n^2)` reserialization regression.
+/// Same as `build_bounded_listing_response`, also returning the number of full
+/// serializations performed, so tests can pin the `O(log n)` bound.
 pub fn build_bounded_listing_response_counted(
     workspace_id: String,
     prefix: String,
@@ -1616,9 +1612,8 @@ pub fn build_bounded_listing_response_counted(
         )
     };
 
-    // Empty `Ready` with the combined reason is the smallest trimmable
-    // shape. If it cannot fit, the ids/metadata themselves are
-    // pathological: fail closed, never emit oversize bytes.
+    // An empty `Ready` with the combined reason is the smallest trimmable shape; if
+    // it cannot fit, metadata is pathological: fail closed, never emit oversize bytes.
     if measure(&candidate(0), &mut serializations) > max_bytes {
         let unavailable = listing_response(
             workspace_id.clone(),
@@ -1641,12 +1636,8 @@ pub fn build_bounded_listing_response_counted(
         );
     }
 
-    // Binary search the longest fitting top-level prefix in `[0, total)`.
-    // `total` with the combined reason is strictly larger than the
-    // already-rejected full shape (same nodes plus the wire notice, or
-    // one fewer node replaced by a longer reason), so it is a valid
-    // non-fitting upper bound and every candidate in range shares the
-    // same reason, hence monotone size in `kept`.
+    // Binary search the longest fitting top-level prefix in `[0, total)`; every
+    // candidate below `total` shares the same reason, so size is monotone in `kept`.
     let mut fitting = 0usize;
     let mut non_fitting = total;
     while fitting + 1 < non_fitting {
@@ -1687,19 +1678,69 @@ fn doc_error(code: &str, message: impl Into<String>) -> CoreResponse {
     }
 }
 
-/// Global-agent document operations.
-///
-/// A separate `impl` block from the workspace handlers above, because these
-/// are a genuinely different authority rather than a variant of one: a
-/// different root, a different lock, a stricter filename rule, and none of
-/// the workspace-coupled side effects (no managed LSP document, no
-/// external-disk refresh, no workspace service).
 impl CoreDaemon {
-    /// Attach an existing global agent config read-only.
-    ///
-    /// The root must already exist: opening is a read, and materializing a
-    /// directory as a side effect of a read would make a typo look like
-    /// configuration.
+    /// Open or create the in-memory commit-message document; `CommitMessage` scope, no disk I/O.
+    async fn open_commit_message(
+        &self,
+        project_id: &str,
+        workspace_id: &str,
+        relative_path: &str,
+        client_id: &str,
+        initial_text: &str,
+        replace: bool,
+    ) -> CoreResponse {
+        let filename =
+            match DocumentScope::CommitMessage.validate_commit_message_filename(relative_path) {
+                Ok(filename) => filename,
+                Err(message) => return doc_error("document_invalid_path", message),
+            };
+        let workspace_id_parsed = match codegg_core::workspace::WorkspaceId::parse(workspace_id) {
+            Ok(id) => id,
+            Err(error) => return doc_error("document_invalid_workspace", error.to_string()),
+        };
+        if self
+            .workspaces
+            .resolve(&workspace_id_parsed)
+            .await
+            .is_none()
+        {
+            return doc_error("document_not_found", "workspace not found");
+        }
+        if let Err(code) = self
+            .verify_project_workspace(project_id, &workspace_id_parsed)
+            .await
+        {
+            return doc_error(code, "project or workspace not found");
+        }
+        match self
+            .documents
+            .open_in_memory(
+                project_id.to_owned(),
+                workspace_id.to_owned(),
+                &filename,
+                client_id,
+                true,
+                DocumentScope::CommitMessage,
+                initial_text.to_owned(),
+                replace,
+            )
+            .await
+        {
+            Ok((snapshot, writer_lease)) => CoreResponse::DocumentSnapshot {
+                snapshot,
+                writer_lease,
+                lsp_degraded: false,
+                lsp_sync: codegg_protocol::core::DocumentLspSync::Unavailable,
+            },
+            Err(error) => document_error(error),
+        }
+    }
+}
+/// Global-agent document operations: a distinct authority root, lock, filename
+/// rule, and no workspace-coupled LSP/refresh side effects.
+impl CoreDaemon {
+    /// Attach an existing global agent config read-only. The root must already
+    /// exist; opening is a read and must not materialize a directory.
     async fn open_global_agent(
         &self,
         project_id: &str,
@@ -1731,10 +1772,8 @@ impl CoreDaemon {
             Ok((snapshot, writer_lease)) => CoreResponse::DocumentSnapshot {
                 snapshot,
                 writer_lease,
-                // A global agent config is not a workspace document: it has
-                // no workspace root to resolve against, and pushing it into
-                // the LSP would both fail and misrepresent it as project code.
-                // `Unavailable` states that fact; it is not a failed push.
+                // A global agent config is not a workspace document: `Unavailable` states that
+                // fact rather than misrepresenting it as a failed workspace push.
                 lsp_degraded: true,
                 lsp_sync: codegg_protocol::core::DocumentLspSync::Unavailable,
             },
@@ -1774,9 +1813,7 @@ impl CoreDaemon {
             }
             crate::lsp::mutation::CheckedFileCreate::Created { .. } => {}
         }
-        // Same shape as the workspace create: materialize the bytes, then
-        // attach through the ordinary open path so every containment check
-        // that always applied still applies.
+        // Materialize the bytes, then attach through the ordinary open path so containment checks still apply.
         match self
             .documents
             .open(
@@ -1793,8 +1830,7 @@ impl CoreDaemon {
             Ok((snapshot, writer_lease)) => CoreResponse::DocumentSnapshot {
                 snapshot,
                 writer_lease,
-                // Same authority as `open_global_agent`: this document is
-                // deliberately outside workspace LSP publication.
+                // This document is outside workspace LSP publication, like `open_global_agent`.
                 lsp_degraded: true,
                 lsp_sync: codegg_protocol::core::DocumentLspSync::Unavailable,
             },
@@ -1802,11 +1838,8 @@ impl CoreDaemon {
         }
     }
 
-    /// Remove one global agent config.
-    ///
-    /// Refuses a live attachment under the *global* scope only: an open
-    /// workspace file that happens to share the name is unrelated and must
-    /// not block this.
+    /// Remove one global agent config. Refuses a live attachment only under the
+    /// global scope; a workspace file sharing the name does not block it.
     async fn delete_global_agent(&self, project_id: &str, relative_path: &str) -> CoreResponse {
         let filename = match global_agent::validate(relative_path) {
             Ok(filename) => filename,
@@ -1889,9 +1922,219 @@ impl CoreDaemon {
                         new_hash.clone(),
                     )
                     .await;
-                // Published like any other file mutation so file-watching
-                // subscribers observe the write, but never synced to the LSP:
-                // a global agent config is not a workspace document.
+                // Publish the mutation to file watchers; a global agent config is never synced to the LSP.
+                crate::bus::global::GlobalEventBus::publish(
+                    crate::bus::events::AppEvent::FileChanged {
+                        path: save.path.display().to_string(),
+                        action: "Modified".to_string(),
+                        old_content: None,
+                    },
+                );
+                CoreResponse::DocumentSaved {
+                    revision: save.revision,
+                    disk_base_digest: new_hash,
+                    lsp_degraded: false,
+                }
+            }
+        }
+    }
+}
+
+/// Project-agent document operations: files live under the catalog project's
+/// primary checkout, outside the session workspace; shared helpers contain paths.
+impl CoreDaemon {
+    /// Attach an existing project agent config read-only; a missing root is not-found.
+    async fn open_project_agent(
+        &self,
+        project_id: &str,
+        workspace_id: &str,
+        relative_path: &str,
+        client_id: &str,
+    ) -> CoreResponse {
+        let filename = match project_agent::validate(relative_path) {
+            Ok(filename) => filename,
+            Err(message) => return doc_error("document_invalid_path", message),
+        };
+        let Some(pool) = self.pool.as_ref() else {
+            return doc_error("document_not_found", "project catalog is unavailable");
+        };
+        let root = match project_agent::existing_root(pool, project_id).await {
+            Ok(root) => root,
+            Err(message) => return doc_error("document_not_found", message),
+        };
+        match self
+            .documents
+            .open(
+                project_id.to_owned(),
+                workspace_id.to_owned(),
+                &root,
+                &filename,
+                client_id,
+                false,
+                DocumentScope::ProjectAgent,
+            )
+            .await
+        {
+            Ok((snapshot, writer_lease)) => CoreResponse::DocumentSnapshot {
+                snapshot,
+                writer_lease,
+                lsp_degraded: true,
+                lsp_sync: codegg_protocol::core::DocumentLspSync::Unavailable,
+            },
+            Err(error) => document_error(error),
+        }
+    }
+
+    /// Create one project agent config and attach it writable.
+    async fn create_project_agent(
+        &self,
+        project_id: &str,
+        workspace_id: &str,
+        relative_path: &str,
+        initial_text: &str,
+        client_id: &str,
+    ) -> CoreResponse {
+        let filename = match project_agent::validate(relative_path) {
+            Ok(filename) => filename,
+            Err(message) => return doc_error("document_invalid_path", message),
+        };
+        let Some(pool) = self.pool.as_ref() else {
+            return doc_error("document_io_failed", "project catalog is unavailable");
+        };
+        let root = match project_agent::ensure_root(pool, project_id).await {
+            Ok(root) => root,
+            Err(message) => return doc_error("document_io_failed", message),
+        };
+        let gate = project_agent::write_gate(project_id);
+        let _gate = gate.lock().await;
+        match crate::lsp::mutation::checked_workspace_file_create(&root, &filename, initial_text)
+            .await
+        {
+            crate::lsp::mutation::CheckedFileCreate::AlreadyExists => {
+                return doc_error(
+                    "document_already_exists",
+                    "a project agent already uses that name — open it to edit",
+                )
+            }
+            crate::lsp::mutation::CheckedFileCreate::Rejected(message) => {
+                return doc_error("document_invalid_path", message)
+            }
+            crate::lsp::mutation::CheckedFileCreate::Created { .. } => {}
+        }
+        match self
+            .documents
+            .open(
+                project_id.to_owned(),
+                workspace_id.to_owned(),
+                &root,
+                &filename,
+                client_id,
+                true,
+                DocumentScope::ProjectAgent,
+            )
+            .await
+        {
+            Ok((snapshot, writer_lease)) => CoreResponse::DocumentSnapshot {
+                snapshot,
+                writer_lease,
+                lsp_degraded: true,
+                lsp_sync: codegg_protocol::core::DocumentLspSync::Unavailable,
+            },
+            Err(error) => document_error(error),
+        }
+    }
+
+    /// Remove one project agent config; refuses an attachment outside the project scope.
+    async fn delete_project_agent(&self, project_id: &str, relative_path: &str) -> CoreResponse {
+        let filename = match project_agent::validate(relative_path) {
+            Ok(filename) => filename,
+            Err(message) => return doc_error("document_invalid_path", message),
+        };
+        if self
+            .documents
+            .is_path_attached(project_id, &filename, DocumentScope::ProjectAgent)
+            .await
+        {
+            return doc_error(
+                "document_in_use",
+                "this project agent is open in the editor — close it before deleting",
+            );
+        }
+        let Some(pool) = self.pool.as_ref() else {
+            return doc_error("document_not_found", "project catalog is unavailable");
+        };
+        let root = match project_agent::existing_root(pool, project_id).await {
+            Ok(root) => root,
+            Err(message) => return doc_error("document_not_found", message),
+        };
+        let gate = project_agent::write_gate(project_id);
+        let _gate = gate.lock().await;
+        match crate::lsp::mutation::checked_workspace_file_delete(&root, &filename).await {
+            crate::lsp::mutation::CheckedFileDelete::Deleted => CoreResponse::DocumentDeleted {
+                relative_path: filename,
+                existed: true,
+                scope: DocumentScope::ProjectAgent,
+            },
+            crate::lsp::mutation::CheckedFileDelete::Missing => CoreResponse::DocumentDeleted {
+                relative_path: filename,
+                existed: false,
+                scope: DocumentScope::ProjectAgent,
+            },
+            crate::lsp::mutation::CheckedFileDelete::Rejected(message) => {
+                doc_error("document_invalid_path", message)
+            }
+        }
+    }
+
+    /// Write a project agent document's buffer to its authority root.
+    async fn save_project_agent(
+        &self,
+        save: &crate::document_service::DocumentSaveSnapshot,
+    ) -> CoreResponse {
+        let Ok(filename) = project_agent::validate(&save.relative_path) else {
+            return doc_error(
+                "document_invalid_path",
+                "a project agent document must be a single .toml file",
+            );
+        };
+        let Some(pool) = self.pool.as_ref() else {
+            return doc_error("document_save_failed", "project catalog is unavailable");
+        };
+        let root = match project_agent::existing_root(pool, &save.project_id).await {
+            Ok(root) => root,
+            Err(message) => return doc_error("document_save_failed", message),
+        };
+        let gate = project_agent::write_gate(&save.project_id);
+        let _gate = gate.lock().await;
+        let result = crate::lsp::mutation::checked_workspace_text_write(
+            &root,
+            &filename,
+            &save.expected_disk_digest,
+            &save.text,
+        )
+        .await;
+        match result {
+            Ok(crate::lsp::mutation::CheckedTextWrite::Conflict { actual_hash }) => {
+                let _ = self
+                    .documents
+                    .mark_disk_conflict(&save.document_id, &save.project_id, &actual_hash)
+                    .await;
+                doc_error(
+                    "document_disk_conflict",
+                    format!("disk content changed (sha256 {actual_hash})"),
+                )
+            }
+            Err(error) => doc_error("document_save_failed", error),
+            Ok(crate::lsp::mutation::CheckedTextWrite::Written { new_hash }) => {
+                let _ = self
+                    .documents
+                    .commit_save(
+                        &save.document_id,
+                        &save.project_id,
+                        save.revision,
+                        new_hash.clone(),
+                    )
+                    .await;
                 crate::bus::global::GlobalEventBus::publish(
                     crate::bus::events::AppEvent::FileChanged {
                         path: save.path.display().to_string(),
@@ -2061,9 +2304,7 @@ mod tests {
 
     #[test]
     fn response_budget_trims_trailing_nodes_with_a_reason() {
-        // Build three nodes, then size the budget from a real full
-        // `CoreResponse` so the trim is forced by response bytes, not by
-        // a nodes-only estimate.
+        // Build three nodes, then size the budget from a real full `CoreResponse`.
         let nodes = vec![
             node("a.txt", "a.txt"),
             node("b.txt", "b.txt"),
@@ -2075,8 +2316,7 @@ mod tests {
             listing_with(nodes.clone()),
         );
         let full_len = serialized_listing_response_len(&full);
-        // One-node response length is a lower bound; trimming to it must
-        // keep the deterministic leading prefix plus a budget reason.
+        // One-node response length is a lower bound; trimming to it keeps the leading prefix plus a reason.
         let one_response = listing_response(
             "ws-1".to_owned(),
             String::new(),
@@ -2091,8 +2331,7 @@ mod tests {
         );
         let one_len = serialized_listing_response_len(&one_response);
         assert!(full_len > one_len);
-        // Size one oversized tree from a real serialization. Searching for
-        // the boundary re-serializes every intermediate tree.
+        // Size one oversized tree from a real serialization; the boundary search re-serializes intermediates.
         let empty_len = serialized_listing_response_len(&listing_response(
             "ws-1".to_owned(),
             String::new(),

@@ -66,14 +66,19 @@ pub enum TuiTaskKind {
     /// inline expansion). Cancelled when `Route::Workspace` closes;
     /// unrelated `Command` tasks must never be affected.
     Workspace,
-    /// M006-A editor document lifecycle round trips (open, save, reload,
+    /// Editor document lifecycle round trips (open, save, reload,
     /// resync, close). Cancelled when `Route::Editor` closes so a late
     /// completion cannot be applied to a later attachment.
     Editor,
-    /// M006-D project-scoped file-tree walks. Cancelled when `Route::Editor`
+    /// Project-scoped file-tree walks. Cancelled when `Route::Editor`
     /// closes and on project switch, so a walk for a workspace the user has
     /// left can never render against the new one.
     FileTree,
+    /// Run-detail reads owned by the Run Detail dialog.
+    RunDetail,
+    TestRunHistory,
+    /// Bounded log-tail reads owned by the Logs dialog.
+    LogTail,
 }
 
 impl std::fmt::Display for TuiTaskKind {
@@ -89,9 +94,12 @@ impl std::fmt::Display for TuiTaskKind {
             Self::Indexer => write!(f, "Indexer"),
             Self::Other => write!(f, "Other"),
             Self::GitStatus => write!(f, "GitStatus"),
-            Self::Workspace => write!(f, "Workspace"),
+            Self::Workspace => write!(f, "Project"),
             Self::Editor => write!(f, "Editor"),
             Self::FileTree => write!(f, "FileTree"),
+            Self::RunDetail => write!(f, "RunDetail"),
+            Self::TestRunHistory => write!(f, "TestRunHistory"),
+            Self::LogTail => write!(f, "LogTail"),
         }
     }
 }
@@ -112,8 +120,8 @@ pub struct TuiTaskRecord {
     /// Optional daemon-typed session id this task is scoped to.
     /// `None` for tab-only or global scope.
     pub scope_session_id: Option<String>,
-    /// Optional active-view epoch captured at spawn time. Used to
-    /// identify tasks that became stale after a switch/close.
+    /// Optional active-view epoch captured at spawn time to identify tasks
+    /// stale after a switch or close.
     pub scope_active_view_epoch: Option<u64>,
 }
 
@@ -178,7 +186,7 @@ impl TuiTaskRegistry {
     /// Register a future as a tracked background task.
     ///
     /// The future is spawned onto the Tokio runtime immediately.  Returns a
-    /// [`TuiTaskId`] that can be used to cancel or query the task.
+    /// [`TuiTaskId`] for cancelling or querying the task.
     pub fn spawn<F>(&mut self, kind: TuiTaskKind, name: &'static str, fut: F) -> TuiTaskId
     where
         F: std::future::Future<Output = ()> + Send + 'static,
@@ -332,10 +340,8 @@ impl TuiTaskRegistry {
         }
     }
 
-    /// Remove finished tasks from the registry and bump the completed
-    /// counter for each one that finished naturally (i.e. was not
-    /// previously cancelled). Calling this periodically keeps the
-    /// active count from drifting upward across long sessions.
+    /// Reap finished tasks and count those that completed naturally,
+    /// excluding tasks cancelled through the registry.
     pub fn reap_finished(&mut self) {
         let before = self.tasks.len();
         self.tasks.retain(|_, record| !record.is_finished());
@@ -662,7 +668,7 @@ mod tests {
         assert_eq!(TuiTaskKind::SecurityReview.to_string(), "SecurityReview");
         assert_eq!(TuiTaskKind::Indexer.to_string(), "Indexer");
         assert_eq!(TuiTaskKind::Other.to_string(), "Other");
-        assert_eq!(TuiTaskKind::Workspace.to_string(), "Workspace");
+        assert_eq!(TuiTaskKind::Workspace.to_string(), "Project");
     }
 
     #[tokio::test]

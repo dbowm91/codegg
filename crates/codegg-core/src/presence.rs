@@ -1,4 +1,4 @@
-//! Project-scoped ephemeral presence leases (M001).
+//! Project-scoped ephemeral presence leases.
 //!
 //! The daemon owns an in-memory presence service keyed by canonical
 //! [`PrincipalId`](crate::identity::PrincipalId) + [`ProjectId`](crate::identity::ProjectId)

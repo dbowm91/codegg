@@ -1,7 +1,7 @@
-//! Append-only structural audit foundation (M004).
+//! Append-only structural audit foundation.
 //!
-//! M003 owns the server-side authorization decision and the immutable
-//! originating-principal attribution. This module owns the M004 durable
+//! The server-side authorization decision and the immutable
+//! originating-principal attribution belong to another module. This one owns the durable
 //! record: a coordinator-owned append-only structural event log with typed
 //! attribution, bounded redacted metadata, deterministic ordering and
 //! idempotency, authorized bounded query/pagination/filter/export, and
@@ -20,8 +20,8 @@
 //!   structural record or its digests.
 //! - The caller cannot rewrite actor/decision. [`AuditEventBuilder`] takes
 //!   the transport-bound [`AuthenticatedPrincipal`] plus an
-//!   [`AuditDecisionProvenance`] copied from the gate-enforced M003
-//!   decision; there are no setters for actor, decision, policy, or sequence
+//!   [`AuditDecisionProvenance`] copied from the gate-enforced decision;
+//!   there are no setters for actor, decision, policy, or sequence
 //!   fields. Request DTOs supply locators but never authority.
 //! - Secrets never enter metadata. Metadata keys must match a narrow
 //!   structural charset and must not contain secret-bearing substrings;
@@ -34,19 +34,19 @@
 //!   with a known ID returns the stored event unchanged.
 //! - Audit reads are authorized at the daemon boundary. `audit_query` and
 //!   `audit_export` are `DirectProject` + `audit.read` operations in the
-//!   M003 operation matrix, so the gate enforces the grant before the store
+//!   Operation matrix, so the gate enforces the grant before the store
 //!   is touched. Unknown action/principal filters degrade to empty pages.
 //! - Writes never block forever. [`AuditWriter`] bounds in-flight appends
 //!   with a semaphore and a write timeout; exhaustion surfaces typed
 //!   [`AuditError::Backpressure`] and observable counters instead of an
 //!   unbounded queue or a fabricated success.
 //!
-//! ## Transport contract (M005 consumes this store)
+//! ## Transport contract
 //!
-//! Instrumentation call sites (M005) append through the typed builder at
+//! Instrumentation call sites append through the typed builder at
 //! the canonical state-transition owner. This module never invents
 //! attribution: every event carries the decision id and correlation that
-//! M003 produced at the daemon boundary.
+//! Produced at the daemon boundary.
 
 use std::collections::BTreeMap;
 use std::sync::{
@@ -122,12 +122,12 @@ pub enum AuditAction {
     AuditQuery,
     WorkOrderLifecycle,
     HumanShellRun,
-    /// M005 C004: a checkout writer was refused because the checkout is
+    /// A checkout writer was refused because the checkout is
     /// reserved by a live agent-run group. This is the durable deny event
     /// for the non-broker writer surface — the side that never reaches the
     /// writer permit store because it is refused before any effect.
     CheckoutWriterRefusal,
-    /// M005 C005: a process launch was refused by the restricted
+    /// A process launch was refused by the restricted
     /// shared-checkout profile, before the process existed.
     ///
     /// Distinct from `authorization_decision`: the caller's authority was
@@ -135,10 +135,10 @@ pub enum AuditAction {
     /// is shared by a live agent-run group, and a shared checkout admits
     /// no unqualified process.
     ProcessDenial,
-    /// M007: the operator disposition removed one of the daemon's own
+    /// The operator disposition removed one of the daemon's own
     /// disposable scratch trees.
     ScratchReclaim,
-    /// C002 (ADR-0060): a caller asked the daemon to compact a session's
+    /// A caller asked the daemon to compact a session's
     /// context. Distinct from `prompt_submit`: no prompt was submitted. The
     /// audited event is the **request**.
     SessionCompact,
@@ -526,7 +526,7 @@ fn transport_class_str(class: TransportClass) -> &'static str {
     class.as_str()
 }
 
-/// Decision provenance copied from a gate-enforced M003 authorization
+/// Decision provenance copied from a gate-enforced authorization
 /// decision.
 ///
 /// Production callers obtain this via
@@ -579,7 +579,7 @@ impl AuditDecisionProvenance {
 ///
 /// The actor, decision, policy, and correlation context come from the
 /// transport-bound principal plus the decision provenance copied from the
-/// gate-enforced M003 authorization decision. There are deliberately no
+/// gate-enforced authorization decision. There are deliberately no
 /// setters for actor, decision, policy, or sequence: the caller cannot
 /// rewrite attribution.
 pub struct AuditEventBuilder {
@@ -606,7 +606,7 @@ impl AuditEventBuilder {
     /// Build an event for `action` from trusted authority context.
     ///
     /// `principal` is the transport-bound principal; `provenance` is the
-    /// decision linkage copied from the M003 decision that authorized the
+    /// decision linkage copied from the decision that authorized the
     /// operation being audited. Both are copied into the event; the caller
     /// cannot substitute payload-supplied identity.
     pub fn new(

@@ -1,4 +1,4 @@
-//! Integration tests for Tool Program child-job recovery (M007).
+//! Integration tests for Tool Program child-job recovery.
 //!
 //! Tests that child jobs survive restarts, completed calls are replayed
 //! without duplicate execution, and idempotent submission prevents

@@ -1,4 +1,4 @@
-//! W001 — workspace-root execution authority for delegated subagents.
+//! Workspace-root execution authority for delegated subagents.
 //!
 //! The daemon is a user-scoped singleton: it inherits the directory it was
 //! launched from and keeps that directory for its whole lifetime (ADR-0033).
@@ -127,6 +127,7 @@ impl Provider for RelativeReadProvider {
     async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         Ok(vec![ModelInfo {
             id: format!("{PROVIDER_ID}/model"),
+            reasoning_capability: None,
             name: "W001 model".to_string(),
             provider: PROVIDER_ID.to_string(),
             context_window: 4096,
@@ -141,6 +142,7 @@ impl Provider for RelativeReadProvider {
 fn read_only_child() -> Agent {
     let mut agent = Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: CHILD_AGENT.to_string(),
         role: None,
         description: "W001 workspace-root probe".to_string(),
@@ -155,6 +157,9 @@ fn read_only_child() -> Agent {
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -191,6 +196,7 @@ fn subagent_job_without_allowed_paths() -> JobRecord {
             denied_tools: Vec::new(),
             allowed_paths: Vec::new(),
             max_tool_calls: None,
+            parent_approval_mode: None,
         },
         resource_request: ResourceRequest::default(),
         timeout: None,
@@ -268,7 +274,7 @@ async fn build_executor_with_pool(
     )
 }
 
-/// W001 W2 — a delegated subagent job whose payload carries no
+/// W2 — a delegated subagent job whose payload carries no
 /// `allowed_paths` must still resolve a workspace root, and it must be the
 /// job's own daemon-owned root.
 ///
@@ -285,9 +291,7 @@ async fn a_subagent_job_without_allowed_paths_resolves_the_jobs_workspace_root()
     let marker_body = "resolved-against-the-job-workspace-root";
     std::fs::write(workspace.path().join(marker_name), marker_body).expect("seed marker");
 
-    // Premise: the marker is reachable *only* from the job's workspace. If it
-    // were visible to the process cwd this test could pass for the wrong
-    // reason, which is the failure mode the whole milestone exists to catch.
+    // The marker exists only in the job workspace, so a process-cwd lookup cannot pass accidentally.
     assert!(
         !std::path::Path::new(marker_name).exists(),
         "marker {marker_name} must not be visible from the process cwd \
@@ -411,6 +415,7 @@ async fn explicit_read_only_isolated_new_fails_closed_without_contained_creator(
         base_commit: None,
         placement: codegg_core::run_placement::RunPlacement::IsolatedNew,
         default_working_directory: None,
+        parent_approval_mode: None,
     };
     let context = JobExecutionContext {
         job,
@@ -520,6 +525,7 @@ async fn explicit_read_only_isolated_new_refuses_a_repositoryless_workspace() {
         base_commit: None,
         placement: codegg_core::run_placement::RunPlacement::IsolatedNew,
         default_working_directory: None,
+        parent_approval_mode: None,
     };
     let context = JobExecutionContext {
         job,
@@ -560,11 +566,9 @@ async fn explicit_read_only_isolated_new_refuses_a_repositoryless_workspace() {
     assert!(worktrees.list(Default::default()).await.unwrap().is_empty());
 }
 
-/// A001 strict-success regression: explicit read-only placement must produce
-/// a real, distinct checkout through the production contained creator before
-/// the read-only child runs. The test is intentionally host-qualified: if the
-/// platform cannot obtain filesystem containment, a successful in-place child
-/// would be a security regression and the executor must fail closed.
+/// Explicit read-only placement creates a distinct checkout through the
+/// production contained creator before the child runs. The host-qualified test
+/// fails closed when filesystem containment is unavailable.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn explicit_read_only_isolated_new_uses_two_distinct_contained_checkouts() {
@@ -697,6 +701,7 @@ async fn explicit_read_only_isolated_new_uses_two_distinct_contained_checkouts()
             base_commit: None,
             placement: codegg_core::run_placement::RunPlacement::IsolatedNew,
             default_working_directory: None,
+            parent_approval_mode: None,
         };
         let job_store = Arc::new(InMemoryJobStore::new());
         let generation = DaemonGeneration::new_unchecked(format!("a001-contained-{ordinal}"));
@@ -892,6 +897,7 @@ async fn submit_existing_managed_read_only_case(
             worktree_id,
         },
         default_working_directory: None,
+        parent_approval_mode: None,
     };
     let submitted = submission
         .submit(
@@ -1179,6 +1185,7 @@ async fn existing_managed_read_only_runs_through_the_production_scheduler() {
             worktree_id: created.worktree_id.clone(),
         },
         default_working_directory: None,
+        parent_approval_mode: None,
     };
     let job_store = Arc::new(InMemoryJobStore::new());
     let generation = DaemonGeneration::new_unchecked("a002-existing-read-only");

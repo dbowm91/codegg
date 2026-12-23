@@ -1,4 +1,4 @@
-//! Scheduler terminal `job_complete` live audit hook (identity/audit M003).
+//! Scheduler terminal `job_complete` live audit hook.
 //!
 //! Canonical ownership: the durable scheduler terminal attempt transition.
 //! Emission happens after the terminal state is durably accepted, never from

@@ -26,6 +26,10 @@ const MAX_CONCURRENT_GREP: usize = 100;
 const MAX_CONTEXT_LINES: usize = 1_000;
 const MAX_CONTEXT_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RENDERED_BYTES: usize = 4 * 1024 * 1024;
+const DEFAULT_PAGE_LIMIT: usize = 200;
+const MAX_PAGE_LIMIT: usize = 1_000;
+const MAX_PAGE_OUTPUT_BYTES: usize = 16 * 1024;
+const PAGE_FOOTER_RESERVE: usize = 768;
 
 pub struct GrepTool {
     allowed_root: PathBuf,
@@ -55,6 +59,10 @@ impl Default for GrepTool {
 
 #[async_trait]
 impl Tool for GrepTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "grep"
     }
@@ -64,7 +72,7 @@ impl Tool for GrepTool {
     }
 
     fn description(&self) -> &str {
-        "Search file contents using regular expressions. `read` sees ignored files; discovery skips them unless include_ignored:true. Note: `.codegg/test-runs/*` may be gitignored — use include_ignored:true or read directly. Hits render `path:line:text`, context renders `path:line- text` (grep-style, not diff deletions)."
+        "Search file contents using regular expressions. Results are bounded pages of rendered lines (including context): `offset` is zero-based, `limit` defaults to 200 and is capped at 1000, and each response is capped at 16 KiB. Use `next_offset` to continue. `read` sees ignored files; discovery skips them unless include_ignored:true. `.git` and `.codegg` internals and binary files are always skipped, even with include_ignored:true. Hits render `path:line:text`, context renders `path:line- text` (grep-style, not diff deletions)."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -87,6 +95,17 @@ impl Tool for GrepTool {
                 "include_ignored": {
                     "type": "boolean",
                     "description": "Include gitignored files (default false; read sees ignored files, discovery skips them unless include_ignored:true)"
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Zero-based offset into rendered result lines, including context; use next_offset to continue"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000,
+                    "description": "Maximum rendered lines in this page (default 200, maximum 1000)"
                 }
             },
             "required": ["pattern"]
@@ -166,6 +185,10 @@ impl Tool for GrepTool {
             .get("include_ignored")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let offset = crate::tool::util::json_usize(&input["offset"]).unwrap_or(0);
+        let limit = crate::tool::util::json_usize(&input["limit"])
+            .unwrap_or(DEFAULT_PAGE_LIMIT)
+            .clamp(1, MAX_PAGE_LIMIT);
 
         let allowed_root = self.allowed_root.clone();
         let unrestricted = self.unrestricted;
@@ -176,12 +199,29 @@ impl Tool for GrepTool {
             validate_path(search_path, &allowed_root)?
         };
 
+        let filter_root = canonical_search.clone();
         let walk = WalkBuilder::new(&canonical_search)
             .hidden(false)
             .git_ignore(!include_ignored)
             .git_exclude(!include_ignored)
             .ignore(!include_ignored)
             .follow_links(false)
+            .filter_entry(move |entry| {
+                let path = entry.path();
+                if path == filter_root.as_path() {
+                    return true;
+                }
+                let Ok(relative) = path.strip_prefix(&filter_root) else {
+                    return true;
+                };
+                !relative.components().any(|component| {
+                    matches!(
+                        component,
+                        std::path::Component::Normal(name)
+                            if name == ".git" || name == ".codegg"
+                    )
+                })
+            })
             .build();
 
         let canonical_search = canonical_search.clone();
@@ -229,7 +269,10 @@ impl Tool for GrepTool {
             return Ok(msg);
         }
 
-        let mut result = format!("[searching {} files", entries.len());
+        let mut result = format!(
+            "[searching {} files; offset={offset} limit={limit}",
+            entries.len()
+        );
         if truncated {
             result.push_str(&format!(" (truncated at {} entries)", MAX_WALK_ENTRIES));
         }
@@ -267,6 +310,7 @@ impl Tool for GrepTool {
         }
 
         let files_skipped = metrics.files_skipped.load(Ordering::Relaxed);
+        let binary_skipped = metrics.binary_skipped.load(Ordering::Relaxed);
         tracing::debug!(
             worker_count = metrics.worker_count,
             blocking_tasks = metrics.blocking_tasks_created.load(Ordering::Relaxed),
@@ -286,30 +330,133 @@ impl Tool for GrepTool {
                     ));
                 }
             }
+            if truncated || output_truncated {
+                result.push_str(
+                    "\n\n[truncated: true; search incomplete; narrow the path or pattern to continue]",
+                );
+            }
         } else {
-            result.push_str(&results.join("\n"));
-        }
-        if output_truncated {
-            result.push_str("\n\n[results truncated by grep limits]");
+            result = render_grep_page(
+                &result,
+                &results,
+                offset,
+                limit,
+                truncated || output_truncated,
+            );
         }
         if files_skipped > 0 {
             result.push_str(&format!(
                 "\n\n[{files_skipped} file(s) skipped: unreadable]"
             ));
         }
+        if binary_skipped > 0 {
+            result.push_str(&format!("\n\n[{binary_skipped} binary file(s) skipped]"));
+        }
         Ok(result)
     }
+}
+
+fn render_grep_page(
+    header: &str,
+    lines: &[String],
+    offset: usize,
+    limit: usize,
+    search_incomplete: bool,
+) -> String {
+    let total = lines.len();
+    let start = offset.min(total);
+    let end = offset.saturating_add(limit).min(total);
+    let mut output = header.to_string();
+    let mut next_offset = start;
+    let mut line_clipped = false;
+
+    for (index, line) in lines.iter().enumerate().skip(start).take(end - start) {
+        let available =
+            MAX_PAGE_OUTPUT_BYTES.saturating_sub(output.len() + PAGE_FOOTER_RESERVE + 1);
+        if line.len() > available {
+            if next_offset == start {
+                const SUFFIX: &str = " [line excerpt clipped by page byte cap]";
+                let prefix = utf8_prefix(line, available.saturating_sub(SUFFIX.len()));
+                if !prefix.is_empty() {
+                    output.push_str(prefix);
+                    output.push_str(SUFFIX);
+                    output.push('\n');
+                    next_offset = index + 1;
+                    line_clipped = true;
+                }
+            }
+            break;
+        }
+        output.push_str(line);
+        output.push('\n');
+        next_offset = index + 1;
+    }
+
+    let more_lines = next_offset < total;
+    if more_lines {
+        output.push_str(&format!(
+            "\n... [truncated: true; next_offset={next_offset}; use offset={next_offset} to continue]"
+        ));
+    } else if search_incomplete {
+        output.push_str(
+            "\n... [truncated: true; search reached an internal walk/result/output cap; narrow path or pattern for more]",
+        );
+    } else if line_clipped {
+        output.push_str(
+            "\n... [truncated: true; a rendered line was clipped; read the source file for the full line]",
+        );
+    } else {
+        output.push_str("\n[truncated: false]");
+    }
+    if search_incomplete && more_lines {
+        output.push_str(
+            "\n[search also reached an internal cap; narrow path or pattern for complete results]",
+        );
+    }
+    if line_clipped && more_lines {
+        output
+            .push_str("\n[one rendered line was clipped; read its source file for the full line]");
+    }
+    if start == total && offset > total {
+        output.push_str(&format!("\nNo returned lines at or after offset={offset}."));
+    }
+    output
+}
+
+fn utf8_prefix(value: &str, max_bytes: usize) -> &str {
+    let mut end = value.len().min(max_bytes);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
 }
 
 /// Best-effort count of files hidden by gitignore.
 fn count_ignored_files(canonical_search: &std::path::Path, unrestricted: bool) -> usize {
     fn count_with(canonical_search: &std::path::Path, unrestricted: bool, ignored: bool) -> usize {
+        let filter_root = canonical_search.to_path_buf();
         let walk = WalkBuilder::new(canonical_search)
             .hidden(false)
             .git_ignore(!ignored)
             .git_exclude(!ignored)
             .ignore(!ignored)
             .follow_links(false)
+            .filter_entry(move |entry| {
+                let path = entry.path();
+                if path == filter_root.as_path() {
+                    return true;
+                }
+                let Ok(relative) = path.strip_prefix(&filter_root) else {
+                    return true;
+                };
+                !relative.components().any(|component| {
+                    matches!(
+                        component,
+                        std::path::Component::Normal(name)
+                            if name == ".git" || name == ".codegg"
+                    )
+                })
+            })
             .build();
         let mut count = 0usize;
         for entry in walk.take(MAX_WALK_ENTRIES) {
@@ -451,6 +598,7 @@ struct SearchMetrics {
     max_active_workers: AtomicUsize,
     context_reads: AtomicUsize,
     files_skipped: AtomicUsize,
+    binary_skipped: AtomicUsize,
 }
 
 impl SearchMetrics {
@@ -462,6 +610,7 @@ impl SearchMetrics {
             max_active_workers: AtomicUsize::new(0),
             context_reads: AtomicUsize::new(0),
             files_skipped: AtomicUsize::new(0),
+            binary_skipped: AtomicUsize::new(0),
         }
     }
 
@@ -592,6 +741,19 @@ fn search_batch(
     Ok(results)
 }
 
+/// A NUL byte in the leading bytes means the file is binary, not text.
+fn is_binary_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buffer = [0u8; 8192];
+    let Ok(read) = file.read(&mut buffer) else {
+        return false;
+    };
+    buffer[..read].contains(&0)
+}
+
 fn search_file(
     path: &Path,
     matcher: &RegexMatcher,
@@ -599,6 +761,10 @@ fn search_file(
     control: Arc<SearchControl>,
     metrics: &SearchMetrics,
 ) -> Option<FileSearchResult> {
+    if is_binary_file(path) {
+        metrics.binary_skipped.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
     let mut searcher = Searcher::new();
     let mut sink = GrepSink::new(Arc::clone(&control));
     if let Err(error) = searcher.search_path(matcher, path, &mut sink) {
@@ -871,6 +1037,135 @@ mod tests {
             .expect("search fresh file");
         assert!(output.contains("nested/new.rs:1:pub fn first_use_marker() {}"));
         assert!(!output.contains("nested/new.rs: /"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn execute_paginates_rendered_lines_with_next_offset() {
+        let directory = tempdir().unwrap();
+        for (name, content) in [
+            ("a.txt", "needle a\n"),
+            ("b.txt", "needle b\n"),
+            ("c.txt", "needle c\n"),
+        ] {
+            fs::write(directory.path().join(name), content).unwrap();
+        }
+        let tool = GrepTool::new().with_allowed_root(directory.path().to_path_buf());
+        let first = tool
+            .execute(json!({
+                "pattern": "needle",
+                "path": directory.path().to_string_lossy(),
+                "limit": 1
+            }))
+            .await
+            .unwrap();
+        assert!(first.contains("a.txt:1:needle a"), "{first}");
+        assert!(!first.contains("b.txt:1:needle b"), "{first}");
+        assert!(first.contains("next_offset=1"), "{first}");
+
+        let second = tool
+            .execute(json!({
+                "pattern": "needle",
+                "path": directory.path().to_string_lossy(),
+                "offset": 1,
+                "limit": 1
+            }))
+            .await
+            .unwrap();
+        assert!(second.contains("b.txt:1:needle b"), "{second}");
+        assert!(!second.contains("a.txt:1:needle a"), "{second}");
+        assert!(second.contains("next_offset=2"), "{second}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn execute_paginates_context_lines_as_rendered_results() {
+        let directory = tempdir().unwrap();
+        fs::write(
+            directory.path().join("context.txt"),
+            "before one\nneedle first\nbetween\nneedle second\nafter two\n",
+        )
+        .unwrap();
+        let tool = GrepTool::new().with_allowed_root(directory.path().to_path_buf());
+        let first = tool
+            .execute(json!({
+                "pattern": "needle",
+                "path": directory.path().to_string_lossy(),
+                "context": 1,
+                "limit": 3
+            }))
+            .await
+            .unwrap();
+        assert!(first.contains(":1- before one"), "{first}");
+        assert!(first.contains(":2:needle first"), "{first}");
+        assert!(first.contains(":3- between"), "{first}");
+        assert!(first.contains("next_offset=3"), "{first}");
+
+        let second = tool
+            .execute(json!({
+                "pattern": "needle",
+                "path": directory.path().to_string_lossy(),
+                "context": 1,
+                "offset": 3,
+                "limit": 3
+            }))
+            .await
+            .unwrap();
+        assert!(second.contains(":4:needle second"), "{second}");
+        assert!(second.contains(":5- after two"), "{second}");
+        assert!(!second.contains(":2:needle first"), "{second}");
+    }
+
+    #[test]
+    fn grep_page_respects_byte_cap_and_clips_a_single_long_line() {
+        let lines = vec!["x".repeat(MAX_PAGE_OUTPUT_BYTES * 2)];
+        let output = render_grep_page("[searching 1 files]\n\n", &lines, 0, 10, false);
+        assert!(
+            output.len() <= MAX_PAGE_OUTPUT_BYTES,
+            "{} bytes",
+            output.len()
+        );
+        assert!(output.contains("line excerpt clipped"), "{output}");
+        assert!(output.contains("truncated: true"), "{output}");
+        assert!(!output.contains("next_offset="), "{output}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn grep_skips_codegg_git_and_binary_files() {
+        let directory = tempdir().unwrap();
+        fs::create_dir_all(directory.path().join("src")).unwrap();
+        fs::create_dir_all(directory.path().join(".codegg")).unwrap();
+        fs::create_dir_all(directory.path().join(".git")).unwrap();
+        fs::write(
+            directory.path().join("src/main.rs"),
+            "needle
+",
+        )
+        .unwrap();
+        fs::write(
+            directory.path().join(".codegg/artifact.json"),
+            "needle
+",
+        )
+        .unwrap();
+        fs::write(
+            directory.path().join(".git/index"),
+            "needle
+",
+        )
+        .unwrap();
+        let mut binary = b"needle\0binary".to_vec();
+        binary.extend_from_slice(b"\n");
+        fs::write(directory.path().join("blob.bin"), binary).unwrap();
+
+        let tool = GrepTool::new().with_allowed_root(directory.path().to_path_buf());
+        let output = tool
+            .execute(json!({"pattern": "needle", "include_ignored": true}))
+            .await
+            .expect("grep runs");
+        assert!(output.contains("src/main.rs"), "{output}");
+        assert!(!output.contains(".codegg"), "{output}");
+        assert!(!output.contains(".git"), "{output}");
+        assert!(!output.contains("blob.bin"), "{output}");
+        assert!(output.contains("binary file(s) skipped"), "{output}");
     }
 
     #[test]

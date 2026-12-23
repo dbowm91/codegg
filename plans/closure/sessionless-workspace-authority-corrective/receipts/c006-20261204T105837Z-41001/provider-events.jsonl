@@ -1,0 +1,19 @@
+{"event": "models_discovery", "timestamp_ns": 1796381970270572000}
+{"event": "completion_request", "model": "gpt-4o-mini", "stream": true, "timestamp_ns": 1796381971104388000}
+{"event": "stream_chunk", "marker": "C006_BEFORE_CLOSE", "timestamp_ns": 1796381971104684000}
+{"event": "completion_request", "model": "gpt-4o-mini", "stream": true, "timestamp_ns": 1796381971330325000}
+{"event": "stream_chunk", "marker": "C006_BEFORE_CLOSE", "timestamp_ns": 1796381971330600000}
+{"event": "marker_observed", "marker": "close.marker", "timestamp_ns": 1796381972864314000}
+{"event": "stream_chunk", "marker": "C006_DURING_CLOSE", "timestamp_ns": 1796381972864590000}
+{"event": "marker_observed", "marker": "close.marker", "timestamp_ns": 1796381972865068000}
+{"event": "stream_chunk", "marker": "C006_DURING_CLOSE", "timestamp_ns": 1796381972865188000}
+{"event": "marker_observed", "marker": "reopen.marker", "timestamp_ns": 1796381993129358000}
+{"event": "stream_chunk", "marker": "C006_AFTER_REOPEN", "timestamp_ns": 1796381993129737000}
+{"event": "marker_observed", "marker": "finish.marker", "timestamp_ns": 1796381993129859000}
+{"event": "stream_chunk", "marker": "C006_COMPLETE", "timestamp_ns": 1796381993129948000}
+{"event": "stream_done", "timestamp_ns": 1796381993130016000}
+{"event": "marker_observed", "marker": "reopen.marker", "timestamp_ns": 1796381993149237000}
+{"event": "stream_chunk", "marker": "C006_AFTER_REOPEN", "timestamp_ns": 1796381993149439000}
+{"event": "marker_observed", "marker": "finish.marker", "timestamp_ns": 1796381993149552000}
+{"event": "stream_chunk", "marker": "C006_COMPLETE", "timestamp_ns": 1796381993149665000}
+{"event": "stream_done", "timestamp_ns": 1796381993149763000}

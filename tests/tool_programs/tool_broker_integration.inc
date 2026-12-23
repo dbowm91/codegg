@@ -104,6 +104,9 @@ struct ReadTool;
 
 #[async_trait]
 impl Tool for ReadTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "read"
     }
@@ -134,6 +137,9 @@ struct LargeOutputTool;
 
 #[async_trait]
 impl Tool for LargeOutputTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "large_output"
     }
@@ -156,6 +162,9 @@ struct DeniedTool;
 
 #[async_trait]
 impl Tool for DeniedTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "denied"
     }
@@ -178,6 +187,9 @@ struct TimeoutTool;
 
 #[async_trait]
 impl Tool for TimeoutTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "timeout"
     }
@@ -201,6 +213,9 @@ struct ProgrammaticTool;
 
 #[async_trait]
 impl Tool for ProgrammaticTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "programmatic"
     }
@@ -947,7 +962,7 @@ async fn broker_contract_read_only_palette_programmatic() {
     let registry = make_registry();
     let broker = ToolBroker::new(&registry);
 
-    // M006: read, grep, glob are now DirectOrProgrammatic with ReadOnly effect
+    // Read, grep, glob are now DirectOrProgrammatic with ReadOnly effect
     let programmable_tools = ["grep", "glob", "read"];
     for name in programmable_tools {
         if let Some(contract) = broker.catalog().get(name) {

@@ -1,0 +1,25 @@
+{
+  "captured_at": "2026-12-04T11:50:47.393857+00:00",
+  "commands": [
+    {
+      "exit_code": 0,
+      "label": "validate-isolated-config"
+    },
+    {
+      "exit_code": 0,
+      "label": "launch-first"
+    },
+    {
+      "exit_code": 1,
+      "label": "stop-isolated-codegg-daemon"
+    }
+  ],
+  "config_validation": {
+    "exit_code": 0,
+    "stderr": ""
+  },
+  "exception": "TypeError('expected str, bytes or os.PathLike object, not int')",
+  "provider": "loopback-only deterministic OpenAI-compatible stub",
+  "run_dir": "plans/closure/sessionless-workspace-authority-corrective/receipts/c005-20261204T115046Z-8307",
+  "verdict": "setup-or-cycle-error"
+}

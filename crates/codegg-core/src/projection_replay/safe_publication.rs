@@ -11,7 +11,7 @@ pub enum SafePublicationClass {
 
 pub fn classify(event: &CoreEvent) -> SafePublicationClass {
     match event {
-        // M003 (ADR-0038): the prompt-queue projection carries **user prompt
+        // The prompt-queue projection carries **user prompt
         // text**, so it is `ClientLocal`, never `Safe`.
         //
         // `Safe` would be a real widening. The `UserPromptQueueList` *request*
@@ -38,7 +38,7 @@ pub fn classify(event: &CoreEvent) -> SafePublicationClass {
         CoreEvent::AgentRunProgress { .. } => SafePublicationClass::Safe,
         CoreEvent::AgentRunTerminal { .. } => SafePublicationClass::Safe,
         CoreEvent::AgentRunControlUpdated { .. } => SafePublicationClass::Safe,
-        // M002: the transcript-advanced hint carries a run id, a committed
+        // The transcript-advanced hint carries a run id, a committed
         // ordinal, and a flag. No text, no tool arguments, no reasoning, no
         // credentials — so it is classified like the rest of the run
         // family. The transcript *body* still crosses only through the
@@ -66,14 +66,14 @@ pub fn classify(event: &CoreEvent) -> SafePublicationClass {
         CoreEvent::HumanShellRunUpserted { .. } => SafePublicationClass::Safe,
         CoreEvent::ToolContractsUpdated { .. } => SafePublicationClass::Safe,
         CoreEvent::PluginCatalogueUpdated { .. } => SafePublicationClass::Safe,
-        // M007-H (D3): the daemon owns the plan, so the published plan is
+        // The daemon owns the plan, so the published plan is
         // the daemon's own state.
         CoreEvent::WorkPlanUpdated { .. } => SafePublicationClass::Safe,
         CoreEvent::ProjectRegistered { .. } => SafePublicationClass::Safe,
         CoreEvent::ProjectRestored { .. } => SafePublicationClass::Safe,
         CoreEvent::ProjectDeleted { .. } => SafePublicationClass::Safe,
         CoreEvent::ProjectUpdated { .. } => SafePublicationClass::Safe,
-        // M006-B: diagnostics carry source messages, code, and snippets, so
+        // Diagnostics carry source messages, code, and snippets, so
         // publishing them `Safe` is only correct because they are gated at
         // `file.read` rather than the generic projection stream's
         // `Opaque + project.observe`. That gate lives on
@@ -81,10 +81,8 @@ pub fn classify(event: &CoreEvent) -> SafePublicationClass {
         // request precisely because the generic subscribe cannot express a
         // `file.read` requirement.
         //
-        // If that subscribe variant were ever removed or re-pointed at the
-        // generic gate, this class would become a disclosure regression. The
-        // coupling is deliberate and worth stating rather than leaving as a
-        // coincidence.
+        // Keep this class paired with the dedicated subscribe gate, which
+        // enforces the `file.read` requirement.
         CoreEvent::LspDiagnosticsUpdated { .. } => SafePublicationClass::Safe,
         CoreEvent::TurnReasoningDelta { .. } => SafePublicationClass::Internal,
         CoreEvent::ConnectionRotated { .. } => SafePublicationClass::Sensitive,
@@ -95,6 +93,10 @@ pub fn classify(event: &CoreEvent) -> SafePublicationClass {
         CoreEvent::SnapshotModels { .. } => SafePublicationClass::Safe,
         CoreEvent::ProjectArchived { .. } => SafePublicationClass::Safe,
         CoreEvent::ProjectHealthChanged { .. } => SafePublicationClass::Safe,
+        // Remote host status is live runtime state (ids plus stable status
+        // tokens only). It is delivered live and never persisted as history.
+        CoreEvent::RemoteHostStatusChanged { .. } => SafePublicationClass::Internal,
+        CoreEvent::RemoteHostRemoved { .. } => SafePublicationClass::Internal,
         CoreEvent::PluginUiEffect { .. } => SafePublicationClass::Internal,
         CoreEvent::JobQueued { .. } => SafePublicationClass::Safe,
         CoreEvent::JobBlocked { .. } => SafePublicationClass::Safe,
@@ -121,14 +123,14 @@ pub fn classify(event: &CoreEvent) -> SafePublicationClass {
         CoreEvent::ToolProgramUpdated { .. } => SafePublicationClass::Safe,
         CoreEvent::QuestionPending { .. } => SafePublicationClass::Safe,
         CoreEvent::ConvergenceUpserted { .. } => SafePublicationClass::Safe,
-        // M002: terminal-state notice carries only the handle plus exit
+        // Terminal-state notice carries only the handle plus exit
         // code/signal. No output bytes, no secrets: safe to publish.
         CoreEvent::InteractiveProcessExited { .. } => SafePublicationClass::Safe,
-        // Presence M001: update carries only the project id, no
+        // Update carries only the project id, no
         // collaborator detail. Receivers re-fetch through the authorized
         // snapshot path; the event itself never leaks membership.
         CoreEvent::PresenceUpdated { .. } => SafePublicationClass::Safe,
-        // Collaboration M001: committed/edited events carry the
+        // Committed/edited events carry the
         // secret-redacted message to project subscribers (the daemon
         // publishes per-project and receivers re-fetch through the
         // authorized history/sync path on doubt). Redacted/composing
@@ -137,35 +139,35 @@ pub fn classify(event: &CoreEvent) -> SafePublicationClass {
         CoreEvent::ChatMessageEdited { .. } => SafePublicationClass::Safe,
         CoreEvent::ChatMessageRedacted { .. } => SafePublicationClass::Safe,
         CoreEvent::ChatComposingUpdated { .. } => SafePublicationClass::Safe,
-        // Collaboration M003: action hint carries the bounded action
+        // Action hint carries the bounded action
         // projection (ids/kind/title/status only) to project
         // subscribers; prompts stay in the canonical job store.
         CoreEvent::ChatActionUpdated { .. } => SafePublicationClass::Safe,
-        // Team collaboration corrective M002: policy hint carries
+        // Policy hint carries
         // project/channel ids and the new revision only. Receivers
         // re-fetch through the authorized policy get/list path; the
         // event itself never carries override content.
         CoreEvent::ChatPolicyChanged { .. } => SafePublicationClass::Safe,
-        // Team collaboration corrective M003: membership/principal/token
+        // Membership/principal/token
         // hints carry ids and the new revision only. Receivers re-fetch
         // through the authorized list path; the events never carry
         // token digests, plaintext, display names, or chat content.
         CoreEvent::TeamMembershipChanged { .. } => SafePublicationClass::Safe,
         CoreEvent::TeamPrincipalChanged { .. } => SafePublicationClass::Safe,
         CoreEvent::TeamTokenChanged { .. } => SafePublicationClass::Safe,
-        // Work Orders M001: change hints carry identity, change kind,
+        // Change hints carry identity, change kind,
         // and revision only. Receivers re-fetch through the authorized
         // get/list path; the event itself never carries prompt bodies,
         // secrets, or reasoning.
         CoreEvent::WorkOrderChanged { .. } => SafePublicationClass::Safe,
         CoreEvent::WorkOrderLaneChanged { .. } => SafePublicationClass::Safe,
-        // Work Orders M002: occurrence hints carry identity, change kind,
+        // Occurrence hints carry identity, change kind,
         // and state only (never prompt bodies, secrets, or reasoning).
         CoreEvent::WorkOrderOccurrenceChanged { .. } => SafePublicationClass::Safe,
-        // Work Orders M005: trigger hints carry trigger identity, change
+        // Trigger hints carry trigger identity, change
         // kind, and effective status only (never secrets or verifiers).
         CoreEvent::WorkOrderTriggerChanged { .. } => SafePublicationClass::Safe,
-        // Team collaboration corrective M004: control hints carry
+        // Control hints carry
         // session/turn/controller ids, revision, and the action only.
         // Receivers re-fetch through the authorized control get path;
         // the events never carry credentials or device secrets.
@@ -176,12 +178,15 @@ pub fn classify(event: &CoreEvent) -> SafePublicationClass {
         // the tool surface and already reads back through the authorized
         // todo path, so it is classified Safe rather than Internal.
         CoreEvent::TodoListUpdated { .. } => SafePublicationClass::Safe,
-        // C004: durable background completion hint carries identity, kind,
+        // Durable background completion hint carries identity, kind,
         // terminal status, and a bounded redacted summary only. Receivers
         // re-fetch the full notice through the authorized job/watch path
         // on doubt; the event itself never carries stdout, credentials,
         // raw CI logs, or remote instructions.
         CoreEvent::BackgroundJobCompleted { .. } => SafePublicationClass::Safe,
+        // Attention notifications carry identity, class and a bounded label
+        // only, and are delivered live over raw transport — never projected.
+        CoreEvent::AttentionNotification { .. } => SafePublicationClass::Internal,
     }
 }
 
@@ -243,6 +248,7 @@ pub fn has_safe_origin(event: &CoreEvent) -> bool {
         CoreEvent::SessionControlChanged { session_id, .. } => !session_id.is_empty(),
         CoreEvent::SessionControlRequested { session_id, .. } => !session_id.is_empty(),
         CoreEvent::BackgroundJobCompleted { session_id, .. } => !session_id.is_empty(),
+        CoreEvent::AttentionNotification { session_id, .. } => !session_id.is_empty(),
         _ => false,
     }
 }
@@ -343,6 +349,7 @@ mod tests {
             CoreEvent::FileChanged {
                 path: "f".into(),
                 action: "modified".into(),
+                workspace_id: None,
             },
             CoreEvent::RunStarted {
                 session_id: "s".into(),
@@ -690,6 +697,21 @@ mod tests {
                 ordinal: 12,
                 recording_stopped: false,
             },
+            CoreEvent::AttentionNotification {
+                session_id: "s".into(),
+                project_id: "p".into(),
+                class: codegg_protocol::core::AttentionClass::AgentQuestion,
+                label: "Project / Session".into(),
+            },
+            CoreEvent::RemoteHostStatusChanged {
+                host_id: "rh_1".into(),
+                status: "error".into(),
+                status_detail: Some("auth_failed".into()),
+                unauthenticated_fingerprints: Vec::new(),
+            },
+            CoreEvent::RemoteHostRemoved {
+                host_id: "rh_1".into(),
+            },
         ];
 
         for event in &events {
@@ -706,6 +728,31 @@ mod tests {
                 event
             );
         }
+    }
+
+    #[test]
+    fn attention_notification_is_internal_and_requires_a_session_origin() {
+        let event = CoreEvent::AttentionNotification {
+            session_id: "s".into(),
+            project_id: "p".into(),
+            class: codegg_protocol::core::AttentionClass::AgentQuestion,
+            label: "Project / Session".into(),
+        };
+        assert_eq!(classify(&event), SafePublicationClass::Internal);
+        assert!(!is_persistent(classify(&event)));
+        assert_eq!(
+            visibility_for_class(classify(&event)),
+            VisibilityClass::Internal
+        );
+        assert!(has_safe_origin(&event));
+
+        let empty_origin = CoreEvent::AttentionNotification {
+            session_id: String::new(),
+            project_id: "p".into(),
+            class: codegg_protocol::core::AttentionClass::AgentFailed,
+            label: "Project / Session".into(),
+        };
+        assert!(!has_safe_origin(&empty_origin));
     }
 
     #[test]
@@ -731,6 +778,15 @@ mod tests {
                         message: "m".into(),
                     },
                 ),
+            },
+            CoreEvent::RemoteHostStatusChanged {
+                host_id: "rh_1".into(),
+                status: "connected".into(),
+                status_detail: None,
+                unauthenticated_fingerprints: Vec::new(),
+            },
+            CoreEvent::RemoteHostRemoved {
+                host_id: "rh_1".into(),
             },
         ];
         for event in &events {

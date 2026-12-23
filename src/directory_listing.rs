@@ -1,4 +1,4 @@
-//! C005 (ADR-0022): the single daemon-neutral workspace directory walker.
+//! The single daemon-neutral workspace directory walker.
 //!
 //! This module owns the bounded traversal that both the TUI navigator and
 //! the daemon-owned `WorkspaceDirectoryList` handler execute. There is
@@ -75,8 +75,8 @@ pub fn is_depth_stop_reason(reason: &str) -> bool {
 ///
 /// This bounds one **listing**, which is one directory scope. It is not a cap
 /// on the size of a repository: browsing past it is `l`, which re-walks a
-/// subtree against this same budget. The number is unchanged from C002
-/// deliberately — with [`MAX_LISTING_DEPTH`] bounding the embedding, the
+/// subtree against this same budget. The number is deliberately unchanged:
+/// with [`MAX_LISTING_DEPTH`] bounding the embedding, the
 /// retained count is dominated by the breadth of the listed scope rather than
 /// the depth of the workspace, so raising it would buy payload without buying
 /// reach.
@@ -287,7 +287,7 @@ fn walk(
         // unreadable, and iterator-error entries all cost scanning even
         // though they retain nothing.
         //
-        // C005 fix: a bound hit here must `break`, not `return`. Returning
+        // Fix: a bound hit here must `break`, not `return`. Returning
         // skips the flush loops below and blanks the entries retained so
         // far — a node-budget truncation always presented an empty tree.
         // Breaking keeps everything retained up to the bound alongside the
@@ -337,7 +337,7 @@ fn walk(
     }
 
     for (name, path) in directories {
-        // Same C005 flush rule as above: stop descending, but still emit
+        // Same flush rule as above: stop descending, but still emit
         // the siblings retained so far with the truncation reason.
         if cancel.load(Ordering::Relaxed) {
             listing.truncated = true;

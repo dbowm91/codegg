@@ -1,4 +1,4 @@
-//! Project picker and tab navigation commands (Milestone 2).
+//! Project picker and tab navigation commands.
 //!
 //! Handles the project picker dialog, tab switching, session listing,
 //! and one-off registration workflows. All async operations use the
@@ -94,7 +94,7 @@ pub(crate) fn open_or_focus_project(
     // Check capacity
     if app.project_tabs.is_at_capacity() {
         app.messages_state.toasts.error(&format!(
-            "Project tab limit reached ({}). Close another tab to open this project.",
+            "Project tab limit reached ({}).",
             MAX_OPEN_PROJECT_TABS
         ));
         return;
@@ -148,12 +148,14 @@ pub(crate) fn switch_active_tab(app: &mut App, target_tab_id: &crate::app::state
 
     // Set the tab active
     app.project_tabs.set_active(target_tab_id);
+    app.workspace_changes_state.reset();
     let project_scope = app.active_project_id().map(str::to_string);
     app.sidebar.set_project_scope(project_scope.as_deref());
     // Project-local command discovery follows the newly active tab. This
     // refresh is synchronous and uses the captured tab root; no process
     // directory mutation is involved.
     app.refresh_project_command_registry();
+    crate::commands::manifest_restore::maybe_restore_editor(app);
 
     // Check if the target has a session to load
     let target_session = app
@@ -255,7 +257,7 @@ pub(crate) fn switch_active_tab(app: &mut App, target_tab_id: &crate::app::state
         app.view_switch.cancel();
     }
 
-    // Presence M002: rapid switching must not leak one project's
+    // Rapid switching must not leak one project's
     // collaborators into another. Trigger a bounded refresh for the new
     // active project; the reducer keys by project_id and drops stale
     // completions from the previous tab.
@@ -398,9 +400,10 @@ pub(crate) fn apply_project_get_loaded(
     match workspaces.len() {
         0 => {
             // No workspaces — create a compat tab with project_id only
-            app.messages_state
-                .toasts
-                .info("Project has no workspaces — using compat fallback");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Stats,
+                vec!["Project has no workspaces — using compat fallback".to_string()],
+            );
             open_or_focus_project(
                 app,
                 target_project_id,
@@ -744,7 +747,7 @@ pub(crate) fn begin_lifecycle_from(
     // Recreating an open picker would drop the filter the caller is looking at.
     if app.dialog_state.project_picker.is_none() {
         if crate::commands::workspace_dashboard::is_workspace_view_active(app) {
-            let transport_local = matches!(app.ui_state.mode, crate::app::state::AppMode::Embedded);
+            let transport_local = !app.is_ws_attach_transport();
             let catalog_generation = app.project_catalog.list_request.request_id();
             let mut picker =
                 crate::app::state::ProjectPickerState::new(transport_local, catalog_generation);
@@ -1042,9 +1045,7 @@ pub(crate) fn apply_project_update_finished(
         previous_display_name.unwrap_or_default(),
         previous_root.unwrap_or_default(),
     );
-    app.messages_state
-        .toasts
-        .info("Project renamed and directory rebound");
+
     app.refresh_project_catalog();
 }
 
@@ -1112,7 +1113,6 @@ pub(crate) fn start_project_lifecycle(
                 return Some(TuiCommand::ProjectLifecycleFinished {
                     picker_request_id,
                     project_id,
-                    restored: restore,
                     error: Some("Core unavailable".to_string()),
                 });
             };
@@ -1139,7 +1139,6 @@ pub(crate) fn start_project_lifecycle(
             Some(TuiCommand::ProjectLifecycleFinished {
                 picker_request_id,
                 project_id,
-                restored: restore,
                 error,
             })
         },
@@ -1150,7 +1149,6 @@ pub(crate) fn apply_project_lifecycle_finished(
     app: &mut App,
     picker_request_id: u64,
     project_id: String,
-    restored: bool,
     error: Option<String>,
 ) {
     let Some(picker) = app.dialog_state.project_picker.as_mut() else {
@@ -1167,11 +1165,6 @@ pub(crate) fn apply_project_lifecycle_finished(
         picker.phase = crate::app::state::PickerPhase::Error;
     } else {
         picker.reset_to_catalog();
-        app.messages_state.toasts.info(if restored {
-            "Project reactivated"
-        } else {
-            "Project deactivated"
-        });
     }
     app.refresh_project_catalog();
 }
@@ -1329,10 +1322,13 @@ pub(crate) fn apply_project_deleted(app: &mut App, project_id: &str, deleted_ses
         }
     }
     app.presence.clear_project(project_id);
-    app.messages_state.toasts.info(&format!(
-        "Project destroyed; {deleted_session_count} session{} permanently deleted",
-        if deleted_session_count == 1 { "" } else { "s" }
-    ));
+    app.show_short_or_info(
+        crate::components::dialogs::info::InfoType::Stats,
+        vec![format!(
+            "Project destroyed; {deleted_session_count} session{} permanently deleted",
+            if deleted_session_count == 1 { "" } else { "s" }
+        )],
+    );
     app.schedule_manifest_save();
     app.refresh_project_catalog();
 }
@@ -1462,8 +1458,7 @@ pub(crate) fn previous_project_tab(app: &mut App) {
 /// Close the active project tab. If the last tab is closed, creates
 /// a fallback tab. Never sends daemon-side delete/archive requests.
 ///
-/// Milestone 3: also drops the routing registry entries for the
-/// closed tab and cancels any tasks scoped to that tab.
+/// Closing the tab also drops its routing entries and cancels tab-scoped tasks.
 pub(crate) fn close_active_project_tab(app: &mut App) {
     let current_id = match app.project_tabs.active_tab_id().cloned() {
         Some(id) => id,
@@ -1503,7 +1498,7 @@ pub(crate) fn close_active_project_tab(app: &mut App) {
         app.project_tabs.close_fallback_tab();
     }
 
-    // Presence M002: drop the cached presence when no remaining tab
+    // Drop the cached presence when no remaining tab
     // holds the closed project. Inactive-tab state stays bounded and
     // closed projects never leak into the new active tab.
     if let Some(pid) = closing_project {
@@ -1526,11 +1521,7 @@ pub(crate) fn close_active_project_tab(app: &mut App) {
 
 /// Start registering a workspace by path (local only).
 pub(crate) fn start_register_workspace(app: &mut App, path: String) {
-    // Gate: only Embedded (in-process) TUI mode is trusted for raw
-    // path registration. RemoteCore (TUI talking to a daemon over
-    // socket/WebSocket) must not be able to register raw paths because
-    // the daemon may be on a different filesystem.
-    if !matches!(app.ui_state.mode, crate::app::state::AppMode::Embedded) {
+    if app.is_ws_attach_transport() {
         app.messages_state
             .toasts
             .error("Raw path registration requires a local TUI context");
@@ -1619,7 +1610,6 @@ pub(crate) fn apply_project_registered(
     let _ = project_id;
 
     if let Some(err) = error {
-        app.messages_state.toasts.error(&err);
         picker.last_error = Some(err);
         picker.phase = crate::app::state::PickerPhase::Error;
         return;
@@ -1649,4 +1639,84 @@ pub(crate) fn apply_project_registered(
         ),
         Some(std::path::PathBuf::from(workspace_root)),
     );
+}
+
+#[cfg(test)]
+mod picker_transport_tests {
+    use super::*;
+
+    fn socket_app() -> App {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.ui_state.mode = crate::app::state::AppMode::RemoteCore {
+            endpoint: "unix:///tmp/core.sock".into(),
+        };
+        app
+    }
+
+    #[test]
+    fn project_picker_open_uses_transport_identity() {
+        let mut socket = socket_app();
+        socket.open_project_picker();
+        assert!(
+            socket
+                .dialog_state
+                .project_picker
+                .as_ref()
+                .unwrap()
+                .transport_local
+        );
+
+        let mut attach = socket_app();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        attach.remote_send_tx = Some(tx);
+        attach.open_project_picker();
+        assert!(
+            !attach
+                .dialog_state
+                .project_picker
+                .as_ref()
+                .unwrap()
+                .transport_local
+        );
+    }
+
+    #[test]
+    fn workspace_inline_picker_uses_transport_identity() {
+        let mut socket = socket_app();
+        socket
+            .ui_state
+            .routes
+            .navigate_to(crate::route::Route::Workspace);
+        socket.dialog_state.workspace_dashboard =
+            Some(crate::app::state::workspace_dashboard::WorkspaceDashboardState::new(None, 0));
+        assert!(begin_lifecycle_from(
+            &mut socket,
+            ProjectLifecycleEntry::Register,
+            None
+        ));
+        let picker = socket.dialog_state.project_picker.as_ref().unwrap();
+        assert!(picker.transport_local);
+        assert_eq!(
+            picker.phase,
+            crate::app::state::PickerPhase::RegistrationInput
+        );
+
+        let mut attach = socket_app();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        attach.remote_send_tx = Some(tx);
+        attach
+            .ui_state
+            .routes
+            .navigate_to(crate::route::Route::Workspace);
+        attach.dialog_state.workspace_dashboard =
+            Some(crate::app::state::workspace_dashboard::WorkspaceDashboardState::new(None, 0));
+        assert!(begin_lifecycle_from(
+            &mut attach,
+            ProjectLifecycleEntry::Register,
+            None
+        ));
+        let picker = attach.dialog_state.project_picker.as_ref().unwrap();
+        assert!(!picker.transport_local);
+        assert_eq!(picker.phase, crate::app::state::PickerPhase::Error);
+    }
 }

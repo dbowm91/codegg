@@ -1,4 +1,4 @@
-//! M015 monotonic replay merge and active-child recovery invariants.
+//! Monotonic replay merge and active-child recovery invariants.
 
 use codegg_core::tool_program::{
     compile_program, CallRequest, CallResult, CompletedCall, InterpreterCheckpoint,

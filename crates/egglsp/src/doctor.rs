@@ -5,6 +5,7 @@
 //! surface. Does **not** start any LSP server.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +26,11 @@ pub struct LspDoctorReport {
     pub root_markers_found: Vec<String>,
     /// Detected language from file extension.
     pub detected_language: Option<String>,
+    pub matched_file_type: Option<String>,
+    pub matched_file_type_kind: Option<String>,
+    pub language_sources: Vec<String>,
+    pub server_sources: Vec<String>,
+    pub catalog_problems: Vec<String>,
     /// Server profile that would be used.
     pub server_profile: Option<String>,
     /// Active server key if already running.
@@ -83,7 +89,38 @@ pub async fn build_doctor_report(
         .ok()
         .map(|p| p.display().to_string());
 
-    let root_diag = crate::root::diagnose_root(input_path, allowed_root);
+    let catalog = service
+        .map(|svc| Arc::clone(svc.language_catalog()))
+        .unwrap_or_else(|| Arc::new(crate::catalog::LanguageCatalog::built_in().clone()));
+    let root_diag =
+        crate::root::diagnose_root_with_catalog(input_path, allowed_root, catalog.as_ref());
+    let detected = catalog.detect(&root_diag.input_path);
+    let matched_file_type = detected.map(|detected| detected.file_type.value.clone());
+    let matched_file_type_kind = detected.map(|detected| match detected.file_type.kind {
+        crate::catalog::CatalogFileTypeKind::Extension => "extension".to_string(),
+        crate::catalog::CatalogFileTypeKind::Glob => "glob".to_string(),
+    });
+    let language_sources = detected
+        .map(|detected| {
+            detected
+                .language
+                .sources
+                .iter()
+                .map(|(key, source)| format!("{key}: {} ({})", source.layer, source.path.display()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let server_sources = detected
+        .and_then(|detected| catalog.server_for_language(&detected.language.name))
+        .map(|server| {
+            server
+                .sources
+                .iter()
+                .map(|(key, source)| format!("{key}: {} ({})", source.layer, source.path.display()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let catalog_problems = catalog.problems().to_vec();
 
     let mut issues = root_diag.issues.clone();
     let mut remediation = Vec::new();
@@ -183,6 +220,11 @@ pub async fn build_doctor_report(
         selected_root: root_diag.selected_root,
         root_markers_found: root_diag.root_markers_found,
         detected_language: root_diag.detected_language,
+        matched_file_type,
+        matched_file_type_kind,
+        language_sources,
+        server_sources,
+        catalog_problems,
         server_profile: root_diag.server_profile,
         active_server_key,
         operational_state,
@@ -242,6 +284,19 @@ pub fn render_doctor_report(report: &LspDoctorReport) -> String {
         lines.push(format!("  Server profile: {profile}"));
     } else {
         lines.push("  Server profile: (none)".to_string());
+    }
+
+    if let (Some(kind), Some(value)) = (&report.matched_file_type_kind, &report.matched_file_type) {
+        lines.push(format!("  Matched file type: {kind} {value}"));
+    }
+    for source in &report.language_sources {
+        lines.push(format!("  Language source: {source}"));
+    }
+    for source in &report.server_sources {
+        lines.push(format!("  Server source: {source}"));
+    }
+    for problem in &report.catalog_problems {
+        lines.push(format!("  Language config: {problem}"));
     }
 
     // Active server info.
@@ -547,7 +602,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Phase 13-17 corrective verification: doctor behavior coverage.
+    // Doctor behavior and observability coverage.
     // These tests exercise the doctor surface for read-only invariants,
     // common failure modes, and observability snapshot integration.
     // No test in this block starts an LSP server.
@@ -761,5 +816,82 @@ mod tests {
         let rendered = render_doctor_report(&report);
         assert!(rendered.contains("Observability:"));
         assert!(rendered.contains("Active clients: 0"));
+    }
+
+    #[test]
+    fn doctor_report_uses_the_service_catalog_and_renders_provenance_and_problems() {
+        let tmp = TempDir::new().unwrap();
+        let source_path = tmp.path().join(".codegg/languages.toml");
+        fs::write(tmp.path().join("CUSTOM_ROOT"), "").unwrap();
+        let file = tmp.path().join("source.m001custom");
+        fs::write(&file, "").unwrap();
+        let project_source = crate::catalog::CatalogValueSource {
+            layer: "project".into(),
+            path: source_path.clone(),
+        };
+        let global_source = crate::catalog::CatalogValueSource {
+            layer: "global".into(),
+            path: Path::new("global-languages.toml").to_path_buf(),
+        };
+        let catalog = crate::catalog::LanguageCatalog::from_declarations(
+            [crate::catalog::CatalogLanguageDeclaration {
+                name: "m001-custom".into(),
+                language_id: Some("m001-wire-id".into()),
+                file_types: Some(vec![crate::catalog::CatalogFileTypeInput::Extension(
+                    "m001custom".into(),
+                )]),
+                roots: Some(vec!["CUSTOM_ROOT".into()]),
+                language_servers: Some(vec!["m001-custom-server".into()]),
+                sources: [("file-types".into(), project_source.clone())].into(),
+                ..Default::default()
+            }],
+            [crate::catalog::CatalogServerDeclaration {
+                name: "m001-custom-server".into(),
+                command: Some("m001-lsp".into()),
+                sources: [("command".into(), global_source)].into(),
+                ..Default::default()
+            }],
+            vec![format!(
+                "{}: language-server.m001-custom-server.command: refused in project layer",
+                source_path.display()
+            )],
+        );
+        let service = crate::service::LspService::new_arc_with_catalog_and_process_authority(
+            crate::config::LspConfig::default(),
+            std::sync::Arc::new(crate::launch::DirectLspProcessLauncher),
+            None,
+            std::sync::Arc::new(catalog),
+        );
+
+        let report = futures_executor::block_on(build_doctor_report(
+            &file,
+            None,
+            Some(&service),
+            "disabled",
+            0,
+            0,
+            0,
+            None,
+        ));
+        assert_eq!(report.detected_language.as_deref(), Some("m001-custom"));
+        assert_eq!(report.matched_file_type.as_deref(), Some("m001custom"));
+        assert_eq!(report.server_profile.as_deref(), Some("m001-custom-server"));
+        assert!(report
+            .language_sources
+            .iter()
+            .any(|source| source.starts_with("file-types: project")));
+        assert!(report
+            .server_sources
+            .iter()
+            .any(|source| source.starts_with("command: global")));
+        assert!(report
+            .catalog_problems
+            .iter()
+            .any(|problem| problem.contains("refused in project layer")));
+        let rendered = render_doctor_report(&report);
+        assert!(rendered.contains("Matched file type: extension m001custom"));
+        assert!(rendered.contains("Language source: file-types: project"));
+        assert!(rendered.contains("Server source: command: global"));
+        assert!(rendered.contains("Language config:"));
     }
 }

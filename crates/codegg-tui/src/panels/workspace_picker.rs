@@ -1,4 +1,4 @@
-//! M009: the Workspace picker side panel.
+//! The Workspace picker side panel.
 //!
 //! A bespoke surface in the column: the project catalog with its own
 //! NOR/INS filter, and `Enter` opens or focuses the selected project's tab.
@@ -63,6 +63,10 @@ impl WorkspacePickerPanel {
 }
 
 impl Component for WorkspacePickerPanel {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         match key.code {
             KeyCode::Char('i') if key.modifiers.is_empty() && !self.insert => {

@@ -121,7 +121,7 @@ pub struct HumanShellRunListDto {
 
 /// One staged human-shell evidence, named by the run the daemon owns.
 ///
-/// M007-I (work packages D and E): the frontend names the **run** and the
+/// The frontend names the **run** and the
 /// question. It never carries the bytes: the daemon reads its own run
 /// bytes, assembles the evidence and redacts it, so the evidence and its
 /// redaction are the daemon's own.

@@ -1,6 +1,6 @@
-//! Long-horizon M004 — context-epoch reset and structured handoff integration.
+//! Context-epoch reset and structured handoff integration.
 //!
-//! Deterministic coverage for the M004 acceptance matrix without a live
+//! Deterministic coverage for the acceptance matrix without a live
 //! provider: WorkPlan checkpoint provenance bounds, revision revalidation,
 //! epoch policy matrix, fresh-context reconstruction with the single-frame
 //! invariant, phase-boundary → fresh epoch → continue next WorkItem,
@@ -126,7 +126,7 @@ fn unsupported_profile() -> codegg_core::model_profile::types::ResolvedModelProf
     infer_builtin_profile("minimax/minimax-2.7")
 }
 
-// ── Work package A: checkpoint WorkPlan provenance ────────────────────────
+// ── Checkpoint WorkPlan provenance ──────────────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn checkpoint_carries_bounded_work_plan_provenance() {
@@ -141,7 +141,7 @@ async fn checkpoint_carries_bounded_work_plan_provenance() {
     let bytes = serde_json::to_string(&provenance).unwrap().len();
     assert!(bytes <= 4096, "provenance must stay bounded, got {bytes}");
 
-    // Snapshot carries it; payload validates through the M001 store contract.
+    // Snapshot carries it; payload validates through the store contract.
     let ledger = ContextLedgerState::new();
     let messages = vec![user("migrate checkout flow")];
     let snapshot = assemble_continuation_snapshot(ContinuationAssemblyInput {
@@ -225,7 +225,7 @@ async fn checkpoint_rejects_stale_work_plan_install() {
     );
 }
 
-// ── Work package B: epoch policy ──────────────────────────────────────────
+// ── Epoch policy ───────────────────────────────────────────────────────
 
 #[test]
 fn epoch_policy_decision_matrix() {
@@ -299,7 +299,7 @@ fn unsupported_profiles_remain_on_normal_compaction() {
     )));
 }
 
-// ── Work package C: fresh-context reconstruction ──────────────────────────
+// ── Fresh-context reconstruction ───────────────────────────────────────
 
 #[test]
 fn fresh_context_single_frame_and_tool_contracts() {
@@ -525,7 +525,7 @@ fn recent_steering_preserved_after_old_checkpoint() {
     assert!(visible.contains("latest steering correction"));
 }
 
-// ── Work package D: restart/diagnostics ────────────────────────────────────
+// ── Restart and diagnostics ────────────────────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn restart_after_fresh_epoch_preserves_lineage() {
@@ -793,7 +793,7 @@ async fn old_checkpoint_without_work_plan_renders_safely() {
     let pool = common::pool::isolated_pool().await;
     let session_id = "sess-epoch-legacy";
     seed_session(&pool, session_id).await;
-    // Legacy body with no work_plan key (pre-M004).
+    // Legacy body with no work_plan key.
     let body = serde_json::json!({
         "snapshot_kind": "continuation_snapshot_v1",
         "session_id": session_id,

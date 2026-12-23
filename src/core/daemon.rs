@@ -13,283 +13,148 @@ use codegg_core::workspace_services::WorkspaceServiceRegistry;
 
 pub struct CoreDaemon {
     pub daemon_id: String,
-    /// Identity generation captured at lock acquisition. Distinct from
-    /// `daemon_id` so two processes that happen to roll the same 8-hex
-    /// suffix are still distinguishable. Set by [`Self::with_deps_and_identity`]
-    /// or generated on demand by [`Self::with_deps`].
+    /// Lock-acquisition generation distinguishes processes sharing a daemon id.
     pub generation: String,
     pub pool: Option<sqlx::SqlitePool>,
+    /// Revision-checked principal policy read at each active-turn permission decision.
+    pub live_policy: Arc<codegg_core::approval::LivePolicyRegistry>,
     pub deps: CoreRuntimeDeps,
-    /// Provider reasoning control M002: the capability advertisement this
-    /// daemon serves and enforces.
-    ///
-    /// The same value is served by the `ReasoningCapabilities` request and
-    /// consulted by the turn-admission check, so "advertised" and
-    /// "accepted" cannot drift apart. A daemon that has not advertised the
-    /// open vocabulary refuses a non-enumerated label with a typed error
-    /// rather than folding it onto a known level.
+    /// Shared advertisement/admission value; unadvertised open-vocabulary labels are rejected.
     pub reasoning_capabilities: crate::protocol::core::ReasoningCapabilitiesDto,
     pub event_log: Arc<super::event_log::EventLog>,
-    /// The daemon-owned summary of each session's own tool contracts.
+    /// Remote SSH supervisor with shared connections and bounded reconnect backoff.
+    pub remote_hosts: Arc<super::remote_hosts::RemoteHostSupervisor>,
+    /// Memory-only activity projection for the repositories panel (ADR-0103 D6).
+    pub repos_activity: Arc<super::repos_activity::ReposActivityRegistry>,
+    pub repos_panel_generation: std::sync::atomic::AtomicU64,
+    pub repos_config: codegg_config::ReposConfig,
     pub session_tool_contracts: Arc<super::session_tool_contracts::SessionToolContractStore>,
-    /// M006-B: digest-keyed per-project diagnostics tracking.
-    ///
-    /// Shared by the publisher and by the `LspDiagnosticsGet` resync
-    /// authority, so a client reconciles against the same view it was
-    /// streamed. `parking_lot` because tracking is a short in-memory
-    /// critical section, never held across an await.
+    /// Publisher and `LspDiagnosticsGet` share digest-keyed project state; locks never span awaits.
     pub lsp_diagnostics: Arc<parking_lot::Mutex<super::lsp_diagnostics_store::LspDiagnosticsStore>>,
-    /// M007-H: the preview candidates the daemon minted, and the runs it
-    /// started. Both are daemon-owned, so a client reads the daemon's state.
     pub lsp_previews: Arc<super::lsp_preview_store::LspPreviewStore>,
+    pub debug: Arc<crate::debug::DebugSessionManager>,
     pub security_reviews: Arc<super::security_review_store::SecurityReviewStore>,
     pub sessions: Arc<crate::core::session_runtime::SessionRuntimeRegistry>,
     pub clients: Arc<super::client_registry::ClientRegistry>,
     pub notification_router: Arc<super::notification::NotificationRouter>,
     pub audio_arbiter: Option<Arc<super::notification::AudioArbiter>>,
     pub started_at: Instant,
-    /// Phase 2: daemon-owned workspace registry. Every persisted session
-    /// is bound to exactly one workspace before any execution is
-    /// permitted. The registry deduplicates canonical project roots and
-    /// gates turn submission behind a valid `WorkspaceId`.
+    /// Binds each persisted session to one canonical workspace before execution.
     pub workspaces: Arc<WorkspaceRegistry>,
-    /// Canonical project/workspace/session resolver. Directory compatibility
-    /// is read-only and succeeds only for an existing unique binding.
     pub context_resolver: Option<Arc<ProjectContextResolver>>,
-    /// Phase 3: workspace services registry. The daemon owns the
-    /// canonical [`WorkspaceServiceRegistry`] which lazily activates
-    /// per-workspace `WorkspaceServices` bundles and shares them
-    /// across sessions, the TUI, and remote clients. Created during
-    /// `with_deps_and_identity` if the caller did not supply one via
-    /// `CoreRuntimeDeps::with_workspace_services`.
     pub workspace_services: Arc<WorkspaceServiceRegistry>,
-    /// M003: durable managed worktree ownership and lease service.
     pub worktree_service: Arc<codegg_core::worktree_service::WorktreeService>,
     pub(crate) scheduler_run_handle: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// Bounded startup reconciliation against Git's actual worktree list.
     pub(crate) _worktree_reconcile_handle: Option<tokio::task::JoinHandle<()>>,
-    /// M005 corrective C002: the startup reconciliation of checkout writer
-    /// permits. Held so the task is not detached.
     pub(crate) _writer_permit_reconcile_handle: Option<tokio::task::JoinHandle<()>>,
-    /// Daemon-owned Eggpool provisioning service. It is present only for
-    /// SQLite-backed daemons; legacy in-memory daemons retain compatibility.
     pub eggpool_provisioner: Option<Arc<crate::core::eggpool::EggpoolProvisioner>>,
-    /// Interactive Process Sessions M002: daemon-owned bounded
-    /// attach/resume handler family over the scheduler-owned M001 PTY
-    /// engine. Always present; shares the scheduler's admission
-    /// controller so interactive spawns draw from the same process-slot
-    /// accounting as durable work. Handles and attachments are ephemeral
-    /// and do not survive daemon restart.
+    /// Embedded OAuth flows with transient non-secret state (SQLite-backed daemons only).
+    pub oauth_flows: Option<Arc<crate::auth::oauth::OAuthFlowService>>,
+    /// Interactive attach/resume shares scheduler PTY admission; handles are ephemeral.
     pub interactive_processes: Arc<crate::interactive_process_attach::InteractiveProcessProtocol>,
-    /// Finite human shell runs execute on this daemon and share scheduler
-    /// process admission. State/output are ephemeral and owner-scoped.
     pub human_shell_runs: Arc<crate::shell::daemon::HumanShellRunService>,
-    /// M006: the daemon-held scratch usage snapshot.
-    ///
-    /// The census is a bounded filesystem walk, so it is never run on a
-    /// request path by default and never on an agent hot path. The daemon
-    /// refreshes the snapshot on a timer and answers from it; a caller may
-    /// ask for exactly one fresh walk instead.
+    /// Bounded scratch census refreshed off the agent hot path.
     pub scratch_census: Arc<super::daemon_scratch::ScratchCensus>,
-    /// The M006 census refresh task. Held so the daemon keeps it alive for
-    /// its whole lifetime; it is a pure background measurement and owns no
-    /// authority.
     pub _scratch_census_handle: Option<tokio::task::JoinHandle<()>>,
-    /// The M007 scratch retention sweep. Held so the daemon keeps it alive
-    /// for its whole lifetime.
     pub _scratch_sweep_handle: Option<tokio::task::JoinHandle<()>>,
-    /// Provider Connections Milestone 3: daemon-owned session selection
-    /// service. Reads and writes the connection/model selection on the
-    /// session row through the typed core crate; never mutates provider
-    /// credentials or constructs a provider in the frontend.
+    /// Durable session selection; frontends never resolve credentials or construct providers.
     pub selection_service: Option<Arc<crate::core::session_selection::SelectionService>>,
-    /// Daemon-owned immutable runtime-asset publication coordinator. Every
-    /// lifecycle and manual refresh path uses this one service.
     pub asset_refresh: Arc<crate::agent::asset_refresh::AssetRefreshCoordinator>,
-    /// Project Catalog Milestone 3: explicit owner-scoped activation leases.
     pub project_activation: Arc<ProjectActivationRegistry>,
-    /// Presence and Observation M001: daemon-owned ephemeral
-    /// project-scoped presence leases. Never durable, never
-    /// authoritative for authorization; cleared on restart.
     pub presence: Arc<codegg_core::presence::PresenceService>,
-    /// Project Collaboration M001: daemon-owned project-chat service.
-    /// Durable channels/messages/read markers live in the catalog pool
-    /// (when present); composing leases are ephemeral in memory and
-    /// cleared on restart. Pool-less daemons serve composing state only
-    /// and fail durable operations with `chat_unavailable`.
+    /// Chat data is durable; composing leases are ephemeral and pool-independent.
     pub collaboration: Arc<codegg_core::collaboration::CollaborationService>,
-    /// Process-local canonical editor document buffers and connection leases.
     pub documents: Arc<crate::document_service::DocumentService>,
-    /// M007-D: the daemon-owned run store.
-    ///
-    /// The daemon audits every daemon-effect command as a canonical `Run`
-    /// (ADR-0052). `None` means the daemon cannot record the run, and it
-    /// then **refuses** to execute a command rather than executing it
-    /// unaudited.
+    /// Missing run store refuses daemon-effect commands rather than running unaudited.
     pub run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
-    /// C005 (ADR-0022 §4): single-flight admission for daemon-owned
-    /// directory scans. One permit per daemon: a contended scan answers
-    /// `busy` instead of queueing unbounded blocking workers. The permit
-    /// is held from admission until the blocking walk completes, so an
-    /// aborted waiter can never free a worker that is still scanning.
-    ///
-    /// C006: the permit is owned by the actual `spawn_blocking` worker
-    /// (moved into its closure), never by the abortable async handler.
-    /// See `super::daemon_documents::DirectoryListingProbe` for the
-    /// deterministic worker-entry/exit instrumentation.
+    /// One scan permit per daemon; the blocking worker holds it until completion.
     pub directory_listing_permits: Arc<tokio::sync::Semaphore>,
-    /// C006: per-daemon directory-listing worker probe. Counts actual
-    /// blocking-worker entry/exit (peak live scanners) and hosts an
-    /// optional deterministic test gate. Production paths never install
-    /// a gate, so behaviour is unchanged outside tests.
     pub directory_listing_probe: Arc<super::daemon_documents::DirectoryListingProbe>,
-    /// Ephemeral one-use previews for guarded root `AGENTS.md` publication.
     pub project_init_drafts: Arc<super::project_init::ProjectInitDraftRegistry>,
-    /// Project Work Orders M001: daemon-owned project work-order
-    /// service. Durable work orders/occurrences/lanes live in the
-    /// catalog pool (when present); pool-less daemons fail durable
-    /// operations with `work_order_unavailable`. M001 persists and
-    /// projects waiting work only; no work order executes yet.
+    /// Work orders persist in the catalog but are not executed here.
     pub work_orders: Arc<codegg_core::work_order::WorkOrderService>,
-    /// Projection replay publication seam. Present only for SQLite-backed
-    /// daemons; legacy in-memory daemons retain `None`.
     pub projection_seam:
         Option<Arc<codegg_core::projection_replay::seam::ProjectionPublicationSeam>>,
-    /// Handle for the background projection replay maintenance task.
-    /// `None` when no pool is available. Held to keep the task alive.
     pub(crate) _projection_maintenance_handle: Option<tokio::task::JoinHandle<()>>,
-    /// The startup reconciliation for delegated-run continuations that a
-    /// previous daemon left claimed but never dispatched. Held so the daemon
-    /// keeps it alive for its whole lifetime. It surfaces the claim as
-    /// needing attention and never replays it.
+    /// Left-claimed delegated runs require attention and are never replayed.
     pub(crate) _continuation_reconcile_handle: Option<tokio::task::JoinHandle<()>>,
-    /// C001 daemon-owned idle CI-watch coordinator (earliest-due wake loop).
-    /// `None` when idle watch support is unavailable (pool-less) or when
-    /// constructed without a Tokio runtime (e.g. bare struct tests). Exactly
-    /// one loop per daemon when present; held to keep the task alive.
     pub ci_watch_driver: Option<Arc<crate::scheduler::ci_watch_idle::CiWatchIdleDriver>>,
     pub(crate) _ci_watch_driver_handle: Option<tokio::task::JoinHandle<()>>,
-    /// M004: daemon-owned schedule materialization driver (earliest-due
-    /// wake loop).
-    ///
-    /// `None` when the scheduler is disabled or when the daemon has no
-    /// pool — a pool-less daemon has no cross-process durability to
-    /// claim. Exactly one loop per daemon when present; held to keep the
-    /// task alive.
     pub schedule_driver: Option<Arc<crate::scheduler::schedule_driver::ScheduleDriver>>,
     pub(crate) _schedule_driver_handle: Option<tokio::task::JoinHandle<()>>,
-    /// C004 daemon-owned idle-continuation grant/intent store. `None` in
-    /// legacy/test daemons that never asked for the shared handle.
-    /// C005 (ADR-0031, accepted): the store now feeds the authenticated
-    /// delegated wake below; grants without stored origin attribution stay
-    /// non-autonomous.
     pub continuation_service: Option<Arc<crate::scheduler::idle_continuation::ContinuationService>>,
-    /// C004 daemon-owned completion fanout task. Forwards durable terminal
-    /// notices (machine jobs and CI watches) to the live `EventLog` +
-    /// `NotificationRouter` hint path. Held to keep the task alive; `None`
-    /// when no channel was installed (pool-less or pre-C004 paths).
     pub(crate) _idle_completion_handle: Option<tokio::task::JoinHandle<()>>,
-    /// C005 (ADR-0031) delegated-wake cell. The static fanout task cannot
-    /// hold the daemon (it spawns during construction, before any `Arc`
-    /// exists), so post-`Arc` sites publish a [`std::sync::Weak`] here via
-    /// [`Self::attach_idle_wake`]. Unset (pool-less, bare-struct tests,
-    /// unattached daemons) means notify-only: hints still publish, wakes
-    /// never evaluate. Fail-closed by construction.
+    /// Weak reference prevents delegated wake tasks from keeping the daemon alive.
     pub(crate) idle_wake_cell: Arc<std::sync::OnceLock<std::sync::Weak<CoreDaemon>>>,
-    /// M007 (ADR-0039): wakes the queue advance task when a due time is set or
-    /// cleared.
-    ///
-    /// This is what lets the task **park** instead of poll. A parked task has no
-    /// deadline to wait for, so it can only learn that a schedule appeared from
-    /// the write that created one — a `notify_one()` stored as a permit if the
-    /// task is mid-pass, so a schedule made during an advance pass is not lost.
-    ///
-    /// `Notify` rather than a `watch` channel on purpose: the payload here is
-    /// "recompute", never a value, and a coalescing watch would hold a `Notify`
-    /// under a mutex for no gain.
     pub(crate) queue_schedule_changed: Arc<tokio::sync::Notify>,
-    /// Total events the event bridge was forced to drop because the
-    /// broadcast receiver lagged behind publishers. Exposed for metrics
-    /// and the request to manually resync after a sustained spike.
     pub dropped_event_bridge_events: std::sync::atomic::AtomicU64,
-    /// M005 corrective C004: the daemon's mediation for non-broker
-    /// checkout writers.
-    ///
-    /// The mediator asks the authoritative reservation service whether the
-    /// target checkout is reserved by a live agent-run group, and refuses
-    /// the write before its first effect when it is. It takes no lock and
-    /// holds no permit, so it cannot invert the document/repository/permit
-    /// lock order.
+    /// Non-broker checkout writers check reservations before effects without holding locks or permits.
     pub checkout_mediator: Arc<super::checkout_mediation::CheckoutMediator>,
-    /// M005 corrective C005: the daemon's process admission authority.
-    ///
-    /// The service answers whether an execution may start a process in its
-    /// checkout. It shares the reservation authority with
-    /// [`Self::checkout_mediator`], so both answer from the same durable
-    /// state: a checkout reserved by a live agent-run group admits no
-    /// unqualified process.
-    ///
-    /// The service also owns the live persistent process registry, which is
-    /// what lets a *reservation* be refused while a process that was
-    /// started under an older authority is still running.
+    /// Bounded in-memory file-mutation journal keyed by project and workspace; cleared on archive/restart.
+    pub(crate) workspace_file_journal: parking_lot::Mutex<
+        std::collections::HashMap<
+            (String, String),
+            super::daemon_workspace_files::WorkspaceFileJournal,
+        >,
+    >,
+    pub(crate) workspace_file_trash: super::daemon_workspace_trash::WorkspaceTrashAdapter,
+    /// Shared reservation authority blocks new unqualified processes but lets started ones finish.
     pub process_admission: Arc<codegg_core::process_admission::ProcessAdmissionService>,
 }
 
-// M003: construction lives in `super::daemon_construct` (`with_deps`,
-// `with_deps_and_identity`, `new`, `SeamProjectionSink`); bootstrap/recovery
-// lives in `super::daemon_bootstrap` (hydrate, recover, bridge, replay);
-// refresh coordinators live in `super::daemon_refresh`; shutdown/join lives
-// in `super::daemon_shutdown` (`Drop` + `abort_background_handles`). This file
-// retains the struct, thin request router, auth/audit preamble, chat and
-// interactive pre-routers, shared `pub(crate)` helpers, and existing tests.
-
-/// M005 corrective C008: the checkout a non-broker writer targets, or the
-/// reason the gate could not resolve one.
-///
-/// The gate is a fail-closed authority, so it distinguishes three outcomes.
-/// A request that is not a checkout writer at all is not mediated. A request
-/// whose target resolves is mediated against that target. A request whose
-/// target does not resolve — an identifier the workspace registry does not
-/// know — is **refused**: a gate that skipped it would admit the writer
-/// without ever asking the authority.
+/// Fail-closed target classification for non-broker checkout writers.
 #[derive(Debug, Clone)]
 enum CheckoutWriteTargetResolution {
-    /// The request is not a mediated checkout writer.
     NotAWriter,
-    /// The request names a checkout the daemon resolved.
     Resolved(
         super::checkout_mediation::CheckoutWriterSink,
         super::checkout_mediation::CheckoutWriteTarget,
     ),
-    /// The request names an identifier the workspace registry cannot resolve.
     Unresolvable(super::checkout_mediation::CheckoutWriterSink, String),
 }
 
-/// M005 corrective C008: the audit context a checkout refusal is recorded
-/// against.
-///
-/// The under-lock re-check has to record its refusal with the same durable
-/// evidence the pre-dispatch gate records, so the caller's authority, the
-/// authorization decision, the request id and the request itself travel
-/// together. They travel as one value because a refusal that cannot name its
-/// request is not evidence.
 #[derive(Clone, Copy)]
 pub(crate) struct CheckoutRefusalContext<'a> {
-    /// The transport-bound authority that asked for the write.
     pub authority: &'a codegg_core::transport_auth::RequestAuthorityContext,
-    /// The authorization decision the write was admitted under.
     pub decision: &'a codegg_core::authorization::AuthorizationDecision,
-    /// The transport request id.
     pub request_id: &'a str,
-    /// The request that asked for the write.
     pub request: &'a CoreRequest,
 }
 
+struct ChatSendRequest<'a> {
+    channel_id: String,
+    body: String,
+    reply_to: Option<String>,
+    thread_root: Option<String>,
+    mentions: Vec<String>,
+    references: Vec<codegg_protocol::core::ChatReferenceDto>,
+    idempotency_key: Option<String>,
+    trusted_client_id: &'a str,
+}
+
+struct ChatActionSubmitRequest<'a> {
+    channel_id: String,
+    message_id: String,
+    action: codegg_protocol::core::ChatActionSubmitDto,
+    idempotency_key: String,
+    request_id: &'a str,
+    trusted_client_id: &'a str,
+}
+
+enum PendingAction {
+    SubmitJob {
+        kind: codegg_core::collaboration::ChatActionKind,
+        title: Option<String>,
+        new_job: Box<codegg_core::jobs::NewJob>,
+        session_id: Option<String>,
+    },
+    ReferenceJob {
+        title: Option<String>,
+        job_id: String,
+    },
+}
+
 impl CoreDaemon {
-    // M003 seam: construction/bootstrap/refresh/shutdown methods live in
-    // `daemon_construct`, `daemon_bootstrap`, `daemon_refresh`, and
-    // `daemon_shutdown` as boring `impl CoreDaemon` methods on this same
-    // state. No second daemon type, store, or authority exists.
     pub async fn handle_request(
         &self,
         request: RequestEnvelope<CoreRequest>,
@@ -297,12 +162,7 @@ impl CoreDaemon {
         self.handle_request_with_client(request, None).await
     }
 
-    /// Handle a request on behalf of one trusted transport connection.
-    ///
-    /// The connection identity is assigned by the transport after
-    /// authentication/handshake. It is deliberately not part of the
-    /// client-controlled projection DTOs, so projection ownership cannot be
-    /// forged by copying another subscription ID onto a request.
+    /// Handle a request using handshake-bound connection identity, never client DTO identity.
     pub async fn handle_request_for_client(
         &self,
         request: RequestEnvelope<CoreRequest>,
@@ -312,12 +172,7 @@ impl CoreDaemon {
             .await
     }
 
-    /// Transport-bound request authority for one trusted connection.
-    ///
-    /// M002: the principal comes from `ClientRegistry` (bound at handshake
-    /// from trusted transport evidence), never from the request payload.
-    /// Unregistered connections (in-process, stdio, legacy callers) resolve
-    /// to `LocalOwner` so personal-local startup stays login-free.
+    /// Resolve principal from handshake evidence; unregistered local callers remain `LocalOwner`.
     pub fn request_authority_for_client(
         &self,
         client_id: &str,
@@ -334,20 +189,7 @@ impl CoreDaemon {
         )
     }
 
-    /// Canonical projection access context for one trusted connection.
-    ///
-    /// Uses the bound principal's canonical projection string and transport
-    /// class. Falls back to the local single-user context for unregistered
-    /// (in-process/stdio/legacy) callers. Replaces the historical synthetic
-    /// `"authenticated-remote"` placeholder: remote bindings now carry
-    /// their canonical principal id.
-    ///
-    /// Presence M003 note: this sync helper preserves the historical
-    /// local-user capability shape for callers without a target project
-    /// (legacy artifact paths, diagnostics). Session observation MUST use
-    /// [`Self::canonical_observe_access_for_project`], which derives
-    /// capabilities from the canonical team membership and bounds the
-    /// resolver to the target project.
+    /// Build a transport-bound projection context; project observations use the project-bounded access resolver.
     pub fn projection_access_for_client(
         &self,
         client_id: &str,
@@ -369,16 +211,7 @@ impl CoreDaemon {
         )
     }
 
-    /// Presence M003: canonical observe access for one target project.
-    ///
-    /// Derives projection capabilities from the canonical team membership
-    /// for `project_id` (via [`codegg_core::authorization::team_capabilities_to_projection`])
-    /// and bounds the resolver to exactly that project. LocalOwner broad
-    /// policy and pool-less (local-only) daemons retain the local-user
-    /// context; team principals without an active membership receive an
-    /// empty capability set so [`ProjectionAccessContext::authorize_scope`]
-    /// fails closed. The principal string always comes from transport
-    /// authority, never from a request payload.
+    /// Derive transport-bound observe capabilities for one project; unattached team principals get none.
     pub async fn canonical_observe_access_for_project(
         &self,
         client_id: &str,
@@ -422,16 +255,7 @@ impl CoreDaemon {
         principal.to_projection_access_context(correlation_id, proj_caps, resolver)
     }
 
-    /// Presence M003: `true` when `client_id` may observe `session_id`.
-    ///
-    /// Resolves the owning project through the session row (the same
-    /// authority used by [`Self::resolve_authorization_project`]) and
-    /// requires canonical `session.observe` on that project. LocalOwner
-    /// broad policy and pool-less daemons allow; unknown sessions,
-    /// unresolvable projects, inactive principals, and memberships
-    /// without `session.observe` deny. Callers map denials to
-    /// `project_not_found` so outsiders cannot distinguish a missing
-    /// session from a denied one.
+    /// Require canonical `session.observe`; hide unknown and unauthorized sessions as not-found.
     pub async fn session_observe_allowed(
         &self,
         client_id: &str,
@@ -444,9 +268,6 @@ impl CoreDaemon {
         let authority = self.request_authority_for_client(client_id);
         let principal = authority.principal().clone();
         let Some(pool) = self.pool.clone() else {
-            // Pool-less local daemons have no team state; resolve through the
-            // projection seam's session binding when available, never
-            // fabricating a project.
             if let Some(seam) = self.projection_seam.as_ref() {
                 if let Some(storage) = seam.project_storage() {
                     if let Ok(Some(record)) = storage.session_binding(session_id).await {
@@ -478,16 +299,6 @@ impl CoreDaemon {
         }
     }
 
-    /// Presence M003: boxed observe-scope decision for dispatch call sites.
-    ///
-    /// The dispatch match in `handle_request_with_client` is already near
-    /// the debug stack limit (see the boxed authorization preamble): every
-    /// observe check runs through this helper via `Box::pin` at the call
-    /// site so the dispatch future holds only the box, never the team
-    /// lookup frames. Returns the canonical project when `client_id` may
-    /// observe `session_id` (session scope) or `project_id` (project
-    /// scope, `session_id` `None`); `None` denies (callers map to
-    /// `project_not_found`).
     pub(crate) async fn observe_scope_project_boxed(
         &self,
         client_id: &str,
@@ -495,7 +306,6 @@ impl CoreDaemon {
         session_id: Option<&str>,
         correlation_id: &str,
     ) -> Option<codegg_core::identity::ProjectId> {
-        // Outer box: the dispatch future holds only this box.
         Box::pin(async move {
             if let Some(session_id) = session_id {
                 let project =
@@ -542,10 +352,6 @@ impl CoreDaemon {
         .await
     }
 
-    /// Presence M003: boxed canonical access context for dispatch call
-    /// sites (artifact paths need the context itself, not just the
-    /// decision). Same boxing rationale as
-    /// [`Self::observe_scope_project_boxed`].
     pub(crate) async fn observe_access_boxed(
         &self,
         client_id: &str,
@@ -556,15 +362,7 @@ impl CoreDaemon {
             .await
     }
 
-    /// Presence and Observation M001: best-effort activity contribution
-    /// from connection/session/agent progress.
-    ///
-    /// The principal comes from transport authority, never from a
-    /// payload. Failures are ignored so presence can never break
-    /// session/agent correctness; those systems do not depend on
-    /// presence. Renewal uses the tracked connection generation so
-    /// implicit touches never stale-reject against an explicit
-    /// heartbeat generation.
+    /// Best-effort, transport-attributed activity update using the tracked connection generation.
     pub fn note_presence_activity(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -590,9 +388,6 @@ impl CoreDaemon {
         );
     }
 
-    /// Presence M001: expire every contribution owned by one transport
-    /// connection. Called on socket/WebSocket disconnect after the
-    /// client registry entry is removed.
     pub fn note_client_disconnected(&self, trusted_client_id: &str) {
         self.presence.remove_client(trusted_client_id);
         let documents = self.documents.clone();
@@ -602,20 +397,7 @@ impl CoreDaemon {
         });
     }
 
-    /// Publish one idle-completion hint for a durable terminal notice:
-    /// one persisted session-scoped `CoreEvent::BackgroundJobCompleted`
-    /// plus one ephemeral dedupe-keyed router toast.
-    ///
-    /// Shared by the live forwarder below and by startup hint
-    /// reconciliation (`reconcile_idle_completion_hints`). The durable
-    /// notice row is the authority; this transport is a hint.
-    /// Duplicates never arrive here from one daemon (`record_notice`
-    /// sends only on first-write); cross-daemon duplicates are absorbed
-    /// by the persisted-completion check in the forwarder and by the
-    /// router's `dedupe_key`. A closed receiver or a failed publish never
-    /// fails the terminal path. Never spends model tokens and never starts
-    /// a turn: autonomous provider resume stays blocked (fail-closed,
-    /// ADR-0031 governs the future delegated entry).
+    /// Publish one deduplicated completion hint; failures never affect terminal state or start a turn.
     pub(crate) async fn publish_idle_completion_hint(
         event_log: &Arc<super::event_log::EventLog>,
         router: &Arc<super::notification::NotificationRouter>,
@@ -659,21 +441,7 @@ impl CoreDaemon {
             .await;
     }
 
-    /// Live forwarder: one task per daemon lifetime draining the
-    /// post-commit completion channel (see `daemon_construct.rs`).
-    ///
-    /// Cross-instance/restart dedupe: before publishing, check the
-    /// persisted log for an existing hint with the same notice id. A
-    /// second daemon over the same pool may forward the same terminal;
-    /// the check absorbs the common case and the identical-id duplicate
-    /// is benign in the residual race.
-    ///
-    /// C005 (ADR-0031): after the hint publishes, evaluate one delegated
-    /// wake per notice through the attached daemon, if any. The wake runs
-    /// detached (spawned) so a long-running delegated turn never stalls
-    /// hint delivery; exactly-once across concurrent wakes rests on the
-    /// durable intent CAS, not on this task. Unattached (pool-less, bare
-    /// tests) means notify-only.
+    /// Deduplicate committed notices before one detached delegated wake; unattached daemons stay notify-only.
     pub(crate) async fn forward_idle_completions(
         mut rx: tokio::sync::mpsc::UnboundedReceiver<
             crate::scheduler::job_notifications::JobTerminalNotice,
@@ -706,30 +474,12 @@ impl CoreDaemon {
         }
     }
 
-    /// C005 (ADR-0031): publish the daemon for delegated idle wakes.
-    ///
-    /// Call exactly once at each site that wraps the constructed daemon
-    /// in an `Arc` (production mains, the in-process core client, tests
-    /// that drive the wake). Idempotent: the first publication wins and
-    /// later calls are ignored. Never call with a short-lived `Arc` the
-    /// fanout could outlive as the *only* owner — the `Weak` must not
-    /// keep a dead daemon's wake evaluating against recycled state; in
-    /// practice the daemon `Arc` always outlives its fanout task.
+    /// Publish the first daemon `Arc` for delegated wakes; weak fanout cannot extend its lifetime.
     pub fn attach_idle_wake(self: &Arc<Self>) {
         let _ = self.idle_wake_cell.set(Arc::downgrade(self));
     }
 
-    /// Interactive Process Sessions M002: transport-derived authority for
-    /// one trusted connection.
-    ///
-    /// The principal comes from `ClientRegistry` (bound at handshake from
-    /// trusted transport evidence), never from the request payload.
-    /// Unregistered connections (in-process, stdio, legacy callers) and
-    /// `LocalOwner` bindings resolve to the local authority; any other
-    /// bound principal resolves to the restricted remote authority until a
-    /// later milestone plugs semantic interactive capabilities through the
-    /// same [`InteractiveAuthority`](crate::interactive_process_attach::InteractiveAuthority)
-    /// context without a wire change.
+    /// Interactive authority derives from handshake identity; bound remote principals remain restricted.
     pub fn interactive_authority_for(
         &self,
         client_id: &str,
@@ -747,18 +497,7 @@ impl CoreDaemon {
         }
     }
 
-    /// Identity / audit live-execution M002: daemon-built live-audit
-    /// hook for interactive process creation.
-    ///
-    /// Attribution comes from the transport-bound principal for this
-    /// connection (registry-bound handshake evidence or the local
-    /// fallback), never from request payload fields. Provenance is
-    /// daemon-asserted transport linkage
-    /// (`interactive_process_create` / `interactive_transport`): this
-    /// path predates the M003 authorization gate, so no gate decision
-    /// exists to copy — the hook marks that explicitly instead of
-    /// fabricating a gate decision id. Correlation binds the
-    /// requesting envelope.
+    /// Audit interactive process creation with transport attribution and request correlation.
     fn interactive_audit_hook(
         &self,
         client_id: &str,
@@ -785,27 +524,12 @@ impl CoreDaemon {
         }
     }
 
-    /// M003: server-side denial response for one authorization failure.
-    ///
-    /// Denied requests have zero side effect. A single-project read
-    /// denies as not-found so an unauthorized caller cannot infer
-    /// project existence; all other denials carry the typed code plus
-    /// a secret-free message.
+    /// Denials have no side effects; single-project reads use not-found to hide existence.
     fn authorization_denial(
         request: &CoreRequest,
         error: &codegg_core::authorization::AuthorizationError,
     ) -> CoreResponse {
-        // Presence M001: single-project presence reads/heartbeats deny
-        // as not-found so unauthorized callers cannot infer project
-        // existence, membership, collaborators, or activity.
-        // Presence M003: observation reads (`ProjectionSubscribe` either
-        // scope, artifact list/read) deny identically so outsiders cannot
-        // distinguish a missing session/project from a denied one and
-        // learn nothing about project/session existence or activity.
-        // Artifact list denials match the in-handler recheck shape
-        // (`project_not_found`); artifact read gate denials match too
-        // (the in-handler `Denied` outcome is defense-in-depth for a
-        // gate-passed caller whose derived caps lack the read kind).
+        // Hide single-project presence and artifact reads behind not-found.
         let observe_private = matches!(
             request,
             CoreRequest::ProjectionSubscribe { .. }
@@ -822,14 +546,12 @@ impl CoreDaemon {
                 | CoreRequest::DocumentReload { .. }
                 | CoreRequest::DocumentClose { .. }
                 | CoreRequest::WorkspaceDirectoryList { .. }
+                | CoreRequest::WorkspaceFileMutation { .. }
+                | CoreRequest::WorkspaceFileUndo { .. }
+                | CoreRequest::WorkspaceFileRedo { .. }
                 | CoreRequest::ProjectInitDraftGet { .. }
                 | CoreRequest::ProjectInitPublish { .. }
         );
-        // Collaboration M001: single-project chat reads/writes deny as
-        // not-found so unauthorized callers cannot infer project
-        // existence, membership, channels, or message activity.
-        // M003 actions share the same gate so outsiders and viewers
-        // observe the identical shape.
         let chat_private = matches!(
             request,
             CoreRequest::ChatChannelEnsure { .. }
@@ -852,13 +574,7 @@ impl CoreDaemon {
                 | CoreRequest::ChatProjectPolicySet { .. }
                 | CoreRequest::ChatChannelPolicySet { .. }
         );
-        // Team collaboration corrective M003: single-project membership
-        // reads/writes deny as not-found so unauthorized callers cannot
-        // infer project existence, membership, or collaborator activity.
-        // Principal/token operations are `Opaque` (no project locator):
-        // team principals fail closed with the typed scope denial and
-        // only LocalOwner broad policy passes, so no project oracle is
-        // involved and the typed shape is preserved.
+        // Hide project membership; principal/token operations are LocalOwner-only.
         let team_private = matches!(
             request,
             CoreRequest::TeamMembershipList { .. }
@@ -866,12 +582,7 @@ impl CoreDaemon {
                 | CoreRequest::TeamMembershipUpdate { .. }
                 | CoreRequest::TeamMembershipRevoke { .. }
         );
-        // Team collaboration corrective M004: single-session control
-        // reads/writes deny as not-found at the gate so unauthorized
-        // callers cannot infer session existence or controller
-        // identity. Handler-level controller denials (not-controller,
-        // conflict) keep their typed codes because the caller already
-        // holds session access at that point.
+        // Hide session-control access at the gate; established controllers retain typed denials.
         let control_private = matches!(
             request,
             CoreRequest::SessionControlGet { .. }
@@ -880,10 +591,6 @@ impl CoreDaemon {
                 | CoreRequest::SessionControlRelease { .. }
                 | CoreRequest::SessionControlTakeover { .. }
         );
-        // Work Orders M001: every work-order read/write denies as
-        // not-found so unauthorized callers cannot infer project
-        // existence, membership, or waiting-work activity from an opaque
-        // work-order, occurrence, or lane id.
         if (matches!(
             request,
             CoreRequest::ProjectGet { .. }
@@ -908,13 +615,7 @@ impl CoreDaemon {
         }
     }
 
-    /// M003: evaluate one request against current team state.
-    ///
-    /// LocalOwner principals decide through this same API under the
-    /// broad local policy. All other principals need an active record;
-    /// project-scoped operations additionally need a resolved project
-    /// plus a current membership grant. Legacy in-memory daemons without
-    /// a pool are local-only and decide under the broad local policy.
+    /// Evaluate current team membership; LocalOwner and pool-less daemons use local policy.
     pub(crate) async fn authorize_request(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -952,14 +653,7 @@ impl CoreDaemon {
                 .authorize_enumeration(authority.principal(), descriptor.operation, &correlation)
                 .await;
         }
-        // Team collaboration corrective M002 (ADR-0006): chat data
-        // operations evaluate the revisioned chat access overlay after
-        // active membership is established. `project.chat` remains the
-        // role baseline/compatibility capability, not the only gate: a
-        // Viewer with an explicit grant passes while a Contributor with
-        // an explicit deny fails. Policy administration operations
-        // (`member.manage`) skip the overlay and use the canonical
-        // service directly.
+        // Chat data uses the revisioned overlay after membership; policy administration bypasses it.
         if Self::is_chat_data_request(request)
             && !codegg_core::authorization::is_local_owner_broad(authority.principal())
         {
@@ -974,8 +668,6 @@ impl CoreDaemon {
             {
                 return decision;
             }
-            // `None` means no durable chat gate applied (e.g. global
-            // `ChatCapabilities`); fall through to the canonical service.
         }
         let project = Box::pin(self.resolve_authorization_project(&pool, request)).await;
         let authz_request = AuthorizationRequest::new(
@@ -987,20 +679,7 @@ impl CoreDaemon {
         service.authorize(&authz_request).await
     }
 
-    /// M006: the checkout half of a launch is a separate effect with its
-    /// own capability.
-    ///
-    /// The `session_launch` descriptor carries `session.create`, because
-    /// the session is the primary effect. Allocating a *managed checkout*
-    /// is a distinct effect — it creates a branch and a working tree in
-    /// the repository — and a launch that performs it must not be
-    /// authorized on the session capability alone. A grant that carries
-    /// `session.create` but not `worktree.create` therefore fails closed
-    /// for a launch that allocates a checkout.
-    ///
-    /// A launch that places the session in an **existing** managed
-    /// checkout allocates nothing, so it does not ask for
-    /// `worktree.create`.
+    /// Managed-checkout allocation also requires `worktree.create`; session grants alone fail closed.
     async fn authorize_launch_checkout(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -1027,8 +706,6 @@ impl CoreDaemon {
             placement,
             codegg_protocol::core::SessionLaunchPlacementDto::NewManagedCheckout { .. }
         ) {
-            // No checkout is allocated; the session capability is the
-            // whole authority for this request.
             return Ok(None);
         }
         let correlation = format!("{}:{request_id}", authority.correlation_id());
@@ -1038,8 +715,6 @@ impl CoreDaemon {
             Some(Capability::WorktreeCreate),
         );
         let Some(pool) = self.pool.clone() else {
-            // No durable team store: the local-only daemon has no
-            // membership model to consult, exactly like the primary gate.
             return Ok(Some(codegg_core::authorization::AuthorizationDecision {
                 principal_id: authority.principal_id().clone(),
                 operation: descriptor.operation.to_owned(),
@@ -1064,17 +739,7 @@ impl CoreDaemon {
         service.authorize(&authz_request).await.map(Some)
     }
 
-    /// M005 corrective C004: the canonical root of a named workspace.
-    ///
-    /// The mediation resolves the target checkout through the daemon's
-    /// workspace registry, never through a path in a request payload.
-    ///
-    /// M005 corrective C008: the identifier rule is the **effect side's**
-    /// rule (`WorkspaceId::new_unchecked`), so the gate is never stricter
-    /// than the effect. A stricter gate is a gate that silently stops
-    /// mediating: an identifier the effect can resolve must reach the
-    /// mediation too. `None` means the workspace registry does not know the
-    /// identifier at all, which the caller turns into a typed refusal.
+    /// Resolve workspace roots from daemon identity, never request paths; unresolved targets refuse.
     pub(crate) async fn workspace_root_for(
         &self,
         workspace_id: &str,
@@ -1084,18 +749,7 @@ impl CoreDaemon {
         Some(workspace.canonical_root.clone())
     }
 
-    /// M005 corrective C008: the checkout a non-broker writer targets, or
-    /// the reason it could not be resolved.
-    ///
-    /// The target is resolved from durable identities — the workspace the
-    /// request names, or the workspace that owns the document — never from
-    /// a path in the payload. A request that names no checkout writer
-    /// resolves to `NotAWriter` and is not mediated at all.
-    ///
-    /// An identifier the workspace registry cannot resolve resolves to
-    /// `Unresolvable`, which the gate refuses. It is never silently
-    /// dropped: a gate that skips an unresolvable identifier is a gate
-    /// that admits the writer.
+    /// Resolve checkout-writer targets from durable identities; refuse unresolvable identifiers.
     async fn checkout_write_target(&self, request: &CoreRequest) -> CheckoutWriteTargetResolution {
         use super::checkout_mediation::CheckoutWriterSink;
         match request {
@@ -1105,9 +759,6 @@ impl CoreDaemon {
             }
             CoreRequest::DocumentSave { document_id, .. } => {
                 let Some(workspace_id) = self.documents.workspace_id_for(document_id).await else {
-                    // The document itself is unknown. The effect refuses it
-                    // with its own typed error; there is no checkout to
-                    // mediate against.
                     return CheckoutWriteTargetResolution::NotAWriter;
                 };
                 self.root_write_target(CheckoutWriterSink::DocumentSave, &workspace_id)
@@ -1116,6 +767,27 @@ impl CoreDaemon {
             CoreRequest::DocumentDelete { workspace_id, .. } => {
                 self.root_write_target(CheckoutWriterSink::DocumentDelete, workspace_id)
                     .await
+            }
+            CoreRequest::WorkspaceFileMutation { request } => {
+                self.root_write_target(
+                    CheckoutWriterSink::WorkspaceFileMutation,
+                    &request.workspace_id,
+                )
+                .await
+            }
+            CoreRequest::WorkspaceFileUndo { request } => {
+                self.root_write_target(
+                    CheckoutWriterSink::WorkspaceFileMutation,
+                    &request.workspace_id,
+                )
+                .await
+            }
+            CoreRequest::WorkspaceFileRedo { request } => {
+                self.root_write_target(
+                    CheckoutWriterSink::WorkspaceFileMutation,
+                    &request.workspace_id,
+                )
+                .await
             }
             CoreRequest::ProjectInitPublish { workspace_id, .. } => {
                 self.root_write_target(CheckoutWriterSink::ProjectInitPublish, workspace_id)
@@ -1144,10 +816,7 @@ impl CoreDaemon {
                 )
                 .await
             }
-            // M007-I (work package C): the skill publication is a
-            // non-broker writer into a checkout's skill root. Only the
-            // publish action writes; the other promotion actions touch the
-            // daemon's own database and are not checkout writers at all.
+            // Only skill publication writes into a checkout; other promotion actions update daemon storage.
             CoreRequest::SkillPromotion { request } => {
                 if request.action != codegg_protocol::skill::SkillPromotionActionDto::Publish {
                     return CheckoutWriteTargetResolution::NotAWriter;
@@ -1161,8 +830,6 @@ impl CoreDaemon {
                         CheckoutWriterSink::ManagedWorktreeCleanup,
                         super::checkout_mediation::CheckoutWriteTarget::Worktree(id),
                     ),
-                    // The by-id resolution is unchanged: an identifier that is
-                    // not a worktree identity is not a checkout write.
                     Err(_) => CheckoutWriteTargetResolution::NotAWriter,
                 }
             }
@@ -1179,8 +846,6 @@ impl CoreDaemon {
         }
     }
 
-    /// M005 corrective C008: the write target for a request that names a
-    /// workspace directly.
     async fn root_write_target(
         &self,
         sink: super::checkout_mediation::CheckoutWriterSink,
@@ -1198,20 +863,7 @@ impl CoreDaemon {
         }
     }
 
-    /// M005 corrective C004: refuse a non-broker write into a reserved
-    /// checkout.
-    ///
-    /// The gate runs *after* authorization and *before* dispatch, so a
-    /// refused writer leaves no trace beyond the durable refusal event: no
-    /// file write, no document revision, no index, branch or metadata
-    /// change. It takes no lock and holds no permit, so it cannot invert
-    /// the order between the document revision lease, the repository lock
-    /// and the writer permit.
-    ///
-    /// The refusal is a **conflict**, not an authorization failure. The
-    /// caller's own authority is untouched; the checkout is simply held by
-    /// a live agent-run group, and the caller may retry once that group
-    /// finishes.
+    /// Refuse reserved-checkout writes after authorization, without locks or permits; report retryable conflict.
     async fn mediate_checkout_write(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -1226,10 +878,6 @@ impl CoreDaemon {
             CheckoutWriteTargetResolution::NotAWriter => return Ok(()),
             CheckoutWriteTargetResolution::Resolved(sink, target) => (sink, target),
             CheckoutWriteTargetResolution::Unresolvable(sink, reason) => {
-                // M005 corrective C008: the gate could not resolve the
-                // target. It refuses, rather than letting the write proceed
-                // unmediated: an unmediated write is exactly the failure this
-                // gate exists to prevent.
                 let conflict = CheckoutConflict {
                     sink,
                     worktree_id: String::new(),
@@ -1257,8 +905,7 @@ impl CoreDaemon {
         let reservation = match reservation {
             Ok(reservation) => reservation,
             Err(error) => {
-                // The authority could not answer. A writer is refused when
-                // the daemon cannot prove the checkout is unreserved.
+                // Refuse when reservation state cannot prove the checkout is free.
                 let conflict = CheckoutConflict {
                     sink,
                     worktree_id: String::new(),
@@ -1292,20 +939,7 @@ impl CoreDaemon {
         Err(conflict)
     }
 
-    /// M005 corrective C008: re-check the reservation with the repository
-    /// lock held, immediately before the write.
-    ///
-    /// The gate's answer is a fast pre-filter. The window between the gate
-    /// and the write is the **lock wait**, not the instruction gap: a writer
-    /// that waits behind another writer on the same repository may find the
-    /// checkout reserved by the time its turn comes. So the answer that
-    /// counts is the one taken with the lock held.
-    ///
-    /// The repeated check uses the same authority and the same refusal
-    /// disposition as the first: a conflict, recorded as a durable
-    /// `checkout_writer_refusal` event, with the caller's own authority
-    /// untouched. It takes no lock of its own — the caller already holds the
-    /// repository lock — so it cannot invert the lock order.
+    /// Re-check reservation under the repository lock immediately before writing.
     pub(crate) async fn recheck_checkout_reservation(
         &self,
         context: &CheckoutRefusalContext<'_>,
@@ -1349,14 +983,7 @@ impl CoreDaemon {
         Err(conflict)
     }
 
-    /// M005 corrective C004: refuse an HTTP checkout write into a reserved
-    /// checkout.
-    ///
-    /// The HTTP file routes are a human surface: they carry a
-    /// transport-bound principal and never a run, so they are refused
-    /// whenever the target checkout is reserved by a live agent-run group.
-    /// A broader approval profile does not bypass the reservation — the
-    /// refusal is a conflict, and the caller's own authority is untouched.
+    /// Refuse reserved HTTP writes; routes have no run identity and reservation wins.
     pub async fn mediate_http_checkout_write(
         &self,
         principal: &codegg_core::transport_auth::AuthenticatedPrincipal,
@@ -1425,12 +1052,7 @@ impl CoreDaemon {
         Err(conflict)
     }
 
-    /// M005 corrective C004: the durable refusal event for a refused
-    /// non-broker checkout writer.
-    ///
-    /// The event is attributed to the transport-bound principal and carries
-    /// the M003 decision provenance. It names the sink and the group; it
-    /// carries no path and no file content.
+    /// Record transport-attributed refusal with sink/group identifiers, never path or content.
     async fn emit_checkout_refusal(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -1468,13 +1090,7 @@ impl CoreDaemon {
         .await;
     }
 
-    /// Team collaboration corrective M002: chat data gate.
-    ///
-    /// Returns `Some` when this request carries a chat data gate
-    /// (`project.chat` baseline plus the ADR-0006 overlay); returns
-    /// `None` for non-data chat requests (capability probe, policy
-    /// administration) so the caller falls through to the canonical
-    /// authorization service.
+    /// Chat data requests use the `project.chat` overlay; other requests use canonical authorization.
     async fn authorize_chat_request(
         &self,
         pool: &sqlx::SqlitePool,
@@ -1528,7 +1144,7 @@ impl CoreDaemon {
             }
         };
         let team = codegg_core::team::TeamStore::new(pool.clone());
-        // Active principal required before any policy row is consulted.
+        // Active principal required before policy rows are consulted.
         let principal_record = match team.get_principal(authority.principal_id()).await {
             Ok(Some(record)) => record,
             _ => {
@@ -1542,17 +1158,14 @@ impl CoreDaemon {
                 codegg_core::authorization::AuthorizationError::DisabledPrincipal,
             ));
         }
-        // Resolve the owning project: direct `project_id` for ensure/list,
-        // durable channel row for channel-scoped requests. Unknown
-        // channels fail closed (MissingScope maps to not-found).
+        // Resolve project from `project_id` or channel row; unknown channels fail closed.
         let project = Box::pin(self.resolve_authorization_project(pool, request)).await;
         let Some(project) = project else {
             return Some(Err(
                 codegg_core::authorization::AuthorizationError::MissingScope { operation },
             ));
         };
-        // Active membership required before policy evaluation; override
-        // rows never resurrect revoked/suspended membership.
+        // Active membership required; overrides never resurrect revoked or suspended membership.
         let membership = match team
             .get_membership(&project, authority.principal_id())
             .await
@@ -1567,10 +1180,8 @@ impl CoreDaemon {
             return Some(denied());
         }
         let revision = Some(membership.revision);
-        // `ChatChannelList` filters per-channel in the handler: the gate
-        // allows when the caller holds project-level access OR at least
-        // one visible channel, so a Viewer with a single-channel grant
-        // can still enumerate exactly that channel.
+        // Channel list allows project access or at least one visible channel, so a
+        // single-channel Viewer can enumerate exactly that channel.
         if matches!(request, CoreRequest::ChatChannelList { .. }) {
             let project_allowed = match codegg_core::collaboration::effective_chat_access_for(
                 pool,
@@ -1587,9 +1198,7 @@ impl CoreDaemon {
             if project_allowed {
                 return Some(Ok(allow(Some(project), revision)));
             }
-            // Fall back to per-channel visibility: list the project's
-            // channels and allow the gate when at least one passes the
-            // same resolver the handler will filter with.
+            // Fall back to per-channel visibility using the same resolver the handler filters with.
             let channels = match self.collaboration.list_channels(&project, None).await {
                 Ok((channels, _)) => channels,
                 Err(_) => return Some(denied()),
@@ -1611,9 +1220,7 @@ impl CoreDaemon {
             }
             return Some(denied());
         }
-        // `ChatChannelEnsure` is project-scoped creation: it requires
-        // project-level access (a single-channel grant does not confer
-        // creation rights).
+        // Channel creation is project-scoped: project-level access is required.
         if matches!(request, CoreRequest::ChatChannelEnsure { .. }) {
             match codegg_core::collaboration::effective_chat_access_for(
                 pool,
@@ -1629,10 +1236,8 @@ impl CoreDaemon {
                 Err(_) => return Some(denied()),
             }
         }
-        // Channel-scoped operations evaluate the channel overlay. The
-        // channel id parses lexically; unparsable ids fail closed here
-        // (the handler reports `chat_invalid_input` for the same input,
-        // but team principals never reach it past this denial).
+        // Channel-scoped operations use the channel overlay; unparsable ids fail closed
+        // (the handler reports `chat_invalid_input`).
         let channel_raw = Self::chat_channel_id_for_request(request);
         let Some(channel_raw) = channel_raw else {
             return Some(denied());
@@ -1640,8 +1245,7 @@ impl CoreDaemon {
         let Ok(channel_id) = codegg_core::identity::ChannelId::parse(channel_raw) else {
             return Some(denied());
         };
-        // Suppress the unused-request_id warning: the correlation string
-        // already binds the request id for attribution.
+        // Suppress unused request_id; the correlation string already binds it for attribution.
         let _ = request_id;
         match codegg_core::collaboration::effective_chat_access_for(
             pool,
@@ -1654,15 +1258,12 @@ impl CoreDaemon {
         {
             Ok(true) => Some(Ok(allow(Some(project), revision))),
             Ok(false) => Some(denied()),
-            // Policy storage unavailable for a team principal fails
-            // closed rather than falling back to role defaults.
+            // Policy storage unavailable fails closed for team principals, never role defaults.
             Err(_) => Some(denied()),
         }
     }
 
-    /// `true` for chat data operations governed by the M002 access
-    /// overlay. Excludes the global capability probe and the
-    /// `member.manage` policy administration operations.
+    /// True for chat data operations governed by the access overlay, excluding policy administration.
     fn is_chat_data_request(request: &CoreRequest) -> bool {
         matches!(
             request,
@@ -1684,13 +1285,8 @@ impl CoreDaemon {
         )
     }
 
-    /// M003: resolve one request to its project scope, if any.
-    ///
-    /// Direct `project_id` locators parse first; `session_id` locators
-    /// resolve through the owning session row; `job_id` locators resolve
-    /// through the job's owning session. Unresolvable scopes return
-    /// `None` so team principals fail closed; lookup failures (missing
-    /// rows, bad ids) likewise yield `None` rather than an error.
+    /// Resolve one request's project scope, if any, from direct project ids, session
+    /// rows, or job session rows. Unknown/unlookupable scopes return `None` to fail closed.
     async fn resolve_authorization_project(
         &self,
         pool: &sqlx::SqlitePool,
@@ -1700,7 +1296,10 @@ impl CoreDaemon {
         let direct: Option<&str> = match request {
             CoreRequest::ProjectGet { project_id }
             | CoreRequest::ProjectArchive { project_id }
-            | CoreRequest::ProjectRestore { project_id } => Some(project_id),
+            | CoreRequest::ProjectRestore { project_id }
+            | CoreRequest::ReposProjectRemove { project_id }
+            | CoreRequest::ReposNewSessionOptions { project_id }
+            | CoreRequest::ReposNewSessionStart { project_id, .. } => Some(project_id),
             CoreRequest::ProjectDelete { request } => Some(&request.project_id),
             CoreRequest::ProjectUpdate { request } => Some(&request.project_id),
             CoreRequest::DocumentOpen { project_id, .. }
@@ -1716,35 +1315,24 @@ impl CoreDaemon {
             | CoreRequest::ProjectInitPublish { project_id, .. } => Some(project_id),
             CoreRequest::ProjectHealth { project_id, .. } => Some(project_id),
             CoreRequest::HumanShellRunCreate { request } => Some(request.project_id.as_str()),
-            // C005: the listing carries its locator nested in the DTO,
-            // exactly like the human-shell and LSP DTO-carrying reads.
             CoreRequest::WorkspaceDirectoryList { request } => Some(request.project_id.as_str()),
-            // Phase 3: the read-only git read and the skill catalogue both
-            // name their project directly, exactly as the listing above
-            // does. Their `DirectProject` scope resolves through this arm.
+            CoreRequest::WorkspaceFileMutation { request } => Some(request.project_id.as_str()),
+            CoreRequest::WorkspaceFileUndo { request } => Some(request.project_id.as_str()),
+            CoreRequest::WorkspaceFileRedo { request } => Some(request.project_id.as_str()),
             CoreRequest::GitRead { request } => Some(request.project_id.as_str()),
-            // M007-H (work package C): the revert names its project
-            // directly, exactly as the read above does.
             CoreRequest::GitRevert { request } => Some(request.project_id.as_str()),
+            CoreRequest::GitStage { request } => Some(request.project_id.as_str()),
+            CoreRequest::GitCommit { request } => Some(request.project_id.as_str()),
+            CoreRequest::GitPush { request } => Some(request.project_id.as_str()),
+            CoreRequest::GitCommitMessageGenerate { request } => Some(request.project_id.as_str()),
             CoreRequest::SkillCatalogueList { request } => Some(request.project_id.as_str()),
-            // M007-D: the command catalog read and the daemon-effect command
-            // executor both name their project directly, exactly as the
-            // listing above does. Without this arm the `DirectProject` scope
-            // resolves to `None` and a team principal is denied for a
-            // missing scope instead of for a missing grant.
             CoreRequest::CommandCatalog { scope } => Some(scope.project_id.as_str()),
             CoreRequest::CommandExecute { request } => Some(request.scope.project_id.as_str()),
             CoreRequest::HumanShellRunRead { request } => Some(request.project_id.as_str()),
             CoreRequest::HumanShellRunCancel { request } => Some(request.project_id.as_str()),
-            // M007-H: the run listing names its project directly, exactly as
-            // the read and the cancel do.
             CoreRequest::HumanShellRunList { request } => Some(request.project_id.as_str()),
             CoreRequest::SessionList { project_id, .. } => Some(project_id),
-            // M006: a launch names the project it places a session in.
-            // Without this arm the `session_launch` descriptor's
-            // `DirectProject` scope resolves to `None`, and a team
-            // principal is denied for a missing scope instead of for a
-            // missing grant.
+            // A launch names its project so its DirectProject scope resolves to a grant check.
             CoreRequest::SessionLaunch { project_id, .. } => Some(project_id.as_str()),
             CoreRequest::SessionCreate {
                 project_id: Some(project_id),
@@ -1756,11 +1344,31 @@ impl CoreDaemon {
             } => Some(project_id),
             CoreRequest::ProjectionArtifactRead { project_id, .. }
             | CoreRequest::ProjectionArtifactList { project_id } => Some(project_id),
-            // M006-B: the gated LSP diagnostics subscription resolves its
-            // project directly, exactly as the generic project-scoped
-            // operations above do.
+            // Direct project locator is the scope (ADR-0088); None for turn-scoped reads.
+            CoreRequest::LspReadGet { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspCompletionGet { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspServerStatusGet { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspControl { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspWorkflowExecute { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
+            // Preview read-back resolves a direct project locator (ADR-0089), else session row.
+            CoreRequest::LspPreviewRead { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
             CoreRequest::LspDiagnosticsSubscribe { request } => Some(request.project_id.as_str()),
             CoreRequest::LspDiagnosticsGet { request } => Some(request.project_id.as_str()),
+            CoreRequest::DebugRead { request } | CoreRequest::DebugControl { request } => {
+                Some(request.project_id.as_str())
+            }
             CoreRequest::AssetRefresh { request } => Some(request.scope.project_id.as_str()),
             CoreRequest::AssetRefreshStatus { scope } => Some(scope.project_id.as_str()),
             CoreRequest::GoalSet { project_id, .. }
@@ -1792,17 +1400,12 @@ impl CoreDaemon {
         if let Some(raw) = direct {
             return ProjectId::parse(raw).ok();
         }
-        // Work Orders M001: ID-only locators resolve server-side through
-        // the durable work-order/occurrence/lane row. Unknown ids yield
-        // `None` so team principals fail closed.
+        // ID-only locators resolve server-side; unknown ids return None so team principals fail closed.
         if let Some(raw) = Self::work_order_id_for_request(request) {
             let pool = self.pool.clone()?;
             return Box::pin(codegg_core::work_order::work_order_project(&pool, raw)).await;
         }
-        // Collaboration M001: channel-scoped requests carry only the
-        // channel locator; the owning project resolves server-side
-        // through the durable channel row. Unknown channels yield `None`
-        // so team principals fail closed.
+        // Channel locators resolve through the durable channel row; unknown channels return None.
         if let Some(channel_id) = Self::chat_channel_id_for_request(request) {
             return Box::pin(codegg_core::collaboration::channel_project(
                 pool, channel_id,
@@ -1846,10 +1449,7 @@ impl CoreDaemon {
         None
     }
 
-    /// Collaboration M001: `channel_id` locator carried by one
-    /// channel-scoped chat request, if any. Capability creation and
-    /// channel listing carry a direct `project_id` instead. M003
-    /// action requests are channel-scoped the same way.
+    /// `channel_id` locator on channel-scoped chat requests; creation/listing use direct project id.
     fn chat_channel_id_for_request(request: &CoreRequest) -> Option<&str> {
         match request {
             CoreRequest::ChatHistory { channel_id, .. }
@@ -1870,10 +1470,7 @@ impl CoreDaemon {
         }
     }
 
-    /// Work Orders M001: opaque locator carried by one ID-scoped
-    /// work-order request, if any. Creation and project listing carry a
-    /// direct `project_id` instead; every other operation resolves its
-    /// owning project server-side through the durable row.
+    /// Opaque locator on ID-scoped work-order requests; creation/listing use direct project id.
     fn work_order_id_for_request(request: &CoreRequest) -> Option<&str> {
         match request {
             CoreRequest::WorkOrderGet { work_order_id } => Some(work_order_id),
@@ -1892,8 +1489,7 @@ impl CoreDaemon {
         }
     }
 
-    /// Collaboration M001: `true` when the request is served by the
-    /// dedicated chat handler ([`Self::handle_chat_request`]).
+    /// True when the request is handled by the dedicated chat handler.
     fn is_chat_request(request: &CoreRequest) -> bool {
         matches!(
             request,
@@ -1919,14 +1515,9 @@ impl CoreDaemon {
                 | CoreRequest::ChatChannelPolicySet { .. }
         )
     }
-    /// Collaboration M001: resolve one channel locator to its
-    /// `(ChannelId, ProjectId)` pair through the durable channel row.
-    ///
-    /// Unknown channels report `chat_channel_not_found` and malformed
-    /// ids report `chat_invalid_input`, neither leaking which projects
-    /// exist. Pool-less daemons have no durable channels and report
-    /// `chat_unavailable`. The error is boxed: `CoreResponse` is a large
-    /// enum and returning it by value trips the large-error lint.
+    /// Resolve a channel locator to `(ChannelId, ProjectId)` via the durable row.
+    /// Unknown/malformed ids use privacy-safe errors; pool-less daemons report
+    /// `chat_unavailable`. Boxed because `CoreResponse` is large.
     async fn resolve_chat_channel(
         &self,
         channel_id: &str,
@@ -1958,14 +1549,8 @@ impl CoreDaemon {
         }
     }
 
-    /// Team collaboration corrective M002: request-time chat access
-    /// recheck (defense in depth behind the authorization gate).
-    ///
-    /// Returns `true` when `principal` currently holds chat access for
-    /// `project`/`channel` under ADR-0006. Pool-less daemons return
-    /// `true` (local-only, no team state); LocalOwner broad policy
-    /// returns `true`; storage failures return `false` (fail closed
-    /// rather than falling back to role defaults).
+    /// Request-time chat access recheck behind the gate: pool-less and LocalOwner
+    /// pass; storage failures fail closed instead of falling back to role defaults.
     async fn chat_access_allows(
         &self,
         project: &codegg_core::identity::ProjectId,
@@ -1998,17 +1583,10 @@ impl CoreDaemon {
         }
     }
 
-    /// Collaboration M001: dedicated chat request handler.
-    ///
-    /// The M002 gate enforced the chat access overlay before this runs;
-    /// every arm below rechecks the same resolver so a policy change or
-    /// revocation between gate and dispatch still denies. Bodies
-    /// are inert text: this handler never parses commands, mentions, or
-    /// references into execution. Principals come from transport
-    /// authority, never from the payload. M003 structured actions are
-    /// the sole execution seam: they check the ordinary semantic
-    /// capability for the kind and call the existing canonical
-    /// Task/AgentRun/Job services; free text never reaches this path.
+    /// Dedicated chat handler: rechecks the overlay per arm so revocation between
+    /// gate and dispatch still denies. Bodies are inert text, principals come from
+    /// transport authority, and only structured actions reach canonical
+    /// Task/AgentRun/Job services; free text never reaches execution.
     async fn handle_chat_request(
         &self,
         request_id: &str,
@@ -2017,152 +1595,30 @@ impl CoreDaemon {
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
         authz_decision: &codegg_core::authorization::AuthorizationDecision,
     ) -> Result<CoreResponse, crate::error::AppError> {
-        use codegg_core::collaboration::CollaborationError;
-        let chat_error = |error: CollaborationError| CoreResponse::Error {
-            code: error.code().to_owned(),
-            message: error.to_string(),
-        };
         match request {
-            CoreRequest::ChatCapabilities => Ok(CoreResponse::ChatCapabilities {
-                capabilities: self.collaboration.capabilities_dto(),
-            }),
+            CoreRequest::ChatCapabilities => self.chat_capabilities().await,
             CoreRequest::ChatChannelEnsure { project_id, name } => {
-                let project = match codegg_core::identity::ProjectId::parse(project_id.as_str()) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message: error.to_string(),
-                        });
-                    }
-                };
-                // M002: project-level recheck so a revocation or deny
-                // between gate and dispatch still fails closed.
-                if !self
-                    .chat_access_allows(&project, None, authority.principal())
+                self.chat_channel_ensure(project_id, name, trusted_client_id, authority)
                     .await
-                {
-                    return Ok(Self::chat_policy_denied());
-                }
-                let request_authority = self.request_authority_for_client(trusted_client_id);
-                let principal = request_authority.principal().principal_id().clone();
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                let outcome = if let Some(name) = name.as_deref() {
-                    self.collaboration
-                        .ensure_channel_by_name(&project, &principal, name, now_ms)
-                        .await
-                } else {
-                    self.collaboration
-                        .ensure_default_channel(&project, &principal, now_ms)
-                        .await
-                };
-                match outcome {
-                    Ok(channel) => Ok(CoreResponse::ChatChannel {
-                        channel: channel.to_dto(),
-                    }),
-                    Err(error) => Ok(chat_error(error)),
-                }
             }
             CoreRequest::ChatChannelList { project_id, limit } => {
-                let project = match codegg_core::identity::ProjectId::parse(project_id.as_str()) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message: error.to_string(),
-                        });
-                    }
-                };
-                match self.collaboration.list_channels(&project, limit).await {
-                    Ok((channels, _)) => {
-                        // M002: filter rows through the same effective
-                        // policy so restricted/denied channels are not
-                        // enumerable or distinguishable to denied members.
-                        let mut visible = Vec::new();
-                        for channel in channels {
-                            if self
-                                .chat_access_allows(
-                                    &project,
-                                    Some(&channel.id),
-                                    authority.principal(),
-                                )
-                                .await
-                            {
-                                visible.push(channel.to_dto());
-                            }
-                        }
-                        // Preserve the caller's bound semantics: the
-                        // `truncated` probe queried bound+1 rows, so
-                        // filtering can only shrink the page, never leak.
-                        Ok(CoreResponse::ChatChannelList {
-                            channels: visible,
-                            truncated: false,
-                        })
-                    }
-                    Err(error) => Ok(chat_error(error)),
-                }
+                self.chat_channel_list(project_id, limit, authority).await
             }
             CoreRequest::ChatHistory {
                 channel_id,
                 from_seq,
                 limit,
             } => {
-                let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await
-                {
-                    Ok(pair) => pair,
-                    Err(response) => return Ok(*response),
-                };
-                if !self
-                    .chat_access_allows(&project, Some(&channel), authority.principal())
+                self.chat_history(channel_id, from_seq, limit, authority)
                     .await
-                {
-                    return Ok(Self::chat_policy_denied());
-                }
-                match self
-                    .collaboration
-                    .history(&project, &channel, from_seq, limit)
-                    .await
-                {
-                    Ok(page) => Ok(CoreResponse::ChatHistory {
-                        channel_id: channel.as_str().to_owned(),
-                        messages: page.messages.iter().map(|m| m.to_dto()).collect(),
-                        next_cursor: page.next_cursor,
-                        truncated: page.truncated,
-                        retention_floor_seq: page.retention_floor_seq,
-                    }),
-                    Err(error) => Ok(chat_error(error)),
-                }
             }
             CoreRequest::ChatHistoryOlder {
                 channel_id,
                 before_seq,
                 limit,
             } => {
-                let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await
-                {
-                    Ok(pair) => pair,
-                    Err(response) => return Ok(*response),
-                };
-                if !self
-                    .chat_access_allows(&project, Some(&channel), authority.principal())
+                self.chat_history_older(channel_id, before_seq, limit, authority)
                     .await
-                {
-                    return Ok(Self::chat_policy_denied());
-                }
-                match self
-                    .collaboration
-                    .history_older(&project, &channel, before_seq, limit)
-                    .await
-                {
-                    Ok(page) => Ok(CoreResponse::ChatHistoryOlder {
-                        channel_id: channel.as_str().to_owned(),
-                        messages: page.messages.iter().map(|m| m.to_dto()).collect(),
-                        older_cursor: page.older_cursor,
-                        has_older: page.has_older,
-                        retention_floor_seq: page.retention_floor_seq,
-                    }),
-                    Err(error) => Ok(chat_error(error)),
-                }
             }
             CoreRequest::ChatSend {
                 channel_id,
@@ -2173,80 +1629,20 @@ impl CoreDaemon {
                 references,
                 idempotency_key,
             } => {
-                let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await
-                {
-                    Ok(pair) => pair,
-                    Err(response) => return Ok(*response),
-                };
-                if !self
-                    .chat_access_allows(&project, Some(&channel), authority.principal())
-                    .await
-                {
-                    return Ok(Self::chat_policy_denied());
-                }
-                let parse_message_id = |raw: &str| {
-                    codegg_core::identity::ChatMessageId::parse(raw).map_err(|error| {
-                        Box::new(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message: error.to_string(),
-                        })
-                    })
-                };
-                let reply_to = match reply_to.as_deref().map(parse_message_id).transpose() {
-                    Ok(target) => target,
-                    Err(response) => return Ok(*response),
-                };
-                let thread_root = match thread_root.as_deref().map(parse_message_id).transpose() {
-                    Ok(target) => target,
-                    Err(response) => return Ok(*response),
-                };
-                let authority = self.request_authority_for_client(trusted_client_id);
-                let principal = authority.principal().principal_id().clone();
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                match self
-                    .collaboration
-                    .send_message(
-                        &project,
-                        &channel,
-                        &principal,
-                        None,
-                        &body,
-                        reply_to.as_ref(),
-                        thread_root.as_ref(),
-                        &mentions,
-                        &references,
-                        idempotency_key.as_deref(),
-                        now_ms,
-                    )
-                    .await
-                {
-                    Ok(outcome) => {
-                        if !outcome.duplicate {
-                            let dto = outcome.message.to_dto();
-                            self.event_log
-                                .publish(
-                                    None,
-                                    None,
-                                    CoreEvent::ChatMessageCommitted {
-                                        project_id: project.as_str().to_owned(),
-                                        channel_id: channel.as_str().to_owned(),
-                                        message: dto.clone(),
-                                    },
-                                )
-                                .await;
-                            Ok(CoreResponse::ChatMessage {
-                                message: dto,
-                                duplicate: false,
-                            })
-                        } else {
-                            Ok(CoreResponse::ChatMessage {
-                                message: outcome.message.to_dto(),
-                                duplicate: true,
-                            })
-                        }
-                    }
-                    Err(error) => Ok(chat_error(error)),
-                }
+                self.chat_send(
+                    ChatSendRequest {
+                        channel_id,
+                        body,
+                        reply_to,
+                        thread_root,
+                        mentions,
+                        references,
+                        idempotency_key,
+                        trusted_client_id,
+                    },
+                    authority,
+                )
+                .await
             }
             CoreRequest::ChatEdit {
                 channel_id,
@@ -2254,63 +1650,15 @@ impl CoreDaemon {
                 expected_revision,
                 new_body,
             } => {
-                let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await
-                {
-                    Ok(pair) => pair,
-                    Err(response) => return Ok(*response),
-                };
-                if !self
-                    .chat_access_allows(&project, Some(&channel), authority.principal())
-                    .await
-                {
-                    return Ok(Self::chat_policy_denied());
-                }
-                let message_id =
-                    match codegg_core::identity::ChatMessageId::parse(message_id.as_str()) {
-                        Ok(id) => id,
-                        Err(error) => {
-                            return Ok(CoreResponse::Error {
-                                code: "chat_invalid_input".to_owned(),
-                                message: error.to_string(),
-                            });
-                        }
-                    };
-                let authority = self.request_authority_for_client(trusted_client_id);
-                let principal = authority.principal().principal_id().clone();
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                match self
-                    .collaboration
-                    .edit_message(
-                        &project,
-                        &channel,
-                        &message_id,
-                        &principal,
-                        expected_revision,
-                        &new_body,
-                        now_ms,
-                    )
-                    .await
-                {
-                    Ok(message) => {
-                        let dto = message.to_dto();
-                        self.event_log
-                            .publish(
-                                None,
-                                None,
-                                CoreEvent::ChatMessageEdited {
-                                    project_id: project.as_str().to_owned(),
-                                    channel_id: channel.as_str().to_owned(),
-                                    message: dto.clone(),
-                                },
-                            )
-                            .await;
-                        Ok(CoreResponse::ChatMessage {
-                            message: dto,
-                            duplicate: false,
-                        })
-                    }
-                    Err(error) => Ok(chat_error(error)),
-                }
+                self.chat_edit(
+                    channel_id,
+                    message_id,
+                    expected_revision,
+                    new_body,
+                    trusted_client_id,
+                    authority,
+                )
+                .await
             }
             CoreRequest::ChatRedact {
                 channel_id,
@@ -2318,542 +1666,93 @@ impl CoreDaemon {
                 expected_revision,
                 reason,
             } => {
-                let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await
-                {
-                    Ok(pair) => pair,
-                    Err(response) => return Ok(*response),
-                };
-                if !self
-                    .chat_access_allows(&project, Some(&channel), authority.principal())
-                    .await
-                {
-                    return Ok(Self::chat_policy_denied());
-                }
-                let message_id =
-                    match codegg_core::identity::ChatMessageId::parse(message_id.as_str()) {
-                        Ok(id) => id,
-                        Err(error) => {
-                            return Ok(CoreResponse::Error {
-                                code: "chat_invalid_input".to_owned(),
-                                message: error.to_string(),
-                            });
-                        }
-                    };
-                let authority = self.request_authority_for_client(trusted_client_id);
-                let principal = authority.principal().principal_id().clone();
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                match self
-                    .collaboration
-                    .redact_message(
-                        &project,
-                        &channel,
-                        &message_id,
-                        &principal,
-                        expected_revision,
-                        reason.as_deref(),
-                        now_ms,
-                    )
-                    .await
-                {
-                    Ok(message) => {
-                        self.event_log
-                            .publish(
-                                None,
-                                None,
-                                CoreEvent::ChatMessageRedacted {
-                                    project_id: project.as_str().to_owned(),
-                                    channel_id: channel.as_str().to_owned(),
-                                    message_id: message.id.as_str().to_owned(),
-                                    revision: message.revision,
-                                },
-                            )
-                            .await;
-                        Ok(CoreResponse::ChatMessage {
-                            message: message.to_dto(),
-                            duplicate: false,
-                        })
-                    }
-                    Err(error) => Ok(chat_error(error)),
-                }
+                self.chat_redact(
+                    channel_id,
+                    message_id,
+                    expected_revision,
+                    reason,
+                    trusted_client_id,
+                    authority,
+                )
+                .await
             }
             CoreRequest::ChatReadSet {
                 channel_id,
                 last_read_seq,
             } => {
-                let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await
-                {
-                    Ok(pair) => pair,
-                    Err(response) => return Ok(*response),
-                };
-                if !self
-                    .chat_access_allows(&project, Some(&channel), authority.principal())
+                self.chat_read_set(channel_id, last_read_seq, trusted_client_id, authority)
                     .await
-                {
-                    return Ok(Self::chat_policy_denied());
-                }
-                let authority = self.request_authority_for_client(trusted_client_id);
-                let principal = authority.principal().principal_id().clone();
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                match self
-                    .collaboration
-                    .set_read_marker(&project, &channel, &principal, last_read_seq, now_ms)
-                    .await
-                {
-                    Ok(marker) => Ok(CoreResponse::ChatReadMarker {
-                        channel_id: channel.as_str().to_owned(),
-                        last_read_seq: marker.last_read_seq,
-                        updated_at_ms: marker.updated_at_ms,
-                    }),
-                    Err(error) => Ok(chat_error(error)),
-                }
             }
             CoreRequest::ChatReadGet { channel_id } => {
-                let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await
-                {
-                    Ok(pair) => pair,
-                    Err(response) => return Ok(*response),
-                };
-                if !self
-                    .chat_access_allows(&project, Some(&channel), authority.principal())
+                self.chat_read_get(channel_id, trusted_client_id, authority)
                     .await
-                {
-                    return Ok(Self::chat_policy_denied());
-                }
-                let authority = self.request_authority_for_client(trusted_client_id);
-                let principal = authority.principal().principal_id().clone();
-                match self
-                    .collaboration
-                    .get_read_marker(&project, &channel, &principal)
-                    .await
-                {
-                    Ok(marker) => {
-                        let (last_read_seq, updated_at_ms) = marker
-                            .map(|m| (m.last_read_seq, m.updated_at_ms))
-                            .unwrap_or((0, 0));
-                        Ok(CoreResponse::ChatReadMarker {
-                            channel_id: channel.as_str().to_owned(),
-                            last_read_seq,
-                            updated_at_ms,
-                        })
-                    }
-                    Err(error) => Ok(chat_error(error)),
-                }
             }
             CoreRequest::ChatComposingSet {
                 channel_id,
                 composing,
             } => {
-                // Composing is ephemeral and pool-independent: the lease
-                // key parses lexically and never touches durable rows.
-                let channel = match codegg_core::identity::ChannelId::parse(channel_id.as_str()) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message: error.to_string(),
-                        });
-                    }
-                };
-                let authority = self.request_authority_for_client(trusted_client_id);
-                let principal = authority.principal().principal_id().clone();
-                // Composing still requires project membership: resolve the
-                // owning project and deny unknown channels without
-                // leaking existence. Pool-less daemons skip the check
-                // (local-only, no team state). M002 additionally
-                // enforces the chat access overlay on the same path.
-                if let Some(pool) = self.pool.clone() {
-                    let Some(project) =
-                        codegg_core::collaboration::channel_project(&pool, channel.as_str()).await
-                    else {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_channel_not_found".to_owned(),
-                            message: "chat channel not found".to_owned(),
-                        });
-                    };
-                    if !self
-                        .chat_access_allows(&project, Some(&channel), authority.principal())
-                        .await
-                    {
-                        return Ok(Self::chat_policy_denied());
-                    }
-                }
-                let now = std::time::Instant::now();
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                if let Err(error) = self.collaboration.set_composing(
-                    &channel,
-                    &principal,
-                    trusted_client_id,
-                    composing,
-                    now,
-                    now_ms,
-                ) {
-                    return Ok(chat_error(error));
-                }
-                let entries = self.collaboration.list_composing(&channel, now);
-                // Content-free liveness hint; receivers re-fetch through
-                // the authorized composing-list path. Pool-less leases
-                // stay local-only.
-                if let Some(pool) = self.pool.clone() {
-                    if let Some(project) =
-                        codegg_core::collaboration::channel_project(&pool, channel.as_str()).await
-                    {
-                        self.event_log
-                            .publish(
-                                None,
-                                None,
-                                CoreEvent::ChatComposingUpdated {
-                                    project_id: project.as_str().to_owned(),
-                                    channel_id: channel.as_str().to_owned(),
-                                },
-                            )
-                            .await;
-                    }
-                }
-                Ok(CoreResponse::ChatComposing {
-                    channel_id: channel.as_str().to_owned(),
-                    composing: entries.iter().map(|e| e.to_dto(&channel)).collect(),
-                })
+                self.chat_composing_set(channel_id, composing, trusted_client_id)
+                    .await
             }
             CoreRequest::ChatComposingList { channel_id } => {
-                let channel = match codegg_core::identity::ChannelId::parse(channel_id.as_str()) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message: error.to_string(),
-                        });
-                    }
-                };
-                if let Some(pool) = self.pool.clone() {
-                    let Some(project) =
-                        codegg_core::collaboration::channel_project(&pool, channel.as_str()).await
-                    else {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_channel_not_found".to_owned(),
-                            message: "chat channel not found".to_owned(),
-                        });
-                    };
-                    if !self
-                        .chat_access_allows(&project, Some(&channel), authority.principal())
-                        .await
-                    {
-                        return Ok(Self::chat_policy_denied());
-                    }
-                }
-                let entries = self
-                    .collaboration
-                    .list_composing(&channel, std::time::Instant::now());
-                Ok(CoreResponse::ChatComposing {
-                    channel_id: channel.as_str().to_owned(),
-                    composing: entries.iter().map(|e| e.to_dto(&channel)).collect(),
-                })
+                self.chat_composing_list(channel_id, authority).await
             }
             CoreRequest::ChatSync {
                 channel_id,
                 from_seq,
                 limit,
-            } => {
-                let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await
-                {
-                    Ok(pair) => pair,
-                    Err(response) => return Ok(*response),
-                };
-                if !self
-                    .chat_access_allows(&project, Some(&channel), authority.principal())
-                    .await
-                {
-                    return Ok(Self::chat_policy_denied());
-                }
-                match self
-                    .collaboration
-                    .sync(&project, &channel, from_seq, limit)
-                    .await
-                {
-                    Ok(page) => Ok(CoreResponse::ChatSync {
-                        channel_id: channel.as_str().to_owned(),
-                        messages: page.messages.iter().map(|m| m.to_dto()).collect(),
-                        next_cursor: page.next_cursor,
-                        resync_required: page.resync_required,
-                        retention_floor_seq: page.retention_floor_seq,
-                    }),
-                    Err(error) => Ok(chat_error(error)),
-                }
-            }
+            } => self.chat_sync(channel_id, from_seq, limit, authority).await,
             CoreRequest::ChatActionSubmit {
                 channel_id,
                 message_id,
                 action,
                 idempotency_key,
             } => {
-                // M002: chat access is rechecked inside the action
-                // dispatcher together with the semantic capability, so a
-                // chat grant alone never authorizes execution.
-                // Boxed so the chat dispatch future stays small; the
-                // action path submits durable jobs and emits audit.
-                // execution-ownership: scheduler
-                return Box::pin(self.handle_chat_action_submit(
-                    request_id,
-                    channel_id.as_str(),
-                    message_id.as_str(),
-                    action,
-                    idempotency_key.as_str(),
-                    trusted_client_id,
+                self.chat_action_submit(
+                    ChatActionSubmitRequest {
+                        channel_id,
+                        message_id,
+                        action,
+                        idempotency_key,
+                        request_id,
+                        trusted_client_id,
+                    },
                     authority,
                     authz_decision,
-                ))
-                .await;
+                )
+                .await
             }
             CoreRequest::ChatActionGet {
                 channel_id,
                 action_id,
-            } => match self.resolve_chat_channel(channel_id.as_str()).await {
-                Ok((channel, project)) => {
-                    if !self
-                        .chat_access_allows(&project, Some(&channel), authority.principal())
-                        .await
-                    {
-                        return Ok(Self::chat_policy_denied());
-                    }
-                    match self
-                        .collaboration
-                        .get_action(&project, &channel, action_id.as_str())
-                        .await
-                    {
-                        Ok(action) => Ok(CoreResponse::ChatAction {
-                            action: action.to_dto(),
-                            duplicate: false,
-                        }),
-                        Err(error) => Ok(chat_error(error)),
-                    }
-                }
-                Err(response) => Ok(*response),
-            },
+            } => self.chat_action_get(channel_id, action_id, authority).await,
             CoreRequest::ChatActionList {
                 channel_id,
                 message_id,
                 limit,
-            } => match self.resolve_chat_channel(channel_id.as_str()).await {
-                Ok((channel, project)) => {
-                    if !self
-                        .chat_access_allows(&project, Some(&channel), authority.principal())
-                        .await
-                    {
-                        return Ok(Self::chat_policy_denied());
-                    }
-                    let message = match message_id
-                        .as_deref()
-                        .map(codegg_core::identity::ChatMessageId::parse)
-                        .transpose()
-                    {
-                        Ok(target) => target,
-                        Err(error) => {
-                            return Ok(CoreResponse::Error {
-                                code: "chat_invalid_input".to_owned(),
-                                message: error.to_string(),
-                            });
-                        }
-                    };
-                    match self
-                        .collaboration
-                        .list_actions(&project, &channel, message.as_ref(), limit)
-                        .await
-                    {
-                        Ok(actions) => Ok(CoreResponse::ChatActionList {
-                            channel_id: channel.as_str().to_owned(),
-                            actions: actions.iter().map(|a| a.to_dto()).collect(),
-                        }),
-                        Err(error) => Ok(chat_error(error)),
-                    }
-                }
-                Err(response) => Ok(*response),
-            },
+            } => {
+                self.chat_action_list(channel_id, message_id, limit, authority)
+                    .await
+            }
             CoreRequest::ChatPolicyGet {
                 project_id,
                 channel_id,
-            } => {
-                // Gate enforced `member.manage`; unknown projects fail
-                // closed through the same privacy-safe shape.
-                let project = match codegg_core::identity::ProjectId::parse(project_id.as_str()) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message: error.to_string(),
-                        });
-                    }
-                };
-                let Some(pool) = self.pool.clone() else {
-                    return Ok(CoreResponse::Error {
-                        code: "chat_unavailable".to_owned(),
-                        message: "project chat requires a durable database pool".to_owned(),
-                    });
-                };
-                let project_policy =
-                    match codegg_core::collaboration::get_project_policy(&pool, &project).await {
-                        Ok(policy) => policy,
-                        Err(error) => {
-                            let mapped: codegg_core::collaboration::CollaborationError =
-                                error.into();
-                            return Ok(chat_error(mapped));
-                        }
-                    };
-                let channel_policy = match channel_id.as_deref() {
-                    None => None,
-                    Some(raw) => {
-                        let channel = match codegg_core::identity::ChannelId::parse(raw) {
-                            Ok(id) => id,
-                            Err(error) => {
-                                return Ok(CoreResponse::Error {
-                                    code: "chat_invalid_input".to_owned(),
-                                    message: error.to_string(),
-                                });
-                            }
-                        };
-                        // Foreign/unknown channels fail closed without
-                        // leaking which channels exist.
-                        let owner =
-                            codegg_core::collaboration::channel_project(&pool, channel.as_str())
-                                .await;
-                        let Some(owner) = owner else {
-                            return Ok(Self::chat_policy_denied());
-                        };
-                        if owner != project {
-                            return Ok(Self::chat_policy_denied());
-                        }
-                        match codegg_core::collaboration::get_channel_policy(
-                            &pool, &project, &channel,
-                        )
-                        .await
-                        {
-                            Ok(Some(policy)) => Some(policy.to_dto()),
-                            Ok(None) => Some(
-                                codegg_core::collaboration::ChatChannelPolicy {
-                                    channel_id: channel.clone(),
-                                    project_id: project.clone(),
-                                    mode:
-                                        codegg_core::collaboration::ChatChannelMode::InheritProject,
-                                    revision: 0,
-                                    overrides: Vec::new(),
-                                }
-                                .to_dto(),
-                            ),
-                            Err(error) => {
-                                let mapped: codegg_core::collaboration::CollaborationError =
-                                    error.into();
-                                return Ok(chat_error(mapped));
-                            }
-                        }
-                    }
-                };
-                Ok(CoreResponse::ChatPolicy {
-                    project: project_policy.to_dto(),
-                    channel: channel_policy,
-                })
-            }
-            CoreRequest::ChatPolicyList { project_id } => {
-                let project = match codegg_core::identity::ProjectId::parse(project_id.as_str()) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message: error.to_string(),
-                        });
-                    }
-                };
-                let Some(pool) = self.pool.clone() else {
-                    return Ok(CoreResponse::Error {
-                        code: "chat_unavailable".to_owned(),
-                        message: "project chat requires a durable database pool".to_owned(),
-                    });
-                };
-                let project_policy =
-                    match codegg_core::collaboration::get_project_policy(&pool, &project).await {
-                        Ok(policy) => policy,
-                        Err(error) => {
-                            let mapped: codegg_core::collaboration::CollaborationError =
-                                error.into();
-                            return Ok(chat_error(mapped));
-                        }
-                    };
-                match codegg_core::collaboration::list_channel_policies(&pool, &project).await {
-                    Ok(channels) => Ok(CoreResponse::ChatPolicyList {
-                        project: project_policy.to_dto(),
-                        channels: channels.iter().map(|c| c.to_dto()).collect(),
-                    }),
-                    Err(error) => {
-                        let mapped: codegg_core::collaboration::CollaborationError = error.into();
-                        Ok(chat_error(mapped))
-                    }
-                }
-            }
+            } => self.chat_policy_get(project_id, channel_id).await,
+            CoreRequest::ChatPolicyList { project_id } => self.chat_policy_list(project_id).await,
             CoreRequest::ChatProjectPolicySet {
                 project_id,
                 principal_id,
                 decision,
                 expected_revision,
             } => {
-                let project = match codegg_core::identity::ProjectId::parse(project_id.as_str()) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message: error.to_string(),
-                        });
-                    }
-                };
-                let target = match codegg_core::identity::PrincipalId::parse(principal_id.as_str())
-                {
-                    Ok(id) => id,
-                    Err(error) => {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message: error.to_string(),
-                        });
-                    }
-                };
-                let Some(pool) = self.pool.clone() else {
-                    return Ok(CoreResponse::Error {
-                        code: "chat_unavailable".to_owned(),
-                        message: "project chat requires a durable database pool".to_owned(),
-                    });
-                };
-                let decision =
-                    decision.map(codegg_core::collaboration::ChatPolicyDecision::from_dto);
-                let caller = authority.principal().principal_id().clone();
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                match codegg_core::collaboration::set_project_override(
-                    &pool,
-                    &project,
-                    &target,
+                self.chat_project_policy_set(
+                    project_id,
+                    principal_id,
                     decision,
                     expected_revision,
-                    &caller,
-                    now_ms,
+                    authority,
                 )
                 .await
-                {
-                    Ok(policy) => {
-                        self.event_log
-                            .publish(
-                                None,
-                                None,
-                                CoreEvent::ChatPolicyChanged {
-                                    project_id: project.as_str().to_owned(),
-                                    channel_id: None,
-                                    revision: policy.revision,
-                                },
-                            )
-                            .await;
-                        Ok(CoreResponse::ChatPolicy {
-                            project: policy.to_dto(),
-                            channel: None,
-                        })
-                    }
-                    Err(error) => {
-                        let mapped: codegg_core::collaboration::CollaborationError = error.into();
-                        Ok(chat_error(mapped))
-                    }
-                }
             }
             CoreRequest::ChatChannelPolicySet {
                 channel_id,
@@ -2862,98 +1761,15 @@ impl CoreDaemon {
                 decision,
                 expected_revision,
             } => {
-                let channel = match codegg_core::identity::ChannelId::parse(channel_id.as_str()) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message: error.to_string(),
-                        });
-                    }
-                };
-                let Some(pool) = self.pool.clone() else {
-                    return Ok(CoreResponse::Error {
-                        code: "chat_unavailable".to_owned(),
-                        message: "project chat requires a durable database pool".to_owned(),
-                    });
-                };
-                // Resolve the owning project server-side; foreign/stale
-                // ids fail closed without leaking existence.
-                let Some(project) =
-                    codegg_core::collaboration::channel_project(&pool, channel.as_str()).await
-                else {
-                    return Ok(Self::chat_policy_denied());
-                };
-                let target = match principal_id.as_deref() {
-                    None => None,
-                    Some(raw) => match codegg_core::identity::PrincipalId::parse(raw) {
-                        Ok(id) => Some(id),
-                        Err(error) => {
-                            return Ok(CoreResponse::Error {
-                                code: "chat_invalid_input".to_owned(),
-                                message: error.to_string(),
-                            });
-                        }
-                    },
-                };
-                if mode.is_none() && target.is_none() {
-                    return Ok(CoreResponse::Error {
-                        code: "chat_invalid_input".to_owned(),
-                        message: "channel policy update requires a mode or principal override"
-                            .to_owned(),
-                    });
-                }
-                let mode = mode.map(codegg_core::collaboration::ChatChannelMode::from_dto);
-                let decision =
-                    decision.map(codegg_core::collaboration::ChatPolicyDecision::from_dto);
-                let caller = authority.principal().principal_id().clone();
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                match codegg_core::collaboration::set_channel_policy(
-                    &pool,
-                    &project,
-                    &channel,
+                self.chat_channel_policy_set(
+                    channel_id,
                     mode,
-                    target.as_ref(),
+                    principal_id,
                     decision,
                     expected_revision,
-                    &caller,
-                    now_ms,
+                    authority,
                 )
                 .await
-                {
-                    Ok(policy) => {
-                        self.event_log
-                            .publish(
-                                None,
-                                None,
-                                CoreEvent::ChatPolicyChanged {
-                                    project_id: project.as_str().to_owned(),
-                                    channel_id: Some(channel.as_str().to_owned()),
-                                    revision: policy.revision,
-                                },
-                            )
-                            .await;
-                        let project_policy =
-                            match codegg_core::collaboration::get_project_policy(&pool, &project)
-                                .await
-                            {
-                                Ok(policy) => policy,
-                                Err(error) => {
-                                    let mapped: codegg_core::collaboration::CollaborationError =
-                                        error.into();
-                                    return Ok(chat_error(mapped));
-                                }
-                            };
-                        Ok(CoreResponse::ChatPolicy {
-                            project: project_policy.to_dto(),
-                            channel: Some(policy.to_dto()),
-                        })
-                    }
-                    Err(error) => {
-                        let mapped: codegg_core::collaboration::CollaborationError = error.into();
-                        Ok(chat_error(mapped))
-                    }
-                }
             }
             other => Ok(CoreResponse::Error {
                 code: "chat_invalid_input".to_owned(),
@@ -2965,13 +1781,992 @@ impl CoreDaemon {
         }
     }
 
-    /// Collaboration M003: check the ordinary semantic capability for
-    /// one action kind on the owning project.
-    ///
-    /// The `project.chat` gate already passed. LocalOwner broad policy
-    /// passes everything; pool-less daemons pass (local-only); team
-    /// principals pass exactly when their membership carries the
-    /// capability. Returns `true` when the caller may proceed.
+    fn chat_error(error: codegg_core::collaboration::CollaborationError) -> CoreResponse {
+        CoreResponse::Error {
+            code: error.code().to_owned(),
+            message: error.to_string(),
+        }
+    }
+
+    async fn chat_capabilities(&self) -> Result<CoreResponse, crate::error::AppError> {
+        Ok(CoreResponse::ChatCapabilities {
+            capabilities: self.collaboration.capabilities_dto(),
+        })
+    }
+
+    async fn chat_channel_ensure(
+        &self,
+        project_id: String,
+        name: Option<String>,
+        trusted_client_id: &str,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let project = match codegg_core::identity::ProjectId::parse(project_id.as_str()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        // Project-level recheck so revocation or deny between gate and dispatch fails closed.
+        if !self
+            .chat_access_allows(&project, None, authority.principal())
+            .await
+        {
+            return Ok(Self::chat_policy_denied());
+        }
+        let request_authority = self.request_authority_for_client(trusted_client_id);
+        let principal = request_authority.principal().principal_id().clone();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let outcome = if let Some(name) = name.as_deref() {
+            self.collaboration
+                .ensure_channel_by_name(&project, &principal, name, now_ms)
+                .await
+        } else {
+            self.collaboration
+                .ensure_default_channel(&project, &principal, now_ms)
+                .await
+        };
+        match outcome {
+            Ok(channel) => Ok(CoreResponse::ChatChannel {
+                channel: channel.to_dto(),
+            }),
+            Err(error) => Ok(Self::chat_error(error)),
+        }
+    }
+
+    async fn chat_channel_list(
+        &self,
+        project_id: String,
+        limit: Option<usize>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let project = match codegg_core::identity::ProjectId::parse(project_id.as_str()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        match self.collaboration.list_channels(&project, limit).await {
+            Ok((channels, _)) => {
+                // Filter with the same policy so denied channels are not enumerable/distinguishable.
+                let mut visible = Vec::new();
+                for channel in channels {
+                    if self
+                        .chat_access_allows(&project, Some(&channel.id), authority.principal())
+                        .await
+                    {
+                        visible.push(channel.to_dto());
+                    }
+                }
+                // Filtering only shrinks the page; the bound+1 probe cannot leak after filtering.
+                Ok(CoreResponse::ChatChannelList {
+                    channels: visible,
+                    truncated: false,
+                })
+            }
+            Err(error) => Ok(Self::chat_error(error)),
+        }
+    }
+
+    async fn chat_history(
+        &self,
+        channel_id: String,
+        from_seq: Option<u64>,
+        limit: Option<u32>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await {
+            Ok(pair) => pair,
+            Err(response) => return Ok(*response),
+        };
+        if !self
+            .chat_access_allows(&project, Some(&channel), authority.principal())
+            .await
+        {
+            return Ok(Self::chat_policy_denied());
+        }
+        match self
+            .collaboration
+            .history(&project, &channel, from_seq, limit)
+            .await
+        {
+            Ok(page) => Ok(CoreResponse::ChatHistory {
+                channel_id: channel.as_str().to_owned(),
+                messages: page.messages.iter().map(|m| m.to_dto()).collect(),
+                next_cursor: page.next_cursor,
+                truncated: page.truncated,
+                retention_floor_seq: page.retention_floor_seq,
+            }),
+            Err(error) => Ok(Self::chat_error(error)),
+        }
+    }
+
+    async fn chat_history_older(
+        &self,
+        channel_id: String,
+        before_seq: Option<u64>,
+        limit: Option<u32>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await {
+            Ok(pair) => pair,
+            Err(response) => return Ok(*response),
+        };
+        if !self
+            .chat_access_allows(&project, Some(&channel), authority.principal())
+            .await
+        {
+            return Ok(Self::chat_policy_denied());
+        }
+        match self
+            .collaboration
+            .history_older(&project, &channel, before_seq, limit)
+            .await
+        {
+            Ok(page) => Ok(CoreResponse::ChatHistoryOlder {
+                channel_id: channel.as_str().to_owned(),
+                messages: page.messages.iter().map(|m| m.to_dto()).collect(),
+                older_cursor: page.older_cursor,
+                has_older: page.has_older,
+                retention_floor_seq: page.retention_floor_seq,
+            }),
+            Err(error) => Ok(Self::chat_error(error)),
+        }
+    }
+
+    async fn chat_send(
+        &self,
+        request: ChatSendRequest<'_>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let ChatSendRequest {
+            channel_id,
+            body,
+            reply_to,
+            thread_root,
+            mentions,
+            references,
+            idempotency_key,
+            trusted_client_id,
+        } = request;
+        let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await {
+            Ok(pair) => pair,
+            Err(response) => return Ok(*response),
+        };
+        if !self
+            .chat_access_allows(&project, Some(&channel), authority.principal())
+            .await
+        {
+            return Ok(Self::chat_policy_denied());
+        }
+        let parse_message_id = |raw: &str| {
+            codegg_core::identity::ChatMessageId::parse(raw).map_err(|error| {
+                Box::new(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                })
+            })
+        };
+        let reply_to = match reply_to.as_deref().map(parse_message_id).transpose() {
+            Ok(target) => target,
+            Err(response) => return Ok(*response),
+        };
+        let thread_root = match thread_root.as_deref().map(parse_message_id).transpose() {
+            Ok(target) => target,
+            Err(response) => return Ok(*response),
+        };
+        let authority = self.request_authority_for_client(trusted_client_id);
+        let principal = authority.principal().principal_id().clone();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match self
+            .collaboration
+            .send_message(
+                &project,
+                &channel,
+                &principal,
+                None,
+                &body,
+                reply_to.as_ref(),
+                thread_root.as_ref(),
+                &mentions,
+                &references,
+                idempotency_key.as_deref(),
+                now_ms,
+            )
+            .await
+        {
+            Ok(outcome) => {
+                if !outcome.duplicate {
+                    let dto = outcome.message.to_dto();
+                    self.event_log
+                        .publish(
+                            None,
+                            None,
+                            CoreEvent::ChatMessageCommitted {
+                                project_id: project.as_str().to_owned(),
+                                channel_id: channel.as_str().to_owned(),
+                                message: dto.clone(),
+                            },
+                        )
+                        .await;
+                    Ok(CoreResponse::ChatMessage {
+                        message: dto,
+                        duplicate: false,
+                    })
+                } else {
+                    Ok(CoreResponse::ChatMessage {
+                        message: outcome.message.to_dto(),
+                        duplicate: true,
+                    })
+                }
+            }
+            Err(error) => Ok(Self::chat_error(error)),
+        }
+    }
+
+    async fn chat_edit(
+        &self,
+        channel_id: String,
+        message_id: String,
+        expected_revision: u64,
+        new_body: String,
+        trusted_client_id: &str,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await {
+            Ok(pair) => pair,
+            Err(response) => return Ok(*response),
+        };
+        if !self
+            .chat_access_allows(&project, Some(&channel), authority.principal())
+            .await
+        {
+            return Ok(Self::chat_policy_denied());
+        }
+        let message_id = match codegg_core::identity::ChatMessageId::parse(message_id.as_str()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        let authority = self.request_authority_for_client(trusted_client_id);
+        let principal = authority.principal().principal_id().clone();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match self
+            .collaboration
+            .edit_message(
+                &project,
+                &channel,
+                &message_id,
+                &principal,
+                expected_revision,
+                &new_body,
+                now_ms,
+            )
+            .await
+        {
+            Ok(message) => {
+                let dto = message.to_dto();
+                self.event_log
+                    .publish(
+                        None,
+                        None,
+                        CoreEvent::ChatMessageEdited {
+                            project_id: project.as_str().to_owned(),
+                            channel_id: channel.as_str().to_owned(),
+                            message: dto.clone(),
+                        },
+                    )
+                    .await;
+                Ok(CoreResponse::ChatMessage {
+                    message: dto,
+                    duplicate: false,
+                })
+            }
+            Err(error) => Ok(Self::chat_error(error)),
+        }
+    }
+
+    async fn chat_redact(
+        &self,
+        channel_id: String,
+        message_id: String,
+        expected_revision: Option<u64>,
+        reason: Option<String>,
+        trusted_client_id: &str,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await {
+            Ok(pair) => pair,
+            Err(response) => return Ok(*response),
+        };
+        if !self
+            .chat_access_allows(&project, Some(&channel), authority.principal())
+            .await
+        {
+            return Ok(Self::chat_policy_denied());
+        }
+        let message_id = match codegg_core::identity::ChatMessageId::parse(message_id.as_str()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        let authority = self.request_authority_for_client(trusted_client_id);
+        let principal = authority.principal().principal_id().clone();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match self
+            .collaboration
+            .redact_message(
+                &project,
+                &channel,
+                &message_id,
+                &principal,
+                expected_revision,
+                reason.as_deref(),
+                now_ms,
+            )
+            .await
+        {
+            Ok(message) => {
+                self.event_log
+                    .publish(
+                        None,
+                        None,
+                        CoreEvent::ChatMessageRedacted {
+                            project_id: project.as_str().to_owned(),
+                            channel_id: channel.as_str().to_owned(),
+                            message_id: message.id.as_str().to_owned(),
+                            revision: message.revision,
+                        },
+                    )
+                    .await;
+                Ok(CoreResponse::ChatMessage {
+                    message: message.to_dto(),
+                    duplicate: false,
+                })
+            }
+            Err(error) => Ok(Self::chat_error(error)),
+        }
+    }
+
+    async fn chat_read_set(
+        &self,
+        channel_id: String,
+        last_read_seq: u64,
+        trusted_client_id: &str,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await {
+            Ok(pair) => pair,
+            Err(response) => return Ok(*response),
+        };
+        if !self
+            .chat_access_allows(&project, Some(&channel), authority.principal())
+            .await
+        {
+            return Ok(Self::chat_policy_denied());
+        }
+        let authority = self.request_authority_for_client(trusted_client_id);
+        let principal = authority.principal().principal_id().clone();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match self
+            .collaboration
+            .set_read_marker(&project, &channel, &principal, last_read_seq, now_ms)
+            .await
+        {
+            Ok(marker) => Ok(CoreResponse::ChatReadMarker {
+                channel_id: channel.as_str().to_owned(),
+                last_read_seq: marker.last_read_seq,
+                updated_at_ms: marker.updated_at_ms,
+            }),
+            Err(error) => Ok(Self::chat_error(error)),
+        }
+    }
+
+    async fn chat_read_get(
+        &self,
+        channel_id: String,
+        trusted_client_id: &str,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await {
+            Ok(pair) => pair,
+            Err(response) => return Ok(*response),
+        };
+        if !self
+            .chat_access_allows(&project, Some(&channel), authority.principal())
+            .await
+        {
+            return Ok(Self::chat_policy_denied());
+        }
+        let authority = self.request_authority_for_client(trusted_client_id);
+        let principal = authority.principal().principal_id().clone();
+        match self
+            .collaboration
+            .get_read_marker(&project, &channel, &principal)
+            .await
+        {
+            Ok(marker) => {
+                let (last_read_seq, updated_at_ms) = marker
+                    .map(|m| (m.last_read_seq, m.updated_at_ms))
+                    .unwrap_or((0, 0));
+                Ok(CoreResponse::ChatReadMarker {
+                    channel_id: channel.as_str().to_owned(),
+                    last_read_seq,
+                    updated_at_ms,
+                })
+            }
+            Err(error) => Ok(Self::chat_error(error)),
+        }
+    }
+
+    async fn chat_composing_set(
+        &self,
+        channel_id: String,
+        composing: bool,
+        trusted_client_id: &str,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        // Composing is ephemeral and pool-independent; the lease key parses lexically.
+        let channel = match codegg_core::identity::ChannelId::parse(channel_id.as_str()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        let authority = self.request_authority_for_client(trusted_client_id);
+        let principal = authority.principal().principal_id().clone();
+        // Composing requires project membership and the chat overlay; unknown channels
+        // deny without leaking existence (pool-less daemons skip, local-only).
+        if let Some(pool) = self.pool.clone() {
+            let Some(project) =
+                codegg_core::collaboration::channel_project(&pool, channel.as_str()).await
+            else {
+                return Ok(CoreResponse::Error {
+                    code: "chat_channel_not_found".to_owned(),
+                    message: "chat channel not found".to_owned(),
+                });
+            };
+            if !self
+                .chat_access_allows(&project, Some(&channel), authority.principal())
+                .await
+            {
+                return Ok(Self::chat_policy_denied());
+            }
+        }
+        let now = std::time::Instant::now();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Err(error) = self.collaboration.set_composing(
+            &channel,
+            &principal,
+            trusted_client_id,
+            composing,
+            now,
+            now_ms,
+        ) {
+            return Ok(Self::chat_error(error));
+        }
+        let entries = self.collaboration.list_composing(&channel, now);
+        // Content-free liveness hint; receivers re-fetch through the authorized list path.
+        if let Some(pool) = self.pool.clone() {
+            if let Some(project) =
+                codegg_core::collaboration::channel_project(&pool, channel.as_str()).await
+            {
+                self.event_log
+                    .publish(
+                        None,
+                        None,
+                        CoreEvent::ChatComposingUpdated {
+                            project_id: project.as_str().to_owned(),
+                            channel_id: channel.as_str().to_owned(),
+                        },
+                    )
+                    .await;
+            }
+        }
+        Ok(CoreResponse::ChatComposing {
+            channel_id: channel.as_str().to_owned(),
+            composing: entries.iter().map(|e| e.to_dto(&channel)).collect(),
+        })
+    }
+
+    async fn chat_composing_list(
+        &self,
+        channel_id: String,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let channel = match codegg_core::identity::ChannelId::parse(channel_id.as_str()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        if let Some(pool) = self.pool.clone() {
+            let Some(project) =
+                codegg_core::collaboration::channel_project(&pool, channel.as_str()).await
+            else {
+                return Ok(CoreResponse::Error {
+                    code: "chat_channel_not_found".to_owned(),
+                    message: "chat channel not found".to_owned(),
+                });
+            };
+            if !self
+                .chat_access_allows(&project, Some(&channel), authority.principal())
+                .await
+            {
+                return Ok(Self::chat_policy_denied());
+            }
+        }
+        let entries = self
+            .collaboration
+            .list_composing(&channel, std::time::Instant::now());
+        Ok(CoreResponse::ChatComposing {
+            channel_id: channel.as_str().to_owned(),
+            composing: entries.iter().map(|e| e.to_dto(&channel)).collect(),
+        })
+    }
+
+    async fn chat_sync(
+        &self,
+        channel_id: String,
+        from_seq: u64,
+        limit: Option<u32>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let (channel, project) = match self.resolve_chat_channel(channel_id.as_str()).await {
+            Ok(pair) => pair,
+            Err(response) => return Ok(*response),
+        };
+        if !self
+            .chat_access_allows(&project, Some(&channel), authority.principal())
+            .await
+        {
+            return Ok(Self::chat_policy_denied());
+        }
+        match self
+            .collaboration
+            .sync(&project, &channel, from_seq, limit)
+            .await
+        {
+            Ok(page) => Ok(CoreResponse::ChatSync {
+                channel_id: channel.as_str().to_owned(),
+                messages: page.messages.iter().map(|m| m.to_dto()).collect(),
+                next_cursor: page.next_cursor,
+                resync_required: page.resync_required,
+                retention_floor_seq: page.retention_floor_seq,
+            }),
+            Err(error) => Ok(Self::chat_error(error)),
+        }
+    }
+
+    async fn chat_action_submit(
+        &self,
+        request: ChatActionSubmitRequest<'_>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+        authz_decision: &codegg_core::authorization::AuthorizationDecision,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let ChatActionSubmitRequest {
+            channel_id,
+            message_id,
+            action,
+            idempotency_key,
+            request_id,
+            trusted_client_id,
+        } = request;
+        // Chat access and semantic capability are rechecked in the action dispatcher,
+        // so a chat grant alone never authorizes execution; boxed to keep the future small.
+        // execution-ownership: scheduler
+        return Box::pin(self.handle_chat_action_submit(
+            request_id,
+            channel_id.as_str(),
+            message_id.as_str(),
+            action,
+            idempotency_key.as_str(),
+            trusted_client_id,
+            authority,
+            authz_decision,
+        ))
+        .await;
+    }
+
+    async fn chat_action_get(
+        &self,
+        channel_id: String,
+        action_id: String,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        match self.resolve_chat_channel(channel_id.as_str()).await {
+            Ok((channel, project)) => {
+                if !self
+                    .chat_access_allows(&project, Some(&channel), authority.principal())
+                    .await
+                {
+                    return Ok(Self::chat_policy_denied());
+                }
+                match self
+                    .collaboration
+                    .get_action(&project, &channel, action_id.as_str())
+                    .await
+                {
+                    Ok(action) => Ok(CoreResponse::ChatAction {
+                        action: action.to_dto(),
+                        duplicate: false,
+                    }),
+                    Err(error) => Ok(Self::chat_error(error)),
+                }
+            }
+            Err(response) => Ok(*response),
+        }
+    }
+
+    async fn chat_action_list(
+        &self,
+        channel_id: String,
+        message_id: Option<String>,
+        limit: Option<u32>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        match self.resolve_chat_channel(channel_id.as_str()).await {
+            Ok((channel, project)) => {
+                if !self
+                    .chat_access_allows(&project, Some(&channel), authority.principal())
+                    .await
+                {
+                    return Ok(Self::chat_policy_denied());
+                }
+                let message = match message_id
+                    .as_deref()
+                    .map(codegg_core::identity::ChatMessageId::parse)
+                    .transpose()
+                {
+                    Ok(target) => target,
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "chat_invalid_input".to_owned(),
+                            message: error.to_string(),
+                        });
+                    }
+                };
+                match self
+                    .collaboration
+                    .list_actions(&project, &channel, message.as_ref(), limit)
+                    .await
+                {
+                    Ok(actions) => Ok(CoreResponse::ChatActionList {
+                        channel_id: channel.as_str().to_owned(),
+                        actions: actions.iter().map(|a| a.to_dto()).collect(),
+                    }),
+                    Err(error) => Ok(Self::chat_error(error)),
+                }
+            }
+            Err(response) => Ok(*response),
+        }
+    }
+
+    async fn chat_policy_get(
+        &self,
+        project_id: String,
+        channel_id: Option<String>,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        // Gate enforced `member.manage`; unknown projects fail closed with privacy-safe shape.
+        let project = match codegg_core::identity::ProjectId::parse(project_id.as_str()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        let Some(pool) = self.pool.clone() else {
+            return Ok(CoreResponse::Error {
+                code: "chat_unavailable".to_owned(),
+                message: "project chat requires a durable database pool".to_owned(),
+            });
+        };
+        let project_policy =
+            match codegg_core::collaboration::get_project_policy(&pool, &project).await {
+                Ok(policy) => policy,
+                Err(error) => {
+                    let mapped: codegg_core::collaboration::CollaborationError = error.into();
+                    return Ok(Self::chat_error(mapped));
+                }
+            };
+        let channel_policy = match channel_id.as_deref() {
+            None => None,
+            Some(raw) => {
+                let channel = match codegg_core::identity::ChannelId::parse(raw) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "chat_invalid_input".to_owned(),
+                            message: error.to_string(),
+                        });
+                    }
+                };
+                // Foreign/unknown channels fail closed without leaking channel existence.
+                let owner =
+                    codegg_core::collaboration::channel_project(&pool, channel.as_str()).await;
+                let Some(owner) = owner else {
+                    return Ok(Self::chat_policy_denied());
+                };
+                if owner != project {
+                    return Ok(Self::chat_policy_denied());
+                }
+                match codegg_core::collaboration::get_channel_policy(&pool, &project, &channel)
+                    .await
+                {
+                    Ok(Some(policy)) => Some(policy.to_dto()),
+                    Ok(None) => Some(
+                        codegg_core::collaboration::ChatChannelPolicy {
+                            channel_id: channel.clone(),
+                            project_id: project.clone(),
+                            mode: codegg_core::collaboration::ChatChannelMode::InheritProject,
+                            revision: 0,
+                            overrides: Vec::new(),
+                        }
+                        .to_dto(),
+                    ),
+                    Err(error) => {
+                        let mapped: codegg_core::collaboration::CollaborationError = error.into();
+                        return Ok(Self::chat_error(mapped));
+                    }
+                }
+            }
+        };
+        Ok(CoreResponse::ChatPolicy {
+            project: project_policy.to_dto(),
+            channel: channel_policy,
+        })
+    }
+
+    async fn chat_policy_list(
+        &self,
+        project_id: String,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let project = match codegg_core::identity::ProjectId::parse(project_id.as_str()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        let Some(pool) = self.pool.clone() else {
+            return Ok(CoreResponse::Error {
+                code: "chat_unavailable".to_owned(),
+                message: "project chat requires a durable database pool".to_owned(),
+            });
+        };
+        let project_policy =
+            match codegg_core::collaboration::get_project_policy(&pool, &project).await {
+                Ok(policy) => policy,
+                Err(error) => {
+                    let mapped: codegg_core::collaboration::CollaborationError = error.into();
+                    return Ok(Self::chat_error(mapped));
+                }
+            };
+        match codegg_core::collaboration::list_channel_policies(&pool, &project).await {
+            Ok(channels) => Ok(CoreResponse::ChatPolicyList {
+                project: project_policy.to_dto(),
+                channels: channels.iter().map(|c| c.to_dto()).collect(),
+            }),
+            Err(error) => {
+                let mapped: codegg_core::collaboration::CollaborationError = error.into();
+                Ok(Self::chat_error(mapped))
+            }
+        }
+    }
+
+    async fn chat_project_policy_set(
+        &self,
+        project_id: String,
+        principal_id: String,
+        decision: Option<codegg_protocol::core::ChatPolicyDecisionDto>,
+        expected_revision: Option<u64>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let project = match codegg_core::identity::ProjectId::parse(project_id.as_str()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        let target = match codegg_core::identity::PrincipalId::parse(principal_id.as_str()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        let Some(pool) = self.pool.clone() else {
+            return Ok(CoreResponse::Error {
+                code: "chat_unavailable".to_owned(),
+                message: "project chat requires a durable database pool".to_owned(),
+            });
+        };
+        let decision = decision.map(codegg_core::collaboration::ChatPolicyDecision::from_dto);
+        let caller = authority.principal().principal_id().clone();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match codegg_core::collaboration::set_project_override(
+            &pool,
+            &project,
+            &target,
+            decision,
+            expected_revision,
+            &caller,
+            now_ms,
+        )
+        .await
+        {
+            Ok(policy) => {
+                self.event_log
+                    .publish(
+                        None,
+                        None,
+                        CoreEvent::ChatPolicyChanged {
+                            project_id: project.as_str().to_owned(),
+                            channel_id: None,
+                            revision: policy.revision,
+                        },
+                    )
+                    .await;
+                Ok(CoreResponse::ChatPolicy {
+                    project: policy.to_dto(),
+                    channel: None,
+                })
+            }
+            Err(error) => {
+                let mapped: codegg_core::collaboration::CollaborationError = error.into();
+                Ok(Self::chat_error(mapped))
+            }
+        }
+    }
+
+    async fn chat_channel_policy_set(
+        &self,
+        channel_id: String,
+        mode: Option<codegg_protocol::core::ChatChannelModeDto>,
+        principal_id: Option<String>,
+        decision: Option<codegg_protocol::core::ChatPolicyDecisionDto>,
+        expected_revision: Option<u64>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let channel = match codegg_core::identity::ChannelId::parse(channel_id.as_str()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        let Some(pool) = self.pool.clone() else {
+            return Ok(CoreResponse::Error {
+                code: "chat_unavailable".to_owned(),
+                message: "project chat requires a durable database pool".to_owned(),
+            });
+        };
+        // Resolve owning project server-side; foreign/stale ids fail closed.
+        let Some(project) =
+            codegg_core::collaboration::channel_project(&pool, channel.as_str()).await
+        else {
+            return Ok(Self::chat_policy_denied());
+        };
+        let target = match principal_id.as_deref() {
+            None => None,
+            Some(raw) => match codegg_core::identity::PrincipalId::parse(raw) {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    return Ok(CoreResponse::Error {
+                        code: "chat_invalid_input".to_owned(),
+                        message: error.to_string(),
+                    });
+                }
+            },
+        };
+        if mode.is_none() && target.is_none() {
+            return Ok(CoreResponse::Error {
+                code: "chat_invalid_input".to_owned(),
+                message: "channel policy update requires a mode or principal override".to_owned(),
+            });
+        }
+        let mode = mode.map(codegg_core::collaboration::ChatChannelMode::from_dto);
+        let decision = decision.map(codegg_core::collaboration::ChatPolicyDecision::from_dto);
+        let caller = authority.principal().principal_id().clone();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match codegg_core::collaboration::set_channel_policy(
+            &pool,
+            &project,
+            &channel,
+            mode,
+            target.as_ref(),
+            decision,
+            expected_revision,
+            &caller,
+            now_ms,
+        )
+        .await
+        {
+            Ok(policy) => {
+                self.event_log
+                    .publish(
+                        None,
+                        None,
+                        CoreEvent::ChatPolicyChanged {
+                            project_id: project.as_str().to_owned(),
+                            channel_id: Some(channel.as_str().to_owned()),
+                            revision: policy.revision,
+                        },
+                    )
+                    .await;
+                let project_policy =
+                    match codegg_core::collaboration::get_project_policy(&pool, &project).await {
+                        Ok(policy) => policy,
+                        Err(error) => {
+                            let mapped: codegg_core::collaboration::CollaborationError =
+                                error.into();
+                            return Ok(Self::chat_error(mapped));
+                        }
+                    };
+                Ok(CoreResponse::ChatPolicy {
+                    project: project_policy.to_dto(),
+                    channel: Some(policy.to_dto()),
+                })
+            }
+            Err(error) => {
+                let mapped: codegg_core::collaboration::CollaborationError = error.into();
+                Ok(Self::chat_error(mapped))
+            }
+        }
+    }
+
+    /// Check ordinary semantic capability for one action kind on the owning project:
+    /// LocalOwner and pool-less pass; team principals need the membership capability.
     async fn action_capability_allows(
         &self,
         project: &codegg_core::identity::ProjectId,
@@ -2992,10 +2787,7 @@ impl CoreDaemon {
         }
     }
 
-    /// Collaboration M003: owning project of one session row, if
-    /// resolvable. Used to enforce message/job project isolation for
-    /// actions. Returns `None` for unknown sessions so callers fail
-    /// closed without leaking existence.
+    /// Owning project of one session, or `None` for unknown sessions (fail closed).
     async fn action_session_project(
         &self,
         session_id: &str,
@@ -3004,15 +2796,10 @@ impl CoreDaemon {
         self.session_project(&pool, session_id).await
     }
 
-    /// Collaboration M003: structured action dispatcher.
-    ///
-    /// Explicit typed operation only; free text never reaches here.
-    /// Checks `project.chat` (gate, already passed) plus the ordinary
-    /// semantic capability for the kind, validates message/channel/
-    /// project linkage, converges retries on `(channel, key)` without
-    /// a second job, calls the existing canonical Job services, stores
-    /// only the reference/status projection, and emits audit causation
-    /// plus a liveness event. Denials create no job and no action row.
+    /// Structured action dispatcher: typed operations only; checks capability and
+    /// linkage, converges retries on `(channel, key)` without duplicate jobs, calls
+    /// canonical Job services, stores only references/status, and emits audit and
+    /// liveness. Denials create no job and no action row.
     #[allow(clippy::too_many_arguments)]
     async fn handle_chat_action_submit(
         &self,
@@ -3025,122 +2812,17 @@ impl CoreDaemon {
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
         authz_decision: &codegg_core::authorization::AuthorizationDecision,
     ) -> Result<CoreResponse, crate::error::AppError> {
-        use codegg_core::collaboration::{
-            CollaborationError, CHAT_ACTION_STATUS_REFERENCED, CHAT_ACTION_STATUS_SUBMITTED,
-        };
-        let chat_error = |error: CollaborationError| CoreResponse::Error {
-            code: error.code().to_owned(),
-            message: error.to_string(),
-        };
-        // Resolve channel -> project server-side; unknown channels fail
-        // closed without leaking existence.
-        let (channel, project) = match self.resolve_chat_channel(channel_id).await {
-            Ok(pair) => pair,
+        use codegg_core::collaboration::{CollaborationError, CHAT_ACTION_STATUS_SUBMITTED};
+        let (channel, project, message) = match self
+            .chat_action_prepare(channel_id, message_id, idempotency_key, &action, authority)
+            .await
+        {
+            Ok(prepared) => prepared,
             Err(response) => return Ok(*response),
         };
-        // M002: chat access is required in addition to the semantic
-        // capability below. A chat grant alone never authorizes
-        // execution; a chat deny blocks it even when the semantic
-        // capability would otherwise allow it.
-        if !self
-            .chat_access_allows(&project, Some(&channel), authority.principal())
-            .await
-        {
-            return Ok(Self::chat_policy_denied());
-        }
-        let message = match codegg_core::identity::ChatMessageId::parse(message_id) {
-            Ok(id) => id,
-            Err(error) => {
-                return Ok(CoreResponse::Error {
-                    code: "chat_invalid_input".to_owned(),
-                    message: error.to_string(),
-                });
-            }
-        };
-        // Validate the idempotency key shape early so malformed retries
-        // fail without touching durable state.
-        if let Err(error) =
-            codegg_core::collaboration::validate_idempotency_key_for_action(idempotency_key)
-        {
-            return Ok(chat_error(error));
-        }
-        // Retry convergence: a duplicate key returns the stored
-        // projection without creating a second job and without a
-        // second audit/event. A key reused for a different
-        // message/kind fails as a conflict (never coerced).
-        if let Ok(Some(existing)) = self
-            .collaboration
-            .find_action_by_idempotency(&project, &channel, idempotency_key)
-            .await
-        {
-            let requested_kind = match &action {
-                codegg_protocol::core::ChatActionSubmitDto::AgentTask { .. } => {
-                    codegg_core::collaboration::ChatActionKind::AgentTask
-                }
-                codegg_protocol::core::ChatActionSubmitDto::ReviewRequest { .. } => {
-                    codegg_core::collaboration::ChatActionKind::ReviewRequest
-                }
-                codegg_protocol::core::ChatActionSubmitDto::JobSubmit { .. } => {
-                    codegg_core::collaboration::ChatActionKind::JobSubmit
-                }
-                codegg_protocol::core::ChatActionSubmitDto::JobReference { .. } => {
-                    codegg_core::collaboration::ChatActionKind::JobReference
-                }
-            };
-            if existing.message_id != message || existing.kind != requested_kind {
-                return Ok(chat_error(CollaborationError::ActionConflict(
-                    idempotency_key.to_owned(),
-                )));
-            }
-            return Ok(CoreResponse::ChatAction {
-                action: existing.to_dto(),
-                duplicate: true,
-            });
-        }
-        // The linked message must exist in the same channel; otherwise
-        // this is a message/project mismatch (never coerced, never
-        // executed). Not-found errors map to `ProjectMismatch` without
-        // leaking existence; storage/auth failures surface as-is so the
-        // root cause stays visible.
-        if let Err(error) = self
-            .collaboration
-            .get_message(&project, &channel, &message)
-            .await
-        {
-            match &error {
-                CollaborationError::MessageNotFound(_) | CollaborationError::ChannelNotFound(_) => {
-                    tracing::warn!(
-                        error = %error,
-                        "chat action references missing message/channel"
-                    );
-                    return Ok(chat_error(CollaborationError::ProjectMismatch(
-                        "action message does not belong to the named channel/project".to_owned(),
-                    )));
-                }
-                _ => {
-                    tracing::warn!(error = %error, "chat action message lookup failed");
-                    return Ok(chat_error(error));
-                }
-            }
-        }
         let principal = authority.principal().principal_id().clone();
         let now_ms = chrono::Utc::now().timestamp_millis();
-        // Dispatch per kind: validate payload, check the ordinary
-        // semantic capability, then call the existing canonical service.
-        // No branch parses free text; every branch requires an explicit
-        // typed payload.
-        enum PendingAction {
-            SubmitJob {
-                kind: codegg_core::collaboration::ChatActionKind,
-                title: Option<String>,
-                new_job: Box<codegg_core::jobs::NewJob>,
-                session_id: Option<String>,
-            },
-            ReferenceJob {
-                title: Option<String>,
-                job_id: String,
-            },
-        }
+        // Validate payload and semantic capability, then call the canonical service; no free-text branch.
         let pending: PendingAction = match action {
             codegg_protocol::core::ChatActionSubmitDto::AgentTask {
                 workspace_id,
@@ -3149,102 +2831,20 @@ impl CoreDaemon {
                 session_id,
                 title,
             } => {
-                if !self
-                    .action_capability_allows(
-                        &project,
-                        authority.principal(),
-                        codegg_core::team::Capability::AgentDelegate,
+                match self
+                    .chat_action_agent_task(
+                        workspace_id,
+                        agent,
+                        prompt,
+                        session_id,
+                        title,
+                        authority,
+                        project.clone(),
                     )
                     .await
                 {
-                    return Ok(chat_error(CollaborationError::ActionDenied(
-                        "agent_task requires agent.delegate".to_owned(),
-                    )));
-                }
-                let config = self.collaboration.config().clone();
-                let workspace =
-                    match codegg_core::collaboration::validate_action_workspace(&workspace_id) {
-                        Ok(value) => value,
-                        Err(error) => return Ok(chat_error(error)),
-                    };
-                let agent = match codegg_core::collaboration::validate_action_agent(&config, &agent)
-                {
-                    Ok(value) => value,
-                    Err(error) => return Ok(chat_error(error)),
-                };
-                let prompt =
-                    match codegg_core::collaboration::validate_action_prompt(&config, &prompt) {
-                        Ok(value) => value,
-                        Err(error) => return Ok(chat_error(error)),
-                    };
-                let title = match codegg_core::collaboration::validate_action_title(
-                    &config,
-                    title.as_deref(),
-                ) {
-                    Ok(value) => value,
-                    Err(error) => return Ok(chat_error(error)),
-                };
-                let session = match session_id.as_deref() {
-                    Some(raw) => {
-                        let trimmed = raw.trim();
-                        if trimmed.is_empty() || trimmed.len() > 128 {
-                            return Ok(chat_error(CollaborationError::invalid(
-                                "action_session",
-                                "action session must be 1..=128 bytes",
-                            )));
-                        }
-                        match self.action_session_project(trimmed).await {
-                            Some(owner) if owner == project => Some(trimmed.to_owned()),
-                            _ => {
-                                return Ok(chat_error(CollaborationError::ProjectMismatch(
-                                    "action session does not belong to the named project"
-                                        .to_owned(),
-                                )));
-                            }
-                        }
-                    }
-                    None => None,
-                };
-                let workspace_id = codegg_core::workspace::WorkspaceId::new_unchecked(workspace);
-                let new_job = codegg_core::jobs::NewJob {
-                    workspace_id,
-                    session_id: session.clone(),
-                    turn_id: None,
-                    kind: codegg_core::jobs::JobKind::Subagent,
-                    source: codegg_core::jobs::JobSource::AgentDelegated,
-                    priority: codegg_core::jobs::JobPriority::Interactive,
-                    payload: codegg_core::jobs::JobPayload::Subagent {
-                        prompt,
-                        agent,
-                        model: None,
-                        parent_id: session.clone(),
-                        denied_tools: Vec::new(),
-                        allowed_paths: Vec::new(),
-                        max_tool_calls: None,
-                    },
-                    resource_request: codegg_core::jobs::ResourceRequest::for_kind(
-                        codegg_core::jobs::JobKind::Subagent,
-                    ),
-                    timeout: None,
-                    retry_policy: codegg_core::jobs::RetryPolicy::no_retry(),
-                    idempotency: codegg_core::jobs::IdempotencyClass::NonIdempotent,
-                    not_before: None,
-                    deadline: None,
-                    schedule_id: None,
-                    depends_on: Vec::new(),
-                    parent_job_id: None,
-                    parent_attempt_id: None,
-                    parent_call_id: None,
-                    parent_program_id: None,
-                    parent_instruction_sequence: None,
-                    relation_kind: None,
-                    target: ExecutionTarget::default(),
-                };
-                PendingAction::SubmitJob {
-                    kind: codegg_core::collaboration::ChatActionKind::AgentTask,
-                    title,
-                    new_job: Box::new(new_job),
-                    session_id: session,
+                    Ok(pending) => pending,
+                    Err(response) => return Ok(*response),
                 }
             }
             codegg_protocol::core::ChatActionSubmitDto::ReviewRequest {
@@ -3254,294 +2854,57 @@ impl CoreDaemon {
                 session_id,
                 title,
             } => {
-                if !self
-                    .action_capability_allows(
-                        &project,
-                        authority.principal(),
-                        codegg_core::team::Capability::AgentDelegate,
-                    )
-                    .await
-                {
-                    return Ok(chat_error(CollaborationError::ActionDenied(
-                        "review_request requires agent.delegate".to_owned(),
-                    )));
-                }
-                let config = self.collaboration.config().clone();
-                let workspace =
-                    match codegg_core::collaboration::validate_action_workspace(&workspace_id) {
-                        Ok(value) => value,
-                        Err(error) => return Ok(chat_error(error)),
-                    };
-                let agent = match codegg_core::collaboration::validate_action_agent(&config, &agent)
-                {
-                    Ok(value) => value,
-                    Err(error) => return Ok(chat_error(error)),
-                };
-                let prompt =
-                    match codegg_core::collaboration::validate_action_prompt(&config, &prompt) {
-                        Ok(value) => value,
-                        Err(error) => return Ok(chat_error(error)),
-                    };
-                let title = match codegg_core::collaboration::validate_action_title(
-                    &config,
-                    title.as_deref(),
-                ) {
-                    Ok(value) => value,
-                    Err(error) => return Ok(chat_error(error)),
-                };
-                let session = match session_id.as_deref() {
-                    Some(raw) => {
-                        let trimmed = raw.trim();
-                        if trimmed.is_empty() || trimmed.len() > 128 {
-                            return Ok(chat_error(CollaborationError::invalid(
-                                "action_session",
-                                "action session must be 1..=128 bytes",
-                            )));
-                        }
-                        match self.action_session_project(trimmed).await {
-                            Some(owner) if owner == project => Some(trimmed.to_owned()),
-                            _ => {
-                                return Ok(chat_error(CollaborationError::ProjectMismatch(
-                                    "action session does not belong to the named project"
-                                        .to_owned(),
-                                )));
-                            }
-                        }
-                    }
-                    None => None,
-                };
-                let workspace_id = codegg_core::workspace::WorkspaceId::new_unchecked(workspace);
-                let new_job = codegg_core::jobs::NewJob {
-                    workspace_id,
-                    session_id: session.clone(),
-                    turn_id: None,
-                    kind: codegg_core::jobs::JobKind::Subagent,
-                    source: codegg_core::jobs::JobSource::AgentDelegated,
-                    priority: codegg_core::jobs::JobPriority::Interactive,
-                    payload: codegg_core::jobs::JobPayload::Subagent {
-                        prompt,
+                match self
+                    .chat_action_review_request(
+                        workspace_id,
                         agent,
-                        model: None,
-                        parent_id: session.clone(),
-                        denied_tools: Vec::new(),
-                        allowed_paths: Vec::new(),
-                        max_tool_calls: None,
-                    },
-                    resource_request: codegg_core::jobs::ResourceRequest::for_kind(
-                        codegg_core::jobs::JobKind::Subagent,
-                    ),
-                    timeout: None,
-                    retry_policy: codegg_core::jobs::RetryPolicy::no_retry(),
-                    idempotency: codegg_core::jobs::IdempotencyClass::NonIdempotent,
-                    not_before: None,
-                    deadline: None,
-                    schedule_id: None,
-                    depends_on: Vec::new(),
-                    parent_job_id: None,
-                    parent_attempt_id: None,
-                    parent_call_id: None,
-                    parent_program_id: None,
-                    parent_instruction_sequence: None,
-                    relation_kind: None,
-                    target: ExecutionTarget::default(),
-                };
-                PendingAction::SubmitJob {
-                    kind: codegg_core::collaboration::ChatActionKind::ReviewRequest,
-                    title,
-                    new_job: Box::new(new_job),
-                    session_id: session,
-                }
-            }
-            codegg_protocol::core::ChatActionSubmitDto::JobSubmit { spec, title } => {
-                if !self
-                    .action_capability_allows(
-                        &project,
-                        authority.principal(),
-                        codegg_core::team::Capability::JobSubmit,
+                        prompt,
+                        session_id,
+                        title,
+                        authority,
+                        project.clone(),
                     )
                     .await
                 {
-                    return Ok(chat_error(CollaborationError::ActionDenied(
-                        "job_submit requires job.submit".to_owned(),
-                    )));
-                }
-                let config = self.collaboration.config().clone();
-                let title = match codegg_core::collaboration::validate_action_title(
-                    &config,
-                    title.as_deref(),
-                ) {
-                    Ok(value) => value,
-                    Err(error) => return Ok(chat_error(error)),
-                };
-                let new_job = match codegg_core::protocol_conversions::job_submit_from_dto(*spec) {
-                    Ok(job) => job,
-                    Err(message) => {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message,
-                        });
-                    }
-                };
-                if new_job.kind == codegg_core::jobs::JobKind::ToolProgram {
-                    return Ok(CoreResponse::Error {
-                        code: "chat_invalid_input".to_owned(),
-                        message: "tool_program jobs must be submitted through the authorized tool_program invocation boundary".to_owned(),
-                    });
-                }
-                if let Some(session) = new_job.session_id.clone() {
-                    match self.action_session_project(&session).await {
-                        Some(owner) if owner == project => {}
-                        _ => {
-                            return Ok(chat_error(CollaborationError::ProjectMismatch(
-                                "action job session does not belong to the named project"
-                                    .to_owned(),
-                            )));
-                        }
-                    }
-                }
-                // Chat idempotency owns the retry: the caller-supplied
-                // submission key (if any) is ignored so duplicate chat
-                // retries converge on the chat key.
-                let session_id = new_job.session_id.clone();
-                PendingAction::SubmitJob {
-                    kind: codegg_core::collaboration::ChatActionKind::JobSubmit,
-                    title,
-                    new_job: Box::new(new_job),
-                    session_id,
+                    Ok(pending) => pending,
+                    Err(response) => return Ok(*response),
                 }
             }
+            codegg_protocol::core::ChatActionSubmitDto::JobSubmit { spec, title } => match self
+                .chat_action_job_submit(spec, title, authority, project.clone())
+                .await
+            {
+                Ok(pending) => pending,
+                Err(response) => return Ok(*response),
+            },
             codegg_protocol::core::ChatActionSubmitDto::JobReference { job_id, title } => {
-                if !self
-                    .action_capability_allows(
-                        &project,
-                        authority.principal(),
-                        codegg_core::team::Capability::SessionRead,
-                    )
+                match self
+                    .chat_action_job_reference(job_id, title, authority, project.clone())
                     .await
                 {
-                    return Ok(chat_error(CollaborationError::ActionDenied(
-                        "job_reference requires session.read".to_owned(),
-                    )));
+                    Ok(pending) => pending,
+                    Err(response) => return Ok(*response),
                 }
-                let config = self.collaboration.config().clone();
-                let title = match codegg_core::collaboration::validate_action_title(
-                    &config,
-                    title.as_deref(),
-                ) {
-                    Ok(value) => value,
-                    Err(error) => return Ok(chat_error(error)),
-                };
-                let job = match codegg_core::collaboration::validate_action_job_id(&job_id) {
-                    Ok(value) => value,
-                    Err(error) => return Ok(chat_error(error)),
-                };
-                PendingAction::ReferenceJob { title, job_id: job }
             }
         };
-        // Execute the pending action against the canonical owners.
-        // No chat-owned execution exists: submits go through the
-        // daemon-owned `JobSubmissionService` boundary; references
-        // only read the canonical `JobStore`.
-        let (kind, title, job_id, status, session_id) = match pending {
-            PendingAction::SubmitJob {
-                kind,
-                title,
-                new_job,
-                session_id,
-            } => {
-                let Some(submission) = self.deps.submission.clone() else {
-                    return Ok(CoreResponse::Error {
-                        code: "scheduler_unavailable".to_owned(),
-                        message: "daemon has no job submission service".to_owned(),
-                    });
-                };
-                let submission_key =
-                    format!("chat-action:{}:{}", channel.as_str(), idempotency_key);
-                let submission_key = match crate::scheduler::SubmissionKey::new(submission_key) {
-                    Ok(key) => Some(key),
-                    Err(_) => {
-                        return Ok(CoreResponse::Error {
-                            code: "chat_invalid_input".to_owned(),
-                            message: "action idempotency key is too long for job submission"
-                                .to_owned(),
-                        });
-                    }
-                };
-                let submitted = match submission.submit(submission_key, *new_job).await {
-                    Ok(submitted) => submitted,
-                    Err(error) => {
-                        let message = error.to_string();
-                        if message.contains("Submission key was reused")
-                            || message.contains("submission key was reused")
-                            || message.contains("SubmissionKeyConflict")
-                            || matches!(
-                                error,
-                                crate::scheduler::JobSubmissionError::SubmissionKeyConflict
-                            )
-                        {
-                            return Ok(chat_error(CollaborationError::ActionConflict(
-                                idempotency_key.to_owned(),
-                            )));
-                        }
-                        return Ok(CoreResponse::Error {
-                            code: "chat_action_submit_failed".to_owned(),
-                            message,
-                        });
-                    }
-                };
-                let job_id = submitted.job_id.as_str().to_owned();
-                // Origin attribution for the canonical job, mirroring
-                // the `JobSubmit` protocol path.
-                self.record_origin_with_decision(authority, authz_decision, "job", &job_id)
-                    .await;
-                (
-                    kind,
-                    title,
-                    Some(job_id),
-                    CHAT_ACTION_STATUS_SUBMITTED.to_owned(),
-                    session_id,
-                )
-            }
-            PendingAction::ReferenceJob { title, job_id } => {
-                let lookup = codegg_core::jobs::JobId::new_unchecked(job_id.clone());
-                let stored = match self.deps.job_store.get_job(&lookup).await {
-                    Ok(record) => record,
-                    Err(error) => {
-                        return Ok(chat_error(CollaborationError::Storage(
-                            codegg_core::error::StorageError::Database(error.to_string()),
-                        )));
-                    }
-                };
-                let Some(record) = stored else {
-                    return Ok(chat_error(CollaborationError::ActionNotFound(job_id)));
-                };
-                // Per-object project recheck when the job carries a
-                // session: cross-project references fail closed as
-                // not-found so existence cannot be probed across
-                // projects. Session-less (workspace-scoped) jobs are
-                // chat-gated only.
-                if let Some(session) = record.session_id.clone() {
-                    match self.action_session_project(&session).await {
-                        Some(owner) if owner == project => {}
-                        _ => {
-                            return Ok(chat_error(CollaborationError::ActionNotFound(job_id)));
-                        }
-                    }
-                }
-                let _ = record;
-                (
-                    codegg_core::collaboration::ChatActionKind::JobReference,
-                    title,
-                    Some(job_id),
-                    CHAT_ACTION_STATUS_REFERENCED.to_owned(),
-                    None,
-                )
-            }
+        // Execute through canonical owners: submits use the daemon-owned
+        // `JobSubmissionService`; references read the canonical `JobStore`.
+        let (kind, title, job_id, status, session_id) = match self
+            .chat_action_record(
+                pending,
+                channel.clone(),
+                idempotency_key,
+                authority,
+                authz_decision,
+                project.clone(),
+            )
+            .await
+        {
+            Ok(record) => record,
+            Err(response) => return Ok(*response),
         };
-        // Persist the reference/status projection. The unique backstop
-        // converges concurrent retries: on conflict, return the winner
-        // without creating a second job (the job above is already
-        // idempotent via the submission key, so the loser converges).
+        // Store the reference/status projection; concurrent retries converge on the
+        // unique backstop and return the winner without a second job.
         let stored = match self
             .collaboration
             .insert_action(
@@ -3567,18 +2930,17 @@ impl CoreDaemon {
                 {
                     Ok(Some(winner)) => (winner, true),
                     Ok(None) => {
-                        return Ok(chat_error(CollaborationError::ActionConflict(
+                        return Ok(Self::chat_error(CollaborationError::ActionConflict(
                             idempotency_key.to_owned(),
                         )));
                     }
-                    Err(error) => return Ok(chat_error(error)),
+                    Err(error) => return Ok(Self::chat_error(error)),
                 }
             }
-            Err(error) => return Ok(chat_error(error)),
+            Err(error) => return Ok(Self::chat_error(error)),
         };
         let (action_record, duplicate) = stored;
-        // Audit causation: message -> auth decision -> action -> job.
-        // Structural locators only; titles/prompts never enter audit.
+        // Audit causation: message -> auth decision -> action -> job; structural locators only.
         {
             use codegg_core::audit_instrumentation as instr;
             let provenance = codegg_core::authorization::audit_provenance(authz_decision);
@@ -3603,8 +2965,7 @@ impl CoreDaemon {
             );
             self.append_audit_event(builder).await;
         }
-        // Publish the durable projection (with the real action id) for
-        // live chat subscribers. Duplicate retries publish nothing.
+        // Publish the durable projection with the real action id; duplicate retries publish nothing.
         if !duplicate {
             self.event_log
                 .publish(
@@ -3619,8 +2980,7 @@ impl CoreDaemon {
                 )
                 .await;
         }
-        // Mirror the canonical job-submit audit for submitted jobs so
-        // job pages stay consistent for chat-triggered work.
+        // Mirror canonical job-submit audit for submitted jobs so job pages stay consistent.
         if status == CHAT_ACTION_STATUS_SUBMITTED {
             if let Some(job) = job_id.clone() {
                 use codegg_core::audit_instrumentation as instr;
@@ -3669,7 +3029,553 @@ impl CoreDaemon {
         })
     }
 
-    /// M003: `session_id` locator carried by one request, if any.
+    async fn chat_action_record(
+        &self,
+        pending: PendingAction,
+        channel: codegg_core::identity::ChannelId,
+        idempotency_key: &str,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+        authz_decision: &codegg_core::authorization::AuthorizationDecision,
+        project: codegg_core::identity::ProjectId,
+    ) -> Result<
+        (
+            codegg_core::collaboration::ChatActionKind,
+            Option<String>,
+            Option<String>,
+            String,
+            Option<String>,
+        ),
+        Box<CoreResponse>,
+    > {
+        match pending {
+            PendingAction::SubmitJob {
+                kind,
+                title,
+                new_job,
+                session_id,
+            } => {
+                let Some(submission) = self.deps.submission.clone() else {
+                    return Err(Box::new(CoreResponse::Error {
+                        code: "scheduler_unavailable".to_owned(),
+                        message: "daemon has no job submission service".to_owned(),
+                    }));
+                };
+                let submission_key =
+                    format!("chat-action:{}:{}", channel.as_str(), idempotency_key);
+                let submission_key = match crate::scheduler::SubmissionKey::new(submission_key) {
+                    Ok(key) => Some(key),
+                    Err(_) => {
+                        return Err(Box::new(CoreResponse::Error {
+                            code: "chat_invalid_input".to_owned(),
+                            message: "action idempotency key is too long for job submission"
+                                .to_owned(),
+                        }));
+                    }
+                };
+                let submitted = match submission.submit(submission_key, *new_job).await {
+                    Ok(submitted) => submitted,
+                    Err(error) => {
+                        let message = error.to_string();
+                        if message.contains("Submission key was reused")
+                            || message.contains("submission key was reused")
+                            || message.contains("SubmissionKeyConflict")
+                            || matches!(
+                                error,
+                                crate::scheduler::JobSubmissionError::SubmissionKeyConflict
+                            )
+                        {
+                            return Err(Box::new(Self::chat_error(
+                                codegg_core::collaboration::CollaborationError::ActionConflict(
+                                    idempotency_key.to_owned(),
+                                ),
+                            )));
+                        }
+                        return Err(Box::new(CoreResponse::Error {
+                            code: "chat_action_submit_failed".to_owned(),
+                            message,
+                        }));
+                    }
+                };
+                let job_id = submitted.job_id.as_str().to_owned();
+                // Origin attribution for the canonical job, mirroring the `JobSubmit` path.
+                self.record_origin_with_decision(authority, authz_decision, "job", &job_id)
+                    .await;
+                Ok((
+                    kind,
+                    title,
+                    Some(job_id),
+                    codegg_core::collaboration::CHAT_ACTION_STATUS_SUBMITTED.to_owned(),
+                    session_id,
+                ))
+            }
+            PendingAction::ReferenceJob { title, job_id } => {
+                let lookup = codegg_core::jobs::JobId::new_unchecked(job_id.clone());
+                let stored = match self.deps.job_store.get_job(&lookup).await {
+                    Ok(record) => record,
+                    Err(error) => {
+                        return Err(Box::new(Self::chat_error(
+                            codegg_core::collaboration::CollaborationError::Storage(
+                                codegg_core::error::StorageError::Database(error.to_string()),
+                            ),
+                        )));
+                    }
+                };
+                let Some(record) = stored else {
+                    return Err(Box::new(Self::chat_error(
+                        codegg_core::collaboration::CollaborationError::ActionNotFound(job_id),
+                    )));
+                };
+                // Per-object project recheck when the job carries a session: cross-project
+                // references fail closed as not-found; workspace-scoped jobs are chat-gated only.
+                if let Some(session) = record.session_id.clone() {
+                    match self.action_session_project(&session).await {
+                        Some(owner) if owner == project => {}
+                        _ => {
+                            return Err(Box::new(Self::chat_error(
+                                codegg_core::collaboration::CollaborationError::ActionNotFound(
+                                    job_id,
+                                ),
+                            )));
+                        }
+                    }
+                }
+                let _ = record;
+                Ok((
+                    codegg_core::collaboration::ChatActionKind::JobReference,
+                    title,
+                    Some(job_id),
+                    codegg_core::collaboration::CHAT_ACTION_STATUS_REFERENCED.to_owned(),
+                    None,
+                ))
+            }
+        }
+    }
+
+    async fn chat_action_prepare(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        idempotency_key: &str,
+        action: &codegg_protocol::core::ChatActionSubmitDto,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+    ) -> Result<
+        (
+            codegg_core::identity::ChannelId,
+            codegg_core::identity::ProjectId,
+            codegg_core::identity::ChatMessageId,
+        ),
+        Box<CoreResponse>,
+    > {
+        // Resolve channel -> project server-side; unknown channels fail closed.
+        let (channel, project) = match self.resolve_chat_channel(channel_id).await {
+            Ok(pair) => pair,
+            Err(response) => return Err(response),
+        };
+        // Chat access is required alongside semantic capability: a chat grant alone never
+        // authorizes execution, and a chat deny blocks it.
+        if !self
+            .chat_access_allows(&project, Some(&channel), authority.principal())
+            .await
+        {
+            return Err(Box::new(Self::chat_policy_denied()));
+        }
+        let message = match codegg_core::identity::ChatMessageId::parse(message_id) {
+            Ok(id) => id,
+            Err(error) => {
+                return Err(Box::new(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message: error.to_string(),
+                }));
+            }
+        };
+        // Validate idempotency key shape early so malformed retries fail without durable writes.
+        if let Err(error) =
+            codegg_core::collaboration::validate_idempotency_key_for_action(idempotency_key)
+        {
+            return Err(Box::new(Self::chat_error(error)));
+        }
+        // Duplicate key returns stored projection without a second job/audit/event; a key
+        // reused for another message/kind fails as conflict.
+        if let Ok(Some(existing)) = self
+            .collaboration
+            .find_action_by_idempotency(&project, &channel, idempotency_key)
+            .await
+        {
+            let requested_kind = match &action {
+                codegg_protocol::core::ChatActionSubmitDto::AgentTask { .. } => {
+                    codegg_core::collaboration::ChatActionKind::AgentTask
+                }
+                codegg_protocol::core::ChatActionSubmitDto::ReviewRequest { .. } => {
+                    codegg_core::collaboration::ChatActionKind::ReviewRequest
+                }
+                codegg_protocol::core::ChatActionSubmitDto::JobSubmit { .. } => {
+                    codegg_core::collaboration::ChatActionKind::JobSubmit
+                }
+                codegg_protocol::core::ChatActionSubmitDto::JobReference { .. } => {
+                    codegg_core::collaboration::ChatActionKind::JobReference
+                }
+            };
+            if existing.message_id != message || existing.kind != requested_kind {
+                return Err(Box::new(Self::chat_error(
+                    codegg_core::collaboration::CollaborationError::ActionConflict(
+                        idempotency_key.to_owned(),
+                    ),
+                )));
+            }
+            return Err(Box::new(CoreResponse::ChatAction {
+                action: existing.to_dto(),
+                duplicate: true,
+            }));
+        }
+        // Linked message must exist in the same channel; mismatches map not-found to
+        // `ProjectMismatch` without leaking existence, while storage/auth errors surface.
+        if let Err(error) = self
+            .collaboration
+            .get_message(&project, &channel, &message)
+            .await
+        {
+            match &error {
+                codegg_core::collaboration::CollaborationError::MessageNotFound(_)
+                | codegg_core::collaboration::CollaborationError::ChannelNotFound(_) => {
+                    tracing::warn!(
+                        error = %error,
+                        "chat action references missing message/channel"
+                    );
+                    return Err(Box::new(Self::chat_error(
+                        codegg_core::collaboration::CollaborationError::ProjectMismatch(
+                            "action message does not belong to the named channel/project"
+                                .to_owned(),
+                        ),
+                    )));
+                }
+                _ => {
+                    tracing::warn!(error = %error, "chat action message lookup failed");
+                    return Err(Box::new(Self::chat_error(error)));
+                }
+            }
+        }
+        Ok((channel, project, message))
+    }
+
+    async fn chat_action_agent_task(
+        &self,
+        workspace_id: String,
+        agent: String,
+        prompt: String,
+        session_id: Option<String>,
+        title: Option<String>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+        project: codegg_core::identity::ProjectId,
+    ) -> Result<PendingAction, Box<CoreResponse>> {
+        if !self
+            .action_capability_allows(
+                &project,
+                authority.principal(),
+                codegg_core::team::Capability::AgentDelegate,
+            )
+            .await
+        {
+            return Err(Box::new(Self::chat_error(
+                codegg_core::collaboration::CollaborationError::ActionDenied(
+                    "agent_task requires agent.delegate".to_owned(),
+                ),
+            )));
+        }
+        let config = self.collaboration.config().clone();
+        let workspace = match codegg_core::collaboration::validate_action_workspace(&workspace_id) {
+            Ok(value) => value,
+            Err(error) => return Err(Box::new(Self::chat_error(error))),
+        };
+        let agent = match codegg_core::collaboration::validate_action_agent(&config, &agent) {
+            Ok(value) => value,
+            Err(error) => return Err(Box::new(Self::chat_error(error))),
+        };
+        let prompt = match codegg_core::collaboration::validate_action_prompt(&config, &prompt) {
+            Ok(value) => value,
+            Err(error) => return Err(Box::new(Self::chat_error(error))),
+        };
+        let title =
+            match codegg_core::collaboration::validate_action_title(&config, title.as_deref()) {
+                Ok(value) => value,
+                Err(error) => return Err(Box::new(Self::chat_error(error))),
+            };
+        let session = match session_id.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.len() > 128 {
+                    return Err(Box::new(Self::chat_error(
+                        codegg_core::collaboration::CollaborationError::invalid(
+                            "action_session",
+                            "action session must be 1..=128 bytes",
+                        ),
+                    )));
+                }
+                match self.action_session_project(trimmed).await {
+                    Some(owner) if owner == project => Some(trimmed.to_owned()),
+                    _ => {
+                        return Err(Box::new(Self::chat_error(
+                            codegg_core::collaboration::CollaborationError::ProjectMismatch(
+                                "action session does not belong to the named project".to_owned(),
+                            ),
+                        )));
+                    }
+                }
+            }
+            None => None,
+        };
+        let workspace_id = codegg_core::workspace::WorkspaceId::new_unchecked(workspace);
+        let new_job = codegg_core::jobs::NewJob {
+            workspace_id,
+            session_id: session.clone(),
+            turn_id: None,
+            kind: codegg_core::jobs::JobKind::Subagent,
+            source: codegg_core::jobs::JobSource::AgentDelegated,
+            priority: codegg_core::jobs::JobPriority::Interactive,
+            payload: codegg_core::jobs::JobPayload::Subagent {
+                prompt,
+                agent,
+                model: None,
+                parent_id: session.clone(),
+                denied_tools: Vec::new(),
+                allowed_paths: Vec::new(),
+                max_tool_calls: None,
+                parent_approval_mode: None,
+            },
+            resource_request: codegg_core::jobs::ResourceRequest::for_kind(
+                codegg_core::jobs::JobKind::Subagent,
+            ),
+            timeout: None,
+            retry_policy: codegg_core::jobs::RetryPolicy::no_retry(),
+            idempotency: codegg_core::jobs::IdempotencyClass::NonIdempotent,
+            not_before: None,
+            deadline: None,
+            schedule_id: None,
+            depends_on: Vec::new(),
+            parent_job_id: None,
+            parent_attempt_id: None,
+            parent_call_id: None,
+            parent_program_id: None,
+            parent_instruction_sequence: None,
+            relation_kind: None,
+            target: ExecutionTarget::default(),
+        };
+        Ok(PendingAction::SubmitJob {
+            kind: codegg_core::collaboration::ChatActionKind::AgentTask,
+            title,
+            new_job: Box::new(new_job),
+            session_id: session,
+        })
+    }
+
+    async fn chat_action_review_request(
+        &self,
+        workspace_id: String,
+        agent: String,
+        prompt: String,
+        session_id: Option<String>,
+        title: Option<String>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+        project: codegg_core::identity::ProjectId,
+    ) -> Result<PendingAction, Box<CoreResponse>> {
+        if !self
+            .action_capability_allows(
+                &project,
+                authority.principal(),
+                codegg_core::team::Capability::AgentDelegate,
+            )
+            .await
+        {
+            return Err(Box::new(Self::chat_error(
+                codegg_core::collaboration::CollaborationError::ActionDenied(
+                    "review_request requires agent.delegate".to_owned(),
+                ),
+            )));
+        }
+        let config = self.collaboration.config().clone();
+        let workspace = match codegg_core::collaboration::validate_action_workspace(&workspace_id) {
+            Ok(value) => value,
+            Err(error) => return Err(Box::new(Self::chat_error(error))),
+        };
+        let agent = match codegg_core::collaboration::validate_action_agent(&config, &agent) {
+            Ok(value) => value,
+            Err(error) => return Err(Box::new(Self::chat_error(error))),
+        };
+        let prompt = match codegg_core::collaboration::validate_action_prompt(&config, &prompt) {
+            Ok(value) => value,
+            Err(error) => return Err(Box::new(Self::chat_error(error))),
+        };
+        let title =
+            match codegg_core::collaboration::validate_action_title(&config, title.as_deref()) {
+                Ok(value) => value,
+                Err(error) => return Err(Box::new(Self::chat_error(error))),
+            };
+        let session = match session_id.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.len() > 128 {
+                    return Err(Box::new(Self::chat_error(
+                        codegg_core::collaboration::CollaborationError::invalid(
+                            "action_session",
+                            "action session must be 1..=128 bytes",
+                        ),
+                    )));
+                }
+                match self.action_session_project(trimmed).await {
+                    Some(owner) if owner == project => Some(trimmed.to_owned()),
+                    _ => {
+                        return Err(Box::new(Self::chat_error(
+                            codegg_core::collaboration::CollaborationError::ProjectMismatch(
+                                "action session does not belong to the named project".to_owned(),
+                            ),
+                        )));
+                    }
+                }
+            }
+            None => None,
+        };
+        let workspace_id = codegg_core::workspace::WorkspaceId::new_unchecked(workspace);
+        let new_job = codegg_core::jobs::NewJob {
+            workspace_id,
+            session_id: session.clone(),
+            turn_id: None,
+            kind: codegg_core::jobs::JobKind::Subagent,
+            source: codegg_core::jobs::JobSource::AgentDelegated,
+            priority: codegg_core::jobs::JobPriority::Interactive,
+            payload: codegg_core::jobs::JobPayload::Subagent {
+                prompt,
+                agent,
+                model: None,
+                parent_id: session.clone(),
+                denied_tools: Vec::new(),
+                allowed_paths: Vec::new(),
+                max_tool_calls: None,
+                parent_approval_mode: None,
+            },
+            resource_request: codegg_core::jobs::ResourceRequest::for_kind(
+                codegg_core::jobs::JobKind::Subagent,
+            ),
+            timeout: None,
+            retry_policy: codegg_core::jobs::RetryPolicy::no_retry(),
+            idempotency: codegg_core::jobs::IdempotencyClass::NonIdempotent,
+            not_before: None,
+            deadline: None,
+            schedule_id: None,
+            depends_on: Vec::new(),
+            parent_job_id: None,
+            parent_attempt_id: None,
+            parent_call_id: None,
+            parent_program_id: None,
+            parent_instruction_sequence: None,
+            relation_kind: None,
+            target: ExecutionTarget::default(),
+        };
+        Ok(PendingAction::SubmitJob {
+            kind: codegg_core::collaboration::ChatActionKind::ReviewRequest,
+            title,
+            new_job: Box::new(new_job),
+            session_id: session,
+        })
+    }
+
+    async fn chat_action_job_submit(
+        &self,
+        spec: Box<codegg_protocol::dto::JobSubmitDto>,
+        title: Option<String>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+        project: codegg_core::identity::ProjectId,
+    ) -> Result<PendingAction, Box<CoreResponse>> {
+        if !self
+            .action_capability_allows(
+                &project,
+                authority.principal(),
+                codegg_core::team::Capability::JobSubmit,
+            )
+            .await
+        {
+            return Err(Box::new(Self::chat_error(
+                codegg_core::collaboration::CollaborationError::ActionDenied(
+                    "job_submit requires job.submit".to_owned(),
+                ),
+            )));
+        }
+        let config = self.collaboration.config().clone();
+        let title =
+            match codegg_core::collaboration::validate_action_title(&config, title.as_deref()) {
+                Ok(value) => value,
+                Err(error) => return Err(Box::new(Self::chat_error(error))),
+            };
+        let new_job = match codegg_core::protocol_conversions::job_submit_from_dto(*spec) {
+            Ok(job) => job,
+            Err(message) => {
+                return Err(Box::new(CoreResponse::Error {
+                    code: "chat_invalid_input".to_owned(),
+                    message,
+                }));
+            }
+        };
+        if new_job.kind == codegg_core::jobs::JobKind::ToolProgram {
+            return Err(Box::new(CoreResponse::Error {
+                code: "chat_invalid_input".to_owned(),
+                message: "tool_program jobs must be submitted through the authorized tool_program invocation boundary".to_owned(),
+            }));
+        }
+        if let Some(session) = new_job.session_id.clone() {
+            match self.action_session_project(&session).await {
+                Some(owner) if owner == project => {}
+                _ => {
+                    return Err(Box::new(Self::chat_error(
+                        codegg_core::collaboration::CollaborationError::ProjectMismatch(
+                            "action job session does not belong to the named project".to_owned(),
+                        ),
+                    )));
+                }
+            }
+        }
+        // Chat idempotency owns retry; caller submission key is ignored so duplicates converge.
+        let session_id = new_job.session_id.clone();
+        Ok(PendingAction::SubmitJob {
+            kind: codegg_core::collaboration::ChatActionKind::JobSubmit,
+            title,
+            new_job: Box::new(new_job),
+            session_id,
+        })
+    }
+
+    async fn chat_action_job_reference(
+        &self,
+        job_id: String,
+        title: Option<String>,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+        project: codegg_core::identity::ProjectId,
+    ) -> Result<PendingAction, Box<CoreResponse>> {
+        if !self
+            .action_capability_allows(
+                &project,
+                authority.principal(),
+                codegg_core::team::Capability::SessionRead,
+            )
+            .await
+        {
+            return Err(Box::new(Self::chat_error(
+                codegg_core::collaboration::CollaborationError::ActionDenied(
+                    "job_reference requires session.read".to_owned(),
+                ),
+            )));
+        }
+        let config = self.collaboration.config().clone();
+        let title =
+            match codegg_core::collaboration::validate_action_title(&config, title.as_deref()) {
+                Ok(value) => value,
+                Err(error) => return Err(Box::new(Self::chat_error(error))),
+            };
+        let job = match codegg_core::collaboration::validate_action_job_id(&job_id) {
+            Ok(value) => value,
+            Err(error) => return Err(Box::new(Self::chat_error(error))),
+        };
+        Ok(PendingAction::ReferenceJob { title, job_id: job })
+    }
+
+    /// `session_id` locator carried by one request, if any.
     fn session_id_for_request(request: &CoreRequest) -> Option<&str> {
         match request {
             CoreRequest::HumanShellRunCreate { request } => request.session_id.as_deref(),
@@ -3685,13 +3591,14 @@ impl CoreDaemon {
             | CoreRequest::SessionRestore { session_id }
             | CoreRequest::SessionShare { session_id }
             | CoreRequest::SessionUnshare { session_id }
-            // C002 (ADR-0060): a compaction request acts on the session the
-            // caller named, so its project resolves through the session.
+            // Compaction acts on the named session, so its project resolves through that session.
             | CoreRequest::SessionCompact { session_id }
+            | CoreRequest::ReposPinToggle { session_id }
             | CoreRequest::SessionRename { session_id, .. }
             | CoreRequest::SessionExport { session_id }
             | CoreRequest::TurnSubmit { session_id, .. }
             | CoreRequest::SessionPromptSubmit { session_id, .. }
+            | CoreRequest::SessionRetry { session_id, .. }
             | CoreRequest::HumanShellPromotionStage { session_id, .. }
             | CoreRequest::HumanShellPromotionsGet { session_id }
             | CoreRequest::UserPromptQueueList { session_id }
@@ -3736,30 +3643,31 @@ impl CoreDaemon {
             | CoreRequest::EditCheckpointReapply { session_id, .. }
             | CoreRequest::EditCheckpointReapplyLatest { session_id, .. } => Some(session_id),
             CoreRequest::LspPreviewApply { request } => Some(request.session_id.as_str()),
-            // M007-H: the three session-scoped reads resolve their session
-            // exactly like the preview-apply write does.
-            CoreRequest::LspPreviewRead { request } => Some(request.session_id.as_str()),
+            // Session-scoped reads resolve their session exactly like preview-apply.
             CoreRequest::SecurityReviewStart { request } => Some(request.session_id.as_str()),
             CoreRequest::SecurityReviewRead { request } => Some(request.session_id.as_str()),
-            // M013: `LspReadGet` is `ViaSession + FileRead`, so with no
-            // locator the daemon resolved no project and every read from a
-            // team principal failed closed with `authorization_scope_required`
-            // — invisible because M006-B's own tests ran as LocalOwner.
-            // Deliberately *not* widened beyond `ViaSession`: the project is
-            // resolved server-side from the session row.
-            CoreRequest::LspReadGet { request } => Some(request.session_id.as_str()),
-            CoreRequest::LspWorkflowExecute { request } => Some(request.session_id.as_str()),
-            CoreRequest::LspServerStatusGet { request } => Some(request.session_id.as_str()),
-            CoreRequest::LspControl { request } => Some(request.session_id.as_str()),
-            // M007-G (ADR-0057): the four mutating plugin forms resolve
-            // their project through the session exactly like the LSP
-            // controls above.
+            // Direct-project reads (ADR-0088/0089): an empty session must not become `Some("")`.
+            CoreRequest::LspReadGet { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspPreviewRead { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspWorkflowExecute { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspServerStatusGet { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspControl { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
+            // Mutating plugin forms resolve their project through the session, like LSP controls.
             CoreRequest::PluginManage { request } => Some(request.session_id.as_str()),
-            // M003: the completion read resolves its session exactly like the
-            // preview-apply write, so a team principal with `file.read` on
-            // the session's project passes and one without is denied — never
-            // `NotReady`, never `MissingScope` for a bound session.
-            CoreRequest::LspCompletionGet { request } => Some(request.session_id.as_str()),
+            // Direct-project scope, like the read above (ADR-0088).
+            CoreRequest::LspCompletionGet { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
             CoreRequest::SessionSelectionUpdate { request } => Some(request.session_id.as_str()),
             CoreRequest::GoalSet { session_id, .. }
             | CoreRequest::GoalFromFile { session_id, .. }
@@ -3770,9 +3678,7 @@ impl CoreDaemon {
             }
             CoreRequest::JobSubmit { spec } => spec.session_id.as_deref(),
             CoreRequest::ScheduleCreate { spec } => spec.session_id.as_deref(),
-            // C005 (ADR-0031): grant requests carry the owning
-            // session locator; the project resolves through the
-            // session row server-side, exactly like `TurnSubmit`.
+            // Grant requests resolve the project through the session row, like `TurnSubmit`.
             CoreRequest::ContinuationGrantCreate { session_id, .. }
             | CoreRequest::ContinuationGrantRevoke { session_id, .. }
             | CoreRequest::ContinuationGrantStatus { session_id, .. } => Some(session_id),
@@ -3784,7 +3690,7 @@ impl CoreDaemon {
         }
     }
 
-    /// M003: owning project of one session row, if resolvable.
+    /// Owning project of one session row, if resolvable.
     pub(crate) async fn session_project(
         &self,
         pool: &sqlx::SqlitePool,
@@ -3798,7 +3704,7 @@ impl CoreDaemon {
         row.and_then(|(raw,)| codegg_core::identity::ProjectId::parse(&raw).ok())
     }
 
-    /// M003: owning project of one job's session, if resolvable.
+    /// Owning project of one job's session, if resolvable.
     async fn job_session_project(
         &self,
         pool: &sqlx::SqlitePool,
@@ -3816,10 +3722,8 @@ impl CoreDaemon {
         }
     }
 
-    /// M003: filter catalog records to the projects `client_id` may
-    /// observe. LocalOwner broad policy observes everything; team
-    /// principals observe exactly their `project.read` grants so
-    /// enumeration cannot leak project existence.
+    /// Filter catalog records to projects `client_id` may observe: LocalOwner sees
+    /// everything, team principals only `project.read` grants.
     pub(crate) async fn filter_projects_for_principal(
         &self,
         trusted_client_id: &str,
@@ -3851,12 +3755,8 @@ impl CoreDaemon {
             .collect()
     }
 
-    /// M003: capture originating-principal attribution for durable work.
-    ///
-    /// Best-effort: the gate already authorized this request, so the
-    /// captured decision is the enforcement context. Attribution write
-    /// failures warn without failing the operation; the M004 audit
-    /// store will harden the failure policy.
+    /// Capture originating-principal attribution for durable work. Best-effort:
+    /// the gate decision is enforcement context and write failures only warn.
     pub(crate) async fn record_origin_with_decision(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -3882,26 +3782,18 @@ impl CoreDaemon {
         }
     }
 
-    /// M001: daemon-owned bounded audit emitter sharing one policy.
-    ///
-    /// Constructed from the same pool/store policy as
-    /// [`Self::append_audit_event`]. Family handlers and injected
-    /// execution owners (ToolBroker, scheduler, Git) emit only through
-    /// this seam: one bounded timeout, existing counters/warn behavior,
-    /// no separate queue/store/schema, no authorization decisions.
+    /// Daemon-owned bounded audit emitter sharing one policy with `append_audit_event`;
+    /// family handlers and injected execution owners (ToolBroker, scheduler, Git) use
+    /// only this seam: one timeout, no separate queue/store/schema or authorization.
     pub(crate) fn audit_emitter(
         &self,
     ) -> codegg_core::audit_instrumentation::ExecutionAuditEmitter {
         codegg_core::audit_instrumentation::ExecutionAuditEmitter::new(self.pool.clone())
     }
 
-    /// M001: trusted execution-audit context for canonical executors.
-    ///
-    /// Copies the transport-bound principal, the gate-copied decision
-    /// provenance, and the request-derived chain locators. Only the
-    /// daemon admission boundary calls this; execution layers receive
-    /// the value by injection and never reconstruct it from
-    /// `principal_ref`, tool input, model output, or grant strings.
+    /// Trusted execution-audit context for canonical executors: transport principal,
+    /// gate-copied decision provenance, and request chain locators. Injected only at
+    /// the admission boundary; execution layers never reconstruct it from payloads.
     pub fn execution_audit_context(
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
         decision: &codegg_core::authorization::AuthorizationDecision,
@@ -3916,22 +3808,14 @@ impl CoreDaemon {
         )
     }
 
-    /// M005: best-effort append of one structural audit event.
-    ///
-    /// Bounded: one per-write timeout, no unbounded queue, never fails
-    /// the operation. Outcomes are observable via
-    /// `audit_instrumentation::emit_counters_snapshot` plus warn logs.
-    /// Delegates to the shared [`ExecutionAuditEmitter`](codegg_core::audit_instrumentation::ExecutionAuditEmitter)
-    /// policy so family handlers and injected owners share one seam.
+    /// Best-effort structural audit append: one per-write timeout, never fails the
+    /// operation, observable via counters plus warnings through the shared emitter policy.
     pub(crate) async fn append_audit_event(&self, builder: codegg_core::audit::AuditEventBuilder) {
         self.audit_emitter().emit(builder).await;
     }
 
-    /// C002 (ADR-0060): the audited row for a compaction **request**.
-    ///
-    /// The handler owns it rather than the generic seam, because the
-    /// catalog's `compact` command reaches the handler without passing that
-    /// seam. One request leaves one row, on whichever route it arrived.
+    /// Audited row for a compaction request: the handler owns it because the
+    /// catalog's `compact` command bypasses the generic audit seam.
     pub(crate) async fn emit_session_compact_audit(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -3956,11 +3840,8 @@ impl CoreDaemon {
         self.append_audit_event(builder).await;
     }
 
-    /// M005: causal chain locators for one request.
-    ///
-    /// Derived from request DTO locators plus the gate-resolved project.
-    /// Payloads supply locators only; actor/decision always come from
-    /// the trusted authority/decision pair.
+    /// Causal chain locators derived from request DTO plus gate-resolved project;
+    /// actor and decision always come from the trusted authority/decision pair.
     fn audit_chain_for_request(
         request: &CoreRequest,
         decision: &codegg_core::authorization::AuthorizationDecision,
@@ -4003,8 +3884,7 @@ impl CoreDaemon {
                     chain.turn_id = Some(turn);
                 }
             }
-            // M007-H: the security-review read names the run it reads, so
-            // the audit chain carries the run the event belongs to.
+            // Security-review read names the run it reads, so the audit chain carries that run.
             CoreRequest::SecurityReviewRead { request } => {
                 if let Some(run_id) = request.run_id.clone() {
                     chain.run_id = Some(run_id);
@@ -4039,13 +3919,9 @@ impl CoreDaemon {
         chain
     }
 
-    /// M005: emit one structural event for an authorized request.
-    ///
-    /// Canonical control-plane seam: runs after the M003 gate, before
-    /// any side effect, at the daemon dispatch owner. Creation
-    /// operations that mint their identity in the handler
-    /// (`SessionCreate`, `JobSubmit`, audit reads) are skipped here
-    /// and emitted post-creation with their durable ids.
+    /// Canonical pre-side-effect audit seam at dispatch: emits after the gate and
+    /// before effects. Creation operations that mint identity in the handler
+    /// (`SessionCreate`, `JobSubmit`, audit reads) are skipped and emitted post-creation.
     async fn emit_audit_for_authorized(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -4068,34 +3944,33 @@ impl CoreDaemon {
             | CoreRequest::ChatActionSubmit { .. }
             | CoreRequest::HumanShellRunCreate { .. }
             | CoreRequest::AuditQuery { .. }
-            // C005 (ADR-0031): the grant id is minted in the handler,
-            // so creation skips the pre-side-effect emit and is
-            // recorded post-creation with its durable id (same pattern
-            // as `JobSubmit`). Revocation keeps the generic pre-emit.
+            // Grant id is minted in-handler, so creation skips pre-emit and records after
+            // creation; revocation keeps the pre-emit.
             | CoreRequest::ContinuationGrantCreate { .. }
             | CoreRequest::AuditExport { .. }
-            // C002 (ADR-0060): the compaction request is audited by its
-            // handler, not here. The catalog's `compact` command reaches
-            // that handler without passing this seam, and one request
-            // must leave one row.
-            | CoreRequest::SessionCompact { .. } => return,
-            // Work Orders M001: creation and mutation operations mint or
-            // change durable identity in the handler, so they skip the
-            // pre-side-effect emit and are recorded post-mutation with
-            // their durable ids and revisions (see
-            // `handle_work_order_request`).
+            // Compaction request is audited by its handler because the catalog `compact`
+            // command bypasses this seam; one request still leaves one row.
+            | CoreRequest::SessionCompact { .. }
+            // Repositories panel emits its own post-effect events (pin, removal, directory
+            // creation, and new-session start after launch).
+            | CoreRequest::ReposPinToggle { .. }
+            | CoreRequest::ReposProjectRemove { .. }
+            | CoreRequest::ReposDirectoryCreate { .. }
+            | CoreRequest::ReposNewSessionStart { .. }
+            // Remote host lifecycle emits its own post-effect rows (never credentials).
+            | CoreRequest::RemoteHostAdd { .. }
+            | CoreRequest::RemoteHostDelete { .. }
+            | CoreRequest::RemoteHostConnect { .. }
+            // Remote workspace registration emits one post-effect row with host/workspace/project ids.
+            | CoreRequest::WorkspaceRegisterRemote { .. } => return,
+            // Work-order mutations mint identity in-handler, so they skip pre-emit and record
+            // post-mutation durable ids/revisions (`handle_work_order_request`).
             _ if Self::is_work_order_mutation(request) => return,
-            // Team collaboration corrective M003: membership/principal/
-            // token mutations mint or change durable identity in the
-            // handler, so they skip the pre-side-effect emit and are
-            // recorded post-mutation with their durable ids and
-            // revisions (see `handle_team_request`).
+            // Membership/principal/token mutations mint identity in-handler and record
+            // post-mutation ids/revisions (`handle_team_request`).
             _ if Self::is_team_mutation(request) => return,
-            // Team collaboration corrective M004: control mutations
-            // change the lease revision in the handler, so they skip
-            // the pre-side-effect emit and are recorded post-mutation
-            // with their durable revision (see
-            // `handle_control_request`).
+            // Control mutations change the lease revision in-handler and record
+            // post-mutation revisions (`handle_control_request`).
             _ if Self::is_control_mutation(request) => return,
             _ => {}
         }
@@ -4200,10 +4075,8 @@ impl CoreDaemon {
                     | CoreRequest::ToolProgramRecoveryDebugInspect { session_id, .. } => {
                         (session_id.clone(), request_id.to_owned())
                     }
-                    // C005 (ADR-0031): grant delegation records the
-                    // owning session as parent and the durable grant id
-                    // as child. Creation never reaches this pre-emit
-                    // (it mints the id in-handler); revocation does.
+                    // Grant delegation records the owning session as parent and durable grant id as
+                    // child; creation records in-handler, while revocation maps through this arm.
                     CoreRequest::ContinuationGrantCreate { session_id, .. } => {
                         (session_id.clone(), request_id.to_owned())
                     }
@@ -4372,12 +4245,8 @@ impl CoreDaemon {
                     "authorized",
                 )
             }
-            // Work Orders M001: all mapped mutations skip the
-            // pre-side-effect emit above and are recorded post-mutation
-            // with durable ids/revisions. This arm is defense-in-depth
-            // for a future mapped operation that reaches the generic
-            // path: it records the request locator without fabricating
-            // a revision.
+            // All mapped mutations record post-mutation ids/revisions; this arm is defense-in-
+            // depth and records the request locator without fabricating a revision.
             codegg_core::audit::AuditAction::WorkOrderLifecycle => {
                 let locator = Self::work_order_id_for_request(request)
                     .unwrap_or(request_id)
@@ -4398,12 +4267,8 @@ impl CoreDaemon {
         self.append_audit_event(builder).await;
     }
 
-    /// M005: emit one terminal denial event for a rejected request.
-    ///
-    /// Denials carry the operation/capability the caller supplied plus
-    /// the denial reason. They never carry secret material and never
-    /// leak project existence beyond the authorized read gate that
-    /// already protects audit pages.
+    /// Emit one terminal denial event. Denials carry operation/capability and denial
+    /// reason, never secrets, and cannot leak project existence beyond the audit gate.
     async fn emit_audit_for_denial(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -4423,10 +4288,8 @@ impl CoreDaemon {
                 .unwrap_or_else(|| "none".to_owned()),
         };
         let correlation = format!("{}:{request_id}", authority.correlation_id());
-        // Best-effort direct project locator so project-scoped denials
-        // remain queryable by the project owner through the `audit.read`
-        // gate. Unresolvable scopes stay `None` and never leak existence
-        // through the audit page itself.
+        // Best-effort direct project locator so project-scoped denials stay queryable
+        // by the owner through `audit.read`; unresolvable scopes stay `None`.
         let direct_project: Option<codegg_core::identity::ProjectId> = match request {
             CoreRequest::AuditQuery { query } => {
                 codegg_core::identity::ProjectId::parse(query.project_id.as_str()).ok()
@@ -4439,6 +4302,9 @@ impl CoreDaemon {
             | CoreRequest::ProjectGet { project_id }
             | CoreRequest::ProjectArchive { project_id }
             | CoreRequest::ProjectRestore { project_id }
+            | CoreRequest::ReposProjectRemove { project_id }
+            | CoreRequest::ReposNewSessionOptions { project_id }
+            | CoreRequest::ReposNewSessionStart { project_id, .. }
             | CoreRequest::ProjectInitDraftGet { project_id, .. }
             | CoreRequest::ProjectInitPublish { project_id, .. } => {
                 codegg_core::identity::ProjectId::parse(project_id).ok()
@@ -4487,12 +4353,9 @@ impl CoreDaemon {
         trusted_client_id: Option<&str>,
     ) -> Result<CoreResponse, AppError> {
         let trusted_client_id = trusted_client_id.unwrap_or("local-daemon");
-        // M003: server-side authorization before any side effect. Denied
-        // requests reply here with zero side effect. The success decision
-        // stays in scope so creation arms can capture its context with
-        // the resulting durable work. The authorization future is boxed:
-        // the dispatch match below is already near the stack limit and
-        // must only hold the box.
+        // Server-side authorization before any side effect; denials return here with zero
+        // side effects. Keep the success decision in scope for creation context and box
+        // the future so the large dispatch match stays under the stack limit.
         let authority = self.request_authority_for_client(trusted_client_id);
         let authz_decision = match Box::pin(self.authorize_request(
             &authority,
@@ -4513,12 +4376,9 @@ impl CoreDaemon {
                 return Ok(Self::authorization_denial(&request.payload, &error));
             }
         };
-        // M006: a launch that allocates a managed checkout performs a
-        // second effect with its own capability. The check runs *before*
-        // the allow event is recorded and before dispatch, so a denied
-        // launch has no side effect at all — not even an accepted launch
-        // record — and the audit trail holds one decision, not an allow
-        // followed by a denial.
+        // Managed-checkout launch has a second effect (`worktree.create`). Check it before
+        // the allow event and dispatch so a denial leaves no launch record or side effect;
+        // the audit trail holds one decision, not allow followed by denial.
         match Box::pin(self.authorize_launch_checkout(
             &authority,
             &request.request_id,
@@ -4545,14 +4405,9 @@ impl CoreDaemon {
             &request.payload,
         ))
         .await;
-        // M005 corrective C004: a CodeGG entry point that is not a model
-        // tool can still write into a checkout. The mediation runs after
-        // the authorization decision (the principal's own authority is
-        // unaffected) and before dispatch, so a refused writer has no
-        // side effect at all — no file write, no document revision, no
-        // index, branch or metadata change. The refusal is recorded as a
-        // durable `checkout_writer_refusal` event and answered with a
-        // typed conflict the caller can retry.
+        // Non-tool entry points can write into a checkout. Mediation runs after
+        // authorization and before dispatch; refusal leaves no file/document/git change and
+        // is recorded as `checkout_writer_refusal`, answered as retryable conflict.
         if let Err(conflict) = Box::pin(self.mediate_checkout_write(
             &authority,
             &authz_decision,
@@ -4575,13 +4430,9 @@ impl CoreDaemon {
             ))
             .await;
         }
-        // Collaboration M001: chat arms run in a dedicated handler so
-        // the main dispatch future stays small (same rationale as the
-        // boxed authorization preamble above). The M003 gate has already
-        // enforced `project.chat`; the handler only records/reads the
-        // caller's project-scoped chat state. M003 actions receive the
-        // gate decision so audit causation links message -> decision ->
-        // action -> job without re-authorizing.
+        // Chat arms use the dedicated handler to keep dispatch future small. The gate
+        // already enforced `project.chat`; structured actions receive the gate decision
+        // so audit links message -> decision -> action -> job without re-authorizing.
         if Self::is_chat_request(&request.payload) {
             return Box::pin(self.handle_chat_request(
                 &request.request_id,
@@ -4592,12 +4443,8 @@ impl CoreDaemon {
             ))
             .await;
         }
-        // Work Orders M001: work-order arms run in a dedicated handler
-        // so the main dispatch future stays small (same rationale as the
-        // boxed chat preamble above). The M003 gate has already enforced
-        // the project-scoped capability; the handler only records/reads
-        // the caller's project-scoped work-order state and never starts
-        // execution.
+        // Work-order arms use the dedicated handler (same stack rationale); the gate
+        // enforced the capability, and the handler only records/reads state.
         if Self::is_work_order_request(&request.payload) {
             return Box::pin(self.handle_work_order_request(
                 &request.request_id,
@@ -4608,13 +4455,8 @@ impl CoreDaemon {
             ))
             .await;
         }
-        // Team collaboration corrective M003: team arms run in a
-        // dedicated handler so the main dispatch future stays small (same
-        // rationale as the boxed chat preamble above). The M003 gate has
-        // already enforced `member.manage` (membership) or LocalOwner-only
-        // `Opaque` scope (principals/tokens); the handler only
-        // records/reads the caller's team state and never mints
-        // authority beyond the existing stores.
+        // Team arms use the dedicated handler (same stack rationale); the gate enforced
+        // `member.manage` or LocalOwner-only `Opaque`, and handlers mint no authority.
         if Self::is_team_request(&request.payload) {
             return Box::pin(self.handle_team_request(
                 &request.request_id,
@@ -4625,20 +4467,16 @@ impl CoreDaemon {
             ))
             .await;
         }
-        // Interactive Process Sessions M002: the attach/resume family runs
-        // on a fresh task (boxed at the call site). The dispatch match
-        // below is already near its stack limit: nesting the PTY handler
-        // frames inside it overflows small worker stacks, so the envelope
-        // moves into `run_interactive_request` instead.
+        // Attach/resume runs on a fresh task (boxed) so nesting PTY handler frames in the
+        // dispatch match cannot overflow small worker stacks; `run_interactive_request` owns it.
         if Self::is_interactive_process_request(&request.payload) {
             let protocol = self.interactive_processes.clone();
             let workspaces = self.workspaces.clone();
             let event_log = self.event_log.clone();
             let authority = self.interactive_authority_for(trusted_client_id);
             let owned_client = trusted_client_id.to_string();
-            // M002: daemon-built transport-bound audit hook for
-            // interactive create (principal from handshake evidence,
-            // never payload fields; correlation binds this envelope).
+            // Daemon-built transport-bound audit hook for interactive create; principal is
+            // handshake-derived and correlation binds this envelope.
             let audit_hook = self.interactive_audit_hook(trusted_client_id, &request.request_id);
             let join = tokio::spawn(async move {
                 let out = Self::run_interactive_request(
@@ -4671,14 +4509,9 @@ impl CoreDaemon {
         .await
     }
 
-    /// Route one request to its owning family handler.
-    ///
-    /// This is the single family router: the request path calls it, and so
-    /// does the M007-D command executor, which serves an inner request on
-    /// behalf of a daemon-effect command. Sharing it means a command's
-    /// effect is served by exactly the handler that serves the equivalent
-    /// request, and that the inner request is authorized on its own
-    /// terms rather than inheriting the command's decision.
+    /// Single family router shared by request dispatch and the command executor:
+    /// a command's inner request is authorized on its own terms and served by the
+    /// exact handler that serves the equivalent request.
     pub(crate) async fn dispatch_family_request(
         &self,
         family: super::daemon_family::DaemonRequestFamily,
@@ -4800,32 +4633,30 @@ impl CoreDaemon {
                 ))
                 .await
             }
-            // M006-B: LSP read authority only. `LspPreviewApply` is routed to
-            // `Goals` above and is not reachable here.
+            // LSP read authority only; `LspPreviewApply` routes to `Goals` and not here.
             super::daemon_family::DaemonRequestFamily::Lsp => {
                 Box::pin(self.handle_lsp_request(payload, trusted_client_id)).await
             }
-            // M006: the scratch census is measurement only. It reads the
-            // daemon's own disposable cache and mutates nothing.
+            super::daemon_family::DaemonRequestFamily::Debug => {
+                Box::pin(self.handle_debug_request(payload, trusted_client_id)).await
+            }
+            // Scratch census is measurement only; it reads disposable cache and mutates nothing.
             super::daemon_family::DaemonRequestFamily::Scratch => {
                 Box::pin(self.handle_scratch_request(payload, authority, authz_decision)).await
             }
-            // Phase 3: read-only project-scoped fact reads. The git read is
-            // served by the read-only git fact layer and the catalogue by the
-            // canonical skill registry; neither mutates anything.
-            //
-            // M007-H (work package C): the family also owns the daemon's
-            // own `/revert`, the one git write the daemon performs.
+            // Read-only project-scoped fact reads (git facts and canonical skill catalogue);
+            // this family also owns the daemon's `/revert`, its one git write.
             super::daemon_family::DaemonRequestFamily::Git => {
                 Box::pin(super::daemon_git::handle_git_family_request(
-                    self, payload, &authority,
+                    self,
+                    payload,
+                    &authority,
+                    &authz_decision,
                 ))
                 .await
             }
             super::daemon_family::DaemonRequestFamily::Skills => {
-                // M007-I (work packages B and C): the promotion workflow is
-                // daemon-owned, so the request reaches the daemon's handler
-                // and the frontend holds no durable state of its own.
+                // Promotion workflow is daemon-owned; the frontend holds no durable state.
                 if let CoreRequest::SkillPromotion { .. } = &payload {
                     Box::pin(super::daemon_skills::handle_skill_promotion(self, payload)).await
                 } else if matches!(
@@ -4838,8 +4669,7 @@ impl CoreDaemon {
                     Box::pin(self.handle_skill_catalogue_request(payload)).await
                 }
             }
-            // M007-D: the daemon-owned command catalog and the daemon-effect
-            // command executor.
+            // Daemon-owned command catalog and daemon-effect command executor.
             super::daemon_family::DaemonRequestFamily::Commands => {
                 Box::pin(self.handle_command_request(
                     payload,
@@ -4850,15 +4680,12 @@ impl CoreDaemon {
                 ))
                 .await
             }
-            // M007-G (ADR-0057): the four mutating plugin forms. The
-            // daemon owns the plugin registry and the effect.
+            // Mutating plugin forms; the daemon owns the plugin registry and effect.
             super::daemon_family::DaemonRequestFamily::Plugins => {
                 Box::pin(self.handle_plugin_request(payload)).await
             }
-            // M002: the durable delegated-run surface. The handler's
-            // authority is the run's own durable ownership: it re-resolves
-            // the run's owning session and refuses a read that does not
-            // belong to the session the caller named.
+            // Durable delegated-run surface: the handler re-resolves the run's owning session
+            // and refuses reads that do not match the caller's session.
             super::daemon_family::DaemonRequestFamily::AgentRuns => {
                 Box::pin(self.handle_agent_run_request(
                     payload,
@@ -4873,14 +4700,8 @@ impl CoreDaemon {
             | super::daemon_family::DaemonRequestFamily::Interactive
             | super::daemon_family::DaemonRequestFamily::HumanShell
             | super::daemon_family::DaemonRequestFamily::WorkOrders => {
-                // Unreachable: chat, team, interactive-process, and
-                // work-order envelopes return through their boxed
-                // pre-router paths above, which preserve their stack and
-                // cancellation semantics. Keep the historical
-                // unimplemented contract as defense in depth.
-                // Name the variant and nothing else: the payload may carry
-                // paths or content, and this line exists to make an
-                // unreachable arm diagnosable rather than to summarize it.
+                // Unreachable: boxed pre-routers handle these families and preserve their
+                // stack/cancellation semantics; name the variant only, never payload content.
                 let variant: String = format!("{payload:?}")
                     .chars()
                     .take_while(|c| c.is_alphanumeric() || *c == '_')
@@ -4894,10 +4715,6 @@ impl CoreDaemon {
         }
     }
 
-    /// Interactive Process Sessions M002: `true` for the bounded
-    /// attach/resume operation family, which dispatches through the boxed
-    /// [`Self::handle_interactive_request`] helper instead of the giant
-    /// dispatch match.
     fn is_interactive_process_request(request: &CoreRequest) -> bool {
         matches!(
             request,
@@ -4925,11 +4742,8 @@ impl CoreDaemon {
         )
     }
 
-    /// Interactive Process Sessions M002: dispatch one attach/resume
-    /// envelope through the daemon-owned handler family. Ownership always
-    /// comes from the transport-bound `client_id`; payloads carry no
-    /// identity. Runs on a fresh task (see the call site): `&self` is not
-    /// held, only the owned daemon pieces the family needs.
+    /// Dispatch one attach/resume envelope on a fresh task; ownership comes from the
+    /// transport-bound `client_id` (payloads carry none) and only owned daemon pieces are held.
     async fn run_interactive_request(
         protocol: Arc<crate::interactive_process_attach::InteractiveProcessProtocol>,
         workspaces: Arc<codegg_core::workspace::WorkspaceRegistry>,
@@ -4947,16 +4761,9 @@ impl CoreDaemon {
                 Ok(protocol.capabilities(&current))
             }
             CoreRequest::InteractiveProcessCreate { request } => {
-                // The interactive PTY is the **operator's own shell**: an IDE
-                // terminal, not an agent effect. Agent surfaces run shells
-                // through bash/terminal on ManagedProcessService with their
-                // resolved profile and are unaffected by this route. A human
-                // shell is therefore never constrained and its input is never
-                // filtered: the operator's keystrokes reach the PTY byte for
-                // byte. Applying the stored turn profile here was what made
-                // every terminal spawn fail on macOS, and a sandbox would have
-                // been the only remaining way to refuse the operator's own
-                // commands.
+                // The interactive PTY is the operator's own shell, not an agent effect: human
+                // keystrokes reach the PTY unfiltered and are never constrained by agent profiles
+                // or sandboxes. Agent shells use ManagedProcessService.
                 let profile = codegg_core::approval::SandboxProfile::FullHost;
                 let network_intent = codegg_core::approval::NetworkIntent::LegacyUnrestricted;
                 let ctx =
@@ -5051,11 +4858,8 @@ impl CoreDaemon {
         }
     }
 
-    /// Interactive Process Sessions M002: resolve the immutable execution
-    /// context for one workspace locator. The workspace must already be
-    /// registered; interactive create never invents workspace identity.
-    /// The error is boxed: `CoreResponse` is too large for an inline
-    /// `Err` variant under the workspace Clippy gate.
+    /// Resolve the immutable execution context for one registered workspace locator;
+    /// interactive create never invents workspace identity. Boxed to keep `Err` small.
     async fn interactive_execution_context(
         workspaces: &Arc<codegg_core::workspace::WorkspaceRegistry>,
         workspace_id_raw: &str,
@@ -5244,11 +5048,8 @@ pub(crate) fn connection_detail_dto(
     }
 }
 
-/// Concrete, user-readable blocker text for a blocked delete/purge.
-///
-/// `Debug` on the blocker enums reads as `ActiveRuntime { reference_id: "…" }`,
-/// which tells an operator nothing about what to go and detach. The ids and
-/// counts are the actionable part, so they lead.
+/// Concrete blocker text for blocked delete/purge: lead with actionable ids and
+/// counts instead of raw `Debug` enum output.
 pub(crate) fn purge_blocker_summary(
     blockers: &[codegg_core::provider_connections::PurgeBlocker],
 ) -> String {
@@ -5287,12 +5088,9 @@ pub(crate) fn purge_blocker_dto(
     }
 }
 
-/// Uniform state-only lifecycle verbs (enable/disable/restore).
-///
-/// Delete and purge are deliberately absent: both physically remove a
-/// connection, so they need the provisioner (credential cleanup) and report
-/// their own blockers. See `CoreRequest::ConnectionDelete` in
-/// `src/core/daemon_providers.rs`.
+/// Uniform state-only lifecycle verbs (enable/disable/restore). Delete and purge
+/// are absent because they need provisioner cleanup and report their own blockers
+/// (`CoreRequest::ConnectionDelete` in `src/core/daemon_providers.rs`).
 pub(crate) async fn connection_lifecycle_response(
     pool: Option<sqlx::SqlitePool>,
     connection_id: String,
@@ -5339,12 +5137,26 @@ pub(crate) fn eggpool_error_code(error: &crate::core::eggpool::EggpoolError) -> 
         crate::core::eggpool::EggpoolError::UnsupportedCredentialKind => {
             "unsupported_credential_kind"
         }
+        crate::core::eggpool::EggpoolError::CredentialRequired => "credential_required",
+        crate::core::eggpool::EggpoolError::OAuthFlowRequired(_) => "oauth_flow_required",
         crate::core::eggpool::EggpoolError::CredentialStore => "credential_store_unavailable",
         crate::core::eggpool::EggpoolError::MasterKeyMissing => "master_key_missing",
         crate::core::eggpool::EggpoolError::Conflict => "connection_conflict",
+        crate::core::eggpool::EggpoolError::NameTaken(_) => "connection_name_taken",
         crate::core::eggpool::EggpoolError::Cancelled => "connection_cancelled",
         crate::core::eggpool::EggpoolError::Probe(reason) => reason.code(),
         crate::core::eggpool::EggpoolError::Storage => "connection_storage_error",
+        crate::core::eggpool::EggpoolError::DeclarationRead => "connection_declaration_read_failed",
+        crate::core::eggpool::EggpoolError::DeclarationConflict => {
+            "connection_declaration_conflict"
+        }
+        crate::core::eggpool::EggpoolError::DeclarationWrite => {
+            "connection_declaration_write_failed"
+        }
+        crate::core::eggpool::EggpoolError::InvalidDeclaration => "invalid_connection_declaration",
+        crate::core::eggpool::EggpoolError::GlobalDeclarationRequired => {
+            "global_connection_required"
+        }
         crate::core::eggpool::EggpoolError::Rotation(_) => "connection_rotation_failed",
         crate::core::eggpool::EggpoolError::Refresh(_) => "connection_refresh_failed",
     }
@@ -5363,6 +5175,10 @@ pub(crate) fn eggpool_error_message(error: &crate::core::eggpool::EggpoolError) 
         crate::core::eggpool::EggpoolError::Conflict => {
             "This provider is already connected. Open /connections and press \
              'd' to remove the existing connection first, then run /connect again"
+        }
+        crate::core::eggpool::EggpoolError::NameTaken(_) => {
+            "A connection with this name already points at a different endpoint. Choose another \
+             name, or remove that connection first"
         }
         crate::core::eggpool::EggpoolError::Cancelled => "Connection provisioning was cancelled",
         crate::core::eggpool::EggpoolError::Probe(reason) => match reason {
@@ -5386,21 +5202,40 @@ pub(crate) fn eggpool_error_message(error: &crate::core::eggpool::EggpoolError) 
             crate::core::eggpool::ProbeReason::Cancelled => "Eggpool probe was cancelled",
         },
         crate::core::eggpool::EggpoolError::Storage => "Provider connection storage is unavailable",
+        crate::core::eggpool::EggpoolError::DeclarationRead => {
+            "Global provider connection config could not be read"
+        }
+        crate::core::eggpool::EggpoolError::DeclarationConflict => {
+            "Global provider connection config changed; retry the operation"
+        }
+        crate::core::eggpool::EggpoolError::DeclarationWrite => {
+            "Global provider connection config could not be written"
+        }
+        crate::core::eggpool::EggpoolError::InvalidDeclaration => {
+            "Provider connection declaration is invalid"
+        }
+        crate::core::eggpool::EggpoolError::GlobalDeclarationRequired => {
+            "Only global provider connections can be changed here"
+        }
         crate::core::eggpool::EggpoolError::UnsupportedProvider(_) => {
             "Provider is not supported for durable connections"
         }
         crate::core::eggpool::EggpoolError::UnsupportedCredentialKind => {
             "Credential kind is not supported by this provider"
         }
+        crate::core::eggpool::EggpoolError::CredentialRequired => {
+            "This provider requires a credential; enter an API key or bearer token"
+        }
+        crate::core::eggpool::EggpoolError::OAuthFlowRequired(_) => {
+            "This provider requires OAuth sign-in through /connect"
+        }
         crate::core::eggpool::EggpoolError::Rotation(_) => "Provider connection rotation failed",
         crate::core::eggpool::EggpoolError::Refresh(_) => "Provider connection refresh failed",
     }
 }
 
-/// M016: ensure a `session` row exists for `session_id` so the
-/// production inject loop's FK-constrained append to `session_events`
-/// can succeed even when the session row was never created via
-/// `SessionStore`. Used only by the recovery-fixture path.
+/// Ensure a `session` row exists so the recovery-fixture inject loop's FK-constrained
+/// `session_events` append succeeds; recovery-fixture path only.
 pub(crate) async fn ensure_session_row(
     pool: &sqlx::SqlitePool,
     session_id: &str,
@@ -5434,10 +5269,8 @@ mod tests {
     use crate::core::CoreEvent;
     use crate::session::schema::migrate;
 
-    /// Build a fresh in-memory SQLite pool with the full session
-    /// schema. No on-disk tempdir is created, so the pool's memory is
-    /// reclaimed when the test's `SqlitePool` is dropped — no
-    /// `Box::leak` required.
+    /// Fresh in-memory SQLite pool with the session schema; dropped with the test, so
+    /// no tempdir or `Box::leak` is required.
     async fn in_memory_pool() -> sqlx::SqlitePool {
         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
         use std::str::FromStr;
@@ -5492,6 +5325,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_disconnect_leaves_a_running_job_running() {
+        let daemon = test_daemon().await;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("src")).unwrap();
+        std::fs::write(root.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        let (project_id, workspace_id) = seed_test_context(&daemon, root.path()).await;
+        let (document, _) = daemon
+            .documents
+            .open(
+                project_id.clone(),
+                workspace_id.clone(),
+                root.path(),
+                "src/main.rs",
+                "client-1",
+                false,
+                codegg_protocol::document::DocumentScope::Workspace,
+            )
+            .await
+            .expect("open client document attachment");
+        assert!(
+            daemon.deps.scheduler.is_some(),
+            "test daemon must install its scheduler handle"
+        );
+
+        let kind = codegg_core::jobs::JobKind::AgentTurn;
+        let job = daemon
+            .deps
+            .job_store
+            .create_job(codegg_core::jobs::NewJob {
+                workspace_id: codegg_core::workspace::WorkspaceId::new_unchecked(workspace_id),
+                session_id: None,
+                turn_id: None,
+                kind,
+                source: codegg_core::jobs::JobSource::Api,
+                priority: codegg_core::jobs::JobPriority::Normal,
+                payload: codegg_core::jobs::JobPayload::AgentTurn {
+                    prompt: "keep running after detach".into(),
+                    agent: "build".into(),
+                    model: None,
+                    submission_key: None,
+                },
+                resource_request: codegg_core::jobs::ResourceRequest::for_kind(kind),
+                timeout: None,
+                retry_policy: codegg_core::jobs::RetryPolicy::no_retry(),
+                idempotency: codegg_core::jobs::IdempotencyClass::SafeRepeat,
+                not_before: None,
+                deadline: None,
+                schedule_id: None,
+                depends_on: Vec::new(),
+                parent_job_id: None,
+                parent_attempt_id: None,
+                parent_call_id: None,
+                parent_program_id: None,
+                parent_instruction_sequence: None,
+                relation_kind: None,
+                target: codegg_core::jobs::ExecutionTarget::Local,
+            })
+            .await
+            .expect("create durable agent-turn job");
+        daemon
+            .deps
+            .job_store
+            .begin_attempt(&job.job_id, &daemon.deps.daemon_generation)
+            .await
+            .expect("transition job to running");
+        assert_eq!(
+            daemon
+                .deps
+                .job_store
+                .get_job(&job.job_id)
+                .await
+                .expect("read running job")
+                .expect("job exists")
+                .state,
+            codegg_core::jobs::JobState::Running
+        );
+
+        daemon.note_client_disconnected("client-1");
+        let detached = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                match daemon
+                    .documents
+                    .status(&document.document_id, &project_id, "client-1")
+                    .await
+                {
+                    Err(crate::document_service::DocumentServiceError::NotFound) => break,
+                    Ok(_) => tokio::task::yield_now().await,
+                    Err(error) => {
+                        panic!("unexpected document status error while waiting for detach: {error}")
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(
+            detached.is_ok(),
+            "client document attachment was not detached"
+        );
+
+        let after_disconnect = daemon
+            .deps
+            .job_store
+            .get_job(&job.job_id)
+            .await
+            .expect("read job after disconnect")
+            .expect("job remains durable");
+        assert_eq!(after_disconnect.state, codegg_core::jobs::JobState::Running);
+        assert!(
+            daemon.deps.scheduler.is_some(),
+            "disconnect removed the daemon scheduler"
+        );
+    }
+
+    #[tokio::test]
     async fn poolless_standalone_human_shell_uses_registered_workspace() {
         let daemon = CoreDaemon::new(None, None, None);
         let root = tempfile::tempdir().unwrap();
@@ -5523,9 +5470,8 @@ mod tests {
         let CoreResponse::HumanShellRunCreated { run, .. } = response else {
             panic!("expected standalone human shell acceptance, got {response:?}");
         };
-        // Registration canonicalizes the workspace root, so compare against
-        // the canonical form: on macOS `tempfile` hands back `/var/...`
-        // while the registered root resolves to `/private/var/...`.
+        // Compare canonical roots: tempfile returns `/var/...` while registration
+        // resolves `/private/var/...` on macOS.
         let canonical_root = root.path().canonicalize().expect("canonical root");
         assert_eq!(run.cwd, canonical_root.to_string_lossy());
 
@@ -5539,11 +5485,8 @@ mod tests {
                 max_bytes: codegg_protocol::human_shell::HUMAN_SHELL_MAX_READ_BYTES,
             },
         };
-        // The standalone process is intentionally asynchronous; give slow
-        // CI hosts time to start and publish its first bounded output chunk.
-        // 20 s: a 4-vCPU runner under the full parallel sweep needs more than
-        // the 5 s this used to allow, and the assertion is about delivery, not
-        // about latency.
+        // Standalone process is async; allow slow CI hosts time to publish the first
+        // bounded output chunk (20 s; assertion is delivery, not latency).
         for _ in 0..2_000 {
             let response = daemon
                 .handle_request(crate::core::new_request(
@@ -5658,6 +5601,55 @@ mod tests {
         );
     }
 
+    /// Direct-project LSP read resolves with no session; empty locator is `None`, not `Some("")`.
+    #[tokio::test]
+    async fn a_direct_project_lsp_read_resolves_without_a_session() {
+        let daemon = test_daemon().await;
+        let pool = daemon.pool.clone().expect("test daemon pool");
+        let read = |project_id: Option<&str>, session_id: &str| CoreRequest::LspReadGet {
+            request: codegg_protocol::lsp::LspReadRequestDto {
+                operation: codegg_protocol::lsp::LspReadOperation::Hover,
+                session_id: session_id.to_owned(),
+                project_id: project_id.map(str::to_owned),
+                workspace_id: None,
+                path: "src/lib.rs".to_owned(),
+                line: Some(0),
+                column: Some(0),
+                query: None,
+                server_id: None,
+                new_name: None,
+                range: None,
+            },
+        };
+        let resolved = |project_id: Option<codegg_core::identity::ProjectId>| {
+            project_id.map(|project_id| project_id.as_str().to_owned())
+        };
+
+        assert_eq!(
+            resolved(
+                daemon
+                    .resolve_authorization_project(&pool, &read(Some("project-1"), ""))
+                    .await
+            ),
+            Some("project-1".to_owned()),
+            "a locator resolves with no session attached"
+        );
+        assert_eq!(
+            daemon
+                .resolve_authorization_project(&pool, &read(Some(""), ""))
+                .await,
+            None,
+            "an empty locator resolves to nothing, not to an empty project"
+        );
+        assert_eq!(
+            daemon
+                .resolve_authorization_project(&pool, &read(None, ""))
+                .await,
+            None,
+            "a request with neither locator nor session resolves to nothing"
+        );
+    }
+
     #[tokio::test]
     async fn daemon_has_unique_id() {
         let d1 = test_daemon().await;
@@ -5766,12 +5758,8 @@ mod tests {
     #[tokio::test]
     async fn session_create_through_daemon() {
         let daemon = test_daemon().await;
-        // A real temp directory, like every other caller of `seed_test_context`.
-        // This used to hardcode `/tmp`, which is a symlink to `/private/tmp` on
-        // macOS: the workspace registry rejects a root whose canonical form
-        // differs from the one it was given, so the fixture failed at
-        // registration with `InvalidRootPath("/tmp")` and the test never reached
-        // the behaviour it is about.
+        // Use a real temp directory: `/tmp` is a macOS symlink to `/private/tmp`, and
+        // the workspace registry rejects roots whose canonical form differs.
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().to_string_lossy().into_owned();
         let (project_id, workspace_id) = seed_test_context(&daemon, root.path()).await;
@@ -5782,6 +5770,7 @@ mod tests {
                 title: Some("Test".into()),
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let resp = daemon.handle_request(req).await.unwrap();
@@ -5896,9 +5885,7 @@ mod tests {
     #[tokio::test]
     async fn turn_submit_rejects_when_active() {
         let daemon = test_daemon().await;
-        // A real temp directory, for the same reason as
-        // `session_create_through_daemon`: a hardcoded `/tmp` is a symlink on
-        // macOS and the fixture failed at workspace registration.
+        // Real temp directory: a hardcoded `/tmp` symlink fails workspace registration.
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().to_string_lossy().into_owned();
         let (project_id, workspace_id) = seed_test_context(&daemon, root.path()).await;
@@ -5909,6 +5896,7 @@ mod tests {
                 title: None,
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match daemon.handle_request(req).await.unwrap() {
@@ -5924,12 +5912,10 @@ mod tests {
 
     #[tokio::test]
     async fn resume_returns_typed_resync_when_seq_too_old() {
-        // This test exercises the same path as before -- a too-old seq
-        // when nothing is recorded anywhere. With no pool the ring is the
-        // source of truth; the truly "too old" case below uses a pool.
+        // Too-old seq with nothing recorded anywhere: with no pool the ring is the
+        // source of truth; the pool-backed too-old case follows below.
         let daemon = CoreDaemon::new(None, None, None);
-        // A future seq is caught-up, not "too old": the ring answers
-        // from_event_seq=0 with empty events.
+        // Future seq is caught-up, not too old: ring returns empty events from seq 0.
         let req = crate::core::new_request(
             "req-resume-future".into(),
             CoreRequest::Resume {
@@ -5990,10 +5976,8 @@ mod tests {
 
     #[tokio::test]
     async fn resume_from_current_seq_returns_empty_events_not_resync() {
-        // A client that is already caught up (from_event_seq == current_seq)
-        // must get an empty Events response, NOT ResyncRequired. This is
-        // the core Pass 2 invariant: ResyncRequired is reserved for
-        // too-old sequences that can no longer be replayed.
+        // A caught-up client (`from_event_seq == current_seq`) gets empty Events, not
+        // ResyncRequired: ResyncRequired is reserved for sequences too old to replay.
         let daemon = test_daemon().await;
         let s1 = daemon
             .event_log
@@ -6034,11 +6018,8 @@ mod tests {
 
     #[tokio::test]
     async fn resume_from_future_seq_returns_empty_events() {
-        // from_event_seq > current_seq is treated as "no new events" --
-        // the client effectively overshot but we don't have anything to
-        // send. Return Events(empty, current_seq) so the client can
-        // resync its bookkeeping. The plan lists this as one of the
-        // acceptable behaviors; we chose empty events.
+        // `from_event_seq > current_seq` means no new events; return empty Events with
+        // current_seq so the client can resync bookkeeping.
         let daemon = test_daemon().await;
         let s1 = daemon
             .event_log
@@ -6075,12 +6056,8 @@ mod tests {
 
     #[tokio::test]
     async fn resume_from_too_old_seq_returns_resync() {
-        // To force a real "too old" outcome we need a daemon without
-        // a SQLite pool. With a pool, the DB layer would still cover
-        // any from_event_seq whose `from_event_seq + 1` is in the
-        // persisted range, so the resync path becomes unreachable
-        // for ordinary replay requests. With no pool, the ring is
-        // the source of truth and eviction makes old seqs unsatisfiable.
+        // Force a pool-less daemon so the ring is the source of truth and eviction makes
+        // old sequences unsatisfiable; with a pool the DB would cover them.
         let daemon = CoreDaemon::new(None, None, None);
         // Publish enough events to overflow the default ring (4096).
         for _ in 0..5000 {
@@ -6103,8 +6080,7 @@ mod tests {
             current
         );
 
-        // from_event_seq=0 is now too old: the ring's front is
-        // current-4095 and there is no DB to fall back to.
+        // Seq 0 is now too old: ring front is current-4095 and there is no DB fallback.
         let req = crate::core::new_request(
             "req-resume-old".into(),
             CoreRequest::Resume {
@@ -6219,10 +6195,8 @@ mod tests {
                 models,
             } => {
                 assert!(current_model.is_none());
-                // With no providers configured, the model list is empty.
-                // The format contract is `provider/model` (e.g. `openai/gpt-4o`),
-                // which is exercised by ModelsRefresh; for the empty-config case
-                // we only assert the response shape is well-formed.
+                // With no providers configured the model list is empty; assert the
+                // `provider/model`-shaped response is well-formed.
                 for m in &models {
                     assert!(
                         m.contains('/'),
@@ -6237,12 +6211,8 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_models_serves_the_persisted_discovery_cache() {
-        // Regression: the handler used to build a fresh discovery service and
-        // call `refresh()` unconditionally, so every `SnapshotModels` request
-        // re-queried every provider and returned `[]` whenever one of them was
-        // slow — leaving the TUI model picker permanently empty. It now seeds
-        // from `cached_models` and only hits the network when the cache is
-        // missing or stale.
+        // Seed from `cached_models` and only hit the network when cache is missing/stale;
+        // otherwise slow providers leave the TUI model picker permanently empty.
         let daemon = test_daemon().await;
         let pool = daemon.pool.clone().expect("test daemon pool");
         sqlx::query(
@@ -6289,12 +6259,9 @@ mod tests {
         }
     }
 
-    /// Regression: the local TUI receives `AppEvent::PermissionPending` straight
-    /// off the bus, where `perm_id` is the unprefixed `{tool_call_id}-{tool}`
-    /// form, and echoes it back verbatim. That reply used to be rejected with
-    /// `invalid_permission_id`, so the responder's oneshot was never completed
-    /// and — because the human wait is unbounded by default — the tool blocked
-    /// forever with no dialog and no error.
+    /// The local TUI echoes the bare `{tool_call_id}-{tool}` permission id from the
+    /// bus; accept it and resolve ownership from the registry so the responder is
+    /// released and the human wait does not block the tool forever.
     #[tokio::test]
     async fn permission_respond_accepts_unprefixed_pending_id() {
         let daemon = test_daemon().await;
@@ -6397,12 +6364,8 @@ mod tests {
         }
     }
 
-    /// Manually install a `TurnHandle` on the given runtime's
-    /// `active_turn` so we can exercise `TurnCancel`/`TurnSteer` paths
-    /// without spinning up an actual agent loop. Returns the cancel
-    /// sender, the cancel receiver (so the watch channel stays open),
-    /// and the steer receiver so tests can observe the downstream
-    /// effects.
+    /// Install a `TurnHandle` on the runtime's `active_turn` for cancel/steer tests;
+    /// returns cancel sender, cancel receiver (kept open), and steer receiver.
     async fn install_active_turn(
         runtime: &std::sync::Arc<crate::core::session_runtime::SessionRuntime>,
         turn_id: &str,
@@ -6458,7 +6421,6 @@ mod tests {
             active.is_some(),
             "active_turn should remain set after a rejected cancel"
         );
-        // The cancel channel should not have been signaled.
         assert!(
             !*cancel_tx.borrow(),
             "cancel_tx should not have been signaled"
@@ -6483,7 +6445,6 @@ mod tests {
         let resp = daemon.handle_request(req).await.unwrap();
         assert!(matches!(resp, CoreResponse::Ack));
 
-        // The cancel channel should have been signaled.
         assert!(
             *cancel_tx.borrow(),
             "cancel_tx should have been signaled on matching turn_id"
@@ -6493,7 +6454,6 @@ mod tests {
     #[tokio::test]
     async fn turn_cancel_no_active_turn() {
         let daemon = test_daemon().await;
-        // Register the session but do not install an active turn.
         daemon
             .sessions
             .get_or_create_for_test("s-cancel-none", std::path::PathBuf::from("."));
@@ -6560,7 +6520,6 @@ mod tests {
         let resp = daemon.handle_request(req).await.unwrap();
         assert!(matches!(resp, CoreResponse::Ack));
 
-        // The steer channel should have received the message.
         let got = tokio::time::timeout(std::time::Duration::from_millis(50), steer_rx.recv())
             .await
             .expect("steer message should arrive")
@@ -6573,10 +6532,8 @@ mod tests {
     async fn turn_started_emitted_on_submit() {
         let _env_guard = crate::auth::test_support::lock_env();
         let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
-        // Set up an env var to register the openai provider so TurnSubmit
-        // passes the provider-not-found check. The actual API call will
-        // fail in the spawned agent loop, but we only care that TurnStarted
-        // is published synchronously by the daemon before the spawn.
+        // Register `openai` in env so TurnSubmit passes provider lookup; actual API call
+        // fails in the spawned loop, but TurnStarted is published synchronously.
         std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
 
         let daemon = test_daemon().await;
@@ -6587,7 +6544,6 @@ mod tests {
             ..Default::default()
         };
 
-        // Pre-create a session so TurnSubmit can resolve its workspace.
         let workspace_dir = tempfile::tempdir().unwrap();
         let (project_id, workspace_id) = seed_test_context(&daemon, workspace_dir.path()).await;
         let create_req = crate::core::new_request(
@@ -6597,6 +6553,7 @@ mod tests {
                 title: None,
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match daemon.handle_request(create_req).await.unwrap() {
@@ -6621,8 +6578,7 @@ mod tests {
         let resp = daemon.handle_request(req).await.unwrap();
         assert!(matches!(resp, CoreResponse::TurnAdmissionReceipt { .. }));
 
-        // The TurnStarted event should be in the log, identified by
-        // session_id and a turn_id that starts with "turn-".
+        // TurnStarted is logged with session_id and a `turn-` prefixed turn_id.
         let filter = EventFilter {
             session_id: Some(session_id.clone()),
             include_global: true,
@@ -6658,8 +6614,7 @@ mod tests {
         }
     }
 
-    /// M004: shared fixture for the `SessionPromptSubmit` and `/start` tests.
-    /// Creates a session bound to a temp workspace and keeps it alive.
+    /// Shared fixture for `SessionPromptSubmit` and `/start` tests; keeps a temp session alive.
     async fn prompt_submit_session(daemon: &CoreDaemon) -> (tempfile::TempDir, String) {
         let workspace_dir = tempfile::tempdir().unwrap();
         let (project_id, workspace_id) = seed_test_context(daemon, workspace_dir.path()).await;
@@ -6670,6 +6625,7 @@ mod tests {
                 title: None,
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match daemon.handle_request(create_req).await.unwrap() {
@@ -6679,8 +6635,7 @@ mod tests {
         (workspace_dir, session_id)
     }
 
-    /// M004: seed one healthy `openai` connection plus a `gpt-4o` catalog
-    /// entry and pin the session selection to it, so a durable model resolves.
+    /// Seed a healthy `openai` connection, `gpt-4o` entry, and pinned session selection.
     async fn seed_prompt_submit_selection(daemon: &CoreDaemon, session_id: &str) {
         use codegg_core::identity::PrincipalId;
         use codegg_core::provider_connections::{
@@ -6698,11 +6653,8 @@ mod tests {
                     .unwrap(),
                 tls_policy: TlsPolicy::Disabled,
                 scope: ProviderScope::personal(PrincipalId::parse("test-user").unwrap()),
-                // The test supplies OPENAI_API_KEY and verifies durable
-                // session selection/admission only. A connection-bound
-                // secret locator would require mutating the real credential
-                // store, which makes this otherwise isolated fixture fail on
-                // hosted runners.
+                // Test verifies durable selection/admission only; it supplies OPENAI_API_KEY
+                // rather than mutating the real credential store, keeping hosted runners isolated.
                 secret_binding: None,
             })
             .await
@@ -6753,9 +6705,8 @@ mod tests {
         );
     }
 
-    /// Keep connection-bound credential tests away from the caller's
-    /// credential store. `CredentialStore::at_default_location` follows the
-    /// platform config directory, so point it at a per-test temporary home.
+    /// Point credential tests at a per-test temporary home; default location follows
+    /// the platform config directory.
     struct PromptSubmitCredentialHome {
         _dir: tempfile::TempDir,
         previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
@@ -6764,9 +6715,8 @@ mod tests {
     impl PromptSubmitCredentialHome {
         fn new() -> Self {
             let dir = tempfile::tempdir().expect("temporary credential home");
-            // `tempfile` may return a path below macOS's symlinked `/var`.
-            // Scratch intentionally refuses symlinked roots, so use the real
-            // path as HOME for dirs::cache_dir() and credential storage.
+            // `tempfile` may return `/var` symlink; scratch refuses symlinked roots, so use
+            // the real path as HOME for credential/cache storage.
             let home = dir.path().canonicalize().expect("canonical temporary home");
             let config_home = home.join("config");
             std::fs::create_dir_all(&config_home).expect("create temporary config home");
@@ -6872,8 +6822,7 @@ mod tests {
         let mut daemon = test_daemon().await;
         let (_dir, session_id) = prompt_submit_session(&daemon).await;
         seed_prompt_submit_selection(&daemon, &session_id).await;
-        // Force the daemon's authoritative session/workspace binding boundary
-        // to fail after a valid durable model selection has been resolved.
+        // Force the session/workspace binding boundary to fail after model selection resolves.
         daemon.context_resolver = None;
 
         let response = daemon
@@ -6899,9 +6848,8 @@ mod tests {
         let mut daemon = test_daemon().await;
         let (_dir, session_id) = prompt_submit_session(&daemon).await;
 
-        // Keep normal request authorization on the healthy daemon store,
-        // while making the selection service fail at its own persistence
-        // boundary. This exercises the request-level wire mapping.
+        // Keep authorization on the healthy store while the selection service fails at
+        // its persistence boundary, exercising the request-level wire mapping.
         let failed_pool = sqlx::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("open isolated selection pool");
@@ -6943,8 +6891,7 @@ mod tests {
         let daemon = test_daemon().await;
         let workspace_dir = tempfile::tempdir().unwrap();
         let (project_id, _workspace_id) = seed_test_context(&daemon, workspace_dir.path()).await;
-        // A legacy `provider/model` row with no credentialed connection
-        // behind it must not resolve to an invented model.
+        // Legacy `provider/model` with no credentialed connection must not invent a model.
         let pool = daemon.pool.clone().expect("test daemon pool");
         let session_store = codegg_core::session::SessionStore::new(pool);
         let session = session_store
@@ -7031,8 +6978,7 @@ mod tests {
         }
     }
 
-    /// CSC M002: a `/start` command execution reaches the daemon's own turn
-    /// admission — a durable receipt and a published `TurnStarted`, not a row.
+    /// `/start` reaches the daemon's own turn admission: durable receipt and published `TurnStarted`.
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn the_start_command_is_dispatched_into_a_turn_admission() {
@@ -7118,10 +7064,8 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn session_prompt_submit_duplicate_while_active_rejected() {
-        // At-most-once across reconnect: a second submit for a session
-        // with a still-active turn resolves composition, then the
-        // shared `TurnSubmit` body rejects it instead of spawning a
-        // second turn.
+        // At-most-once across reconnect: a second submit with an active turn resolves
+        // composition and then the shared `TurnSubmit` body rejects it.
         let _env_guard = crate::auth::test_support::lock_env();
         let _credential_home = PromptSubmitCredentialHome::new();
         _credential_home.seed_openai_credential();
@@ -7164,10 +7108,8 @@ mod tests {
         }
     }
 
-    /// M004 WP F: two simultaneous projection subscriptions (TUI +
-    /// desktop against one daemon) coexist with independent lifetimes
-    /// and no duplicate durable state. Unsubscribing one leaves the
-    /// other fully functional; the session row is untouched.
+    /// Simultaneous projection subscriptions (TUI + desktop) have independent
+    /// lifetimes and no duplicate durable state; unsubscribing one leaves the other live.
     #[tokio::test]
     async fn two_projection_subscriptions_coexist_with_independent_lifetimes() {
         let daemon = test_daemon().await;
@@ -7222,9 +7164,8 @@ mod tests {
             "both subscriptions counted"
         );
 
-        // Releasing A leaves B live: resume on B's cursor converges.
-        // (Cursors outlive subscription ids by design; the release
-        // proof is the Unsubscribed ack plus no id reuse below.)
+        // Releasing A leaves B live (cursors outlive subscription ids); the Unsubscribed
+        // ack plus no id reuse below proves release.
         let resp = daemon
             .handle_request(crate::core::new_request(
                 "req-unsub-a".into(),
@@ -7284,8 +7225,7 @@ mod tests {
         let turn_id = "turn-bridge-delta".to_string();
         let (_cancel_tx, _cancel_rx, _steer_rx) = install_active_turn(&runtime, &turn_id).await;
 
-        // A TextDelta from the bus carries no turn_id; the bridge must
-        // attach the active turn_id.
+        // Bus TextDelta carries no turn_id; the bridge attaches the active turn_id.
         let app_event = crate::bus::events::AppEvent::TextDelta {
             session_id: "s-bridge-delta".into(),
             delta: "hi".into(),
@@ -7310,13 +7250,9 @@ mod tests {
 
     #[tokio::test]
     async fn bridge_no_longer_maps_agent_finished_to_turn_completed() {
-        // Pass 3 invariant: the bridge must NOT produce a duplicate
-        // `CoreEvent::TurnCompleted` for `AppEvent::AgentFinished`,
-        // because the TurnSubmit spawned task publishes the lifecycle
-        // event directly with the captured turn_id. The bus event is
-        // still consumed by the event bridge to update token counts
-        // and emit notifications, but it does not flow through
-        // `map_app_event_to_core_event`.
+        // The bridge must not duplicate `TurnCompleted` for `AgentFinished`: the spawned
+        // TurnSubmit task publishes the lifecycle event directly, while the bus event
+        // only updates token counts and emits notifications.
         let daemon = test_daemon().await;
         let runtime = daemon
             .sessions
@@ -7342,12 +7278,8 @@ mod tests {
 
     #[tokio::test]
     async fn direct_turn_completion_uses_runtime_turn_id() {
-        // The TurnSubmit spawn task publishes a CoreEvent::TurnCompleted
-        // directly with the captured turn_id. We exercise this path
-        // here by publishing the same event shape the spawn task
-        // produces and asserting that the envelope carries the
-        // non-empty turn id and matches what a subscriber sees on
-        // the broadcast channel.
+        // Exercise direct TurnCompleted publishing (as the spawn task does) and assert
+        // the envelope carries the turn id and matches broadcast subscribers.
         let daemon = test_daemon().await;
         let session_id = "s-direct-completion".to_string();
         let turn_id = "turn-direct".to_string();
@@ -7401,10 +7333,8 @@ mod tests {
         let (_cancel_tx, _cancel_rx, _steer_rx) =
             install_active_turn(&runtime, &active_turn_id).await;
 
-        // ToolResult carries a turn_id on the AppEvent? No - the bus
-        // AppEvent::ToolResult doesn't have a turn_id. The bridged
-        // CoreEvent::ToolCompleted has turn_id: None, so the bridge
-        // should fall back to the active turn_id.
+        // Bus ToolResult has no turn_id, so bridged ToolCompleted has `None` and the
+        // bridge should fall back to the active turn_id.
         let app_event = crate::bus::events::AppEvent::ToolResult {
             session_id: "s-bridge-explicit".into(),
             tool_id: "t1".into(),
@@ -7429,7 +7359,6 @@ mod tests {
     #[tokio::test]
     async fn bridge_no_active_turn_keeps_empty_turn_id() {
         let daemon = test_daemon().await;
-        // No active turn installed for this session.
         daemon
             .sessions
             .get_or_create_for_test("s-bridge-none", std::path::PathBuf::from("."));
@@ -7457,6 +7386,7 @@ mod tests {
     struct FakeTurnRuntime {
         calls: std::sync::atomic::AtomicUsize,
         captured_messages: std::sync::Mutex<Option<Vec<crate::protocol::dto::ProviderMessage>>>,
+        captured_model: std::sync::Mutex<Option<String>>,
     }
 
     impl FakeTurnRuntime {
@@ -7464,6 +7394,7 @@ mod tests {
             Self {
                 calls: std::sync::atomic::AtomicUsize::new(0),
                 captured_messages: std::sync::Mutex::new(None),
+                captured_model: std::sync::Mutex::new(None),
             }
         }
     }
@@ -7475,6 +7406,7 @@ mod tests {
             input: crate::agent::turn_runtime::TurnRunInput,
         ) -> Result<crate::agent::turn_runtime::TurnRunOutput, crate::error::AppError> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.captured_model.lock().expect("model capture lock") = Some(input.model.clone());
             *self.captured_messages.lock().expect("capture lock") = Some(input.messages_dto);
             let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
             let (steer_tx, _steer_rx) = tokio::sync::mpsc::channel(32);
@@ -7490,8 +7422,7 @@ mod tests {
     async fn turn_submit_uses_injected_runtime() {
         let _env_guard = crate::auth::test_support::lock_env();
         let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
-        // Verify that CoreDaemon::TurnSubmit delegates to the injected
-        // TurnRuntime instead of constructing DefaultTurnRuntime directly.
+        // TurnSubmit delegates to the injected TurnRuntime, not DefaultTurnRuntime.
         std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
 
         let fake = Arc::new(FakeTurnRuntime::new());
@@ -7508,7 +7439,6 @@ mod tests {
             ..Default::default()
         };
 
-        // Pre-create a session so TurnSubmit can resolve its workspace.
         let workspace_dir = tempfile::tempdir().unwrap();
         let (project_id, workspace_id) = seed_test_context(&daemon, workspace_dir.path()).await;
         let create_req = crate::core::new_request(
@@ -7518,6 +7448,7 @@ mod tests {
                 title: None,
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match daemon.handle_request(create_req).await.unwrap() {
@@ -7583,6 +7514,1035 @@ mod tests {
             std::env::set_var("OPENAI_API_KEY", value);
         } else {
             std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    async fn retry_test_daemon_without_selection(
+    ) -> (CoreDaemon, Arc<FakeTurnRuntime>, tempfile::TempDir, String) {
+        let fake = Arc::new(FakeTurnRuntime::new());
+        let pool = in_memory_pool().await;
+        let deps = CoreRuntimeDeps::new(Some(pool), None, None)
+            .with_turn_runtime(Arc::clone(&fake) as Arc<dyn TurnRuntime>);
+        let daemon = CoreDaemon::with_deps(deps);
+        daemon
+            .hydrate_workspace_registry()
+            .await
+            .expect("hydrate workspaces");
+        let (dir, session_id) = prompt_submit_session(&daemon).await;
+        let runtime = daemon
+            .bind_runtime_for_session(&session_id)
+            .await
+            .expect("bind runtime for trust");
+        codegg_core::ProjectAgentTrustStore::new(daemon.pool.clone().expect("test pool"))
+            .record(
+                &runtime.workspace_root.to_string_lossy(),
+                None,
+                codegg_core::AgentTrustState::Allowed,
+            )
+            .await
+            .expect("allow the test directory");
+        (daemon, fake, dir, session_id)
+    }
+
+    async fn retry_test_daemon() -> (CoreDaemon, Arc<FakeTurnRuntime>, tempfile::TempDir, String) {
+        let (daemon, fake, dir, session_id) = retry_test_daemon_without_selection().await;
+        seed_prompt_submit_selection(&daemon, &session_id).await;
+        (daemon, fake, dir, session_id)
+    }
+
+    async fn seed_failed_turn(
+        daemon: &CoreDaemon,
+        session_id: &str,
+        submission_id: &str,
+        turn_id: &str,
+        payload: Option<&str>,
+    ) {
+        let store = daemon.controller_store().expect("controller store");
+        let runtime = daemon
+            .bind_runtime_for_session(session_id)
+            .await
+            .expect("bind runtime for failed turn");
+        let authority = daemon.request_authority_for_client("local-daemon");
+        let now = chrono::Utc::now().timestamp_millis();
+        let digest = "a".repeat(64);
+        store
+            .admit_with_promotions(
+                session_id,
+                submission_id,
+                &digest,
+                turn_id,
+                authority.principal_id(),
+                None,
+                &runtime.project_id,
+                runtime.workspace_id.as_str(),
+                &[],
+                payload,
+                now,
+            )
+            .await
+            .expect("admit failed turn receipt");
+        store
+            .finish_turn_receipt(turn_id, "failed", now + 1)
+            .await
+            .expect("mark receipt failed");
+        store
+            .release(session_id, turn_id)
+            .await
+            .expect("release the failed turn controller");
+    }
+
+    fn session_retry_request(
+        request_id: &str,
+        session_id: &str,
+        expected_turn_id: Option<&str>,
+    ) -> RequestEnvelope<CoreRequest> {
+        crate::core::new_request(
+            request_id.to_string(),
+            CoreRequest::SessionRetry {
+                session_id: session_id.to_string(),
+                expected_turn_id: expected_turn_id.map(ToOwned::to_owned),
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn session_retry_refuses_when_no_failed_turn_exists() {
+        let daemon = test_daemon().await;
+        let (_dir, session_id) = prompt_submit_session(&daemon).await;
+        let response = daemon
+            .handle_request(session_retry_request("req-retry-none", &session_id, None))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&response, CoreResponse::Error { code, .. } if code == "no_failed_turn"),
+            "a healthy session must answer no_failed_turn, got {response:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_retry_refuses_a_changed_or_active_failed_turn() {
+        let daemon = test_daemon().await;
+        let (_dir, session_id) = prompt_submit_session(&daemon).await;
+        seed_failed_turn(
+            &daemon,
+            &session_id,
+            "sub-failed-1",
+            "turn-failed-1",
+            Some(r#"{"text":"retry this","plan_mode":false}"#),
+        )
+        .await;
+
+        let changed = daemon
+            .handle_request(session_retry_request(
+                "req-retry-stale",
+                &session_id,
+                Some("turn-other"),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&changed, CoreResponse::Error { code, .. } if code == "retry_turn_changed"),
+            "a stale expected turn must be refused, got {changed:?}"
+        );
+
+        let runtime = daemon
+            .bind_runtime_for_session(&session_id)
+            .await
+            .expect("bind runtime for active turn");
+        let (_cancel_tx, _cancel_rx, _steer_rx) = install_active_turn(&runtime, "turn-live").await;
+        let active = daemon
+            .handle_request(session_retry_request(
+                "req-retry-active",
+                &session_id,
+                Some("turn-failed-1"),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&active, CoreResponse::Error { code, .. } if code == "turn_already_active"),
+            "an active turn must refuse retry, got {active:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_retry_requires_a_captured_prompt_payload() {
+        let daemon = test_daemon().await;
+        let (_dir, session_id) = prompt_submit_session(&daemon).await;
+        seed_failed_turn(
+            &daemon,
+            &session_id,
+            "sub-failed-legacy",
+            "turn-failed-legacy",
+            None,
+        )
+        .await;
+
+        let response = daemon
+            .handle_request(session_retry_request(
+                "req-retry-legacy",
+                &session_id,
+                Some("turn-failed-legacy"),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&response, CoreResponse::Error { code, .. } if code == "retry_payload_unavailable"),
+            "a legacy failed receipt cannot invent a prompt, got {response:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn session_retry_recomposes_the_failed_turn_once() {
+        let _env_guard = crate::auth::test_support::lock_env();
+        let _credential_home = PromptSubmitCredentialHome::new();
+        _credential_home.seed_openai_credential();
+        let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
+        std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
+        let (daemon, fake, _dir, session_id) = retry_test_daemon().await;
+        seed_failed_turn(
+            &daemon,
+            &session_id,
+            "sub-failed-2",
+            "turn-failed-2",
+            Some(r#"{"text":"retry this exact prompt","plan_mode":false}"#),
+        )
+        .await;
+
+        let response = daemon
+            .handle_request(session_retry_request(
+                "req-retry-2",
+                &session_id,
+                Some("turn-failed-2"),
+            ))
+            .await
+            .unwrap();
+        let receipt = match response {
+            CoreResponse::TurnAdmissionReceipt { receipt } => receipt,
+            other => panic!("expected a retry admission receipt, got {other:?}"),
+        };
+        assert_eq!(receipt.submission_id, "req-retry-2");
+        assert_eq!(receipt.session_id, session_id);
+        assert_eq!(receipt.status, "accepted");
+        assert_ne!(
+            receipt.turn_id, "turn-failed-2",
+            "a retry is a fresh admission, not the failed turn id"
+        );
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the failed turn must reach the runtime exactly once"
+        );
+        let captured = fake
+            .captured_messages
+            .lock()
+            .expect("capture lock")
+            .clone()
+            .expect("runtime captured provider messages");
+        let captured = serde_json::to_string(&captured).expect("serialize captured context");
+        assert!(
+            captured.contains("retry this exact prompt"),
+            "the retried turn must carry the failed prompt, got {captured}"
+        );
+
+        let replay = daemon
+            .handle_request(session_retry_request(
+                "req-retry-2",
+                &session_id,
+                Some("turn-failed-2"),
+            ))
+            .await
+            .unwrap();
+        let replay_receipt = match replay {
+            CoreResponse::TurnAdmissionReceipt { receipt } => receipt,
+            other => panic!("expected the original receipt on replay, got {other:?}"),
+        };
+        assert_eq!(replay_receipt, receipt);
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "replaying the same retry request must not start another turn"
+        );
+        if let Some(value) = previous_openai_key {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn session_retry_uses_the_recorded_model_without_a_selection() {
+        let _env_guard = crate::auth::test_support::lock_env();
+        let _credential_home = PromptSubmitCredentialHome::new();
+        _credential_home.seed_openai_credential();
+        let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
+        std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
+        let (daemon, fake, _dir, session_id) = retry_test_daemon_without_selection().await;
+        let selection = daemon
+            .selection_service
+            .as_ref()
+            .expect("selection service")
+            .get(&session_id)
+            .await
+            .expect("read selection");
+        assert_eq!(
+            selection,
+            crate::protocol::provider::SessionSelectionDto::Unselected {},
+            "the fixture must start without a durable selection"
+        );
+        seed_failed_turn(
+            &daemon,
+            &session_id,
+            "sub-failed-model",
+            "turn-failed-model",
+            Some(
+                r#"{"text":"retry with the recorded model","plan_mode":false,"model":"openai/gpt-4o"}"#,
+            ),
+        )
+        .await;
+
+        let response = daemon
+            .handle_request(session_retry_request(
+                "req-retry-model",
+                &session_id,
+                Some("turn-failed-model"),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            matches!(response, CoreResponse::TurnAdmissionReceipt { .. }),
+            "a failed turn with a recorded model must retry without a selection, got {response:?}"
+        );
+        assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            fake.captured_model
+                .lock()
+                .expect("model capture lock")
+                .as_deref(),
+            Some("openai/gpt-4o"),
+            "the retried turn must run on the model the failed turn recorded"
+        );
+        if let Some(value) = previous_openai_key {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn the_retry_command_admits_the_failed_turn() {
+        let _env_guard = crate::auth::test_support::lock_env();
+        let _credential_home = PromptSubmitCredentialHome::new();
+        _credential_home.seed_openai_credential();
+        let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
+        std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
+        let (daemon, fake, _dir, session_id) = retry_test_daemon_without_selection().await;
+        daemon.clients.register_with_principal(
+            "local-client".to_owned(),
+            "local".to_owned(),
+            None,
+            codegg_core::transport_auth::AuthenticatedPrincipal::local_owner("local-client"),
+        );
+        seed_failed_turn(
+            &daemon,
+            &session_id,
+            "sub-failed-command",
+            "turn-failed-command",
+            Some(
+                r#"{"text":"retry through the command","plan_mode":false,"model":"openai/gpt-4o"}"#,
+            ),
+        )
+        .await;
+        let pool = daemon.pool.clone().expect("test daemon pool");
+        let session = codegg_core::session::SessionStore::new(pool)
+            .get(&session_id)
+            .await
+            .expect("read the session")
+            .expect("the session exists");
+
+        let response = Box::pin(daemon.handle_request_for_client(
+            crate::core::new_request(
+                "req-retry-command".into(),
+                CoreRequest::CommandExecute {
+                    request: crate::protocol::core::CommandExecuteRequestDto {
+                        scope: crate::protocol::core::CommandCatalogScopeDto {
+                            project_id: session.project_id.clone(),
+                            workspace_id: session.workspace_id.clone().unwrap_or_default(),
+                            session_id: Some(session_id.clone()),
+                        },
+                        command_id: "retry".to_string(),
+                        form: String::new(),
+                        argument: "turn-failed-command".to_string(),
+                        catalog_version: codegg_core::command_catalog::catalog_version(),
+                    },
+                },
+            ),
+            "local-client",
+        ))
+        .await
+        .expect("the daemon must answer");
+        let result = match response {
+            CoreResponse::CommandExecute { result } => result,
+            other => panic!("expected a command execution result, got {other:?}"),
+        };
+        let inner = result
+            .response
+            .clone()
+            .expect("the command's inner response");
+        let inner: CoreResponse =
+            serde_json::from_value(inner).expect("decode the command's inner response");
+        assert!(
+            matches!(inner, CoreResponse::TurnAdmissionReceipt { .. }),
+            "the retry command must admit the failed turn, got {inner:?}"
+        );
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the command path must reach the runtime exactly once"
+        );
+        assert_eq!(
+            fake.captured_model
+                .lock()
+                .expect("model capture lock")
+                .as_deref(),
+            Some("openai/gpt-4o"),
+            "the retried turn must run on the model the failed turn recorded"
+        );
+        if let Some(value) = previous_openai_key {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn turn_submit_records_the_named_model_for_retry() {
+        let _env_guard = crate::auth::test_support::lock_env();
+        let _credential_home = PromptSubmitCredentialHome::new();
+        _credential_home.seed_openai_credential();
+        let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
+        std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
+        let (daemon, _fake, _dir, session_id) = retry_test_daemon_without_selection().await;
+        let agent = crate::agent::Agent {
+            git_read_only: false,
+            name: "test".into(),
+            description: "test agent".into(),
+            ..Default::default()
+        };
+        let req = crate::core::new_request(
+            "req-record-model".into(),
+            CoreRequest::TurnSubmit {
+                session_id: session_id.clone(),
+                text: "record my model".into(),
+                plan_mode: false,
+                model: "openai/gpt-4o".into(),
+                agents: vec![crate::protocol_conversions::agent_to_dto(agent).unwrap()],
+                current_agent_idx: 0,
+                messages: vec![],
+                reasoning: None,
+                human_shell_promotion_ids: vec![],
+            },
+        );
+        let receipt = match daemon.handle_request(req).await.unwrap() {
+            CoreResponse::TurnAdmissionReceipt { receipt } => receipt,
+            other => panic!("expected an admission receipt, got {other:?}"),
+        };
+        let payload = daemon
+            .controller_store()
+            .expect("controller store")
+            .get_turn_receipt(&receipt.submission_id)
+            .await
+            .expect("read the admission receipt")
+            .expect("the admission receipt exists")
+            .retry_payload_json
+            .expect("the receipt carries a retry payload");
+        let payload: serde_json::Value = serde_json::from_str(&payload).expect("payload JSON");
+        assert_eq!(
+            payload.get("model").and_then(serde_json::Value::as_str),
+            Some("openai/gpt-4o"),
+            "TurnSubmit must record the named model for /retry, got {payload}"
+        );
+        if let Some(value) = previous_openai_key {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn session_retry_finds_the_failed_turn_after_a_restart() {
+        let _env_guard = crate::auth::test_support::lock_env();
+        let _credential_home = PromptSubmitCredentialHome::new();
+        _credential_home.seed_openai_credential();
+        let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
+        std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
+        let fake_before = Arc::new(FakeTurnRuntime::new());
+        let pool = in_memory_pool().await;
+        let daemon_before = CoreDaemon::with_deps(
+            CoreRuntimeDeps::new(Some(pool.clone()), None, None)
+                .with_turn_runtime(Arc::clone(&fake_before) as Arc<dyn TurnRuntime>),
+        );
+        daemon_before
+            .hydrate_workspace_registry()
+            .await
+            .expect("hydrate workspaces before restart");
+        let (_dir, session_id) = prompt_submit_session(&daemon_before).await;
+        let runtime = daemon_before
+            .bind_runtime_for_session(&session_id)
+            .await
+            .expect("bind runtime for trust");
+        codegg_core::ProjectAgentTrustStore::new(pool.clone())
+            .record(
+                &runtime.workspace_root.to_string_lossy(),
+                None,
+                codegg_core::AgentTrustState::Allowed,
+            )
+            .await
+            .expect("allow the test directory");
+        seed_prompt_submit_selection(&daemon_before, &session_id).await;
+        seed_failed_turn(
+            &daemon_before,
+            &session_id,
+            "sub-failed-restart",
+            "turn-failed-restart",
+            Some(r#"{"text":"survive the restart","plan_mode":false}"#),
+        )
+        .await;
+        drop(daemon_before);
+
+        let fake_after = Arc::new(FakeTurnRuntime::new());
+        let daemon_after = CoreDaemon::with_deps(
+            CoreRuntimeDeps::new(Some(pool), None, None)
+                .with_turn_runtime(Arc::clone(&fake_after) as Arc<dyn TurnRuntime>),
+        );
+        daemon_after
+            .hydrate_workspace_registry()
+            .await
+            .expect("hydrate workspaces after restart");
+        let response = daemon_after
+            .handle_request(session_retry_request(
+                "req-retry-restart",
+                &session_id,
+                Some("turn-failed-restart"),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            matches!(response, CoreResponse::TurnAdmissionReceipt { .. }),
+            "retry after restart must find the durable failed turn, got {response:?}"
+        );
+        assert_eq!(
+            fake_after.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the restarted daemon must run the retried turn once"
+        );
+        if let Some(value) = previous_openai_key {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn runtime_policy_set_publishes_live_policy_and_rejects_stale_revisions() {
+        let pool = in_memory_pool().await;
+        let daemon = CoreDaemon::new(Some(pool.clone()), None, None);
+        let principal = daemon
+            .request_authority_for_client("local-daemon")
+            .principal_id()
+            .as_str()
+            .to_owned();
+
+        let response = daemon
+            .handle_request(crate::core::new_request(
+                "req-runtime-policy-1".into(),
+                CoreRequest::RuntimePolicySet {
+                    approval_mode: Some("yolo".to_string()),
+                    sandbox_profile: None,
+                    expected_revision: None,
+                },
+            ))
+            .await
+            .expect("runtime policy update");
+        let preference = match response {
+            CoreResponse::ApprovalPreference { preference } => preference,
+            other => panic!("unexpected runtime policy response: {other:?}"),
+        };
+        assert_eq!(preference.revision, 1);
+        assert_eq!(
+            preference.approval_mode,
+            crate::protocol::core::ApprovalModeDto::Yolo
+        );
+        assert_eq!(
+            preference.sandbox_profile,
+            crate::protocol::core::SandboxProfileDto::WorkspaceWrite
+        );
+        let live = daemon
+            .live_policy
+            .current(&principal)
+            .expect("runtime policy update must publish the live projection");
+        assert_eq!(
+            live.approval_mode,
+            codegg_core::approval::ApprovalMode::Yolo
+        );
+        assert_eq!(
+            live.sandbox_profile,
+            codegg_core::approval::SandboxProfile::WorkspaceWrite
+        );
+        assert_eq!(live.revision, 1);
+        assert_eq!(live.policy_revision(), "runtime:1");
+
+        let stale = daemon
+            .handle_request(crate::core::new_request(
+                "req-runtime-policy-stale".into(),
+                CoreRequest::RuntimePolicySet {
+                    approval_mode: Some("interactive".to_string()),
+                    sandbox_profile: None,
+                    expected_revision: Some(0),
+                },
+            ))
+            .await
+            .expect("stale runtime policy update");
+        assert!(
+            matches!(
+                stale,
+                CoreResponse::Error { ref code, .. } if code == "preference_conflict"
+            ),
+            "a stale revision must be rejected with a typed conflict, got {stale:?}"
+        );
+        let unchanged = daemon
+            .live_policy
+            .current(&principal)
+            .expect("live policy remains published");
+        assert_eq!(unchanged.revision, 1);
+        assert_eq!(
+            unchanged.approval_mode,
+            codegg_core::approval::ApprovalMode::Yolo
+        );
+        let stored = codegg_core::approval::RuntimePreferenceStore::new(pool)
+            .get(&principal)
+            .await
+            .unwrap()
+            .expect("stored preference");
+        assert_eq!(stored.revision, 1);
+
+        let next = daemon
+            .handle_request(crate::core::new_request(
+                "req-runtime-policy-2".into(),
+                CoreRequest::RuntimePolicySet {
+                    approval_mode: Some("interactive".to_string()),
+                    sandbox_profile: Some("full_host".to_string()),
+                    expected_revision: Some(1),
+                },
+            ))
+            .await
+            .expect("current runtime policy update");
+        let preference = match next {
+            CoreResponse::ApprovalPreference { preference } => preference,
+            other => panic!("unexpected runtime policy response: {other:?}"),
+        };
+        assert_eq!(preference.revision, 2);
+        assert_eq!(
+            preference.approval_mode,
+            crate::protocol::core::ApprovalModeDto::Interactive
+        );
+        assert_eq!(
+            preference.sandbox_profile,
+            crate::protocol::core::SandboxProfileDto::FullHost
+        );
+        let live = daemon
+            .live_policy
+            .current(&principal)
+            .expect("live projection advances");
+        assert_eq!(
+            live.approval_mode,
+            codegg_core::approval::ApprovalMode::Interactive
+        );
+        assert_eq!(
+            live.sandbox_profile,
+            codegg_core::approval::SandboxProfile::FullHost
+        );
+        assert_eq!(live.revision, 2);
+        assert_eq!(live.policy_revision(), "runtime:2");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn legacy_approval_mode_set_still_publishes_live_policy() {
+        let daemon = test_daemon().await;
+        let principal = daemon
+            .request_authority_for_client("local-daemon")
+            .principal_id()
+            .as_str()
+            .to_owned();
+        let response = daemon
+            .handle_request(crate::core::new_request(
+                "req-legacy-approval-set".into(),
+                CoreRequest::ApprovalModeSet {
+                    approval_mode: "automatic".to_string(),
+                    expected_revision: None,
+                },
+            ))
+            .await
+            .expect("legacy approval mode set");
+        match response {
+            CoreResponse::ApprovalPreference { preference } => {
+                assert_eq!(preference.revision, 1);
+                assert_eq!(
+                    preference.approval_mode,
+                    crate::protocol::core::ApprovalModeDto::Automatic
+                );
+            }
+            other => panic!("unexpected legacy approval response: {other:?}"),
+        }
+        let live = daemon
+            .live_policy
+            .current(&principal)
+            .expect("legacy path must publish the live projection");
+        assert_eq!(
+            live.approval_mode,
+            codegg_core::approval::ApprovalMode::Automatic
+        );
+        assert_eq!(live.policy_revision(), "runtime:1");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn runtime_policy_reloads_from_persisted_preference_on_daemon_restart() {
+        let pool = in_memory_pool().await;
+        let daemon = CoreDaemon::new(Some(pool.clone()), None, None);
+        let principal = daemon
+            .request_authority_for_client("local-daemon")
+            .principal_id()
+            .as_str()
+            .to_owned();
+        let response = daemon
+            .handle_request(crate::core::new_request(
+                "req-runtime-policy-persist".into(),
+                CoreRequest::RuntimePolicySet {
+                    approval_mode: Some("automatic".to_string()),
+                    sandbox_profile: Some("read_only".to_string()),
+                    expected_revision: None,
+                },
+            ))
+            .await
+            .expect("persist runtime policy");
+        match response {
+            CoreResponse::ApprovalPreference { preference } => {
+                assert_eq!(preference.revision, 1);
+                assert_eq!(
+                    preference.approval_mode,
+                    crate::protocol::core::ApprovalModeDto::Automatic
+                );
+                assert_eq!(
+                    preference.sandbox_profile,
+                    crate::protocol::core::SandboxProfileDto::ReadOnly
+                );
+            }
+            other => panic!("unexpected runtime policy response: {other:?}"),
+        }
+        drop(daemon);
+
+        let restarted = CoreDaemon::new(Some(pool), None, None);
+        assert!(
+            restarted.live_policy.current(&principal).is_none(),
+            "a new process must rebuild its live projection from persisted state"
+        );
+        let seeded = restarted.seed_live_policy_for_principal(&principal).await;
+        assert_eq!(
+            seeded.0,
+            Some(codegg_core::approval::ApprovalMode::Automatic)
+        );
+        assert_eq!(
+            seeded.1,
+            Some(codegg_core::approval::SandboxProfile::ReadOnly)
+        );
+        assert_eq!(
+            seeded.2,
+            Some(codegg_core::approval::NetworkIntent::LegacyUnrestricted)
+        );
+        let live = restarted
+            .live_policy
+            .current(&principal)
+            .expect("restart must rebuild the live projection");
+        assert_eq!(
+            live.approval_mode,
+            codegg_core::approval::ApprovalMode::Automatic
+        );
+        assert_eq!(
+            live.sandbox_profile,
+            codegg_core::approval::SandboxProfile::ReadOnly
+        );
+        assert_eq!(live.revision, 1);
+        assert_eq!(live.policy_revision(), "runtime:1");
+
+        let fresh = CoreDaemon::new(Some(in_memory_pool().await), None, None);
+        let defaults = fresh
+            .seed_live_policy_for_principal("fresh-principal")
+            .await;
+        assert_eq!(defaults, (None, None, None));
+        let live = fresh
+            .live_policy
+            .current("fresh-principal")
+            .expect("absent preference must seed the defaults");
+        assert_eq!(
+            live.approval_mode,
+            codegg_core::approval::ApprovalMode::Interactive
+        );
+        assert_eq!(
+            live.sandbox_profile,
+            codegg_core::approval::SandboxProfile::WorkspaceWrite
+        );
+        assert_eq!(
+            live.network_intent,
+            codegg_core::approval::NetworkIntent::LegacyUnrestricted
+        );
+        assert_eq!(live.revision, 0);
+        assert_eq!(live.policy_revision(), "runtime:0");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_favorites_round_trip_conflicts_and_survive_daemon_restart() {
+        use codegg_protocol::core::{ModelFavoriteDto, ReasoningOverride};
+
+        fn favorites_payload(
+            response: CoreResponse,
+        ) -> (Vec<codegg_protocol::core::ModelFavoriteDto>, u64) {
+            match response {
+                CoreResponse::ModelFavorites {
+                    favorites,
+                    revision,
+                } => (favorites, revision),
+                other => panic!("expected model favorites, got {other:?}"),
+            }
+        }
+
+        let pool = in_memory_pool().await;
+        let daemon = CoreDaemon::new(Some(pool.clone()), None, None);
+        let initial = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-get-initial".into(),
+                CoreRequest::ModelFavoritesGet,
+            ))
+            .await
+            .expect("read initial favorites");
+        let (initial_favorites, initial_revision) = favorites_payload(initial);
+        assert!(initial_favorites.is_empty());
+        assert_eq!(initial_revision, 0);
+
+        let favorites = vec![
+            ModelFavoriteDto {
+                connection_id: Some("conn-opencode".to_owned()),
+                model_id: "opencode_go/muse-spark".to_owned(),
+                reasoning: Some(ReasoningOverride::Effort {
+                    level: "high".to_owned(),
+                }),
+            },
+            ModelFavoriteDto {
+                connection_id: None,
+                model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+                reasoning: None,
+            },
+        ];
+        let saved = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-set".into(),
+                CoreRequest::ModelFavoritesSet {
+                    favorites: favorites.clone(),
+                    expected_revision: Some(0),
+                },
+            ))
+            .await
+            .expect("write favorites");
+        let (saved_favorites, saved_revision) = favorites_payload(saved);
+        assert_eq!(saved_favorites, favorites);
+        assert_eq!(saved_revision, 1);
+
+        let stale = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-stale".into(),
+                CoreRequest::ModelFavoritesSet {
+                    favorites: Vec::new(),
+                    expected_revision: Some(0),
+                },
+            ))
+            .await
+            .expect("stale write answers");
+        match stale {
+            CoreResponse::Error { code, message } => {
+                assert_eq!(code, "preference_conflict");
+                assert!(
+                    message.contains("expected 0") && message.contains("current 1"),
+                    "the conflict must name both revisions, got {message}"
+                );
+            }
+            other => panic!("expected a stale revision conflict, got {other:?}"),
+        }
+
+        let invalid = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-invalid".into(),
+                CoreRequest::ModelFavoritesSet {
+                    favorites: vec![ModelFavoriteDto {
+                        connection_id: Some("conn-opencode".to_owned()),
+                        model_id: String::new(),
+                        reasoning: None,
+                    }],
+                    expected_revision: Some(1),
+                },
+            ))
+            .await
+            .expect("invalid write answers");
+        match invalid {
+            CoreResponse::Error { code, .. } => assert_eq!(code, "invalid_model_favorites"),
+            other => panic!("expected invalid model favorites refusal, got {other:?}"),
+        }
+
+        let unchanged = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-get-after-rejections".into(),
+                CoreRequest::ModelFavoritesGet,
+            ))
+            .await
+            .expect("read after rejected writes");
+        let (unchanged_favorites, unchanged_revision) = favorites_payload(unchanged);
+        assert_eq!(
+            unchanged_favorites, favorites,
+            "rejected writes must not disturb the persisted favorites"
+        );
+        assert_eq!(unchanged_revision, 1);
+
+        drop(daemon);
+        let restarted = CoreDaemon::new(Some(pool), None, None);
+        let reloaded = restarted
+            .handle_request(crate::core::new_request(
+                "req-favorites-get-restarted".into(),
+                CoreRequest::ModelFavoritesGet,
+            ))
+            .await
+            .expect("read after restart");
+        let (reloaded_favorites, reloaded_revision) = favorites_payload(reloaded);
+        assert_eq!(reloaded_favorites, favorites);
+        assert_eq!(reloaded_revision, 1);
+
+        let removed = restarted
+            .handle_request(crate::core::new_request(
+                "req-favorites-remove".into(),
+                CoreRequest::ModelFavoritesSet {
+                    favorites: Vec::new(),
+                    expected_revision: Some(1),
+                },
+            ))
+            .await
+            .expect("remove favorites");
+        let (removed_favorites, removed_revision) = favorites_payload(removed);
+        assert!(removed_favorites.is_empty());
+        assert_eq!(removed_revision, 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_favorites_refuse_poolless_writes_and_unregistered_remote_principals() {
+        use codegg_core::identity::PrincipalId;
+        use codegg_core::team::PrincipalKind;
+        use codegg_core::transport_auth::{AuthMethod, AuthenticatedPrincipal, TransportClass};
+        use codegg_protocol::core::{ModelFavoriteDto, ReasoningOverride};
+
+        let poolless = CoreDaemon::new(None, None, None);
+        let read = poolless
+            .handle_request(crate::core::new_request(
+                "req-favorites-poolless-get".into(),
+                CoreRequest::ModelFavoritesGet,
+            ))
+            .await
+            .expect("poolless read answers");
+        match read {
+            CoreResponse::ModelFavorites {
+                favorites,
+                revision,
+            } => {
+                assert!(favorites.is_empty());
+                assert_eq!(revision, 0);
+            }
+            other => panic!("expected poolless read to be empty, got {other:?}"),
+        }
+        let write = poolless
+            .handle_request(crate::core::new_request(
+                "req-favorites-poolless-set".into(),
+                CoreRequest::ModelFavoritesSet {
+                    favorites: vec![ModelFavoriteDto {
+                        connection_id: None,
+                        model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+                        reasoning: Some(ReasoningOverride::Off),
+                    }],
+                    expected_revision: None,
+                },
+            ))
+            .await
+            .expect("poolless write answers");
+        match write {
+            CoreResponse::Error { code, .. } => assert_eq!(code, "preference_unavailable"),
+            other => panic!("expected poolless refusal, got {other:?}"),
+        }
+
+        let pool = in_memory_pool().await;
+        let daemon = CoreDaemon::new(Some(pool), None, None);
+        let principal = PrincipalId::parse("unregistered-remote").expect("valid principal id");
+        daemon.clients.register_with_principal(
+            "remote-client".to_owned(),
+            principal.as_str().to_owned(),
+            None,
+            AuthenticatedPrincipal::reconstructed(
+                principal,
+                PrincipalKind::Human,
+                AuthMethod::PersonalToken,
+                TransportClass::AuthenticatedRemote,
+                "remote-client",
+            ),
+        );
+        let denied = daemon
+            .handle_request_for_client(
+                crate::core::new_request(
+                    "req-favorites-remote-set".into(),
+                    CoreRequest::ModelFavoritesSet {
+                        favorites: vec![ModelFavoriteDto {
+                            connection_id: None,
+                            model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+                            reasoning: None,
+                        }],
+                        expected_revision: None,
+                    },
+                ),
+                "remote-client",
+            )
+            .await
+            .expect("denied remote write answers");
+        match denied {
+            CoreResponse::Error { code, .. } => {
+                assert_eq!(code, "authorization_principal_inactive")
+            }
+            other => panic!("expected principal authorization refusal, got {other:?}"),
+        }
+        let persisted = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-after-denial".into(),
+                CoreRequest::ModelFavoritesGet,
+            ))
+            .await
+            .expect("read after denial");
+        match persisted {
+            CoreResponse::ModelFavorites {
+                favorites,
+                revision,
+            } => {
+                assert!(
+                    favorites.is_empty(),
+                    "a denied remote mutation must leave favorites untouched"
+                );
+                assert_eq!(revision, 0);
+            }
+            other => panic!("expected empty favorites after denial, got {other:?}"),
         }
     }
 }

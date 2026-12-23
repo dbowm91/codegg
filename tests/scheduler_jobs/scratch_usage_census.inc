@@ -1,4 +1,4 @@
-//! Integration test for the M006 scratch usage census.
+//! Integration test for the scratch usage census.
 //!
 //! The census is an operator surface, so this test drives the **real**
 //! `codegg daemon scratch-usage` command against a **real** daemon over the

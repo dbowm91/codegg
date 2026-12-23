@@ -118,10 +118,21 @@ pub fn workspace_record_to_dto(
     record: &crate::workspace::WorkspaceRecord,
     active_sessions: usize,
 ) -> codegg_protocol::dto::WorkspaceSnapshot {
+    let (target_kind, remote_host_id, remote_root) = match &record.target {
+        crate::workspace::WorkspaceTarget::Local => ("local".to_string(), None, None),
+        crate::workspace::WorkspaceTarget::Ssh { host, root } => (
+            "ssh".to_string(),
+            Some(host.as_str().to_string()),
+            Some(root.as_str().to_string()),
+        ),
+    };
     codegg_protocol::dto::WorkspaceSnapshot {
         workspace_id: record.id.as_str().to_string(),
         canonical_root: record.canonical_root.to_string_lossy().into_owned(),
         display_name: record.display_name.clone(),
+        target_kind,
+        remote_host_id,
+        remote_root,
         created_at: record.created_at.timestamp_millis(),
         last_opened_at: record.last_opened_at.timestamp_millis(),
         archived_at: record.archived_at.map(|d| d.timestamp_millis()),
@@ -189,7 +200,7 @@ pub fn managed_worktree_to_dto(
     }
 }
 
-// ── Project Catalog M004 conversion helpers ─────────────────────────────
+// ── Project Catalog conversion helpers ──────────────────────────────────
 
 fn bounded_wire_text(value: &str, max: usize) -> String {
     if value.len() <= max {
@@ -253,10 +264,14 @@ pub fn project_workspace_summary_to_dto(
             &summary.display_name,
             codegg_protocol::dto::MAX_PROJECT_TEXT_LENGTH,
         ),
-        canonical_root: optional_bounded_wire_text(
-            &summary.canonical_root.to_string_lossy(),
-            codegg_protocol::dto::MAX_PROJECT_PATH_LENGTH,
-        ),
+        canonical_root: if summary.target.is_local() {
+            optional_bounded_wire_text(
+                &summary.canonical_root.to_string_lossy(),
+                codegg_protocol::dto::MAX_PROJECT_PATH_LENGTH,
+            )
+        } else {
+            None
+        },
     }
 }
 
@@ -973,7 +988,7 @@ fn failure_class_to_str(c: crate::jobs::FailureClass) -> String {
     .to_string()
 }
 
-// ── Edit Checkpoint M012: checked undo/reapply conversions ───────────
+// ── Edit checkpoint: checked undo/reapply conversions ────────────────
 
 pub fn checkpoint_summary_to_dto(
     s: &crate::snapshot::checked_restore::CheckpointSummary,

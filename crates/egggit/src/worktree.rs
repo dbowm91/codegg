@@ -177,11 +177,8 @@ mod tests {
 
     #[test]
     fn find_git_root_returns_none_for_nonexistent_path() {
-        // Walking up from a non-existent path can still find a real git
-        // ancestor, so the result depends on the machine. The invariant
-        // that always holds is the one the implementation promises: a
-        // returned root always carries a git marker. This used to assert
-        // nothing at all.
+        // A non-existent path can still resolve through a real ancestor, so the
+        // result is machine-dependent. Any returned root must carry a Git marker.
         let fake = std::path::PathBuf::from("/this/path/does/not/exist/xyz");
         let root = find_git_root(&fake);
         if let Some(root) = root.as_ref() {

@@ -209,6 +209,11 @@ root = "crates/codegg-cli/src"
 lib-test-target = ""
 
 [[members]]
+name = "codegg-node-protocol"
+root = "crates/codegg-node-protocol/src"
+lib-test-target = "codegg_node_protocol"
+
+[[members]]
 name = "codegg-sandbox"
 root = "crates/codegg-sandbox/src"
 lib-test-target = "codegg_sandbox"
@@ -651,25 +656,31 @@ targets = ["macos_native_shared_checkout_containment"]
 id = "root_headless_workspace_path_policy"
 member = "codegg-cli"
 paths = ["src/exec.rs", "src/tool/mod.rs"]
-targets = ["exec_workspace_path_policy"]
+targets = ["cli_protocols"]
 
 # The ACP process contract is exercised through the CLI-owned binary.
 [[groups]]
 id = "cli_acp_stdio_protocol"
 member = "codegg-cli"
 paths = ["src/ide/**", "src/document_service.rs", "src/acp.rs", "src/client/**"]
-targets = ["acp_stdio"]
+targets = ["cli_protocols"]
 
 # Tool Program daemon-recovery process tests exercise root tool services.
 [[groups]]
 id = "cli_tool_program_process_recovery"
 member = "codegg-cli"
 paths = ["src/tool/**", "src/python_script/**", "src/eggsact/**"]
-targets = [
-  "tool_program_m015_daemon_failpoints",
-  "tool_program_m016_notification_replay",
-  "tool_program_m017_notification_confirmation",
-]
+targets = ["cli_protocols"]
+
+# The ssh transport foundation (R002): the launcher's argv and trust policy,
+# the trust store's single-writer rule, and the fixed probe's parser. The
+# family names the module because it asserts what that module builds, not
+# what any one call site does.
+[[groups]]
+id = "root_remote_workspace"
+member = "codegg"
+paths = ["src/remote/**"]
+targets = ["remote_workspace"]
 
 # The contained managed-worktree creation (C008): the creation seam, the
 # contained child, the grant it runs with, and the mount view. The hosted
@@ -736,6 +747,27 @@ paths = [
 ]
 targets = ["git_consistency_consumers_c005"]
 
+# The local execution node lifecycle and its factory-backed registry construction.
+[[groups]]
+id = "root_execution_node"
+member = "codegg"
+paths = ["src/node/**", "src/tool/factory.rs"]
+targets = ["codegg"]
+
+# The node CLI and real-process stdio proxy lifecycle.
+[[groups]]
+id = "cli_execution_node"
+member = "codegg-cli"
+paths = ["crates/codegg-cli/src/main.rs", "crates/codegg-cli/tests/cli_protocols/node.inc"]
+targets = ["cli_protocols"]
+
+# The browser session, egress, managed-binary, and tool-registration surface.
+[[groups]]
+id = "root_browser_surface"
+member = "codegg"
+paths = ["src/browser/**"]
+targets = ["browser_surface", "browser_real_chrome", "browser_review"]
+
 # The root package's catch-all: the remaining top-level source paths, and the
 # root library test target. A change to a root source file that no precise
 # group claims is attributed here rather than dropped.
@@ -760,7 +792,7 @@ paths = [
   "crates/codegg-client/src/windows_pipe_security.rs",
   "crates/codegg-client/src/windows_process.rs",
 ]
-targets = ["gui_client"]
+targets = ["client_surface"]
 
 # The frontend session-projection driver.
 [[groups]]
@@ -770,7 +802,7 @@ paths = [
   "crates/codegg-client/src/driver.rs",
   "crates/codegg-client/src/paths.rs",
 ]
-targets = ["session_projection_driver"]
+targets = ["client_surface"]
 
 # ---------------------------------------------------------------------
 # `codegg-core` coverage groups
@@ -784,11 +816,7 @@ paths = [
   "crates/codegg-core/src/session/user_prompt_queue.rs",
   "crates/codegg-core/src/session/import.rs",
 ]
-targets = [
-  "user_prompt_queue",
-  "user_prompt_queue_delivery",
-  "user_prompt_queue_mutation",
-]
+targets = ["core_queue_catalog"]
 
 # Session models, schema, store, checkpoints, and the storage layer.
 [[groups]]
@@ -798,13 +826,7 @@ paths = [
   "crates/codegg-core/src/session/**",
   "crates/codegg-core/src/storage/**",
 ]
-targets = [
-  "cached_models_composite_key",
-  "continuation_checkpoint",
-  "message_store_concurrency",
-  "session_working_directory",
-  "session_title_slug",
-]
+targets = ["core_session"]
 
 # The project catalog, its storage, and repository lineage.
 [[groups]]
@@ -817,7 +839,7 @@ paths = [
   "crates/codegg-core/src/project_discovery.rs",
   "crates/codegg-core/src/project_discovery_service.rs",
 ]
-targets = ["project_catalog"]
+targets = ["core_queue_catalog"]
 
 # Identity, session control, and the authorization policy.
 [[groups]]
@@ -829,10 +851,7 @@ paths = [
   "crates/codegg-core/src/authorization.rs",
   "crates/codegg-core/src/authorization/**",
 ]
-targets = [
-  "human_shell_promotion",
-  "identity",
-]
+targets = ["core_execution", "core_session"]
 
 # The work-plan model, its projection, and the goal and task-state models.
 [[groups]]
@@ -843,10 +862,7 @@ paths = [
   "crates/codegg-core/src/goal/**",
   "crates/codegg-core/src/task_state/**",
 ]
-targets = [
-  "work_plan_foundation",
-  "work_plan_projection_arbiter",
-]
+targets = ["core_context"]
 
 # The context model, the decision runtime, and model routing.
 #
@@ -867,11 +883,7 @@ paths = [
   "crates/codegg-core/src/model_routing.rs",
   "crates/codegg-core/src/model_profile/**",
 ]
-targets = [
-  "context",
-  "decision_runtime_fixtures",
-  "reasoning_overlay_narrowing",
-]
+targets = ["core_context", "core_fixtures"]
 
 # The durable session-launch store: the idempotency contract, the stage
 # machine, and the restart reconciliation.
@@ -881,7 +893,7 @@ member = "codegg-core"
 paths = [
   "crates/codegg-core/src/session_launch.rs",
 ]
-targets = ["session_launch"]
+targets = ["core_session"]
 
 # The durable checkout writer permit store: the state machine, the
 # compare-and-swap, the fence, the quarantine transitions, and the restart
@@ -892,7 +904,7 @@ member = "codegg-core"
 paths = [
   "crates/codegg-core/src/writer_permit.rs",
 ]
-targets = ["writer_permit"]
+targets = ["core_execution"]
 
 # ---------------------------------------------------------------------
 # `codegg-document` coverage groups
@@ -951,6 +963,17 @@ targets = [
   "phase6_regression",
   "real_server_smoke",
 ]
+
+# ---------------------------------------------------------------------
+# `codegg-providers` coverage groups
+# ---------------------------------------------------------------------
+
+# The provider-catalog capture and exact selectable-model profile check.
+[[groups]]
+id = "opencode_go_capture"
+member = "codegg-providers"
+paths = ["crates/codegg-providers/tests/opencode_go_capture.rs"]
+targets = ["opencode_go_capture"]
 
 # ---------------------------------------------------------------------
 # Dependency edges — the direction the path rules do not capture
@@ -1041,6 +1064,10 @@ dependent = "codegg"
 [[dependencies]]
 member = "codegg-git"
 dependent = "codegg-core"
+
+[[dependencies]]
+member = "codegg-node-protocol"
+dependent = "codegg"
 
 [[dependencies]]
 member = "codegg-protocol"
@@ -1162,3 +1189,16 @@ dependent = "codegg-tui"
 [[dependencies]]
 member = "egglsp"
 dependent = "codegg-tui"
+
+# C004 WP-E: end-to-end parity for inline and stored declaration auth.
+[[groups]]
+id = "provider_declaration_parity"
+member = "codegg"
+paths = [
+  "src/core/eggpool.rs",
+  "src/core/session_selection.rs",
+  "crates/codegg-core/src/provider_connections.rs",
+  "crates/codegg-providers/src/auth_types.rs",
+  "crates/codegg-config/src/schema.rs",
+]
+targets = ["provider_declaration_parity"]

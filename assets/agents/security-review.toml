@@ -1,8 +1,12 @@
 [agent]
 name = "security-review"
 role = "security_reviewer"
+capability = "full"
 description = "Defensive security review of changed code. Uses securityContext and deterministic scanning to produce evidence-based findings."
 mode = "Subagent"
+selectable = true
+subagent = true
+default = false
 runtime_kind = "security_review"
 
 [agent.permissions]

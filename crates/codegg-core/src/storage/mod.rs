@@ -17,9 +17,21 @@
 pub mod immediate;
 pub mod paths;
 pub mod preferences;
+#[path = "../snippets/mod.rs"]
+pub mod snippets;
+pub mod worktree_preference;
 pub use immediate::{begin_immediate, ImmediateWrite};
 pub use paths::DaemonPaths;
-pub use preferences::{UserPreferences, KEY_MODEL_LAST_USED, KEY_THEME_ACTIVE};
+pub use preferences::{
+    parse_session_panel_sections, parse_statusline_segments, UserPreferences, KEY_MODEL_LAST_USED,
+    KEY_SESSION_PANEL_SECTIONS, KEY_STATUSLINE_SEGMENTS, KEY_THEME_ACTIVE,
+    MAX_SESSION_PANEL_SECTIONS, MAX_SESSION_PANEL_VALUE_LEN, MAX_STATUSLINE_SEGMENTS,
+    MAX_STATUSLINE_VALUE_LEN,
+};
+pub use worktree_preference::{
+    validate_worktree_preference_key, WorktreePreference, WorktreePreferences,
+    MAX_WORKTREE_PREFERENCE_VALUE_LEN, WORKTREE_PREFERENCE_KEYS,
+};
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -35,30 +47,30 @@ use crate::error::StorageError;
 /// migration path. Existing project-local session databases can be
 /// discovered and imported into the daemon catalog using this marker.
 ///
-/// The writer-containment branch's two migrations were renumbered from
-/// v84/v85 to v86/v87 during the third reconciliation with `main`, which
-/// had already published v84 and v85. The constant tracks the highest
-/// wired migration, which is now v87.
+/// Two writer-permit migrations were renumbered from v84/v85 to v86/v87,
+/// because v84 and v85 were already published. The constant tracks the
+/// highest wired migration, which is now v87.
 ///
-/// The provider-reasoning-control branch's `migrate_v84` -- the additive
+/// The `migrate_v84` of the reasoning-selection column -- the additive
 /// `runtime_preferences.reasoning_selection` column -- was renumbered to
-/// **v88** in the same reconciliation, because `main` had published v84
-/// (the additive network-intent preference) and v85 (the private index
-/// publication journal). The constant therefore moves 87 → 88. The
-/// renumbering is additive and changes the meaning of no published
-/// database: v88 is a new migration above every published one.
+/// **v88**, because v84 (the additive network-intent preference) and v85
+/// (the private index publication journal) were published first. The
+/// constant therefore moves 87 → 88. The renumbering is additive and changes
+/// the meaning of no published database: v88 is a new migration above every
+/// published one.
 ///
 /// ADR-0051 option B adds **v89**, the durable delegated-run transcript: one
 /// append-only row table keyed by `AgentRunId`, plus its per-run aggregate.
 ///
-/// Milestone C004 adds **v90**, the delegated run's attempt record.
+/// Adds **v90**, the delegated run's attempt record.
 /// ADR-0055 adds **v91**, the revisioned session-relative working directory.
 /// A002 adds **v92**, the durable marker for exclusive read-only worktree leases,
 /// and **v93**, the run's durable read-only placement projection flag.
 ///
-/// M007-I adds **v94**, the daemon's durable skill-promotion record, keyed on
+/// Adds **v94**, the daemon's durable skill-promotion record, keyed on
 /// the canonical `WorkspaceId`.
-pub const STORAGE_LAYOUT_VERSION: u32 = 95;
+/// Migration markers: v96–v100; snippets v101; project agent trust v102; session origin v103; retry payload v104; model favorites v105; session pin stack and archive cause v106; durable remote hosts v107.
+pub const STORAGE_LAYOUT_VERSION: u32 = 107;
 
 pub struct Database {
     pool: SqlitePool,
@@ -266,7 +278,7 @@ async fn connect_and_configure(
     // pool touches exactly one pooled connection, leaving every other
     // connection at busy_timeout=0 (instant SQLITE_BUSY on transient
     // contention — observed as dropped projection publications under
-    // concurrent turn + subscription load in M004 E2E). Builder options
+    // concurrent turn + subscription load in E2E). Builder options
     // apply to every connection the pool opens.
     let options = SqliteConnectOptions::from_str(path)
         .map_err(|e| StorageError::Database(format!("invalid database path {}: {}", path, e)))?
@@ -287,7 +299,6 @@ async fn connect_and_configure(
         r#"
         PRAGMA journal_mode=WAL;
         PRAGMA wal_autocheckpoint = 1000;
-        PRAGMA busy_timeout=5000;
         PRAGMA synchronous = NORMAL;
         PRAGMA mmap_size = 268435456;
         PRAGMA cache_size = -2000;
@@ -363,6 +374,28 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn connect_and_configure_applies_busy_timeout_to_every_pool_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let database = format!(
+            "sqlite://{}",
+            tmp.path().join("busy-timeout.sqlite").display()
+        );
+        let pool = connect_and_configure(&database, 3).await.unwrap();
+        let mut connections = Vec::new();
+        for _ in 0..3 {
+            connections.push(pool.acquire().await.unwrap());
+        }
+
+        for connection in &mut connections {
+            let (timeout_ms,): (i64,) = sqlx::query_as("PRAGMA busy_timeout")
+                .fetch_one(&mut **connection)
+                .await
+                .unwrap();
+            assert_eq!(timeout_ms, 30_000);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn init_legacy_project_store_anchors_at_codegg_dir() {
         let tmp = tempfile::tempdir().unwrap();
         let pool = init_legacy_project_store(tmp.path()).await.unwrap();
@@ -375,9 +408,8 @@ mod tests {
         let _: (i64,) = sqlx::query_as("SELECT 1").fetch_one(&pool).await.unwrap();
     }
 
-    /// Regression: consumers used to get an un-migrated pool and then fail
-    /// every session query with `no such table: session`. The migrated
-    /// initializer must leave a schema the session stores can query.
+    /// The initializer applies migrations so session stores can query the
+    /// returned pool.
     #[tokio::test(flavor = "current_thread")]
     async fn init_migrated_legacy_project_store_creates_session_schema() {
         let tmp = tempfile::tempdir().unwrap();

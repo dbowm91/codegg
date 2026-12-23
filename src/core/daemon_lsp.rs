@@ -1,35 +1,6 @@
-//! M006-B: the native LSP **read** surface (ADR-0012).
-//!
-//! This module owns read authority only. The ADR-0008 write path,
-//! `CoreRequest::LspPreviewApply`, stays in `daemon_goals.rs` and is not
-//! reachable from here; splitting the two keeps the mutation boundary
-//! independently readable rather than folded into a general "LSP" surface.
-//!
-//! Four properties are load-bearing, and each is structural rather than a
-//! convention someone has to remember:
-//!
-//! - **Warm-only, structurally.** Every read resolves one warm client key
-//!   through [`resolve_warm_client`] and hands *that key* to the query, which
-//!   reaches the server through an `*_for_warm_client` entry point. Neither
-//!   step can reach `get_or_create_client`, so a cold read returns `NotReady`
-//!   and cannot spawn a language server. M013 replaced a weaker version of
-//!   this: the gate resolved a client and then the query discarded it and
-//!   resolved another from the file's own project root and language — a path
-//!   that *could* create. Warm-only has to be a property of the call graph,
-//!   not of a check someone remembered to write first.
-//! - **Ambiguity is not readiness.** Several warm servers and no warm server
-//!   are different facts, so [`WarmClient::Ambiguous`] answers as
-//!   [`LspReadStatus::Ambiguous`] rather than as `NotReady`.
-//! - **Daemon-resolved root.** The workspace root comes from the daemon's
-//!   session row, never from the request. The request carries a
-//!   workspace-*relative* path only, so a client cannot name a root.
-//! - **Same containment as the write path.** Targets resolve through
-//!   `crate::tool::util::validate_target_path`, the identical primitive
-//!   `src/lsp/mutation.rs` uses to apply a preview, so a file that cannot be
-//!   written also cannot be read.
-//! - **Denial is not `NotReady`.** A precondition failure is an error
-//!   response; `NotReady` means "no warm server". Conflating them would tell
-//!   a caller that a forbidden request was merely early.
+//! Native LSP reads only; `CoreRequest::LspPreviewApply` writes remain in `daemon_goals.rs`.
+//! Cold reads return `NotReady` without starting servers; ambiguous warm clients are refused.
+//! Workspace roots are daemon-resolved, and request paths remain relative and contained.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -48,14 +19,12 @@ use codegg_protocol::lsp::{
 };
 
 use crate::core::daemon::CoreDaemon;
+use crate::core::lsp_preview_store::PreviewScope;
 use crate::error::AppError;
 use crate::lsp::service::LspService;
 use crate::protocol::core::{CoreEvent, CoreRequest, CoreResponse};
 
-/// Why an LSP read could not be served.
-///
-/// These are daemon preconditions, deliberately distinct from a language
-/// server's own error and from `NotReady`.
+/// Daemon-side LSP read preconditions, distinct from server errors and `NotReady`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LspReadDenial {
     /// The operation's fields did not match its shape.
@@ -66,9 +35,11 @@ pub enum LspReadDenial {
     OutsideWorkspace,
     /// No session row bound this locator to a workspace.
     SessionNotFound,
+    /// No project or workspace row bound this locator to a workspace.
+    LocatorNotFound,
     /// The daemon has no `LspService` in this process.
     ServiceUnavailable,
-    /// M003: the document attachment id is unknown, or the attachment does
+    /// The document attachment id is unknown, or the attachment does
     /// not live under the session's workspace.
     AttachmentNotFound,
     /// The request's server generation was superseded by a restart.
@@ -77,20 +48,15 @@ pub enum LspReadDenial {
     ServerTimedOut,
     /// The daemon's bounded live-server process budget refused a start.
     ServerCapacityExhausted,
-    /// M003: the language server request failed after all preconditions
+    /// The language server request failed after all preconditions
     /// passed. Distinct from `NotReady`: the server was warm, but the query
     /// itself errored.
     ServerFailed,
 }
 
 impl LspReadDenial {
-    /// A denial message naming no project, principal, or secret.
-    ///
-    /// Non-enumerability is a hard contract: a denial must be
-    /// indistinguishable from an absent resource, or it becomes an oracle for
-    /// which sessions and workspaces exist. `OutsideWorkspace`,
-    /// `SessionNotFound`, and `AttachmentNotFound` therefore share one message
-    /// *and* one code.
+    /// Denial text omits project, principal, and secret details.
+    /// OutsideWorkspace, SessionNotFound, and AttachmentNotFound share code/message to prevent enumeration.
     pub fn message(self) -> &'static str {
         match self {
             Self::IncoherentRequest => "the read request is not valid for this operation",
@@ -98,6 +64,7 @@ impl LspReadDenial {
             Self::OutsideWorkspace | Self::SessionNotFound | Self::AttachmentNotFound => {
                 "the requested path is not available"
             }
+            Self::LocatorNotFound => "the requested path is not available",
             Self::ServiceUnavailable => "LSP is unavailable for this request",
             Self::ServerRestarted => "the language server restarted during the request",
             Self::ServerTimedOut => "the language server request timed out",
@@ -112,6 +79,7 @@ impl LspReadDenial {
             Self::OutsideWorkspace | Self::SessionNotFound | Self::AttachmentNotFound => {
                 "lsp_read_not_found"
             }
+            Self::LocatorNotFound => "lsp_read_not_found",
             Self::ServiceUnavailable => "lsp_unavailable",
             Self::ServerRestarted => "lsp_server_restarted",
             Self::ServerTimedOut => "lsp_server_timeout",
@@ -121,60 +89,29 @@ impl LspReadDenial {
     }
 }
 
-/// Which warm language server answers one read.
-///
-/// The resolver in `egglsp` can only answer "exactly one" or `Err`, and the
-/// daemon used to map every `Err` to `NotReady`. That made a polyglot
-/// workspace with two healthy servers read exactly like a cold one: same
-/// status, same absent payload, same "nothing to see yet". A client cannot
-/// tell a user which of the two is wrong, and neither can it name the
-/// server the user should pick.
+/// Which warm language server answers one read; multiple eligible servers are ambiguous.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WarmClient {
     /// No client is running for this root. `NotReady`, and never a create
-    /// (ADR-0012 §3).
+    /// (ADR-0012).
     Cold,
     /// Exactly one client, selected by an explicit id, extension claim, or a
     /// recognized extension-less filename.
     Resolved { key: String },
-    /// More than one warm client and nothing selected one of them.
-    ///
-    /// Reported rather than guessed. An LSP answer from the wrong server is
-    /// worse than an honest "I cannot choose", because it is wrong in a way
-    /// that looks right.
+    /// Multiple warm clients without a selector are ambiguous; never guess.
     Ambiguous { candidates: Vec<String> },
 }
 
-/// The `server_id` inside a `"{root}:{server_id}"` client key.
-///
-/// Stripped with the prefix the key was built with, so the server id is
-/// recovered by construction rather than by splitting on the last colon —
-/// which would be a guess about Windows drive letters.
+/// Extract server_id using the root prefix, not a colon split (Windows paths contain colons).
 fn server_id_from_key(key: &str, root: &Path) -> String {
     key.strip_prefix(&format!("{}:", root.display()))
         .unwrap_or(key)
         .to_string()
 }
 
-/// Resolve which warm client answers a read.
-///
-/// The order is deliberate, and every step can only narrow the choice:
-///
-/// 1. **Explicit `server_id`.** A caller that names a server gets it, or
-///    nothing. A named-but-cold server is `Cold`, not `Ambiguous`: there is
-///    genuinely no warm server for what was asked for, and "several" would be
-///    false.
-/// 2. **Extension match**, and only when exactly one warm client claims the
-///    target's extension. Two claimants is a polyglot answer, not a pick —
-///    [`egglsp::server::servers_for_extension`] returns every claimant rather
-///    than the first, precisely so this step can see the second.
-/// 3. **Extension-less filename detection** through `egglsp`'s shared language
-///    authority, for recognized names such as `Dockerfile`.
-/// 4. **Exactly one warm client.** The common case.
-/// 5. **Otherwise ambiguous**, naming the candidates.
-///
-/// Steps 2 and 3 are skipped entirely when an explicit id was given, so a
-/// caller can always resolve an ambiguity the extension cannot.
+/// Select by explicit id, unique extension, extensionless filename, then sole-client fallback.
+/// A named cold client is Cold; multiple claimants remain ambiguous.
+/// Explicit ids skip extension-based guesses.
 pub(crate) async fn resolve_warm_client(
     service: &LspService,
     root: &Path,
@@ -390,7 +327,7 @@ mod lsp_read_mapping_tests {
 }
 
 impl CoreDaemon {
-    /// Dispatch one M006-B LSP read request.
+    /// Dispatch one LSP read request.
     pub(crate) async fn handle_lsp_request(
         &self,
         request: CoreRequest,
@@ -482,29 +419,109 @@ impl CoreDaemon {
         }
     }
 
-    /// Read one preview candidate the daemon minted, bound to the session
-    /// that minted it.
+    /// Read one minted candidate by the project and workspace it belongs to.
     async fn lsp_preview_read(
         &self,
         request: LspPreviewReadDto,
     ) -> Result<Option<LspPreviewCandidateDto>, LspReadDenial> {
-        if request.preview_id.is_empty() || request.session_id.is_empty() {
+        let names_locator = [
+            request.project_id.as_deref(),
+            request.workspace_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|id| !id.trim().is_empty());
+        if request.preview_id.is_empty() || (request.session_id.is_empty() && !names_locator) {
             return Err(LspReadDenial::IncoherentRequest);
         }
-        let (workspace_id, _root) = self.lsp_workspace_binding(&request.session_id).await?;
-        if workspace_id != request.workspace_id {
-            return Err(LspReadDenial::SessionNotFound);
+        let scope = self
+            .lsp_preview_scope(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
+            .await?;
+        Ok(self.lsp_previews.get(&scope, &request.preview_id))
+    }
+
+    /// The scope a preview read resolved, in `lsp_read_root` order — exact
+    /// workspace, the project's bound workspace, then the session row.
+    async fn lsp_preview_scope(
+        &self,
+        session_id: &str,
+        project_id: Option<&str>,
+        workspace_id: Option<&str>,
+    ) -> Result<PreviewScope, LspReadDenial> {
+        if let Some(workspace_id) = workspace_id.map(str::trim).filter(|id| !id.is_empty()) {
+            let project_id = self
+                .workspace_project_id(workspace_id)
+                .await
+                .ok_or(LspReadDenial::LocatorNotFound)?;
+            return Ok(PreviewScope {
+                project_id,
+                workspace_id: workspace_id.to_owned(),
+                session_id: session_id.to_owned(),
+            });
         }
-        Ok(self
-            .lsp_previews
-            .get(&request.session_id, &request.preview_id))
+        if let Some(project_id) = project_id.map(str::trim).filter(|id| !id.is_empty()) {
+            let workspace_id = self
+                .project_workspace_id(project_id)
+                .await
+                .ok_or(LspReadDenial::LocatorNotFound)?;
+            return Ok(PreviewScope {
+                project_id: project_id.to_owned(),
+                workspace_id,
+                session_id: session_id.to_owned(),
+            });
+        }
+        let (workspace_id, _root) = self.lsp_workspace_binding(session_id).await?;
+        let project_id = self
+            .workspace_project_id(&workspace_id)
+            .await
+            .ok_or(LspReadDenial::SessionNotFound)?;
+        Ok(PreviewScope {
+            project_id,
+            workspace_id,
+            session_id: session_id.to_owned(),
+        })
+    }
+
+    async fn workspace_project_id(&self, workspace_id: &str) -> Option<String> {
+        let pool = self.pool.clone()?;
+        let workspace_id =
+            codegg_core::workspace::WorkspaceId::new_unchecked(workspace_id.to_owned());
+        let binding = codegg_core::project_storage::ProjectStorage::new(pool)
+            .workspace_binding(&workspace_id)
+            .await
+            .ok()??;
+        Some(binding.project_id.as_str().to_owned())
+    }
+
+    /// The first workspace bound to a project, as the root resolver takes it.
+    async fn project_workspace_id(&self, project_id: &str) -> Option<String> {
+        let pool = self.pool.clone()?;
+        let project_id = codegg_core::identity::ProjectId::parse(project_id).ok()?;
+        let catalog = codegg_core::project_catalog::ProjectCatalog::new(pool);
+        catalog
+            .list_workspaces_for_project(&project_id)
+            .await
+            .ok()?
+            .into_iter()
+            .next()
+            .map(|workspace| workspace.workspace_id.as_str().to_owned())
     }
 
     async fn lsp_server_status_get(
         &self,
         request: LspServerStatusGetRequestDto,
     ) -> Result<LspServerStatusResultDto, LspReadDenial> {
-        let root = self.lsp_workspace_root(&request.session_id).await?;
+        let root = self
+            .lsp_read_root(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
+            .await?;
         let service = self.lsp_service()?;
         let mut keys = service.existing_client_keys_for_root(&root).await;
         if let Some(wanted) = request
@@ -640,7 +657,11 @@ impl CoreDaemon {
             ));
         }
         let root = self
-            .lsp_workspace_root(&request.session_id)
+            .lsp_read_root(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
             .await
             .map_err(|denial| (denial.code().into(), denial.message().into()))?;
         let service = self
@@ -817,7 +838,11 @@ impl CoreDaemon {
         }
 
         let root = self
-            .lsp_workspace_root(&request.session_id)
+            .lsp_read_root(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
             .await
             .map_err(|denial| (denial.code().into(), denial.message().into()))?;
         if request.workflow == Kind::RootDiagnosis {
@@ -986,11 +1011,7 @@ impl CoreDaemon {
         })
     }
 
-    /// Resolve the daemon-owned workspace root for a session locator.
-    ///
-    /// The locator is validated fail-closed before it reaches SQL: session ids
-    /// are opaque and must never be usable as paths. The workspace comes from
-    /// the session row, so a caller cannot name a root it does not own.
+    /// Resolve the workspace from a validated opaque session locator; never accept a caller path.
     pub(crate) async fn lsp_workspace_root(
         &self,
         session_id: &str,
@@ -998,6 +1019,28 @@ impl CoreDaemon {
         self.lsp_workspace_binding(session_id)
             .await
             .map(|(_, root)| root)
+    }
+
+    /// The workspace root one read names (ADR-0088): the exact workspace, else the project's bound root, else the session row.
+    pub(crate) async fn lsp_read_root(
+        &self,
+        session_id: &str,
+        project_id: Option<&str>,
+        workspace_id: Option<&str>,
+    ) -> Result<PathBuf, LspReadDenial> {
+        if let Some(workspace_id) = workspace_id.map(str::trim).filter(|id| !id.is_empty()) {
+            return self
+                .workspace_root_for(workspace_id)
+                .await
+                .ok_or(LspReadDenial::LocatorNotFound);
+        }
+        if let Some(project_id) = project_id.map(str::trim).filter(|id| !id.is_empty()) {
+            return self
+                .resolve_project_workspace_root(project_id)
+                .await
+                .map_err(|_| LspReadDenial::LocatorNotFound);
+        }
+        self.lsp_workspace_root(session_id).await
     }
 
     /// The daemon-owned workspace binding for a session locator: the
@@ -1057,12 +1100,7 @@ impl CoreDaemon {
             .map_err(|_| LspReadDenial::OutsideWorkspace)
     }
 
-    /// Answer one bounded LSP read.
-    ///
-    /// Order matters and is not incidental: validate the request's shape,
-    /// resolve the daemon-owned root, resolve the target, and only then ask
-    /// whether a server is warm. Nothing reaches a language server until all
-    /// four have passed.
+    /// Validate shape and daemon-owned root/target before resolving a warm server.
     async fn lsp_read_get(
         &self,
         request: LspReadRequestDto,
@@ -1070,14 +1108,17 @@ impl CoreDaemon {
         request
             .validate()
             .map_err(|_| LspReadDenial::IncoherentRequest)?;
-        let root = self.lsp_workspace_root(&request.session_id).await?;
+        let root = self
+            .lsp_read_root(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
+            .await?;
         let service = self.lsp_service()?;
 
         let operation = request.operation;
-        // An empty or whitespace-only `server_id` is treated as absent rather
-        // than as a server literally named "". A caller that sent one by
-        // accident then gets the ordinary resolution instead of a denial
-        // about a server that cannot exist.
+        // Treat empty server ids as absent, not as an impossible server name.
         let server_id = request
             .server_id
             .as_deref()
@@ -1094,11 +1135,7 @@ impl CoreDaemon {
 
         let target = Self::resolve_target(&root, &request.path)?;
 
-        // Warm-only, and this is the *same* resolution the query then uses.
-        // That is the point: the gate used to ask the resolver one question
-        // and the query answered a different one by re-resolving from the
-        // file's own project root and language — a path that can reach a
-        // create. See the module docs.
+        // Pass the resolved key to the query so it cannot select or start another client.
         let client =
             resolve_warm_client(service.as_ref(), &root, Some(target.as_path()), server_id).await;
         let key = match client {
@@ -1113,14 +1150,7 @@ impl CoreDaemon {
             .await
     }
 
-    /// Turn a warm-client operation's error into the read family's outcome.
-    ///
-    /// A capability the server never advertised is an **answer**, not a
-    /// failure: it becomes [`LspReadStatus::Unsupported`] naming the missing
-    /// capability. Folding it into [`LspReadDenial::ServerFailed`] would tell
-    /// the user their working language server broke, which is both false and
-    /// unactionable — nothing they do will make a server advertise a provider
-    /// it does not have.
+    /// Map missing server capabilities to `Unsupported`, not `ServerFailed`.
     fn read_operation_error(
         operation: LspReadOperation,
         err: &crate::lsp::LspError,
@@ -1158,23 +1188,34 @@ impl CoreDaemon {
         }
     }
 
-    /// Reads that name a target file, whether or not they take a position.
-    ///
-    /// Named `anchored` rather than `point` because half of these are
-    /// file-scoped (document symbols, semantic tokens, format preview): a
-    /// whole-document formatting request has no cursor to anchor to. The old
-    /// name would have papered over exactly the distinction that made the
-    /// original shape confusing.
-    fn register_preview_candidate(
+    /// Mint file-scoped candidates only under a resolvable authorization scope.
+    async fn register_preview_candidate(
         &self,
-        session_id: &str,
+        request: &LspReadRequestDto,
         candidate: Option<&LspPreviewCandidateDto>,
     ) {
-        if let Some(candidate) = candidate {
-            self.lsp_previews.register(session_id, candidate.clone());
+        let Some(candidate) = candidate else {
+            return;
+        };
+        match self
+            .lsp_preview_scope(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
+            .await
+        {
+            Ok(scope) => self.lsp_previews.register(scope, candidate.clone()),
+            Err(denial) => tracing::warn!(
+                preview_id = %candidate.preview_id,
+                denial = ?denial,
+                "a minted preview candidate has no resolvable project scope"
+            ),
         }
     }
 
+    /// Named `anchored` rather than `point` because half of these are
+    /// file-scoped: a whole-document formatting request has no cursor.
     async fn lsp_anchored_read(
         &self,
         service: &Arc<LspService>,
@@ -1188,10 +1229,7 @@ impl CoreDaemon {
         let line = request.line.unwrap_or_default();
         let column = request.column.unwrap_or_default();
 
-        // Every arm below goes through a `*_for_warm_client` entry point.
-        // There is deliberately no file-path-addressed call left on this path:
-        // `get_or_create_client` would let a read start a language server, and
-        // would resolve a different root than the one the gate checked.
+        // Use warm-client entry points only; path-based get_or_create_client can start or retarget a server.
         let payload = match operation {
             LspReadOperation::Hover => {
                 match operations
@@ -1215,11 +1253,7 @@ impl CoreDaemon {
                     Err(err) => return Self::read_operation_error(operation, &err),
                 }
             }
-            // Declaration and implementation return the same `LocationLink`
-            // shape as definition, so they share one conversion. They stay
-            // separate operations because a server may offer any subset of the
-            // three, and a client asking for one must not silently receive
-            // another's answer.
+            // Share LocationLink conversion, but keep operations distinct to avoid substituting answers.
             LspReadOperation::Declaration => {
                 match operations
                     .declaration_for_warm_client(key, target, line, column)
@@ -1257,6 +1291,23 @@ impl CoreDaemon {
             LspReadOperation::Definition => {
                 match operations
                     .go_to_definition_for_warm_client(key, target, line, column)
+                    .await
+                {
+                    Ok(links) => {
+                        let (locations, truncated) = cap_locations(
+                            links.iter().map(|link| location_link_to_dto(link, root)),
+                        );
+                        LspReadPayloadDto::Locations {
+                            locations,
+                            truncated,
+                        }
+                    }
+                    Err(err) => return Self::read_operation_error(operation, &err),
+                }
+            }
+            LspReadOperation::TypeDefinition => {
+                match operations
+                    .type_definition_for_warm_client(key, target, line, column)
                     .await
                 {
                     Ok(links) => {
@@ -1504,11 +1555,8 @@ impl CoreDaemon {
                     Err(err) => return Self::read_operation_error(operation, &err),
                 }
             }
-            // The two preview reads. They return what *would* change, and —
-            // since M016 — the material the apply path needs when the preview
-            // is complete enough to become a candidate. The write path itself
-            // is ADR-0008's, in `daemon_goals.rs`; a preview never applies
-            // anything.
+            // The two preview reads: what *would* change, plus the material the
+            // apply path needs. The write is ADR-0008's; a preview never applies.
             LspReadOperation::FormatPreview => {
                 match operations
                     .format_preview_for_warm_client(key, target, Some(root))
@@ -1516,9 +1564,7 @@ impl CoreDaemon {
                 {
                     Ok(preview) => {
                         let path = workspace_relative_target(root, target).unwrap_or_default();
-                        // A truncated diff, an empty diff, or a file the
-                        // daemon could not name relative to the workspace
-                        // leaves the preview a preview.
+                        // A truncated, empty or unnameable diff stays a preview.
                         let candidate =
                             if preview.truncated || preview.diff.is_empty() || path.is_empty() {
                                 None
@@ -1534,7 +1580,8 @@ impl CoreDaemon {
                                     )],
                                 )
                             };
-                        self.register_preview_candidate(&request.session_id, candidate.as_ref());
+                        self.register_preview_candidate(request, candidate.as_ref())
+                            .await;
                         LspReadPayloadDto::FormatPreview(LspFormatPreviewDto {
                             path,
                             edit_count: preview.edit_count,
@@ -1550,10 +1597,7 @@ impl CoreDaemon {
                 }
             }
             LspReadOperation::RenamePreview => {
-                // `validate` already proved `new_name` is present, non-empty
-                // and within bound, so the default here is never what a
-                // daemon-served request produces — it exists so a future
-                // caller that skipped validation cannot send an empty name.
+                // Validation supplies a nonempty bounded name; this default protects unvalidated callers.
                 let new_name = request.new_name.as_deref().unwrap_or_default();
                 match operations
                     .rename_preview_for_warm_client(key, target, line, column, new_name, Some(root))
@@ -1565,10 +1609,7 @@ impl CoreDaemon {
                         let files: Vec<LspRenameFileDto> = preview
                             .affected_files
                             .iter()
-                            // Containment is re-applied here rather than
-                            // trusted: the server names these files, and a
-                            // path outside the session's workspace must not
-                            // ride out inside a preview.
+                            // Recheck server-returned paths against workspace containment.
                             .filter_map(|file| {
                                 let path = workspace_relative_target(root, &file.file)?;
                                 Some(LspRenameFileDto {
@@ -1584,12 +1625,10 @@ impl CoreDaemon {
                         if preview.edit_count > codegg_protocol::lsp::MAX_LSP_RENAME_EDITS {
                             truncated = true;
                         }
-                        // The per-file patches `egglsp` already computed are
-                        // carried here instead of being discarded. A truncated
-                        // preview, or a file whose patch was omitted, leaves
-                        // the preview a preview.
+                        // Missing or truncated per-file patches leave the preview incomplete.
                         let candidate = mint_rename_candidate(root, &preview, truncated);
-                        self.register_preview_candidate(&request.session_id, candidate.as_ref());
+                        self.register_preview_candidate(request, candidate.as_ref())
+                            .await;
                         LspReadPayloadDto::RenamePreview(LspRenamePreviewDto {
                             old_name: preview.old_name,
                             new_name: preview.new_name,
@@ -1609,11 +1648,7 @@ impl CoreDaemon {
                 }
             }
             LspReadOperation::CodeActionPreview => {
-                // A code action is about a position, so this is a point read
-                // at the cursor: a zero-width range there. The daemon asks
-                // **once** and previews each action's own edit locally — see
-                // `egglsp`'s `code_action_previews_for_warm_client` for why a
-                // second request would be a hazard rather than a saving.
+                // Query once at the cursor; locally preview each action to avoid a divergent second query.
                 let range = crate::lsp::lsp_types::Range {
                     start: crate::lsp::lsp_types::Position {
                         line,
@@ -1646,10 +1681,8 @@ impl CoreDaemon {
                             MAX_LSP_READ_CANDIDATE_BYTES,
                         );
                         for action in &actions {
-                            self.register_preview_candidate(
-                                &request.session_id,
-                                action.candidate.as_ref(),
-                            );
+                            self.register_preview_candidate(request, action.candidate.as_ref())
+                                .await;
                         }
                         LspReadPayloadDto::CodeActions { actions, truncated }
                     }
@@ -1660,12 +1693,7 @@ impl CoreDaemon {
         Ok(LspReadResultDto::ready(operation, payload))
     }
 
-    /// Workspace symbols, still warm-only.
-    ///
-    /// Takes the already-resolved client so this path answers from the server
-    /// the resolution chose, rather than from whichever client
-    /// `first_client_key()` returns. In a polyglot workspace those differ, and
-    /// the old routing meant the answer depended on hash-map order.
+    /// Use the resolved warm client; never let map order select a polyglot server.
     async fn lsp_workspace_symbols(
         &self,
         service: &Arc<LspService>,
@@ -1702,18 +1730,8 @@ impl CoreDaemon {
         }
     }
 
-    /// The authoritative current diagnostics for a project.
-    ///
-    /// This is the resync authority ADR-0012 §2 depends on. It reads the
-    /// publisher's recorded sets, **not** `DiagnosticsCollector::
-    /// get_diagnostics_for_file`: that accessor debounces and can return an
-    /// *empty* set with `diagnostics_may_still_be_warming: false`, which as an
-    /// authority would wipe a client's diagnostics on every reconciliation.
-    ///
-    /// Only files the daemon is already publishing for this project are
-    /// reported. A file the publisher has not observed has no sequence, and
-    /// inventing `0` would make "no data yet" indistinguishable from "a clean
-    /// file with no diagnostics".
+    /// Resync from publisher-recorded sets, not debounced collector data that can be empty while warming.
+    /// Report observed files only; a missing sequence is not a clean-file sequence.
     async fn lsp_diagnostics_get(
         &self,
         request: LspDiagnosticsGetRequestDto,
@@ -1787,13 +1805,7 @@ fn range_to_dto(range: crate::lsp::lsp_types::Range) -> LspRangeDto {
     }
 }
 
-/// Convert a `Location` to a DTO, keeping only its file name.
-///
-/// A full workspace-relative path would be more useful, but a location can
-/// point outside the requesting session's project — `find_references`
-/// legitimately returns hits in other crates — and relativizing against the
-/// wrong root would fabricate a path that does not exist. The file name is
-/// what can be reported without inventing authority over another root.
+/// Keep only file names: references may leave the project, so relative paths would invent authority.
 fn location_to_dto(location: &crate::lsp::lsp_types::Location, root: &Path) -> LspRangeDto {
     let mut dto = range_to_dto(location.range);
     dto.path = uri_file_name(&location.uri);
@@ -1812,10 +1824,7 @@ fn document_symbol_to_dto(symbol: crate::lsp::lsp_types::DocumentSymbol) -> LspS
     LspSymbolDto {
         name: symbol.name,
         kind: symbol_kind_number(symbol.kind),
-        // `detail` is the server's own one-line qualifier. The nesting
-        // hierarchy lives in `children`, which is not flattened here: a
-        // bounded read reports the top level, and flattening would multiply
-        // the payload without a bound the caller asked for.
+        // Keep the bounded top-level detail; do not flatten nested children.
         container: symbol.detail,
         range: range_to_dto(symbol.selection_range),
     }
@@ -1860,24 +1869,11 @@ fn workspace_relative_target(root: &Path, target: &Path) -> Option<String> {
     Some(components.join("/"))
 }
 
-/// The daemon's candidate counter.
-///
-/// A candidate's revision says which version of a preview it is, and the
-/// apply path rejects a zero revision, so the counter starts at one.
+/// Start preview revisions at one because apply rejects revision zero.
 static PREVIEW_CANDIDATE_REVISION: AtomicU64 = AtomicU64::new(1);
 
-/// Mint one reviewable candidate, or none.
-///
-/// **Nothing is registered.** The apply path verifies a digest recomputed over
-/// the request's *own* patches (`src/lsp/mutation.rs:380-401`), so a candidate
-/// that travelled from here and was altered in transit fails the check. That
-/// is what lets the candidate ride in a read result instead of living in a
-/// registry — and it is what makes the bridge work in socket mode, where the
-/// frontend has no LSP tool at all.
-///
-/// `None` means "this preview is not a candidate": it carries no patch, or the
-/// material exceeds a bound the apply path would refuse anyway. The preview is
-/// still a preview.
+/// Mint no registry entry; apply recomputes the digest from request-owned patches and rejects transit changes.
+/// No patch or over-bound material yields no candidate.
 fn mint_preview_candidate(
     kind: &str,
     title: &str,
@@ -1933,12 +1929,7 @@ fn mint_preview_candidate(
     Some(candidate)
 }
 
-/// Mint the candidate for a rename preview, or none.
-///
-/// The per-file patches `egglsp` computed for the preview are carried here
-/// instead of being discarded — they were always the material the apply path
-/// needed. A truncated preview, or a file whose patch was omitted, leaves the
-/// preview a preview: a partial rename is not a rename.
+/// Carry per-file patches; missing or truncated files leave a partial preview, not an applicable rename.
 fn mint_rename_candidate(
     root: &Path,
     preview: &egglsp::RenamePreview,
@@ -1969,38 +1960,22 @@ fn mint_rename_candidate(
     )
 }
 
-/// Mint the candidates for one code-action read, or the reason each action
-/// has none.
-///
-/// The reasons are **per action**, not per result, because the causes are
-/// per action: one action can be command-only while the one beside it is
-/// perfectly applicable. A result-wide flag could only say "something was
-/// cut", and the reader would not know which.
-///
-/// The order of the checks is the order a reader needs: the server's own
-/// facts first (a command, a disabled marker), then the facts of the edit
-/// (none, incomplete), and only then this surface's own bound. Each action
-/// carries the most specific true statement about why it has no candidate.
+/// Keep candidate reasons per action so one command-only action cannot hide another applicable one.
+/// Check server state, edit completeness, then result bounds; report the most specific reason.
 fn mint_code_action_candidates(
     root: &Path,
     entries: Vec<egglsp::CodeActionEntry>,
     max_total_bytes: usize,
 ) -> Vec<LspCodeActionDto> {
     let mut actions = Vec::with_capacity(entries.len());
-    // The running total of patch bytes this result carries. The bound is on
-    // the *result*, not on each candidate: a read result travels over the
-    // wire, and several candidates in one result would each be within their
-    // own bound while the result as a whole was not.
+    // Enforce the patch-byte bound across the whole response, not per candidate.
     let mut total_bytes = 0usize;
     let mut bound_reached = false;
     for entry in entries {
         let mut candidate = None;
         let mut unavailable = None;
         if entry.has_command {
-            // The surface never runs commands, and the LSP specification has
-            // the client apply an action's edit *and then* its command.
-            // Applying the edit of a mixed action would apply half of what
-            // the action means.
+            // Never apply command-bearing actions; clients apply the command after its edit.
             unavailable = Some(LspCodeActionUnavailable::Command);
         } else if entry.disabled_reason.is_some() {
             unavailable = Some(LspCodeActionUnavailable::Disabled);
@@ -2051,12 +2026,7 @@ fn mint_code_action_candidates(
     actions
 }
 
-/// The patches a code action's preview would apply, or `None` when the
-/// preview is not complete enough to be one.
-///
-/// A truncated preview, a file whose patch was omitted, and a file outside
-/// the workspace all mean the same thing here: the change is not fully
-/// known, and a partial change is not a change the apply path can make.
+/// Return patches only for complete, contained previews; partial edits are not applicable.
 fn code_action_patches(
     root: &Path,
     entry: &egglsp::CodeActionEntry,
@@ -2110,12 +2080,7 @@ fn uri_file_name(uri: &crate::lsp::lsp_types::Uri) -> String {
         .unwrap_or_default()
 }
 
-/// The server's own numeric `SymbolKind`.
-///
-/// `SymbolKind` is `#[serde(transparent)]` over its `i32`, so the wire value
-/// is read directly rather than matched against a 26-arm table. A table here
-/// would make this protocol own a symbol taxonomy it does not define, and
-/// would silently mis-report any kind a future LSP revision adds.
+/// Preserve the server's numeric SymbolKind; do not impose a closed protocol taxonomy.
 fn symbol_kind_number(kind: crate::lsp::lsp_types::SymbolKind) -> u32 {
     serde_json::to_value(kind)
         .ok()
@@ -2124,13 +2089,7 @@ fn symbol_kind_number(kind: crate::lsp::lsp_types::SymbolKind) -> u32 {
         .unwrap_or_default()
 }
 
-/// The server's own numeric `DocumentHighlightKind` (1 = text, 2 = read,
-/// 3 = write).
-///
-/// Kept out of the protocol's vocabulary for the same reason as
-/// [`symbol_kind_number`]: the number is the server's classification, and
-/// relabelling it here would make this protocol own a taxonomy it does not
-/// define. `None` stays `None` — "the server named no kind" is not "text".
+/// Preserve numeric highlight kinds; `None` stays `None` and future server kinds remain valid.
 fn highlight_kind_number(kind: crate::lsp::lsp_types::DocumentHighlightKind) -> u32 {
     serde_json::to_value(kind)
         .ok()
@@ -2143,34 +2102,14 @@ fn highlight_kind_number(kind: crate::lsp::lsp_types::DocumentHighlightKind) -> 
 // Publication
 // ---------------------------------------------------------------------------
 
-/// How often the daemon re-reads diagnostics looking for a change.
-///
-/// Deliberately not tight. The underlying data is push-based — the language
-/// server sends `textDocument/publishDiagnostics` and egglsp caches it — so
-/// this only has to notice a change that already happened. Polling faster
-/// would burn wakeups to shorten a delay an editor does not notice.
+/// Diagnostics are push-cached; this cadence detects digest changes with coarse polling.
 pub const DIAGNOSTICS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(750);
 
-/// Read every warm client's diagnostics and publish the ones that changed.
-///
-/// Returns how many envelopes were published, so a caller — and a test — can
-/// tell "nothing changed" from "the publisher did not run".
-///
-/// Three properties are load-bearing:
-///
-/// - It walks [`LspService::existing_client_keys_for_root`] for one `root`,
-///   which lists **existing** clients only. Nothing here can start a language
-///   server, matching the warm-only rule the read path enforces. It is scoped
-///   to that root: the publisher used to walk every client in the process, so
-///   with two projects open each project's tracker recorded the *other*
-///   project's files, and every call re-walked every client.
-/// - It publishes only on a digest change. An unchanged file produces no
-///   envelope, which is what keeps a high-churn project from turning the
-///   stream into a busy loop.
+/// Publish digest changes for existing clients only; never starts a server.
 pub async fn publish_changed_diagnostics(
     daemon: &CoreDaemon,
     project_id: &str,
-    session_id: &str,
+    session_id: Option<&str>,
     root: &Path,
 ) -> usize {
     use crate::core::lsp_diagnostics_store::DiagnosticsChange;
@@ -2221,17 +2160,14 @@ pub async fn publish_changed_diagnostics(
             let Some(recorded) = recorded else {
                 continue;
             };
-            // `publish` is async and must be awaited: dropping the future
-            // would compile (with a warning) and silently publish nothing,
-            // which would look exactly like "the language server stopped
-            // reporting diagnostics".
+            // Await publish; dropping its future silently loses the event.
             daemon
                 .event_log
                 .publish(
-                    Some(session_id.to_string()),
+                    session_id.map(str::to_string),
                     None,
                     CoreEvent::LspDiagnosticsUpdated {
-                        session_id: session_id.to_string(),
+                        session_id: session_id.unwrap_or_default().to_string(),
                         project_id: project_id.to_string(),
                         file: recorded,
                     },
@@ -2243,12 +2179,7 @@ pub async fn publish_changed_diagnostics(
     published
 }
 
-/// The workspace-relative path a diagnostic URI belongs to.
-///
-/// This resolves the **full** relative path, not the file name: two files
-/// that differ only by directory must not collide as one tracker key. A URI
-/// outside `root` is skipped rather than reported under a fabricated path,
-/// because a wrong-but-present path is worse for a client than an absent one.
+/// Use full workspace-relative tracker keys; skip outside-root URIs rather than fabricate paths.
 fn diagnostics_relative_path(uri: &str, root: &Path) -> Option<String> {
     url::Url::parse(uri)
         .ok()
@@ -2309,33 +2240,39 @@ fn map_diagnostics(
 // Driver
 // ---------------------------------------------------------------------------
 
-/// One session the daemon may publish diagnostics for.
+/// One workspace root the daemon may publish diagnostics for.
 struct DiagnosticsTarget {
     project_id: String,
-    session_id: String,
+    session_id: Option<String>,
     root: PathBuf,
 }
 
+/// The target a bound local workspace adds; `None` when covered or unbound.
+fn workspace_diagnostics_target(
+    covered_roots: &[PathBuf],
+    project_id: Option<String>,
+    root: &Path,
+) -> Option<DiagnosticsTarget> {
+    if covered_roots.iter().any(|covered| covered == root) {
+        return None;
+    }
+    let project_id = project_id?;
+    Some(DiagnosticsTarget {
+        project_id,
+        session_id: None,
+        root: root.to_path_buf(),
+    })
+}
+
 impl CoreDaemon {
-    /// Start the daemon-owned diagnostics cadence.
-    ///
-    /// M013 found [`publish_changed_diagnostics`] with **zero callers**: the
-    /// store, the digest tracker, the resync authority and this cadence all
-    /// existed and nothing ran them, so every client saw a cold stream.
-    ///
-    /// Why the daemon: ADR-0011 lets a process with a workspace root start a
-    /// language server, and only a daemon-owned cadence has that root for
-    /// every live session. Why the [`SessionRuntimeRegistry`]: it holds the
-    /// sessions this daemon resolved, so a stale one is not walked forever.
-    /// It holds a [`Weak`], so the task ends with the daemon.
+    /// Start a daemon-owned cadence over resolved sessions and bound workspaces.
+    /// Weak ownership ends the task with the daemon; warm checks do not start clients.
     pub fn start_lsp_diagnostics_driver(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(DIAGNOSTICS_POLL_INTERVAL);
             // `interval` fires its first tick immediately. Discard it: at
-            // construction no session is resolved yet, and an immediate pass
-            // would walk an empty registry and look like a live one that did
-            // nothing.
+            // construction a pass would walk an empty registry.
             interval.tick().await;
             loop {
                 interval.tick().await;
@@ -2347,26 +2284,23 @@ impl CoreDaemon {
         });
     }
 
-    /// One pass of the cadence.
-    ///
-    /// Separate from the loop so a test can drive exactly one pass instead of
-    /// sleeping through a real interval — and so "the publisher is wired" is
-    /// an assertion rather than a hope about timing.
+    /// Separate pass lets tests drive one iteration without waiting for an interval.
     pub async fn publish_diagnostics_once(&self) {
         let Ok(service) = self.lsp_service() else {
             return;
         };
         for target in self.diagnostics_targets(&service).await {
-            publish_changed_diagnostics(self, &target.project_id, &target.session_id, &target.root)
-                .await;
+            publish_changed_diagnostics(
+                self,
+                &target.project_id,
+                target.session_id.as_deref(),
+                &target.root,
+            )
+            .await;
         }
     }
 
-    /// Live sessions whose workspace already has at least one warm client.
-    ///
-    /// The warm check is what keeps this cheap and honest: a session with no
-    /// warm client has nothing to publish, and asking for its diagnostics
-    /// would walk a client list that cannot contain it.
+    /// Publish for warm clients in live sessions and bound workspaces, including editor-only workspaces.
     async fn diagnostics_targets(&self, service: &Arc<LspService>) -> Vec<DiagnosticsTarget> {
         let mut targets = Vec::new();
         for session_id in self.sessions.list_sessions() {
@@ -2388,9 +2322,31 @@ impl CoreDaemon {
             }
             targets.push(DiagnosticsTarget {
                 project_id: runtime.project_id.clone(),
-                session_id: runtime.session_id.clone(),
+                session_id: Some(runtime.session_id.clone()),
                 root: runtime.workspace_root.clone(),
             });
+        }
+        let covered: Vec<PathBuf> = targets.iter().map(|target| target.root.clone()).collect();
+        let Ok(records) = self.workspaces.list(false).await else {
+            return targets;
+        };
+        for record in records {
+            if !record.target.is_local() {
+                continue;
+            }
+            if service
+                .existing_client_keys_for_root(&record.canonical_root)
+                .await
+                .is_empty()
+            {
+                continue;
+            }
+            let project_id = self.workspace_project_id(record.id.as_str()).await;
+            if let Some(target) =
+                workspace_diagnostics_target(&covered, project_id, &record.canonical_root)
+            {
+                targets.push(target);
+            }
         }
         targets
     }
@@ -2401,17 +2357,8 @@ impl CoreDaemon {
 // ---------------------------------------------------------------------------
 
 impl CoreDaemon {
-    /// Subscribe to a project's LSP diagnostics stream.
-    ///
-    /// The gate is `direct_project + file.read`, enforced by the same
-    /// `authorize_request` preamble every other request gets — so this
-    /// handler adds no authorization logic of its own. The gate lives in
-    /// `operation_descriptor` precisely so that it cannot be forgotten here.
-    ///
-    /// This is a dedicated request rather than a flag on `ProjectionSubscribe`
-    /// because the generic subscribe is `Opaque + project.observe`, which
-    /// cannot express `file.read`. Reusing it would disclose source messages,
-    /// code, and snippets to a principal that may only observe.
+    /// Subscribe under direct_project + file.read through standard authorization.
+    /// Separate from ProjectionSubscribe (project.observe), which may expose source to observers.
     pub(crate) async fn lsp_diagnostics_subscribe(
         &self,
         request: codegg_protocol::lsp::LspDiagnosticsSubscribeRequestDto,
@@ -2603,16 +2550,26 @@ mod diagnostics_readiness_tests {
         );
         assert!(result.files.is_empty());
     }
+
+    #[test]
+    fn a_bound_workspace_publishes_without_a_session_unless_a_session_covers_it() {
+        let root = PathBuf::from("/tmp/workspace");
+        let covered = vec![root.clone()];
+
+        assert!(workspace_diagnostics_target(&covered, Some("project-1".into()), &root).is_none());
+        assert!(
+            workspace_diagnostics_target(&[], None, &root).is_none(),
+            "an unbound workspace has no project to attribute the event to"
+        );
+        let target = workspace_diagnostics_target(&[], Some("project-1".into()), &root)
+            .expect("an uncovered bound workspace is a target");
+        assert_eq!(target.project_id, "project-1");
+        assert_eq!(target.session_id, None);
+        assert_eq!(target.root, root);
+    }
 }
 
-/// The candidate the daemon mints for a preview.
-///
-/// The apply path recomputes the candidate's digest over the request's *own*
-/// patches and refuses a mismatch. So the digest the daemon mints has to be
-/// computable from the candidate's own fields — the same path strings, the
-/// same patch text, the same base hashes. If the daemon ever computed the
-/// digest over one set of strings and published another, every editor apply
-/// would be refused by the daemon with no clue why.
+/// Digest binds candidate paths, patches, and base hashes; apply recomputes it and rejects mismatches.
 #[cfg(test)]
 mod preview_candidate_tests {
     use super::*;
@@ -2864,10 +2821,7 @@ mod preview_candidate_tests {
 
     #[test]
     fn a_command_bearing_action_gets_no_candidate() {
-        // The surface never runs commands, and the LSP specification applies
-        // an action's edit *and then* its command. An action that carries a
-        // command is never applied here — not even one that also carries an
-        // edit, which would be half of what the action means.
+        // Never apply command-bearing actions; applying only their edit would be partial.
         let (dir, file) = code_action_workspace();
         let mut entry = code_action_entry("Run the tests", &file, "@@ -1 +1 @@\n-a\n+b\n");
         entry.has_command = true;

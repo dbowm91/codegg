@@ -1,4 +1,4 @@
-//! The generated storage catalog (M006).
+//! The generated storage catalog.
 //!
 //! Running the real chain one step at a time against a private temporary
 //! database is the only way to attribute a table to the migration that created

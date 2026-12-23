@@ -1,0 +1,51 @@
+{
+  "milestone": "C003",
+  "verdict": "live behavior verified; workspace gate pending",
+  "recorded_at": "2026-12-04T13:22:25Z",
+  "run_dir": "plans/closure/sessionless-workspace-authority-corrective/receipts/c003-20261204T124428Z-e8b46d2",
+  "tui_test_session": "c003-124428",
+  "launch": {
+    "program": "target/debug/codegg",
+    "args": [
+      "--no-session",
+      "--cwd",
+      "plans/closure/sessionless-workspace-authority-corrective/receipts/c003-20261204T124428Z-e8b46d2/workspace"
+    ],
+    "backend": "xtermjs",
+    "size": {
+      "cols": 150,
+      "rows": 45
+    }
+  },
+  "isolation": {
+    "workspace": "plans/closure/sessionless-workspace-authority-corrective/receipts/c003-20261204T124428Z-e8b46d2/workspace",
+    "fresh_workspace_marker": ".fresh-workspace-marker",
+    "isolated_home": "plans/closure/sessionless-workspace-authority-corrective/receipts/c003-20261204T124428Z-e8b46d2/home",
+    "isolated_home_marker": ".isolated-home-marker",
+    "daemon_home": "/tmp/c003d-124428",
+    "data_home": "/tmp/c003b-124428"
+  },
+  "workspace": {
+    "workspace_id": "f0ac29f9-1cce-47c6-a1c9-e073a878b42b",
+    "registered": true
+  },
+  "visible_evidence": {
+    "chat_session": "none (Session panel says 'no session')",
+    "shell_prompt": "bash-3.2$",
+    "command": "echo Z9",
+    "output": "Z9",
+    "expectation_exit_code": 0
+  },
+  "pty_spawn": {
+    "log": "/tmp/c003d-124428/daemon.log",
+    "timestamp": "2026-12-04T12:56:52.240171Z",
+    "workspace_id": "f0ac29f9-1cce-47c6-a1c9-e073a878b42b",
+    "child_pid": 83708
+  },
+  "files": {
+    "frame_svg": "frame-150x45.svg",
+    "frame_text": "frame-150x45.txt",
+    "commands": "commands.jsonl"
+  },
+  "note": "Longer marker attempts timed out while input/focus and narrow-pane clipping were being diagnosed. They are not treated as success evidence. The short Z9 token is visible and was asserted separately in the final frame."
+}

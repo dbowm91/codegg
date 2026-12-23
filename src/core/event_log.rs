@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 
 use crate::protocol::core::{CoreEvent, EventEnvelope, PROTOCOL_VERSION};
 
@@ -13,11 +13,21 @@ pub trait ProjectionSink: Send + Sync {
     fn publish(
         &self,
         envelope: EventEnvelope<CoreEvent>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<u64>> + Send + 'static>>;
+}
+
+struct PendingProjectionEnvelope {
+    envelope: EventEnvelope<CoreEvent>,
+    completion: Option<oneshot::Sender<Option<u64>>>,
 }
 
 /// Apply the event-log session and include-global filter to one event.
+///
+/// Attention notifications are live-only: they never pass the replay filter.
 pub fn event_matches_filter(filter: &EventFilter, event: &EventEnvelope<CoreEvent>) -> bool {
+    if matches!(&event.payload, CoreEvent::AttentionNotification { .. }) {
+        return false;
+    }
     match (&filter.session_id, filter.include_global) {
         (Some(sid), true) => {
             event.session_id.as_deref() == Some(sid.as_str()) || event.session_id.is_none()
@@ -29,6 +39,9 @@ pub fn event_matches_filter(filter: &EventFilter, event: &EventEnvelope<CoreEven
 
 /// Filter raw transport delivery, including its sessionless-event allowlist.
 pub fn event_matches_raw_filter(filter: &EventFilter, event: &EventEnvelope<CoreEvent>) -> bool {
+    if matches!(&event.payload, CoreEvent::AttentionNotification { .. }) {
+        return true;
+    }
     event_matches_filter(filter, event)
         && match event.session_id.as_deref() {
             Some(_) => true,
@@ -41,6 +54,12 @@ pub fn event_matches_raw_filter(filter: &EventFilter, event: &EventEnvelope<Core
                     | CoreEvent::ProjectDeleted { .. }
                     | CoreEvent::ProjectUpdated { .. }
                     | CoreEvent::ProjectHealthChanged { .. }
+                    | CoreEvent::RemoteHostStatusChanged { .. }
+                    | CoreEvent::RemoteHostRemoved { .. }
+                    | CoreEvent::FileChanged {
+                        workspace_id: Some(_),
+                        ..
+                    }
             ),
         }
 }
@@ -49,7 +68,7 @@ pub fn event_matches_raw_filter(filter: &EventFilter, event: &EventEnvelope<Core
 /// High-value events: turn lifecycle, tool lifecycle, permissions, questions,
 /// subagent lifecycle, errors. Deltas and snapshots are excluded.
 ///
-/// M006-B decision: `LspDiagnosticsUpdated` is deliberately **absent**, so
+/// Decision: `LspDiagnosticsUpdated` is deliberately **absent**, so
 /// diagnostics are not persisted. It is a per-file replace-set that the
 /// authoritative `LspDiagnosticsGet` can always re-derive, and ADR-0008's
 /// ruling that preview and diagnostic state stay bounded and non-durable
@@ -87,7 +106,11 @@ pub struct EventLog {
     tx: broadcast::Sender<EventEnvelope<CoreEvent>>,
     capacity: usize,
     pool: Option<sqlx::SqlitePool>,
-    projection_sink: Option<mpsc::Sender<EventEnvelope<CoreEvent>>>,
+    projection_sink: Option<mpsc::Sender<PendingProjectionEnvelope>>,
+    terminal_projection_seqs: Mutex<VecDeque<(u64, u64)>>,
+    /// Live repos-panel activity observer (ADR-0103 D6), installed by the
+    /// daemon so every published turn/subagent event updates it exactly once.
+    repos_activity: Option<Arc<super::repos_activity::ReposActivityRegistry>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -107,6 +130,8 @@ impl EventLog {
             capacity,
             pool: None,
             projection_sink: None,
+            terminal_projection_seqs: Mutex::new(VecDeque::new()),
+            repos_activity: None,
         }
     }
 
@@ -119,17 +144,31 @@ impl EventLog {
             capacity,
             pool: Some(pool),
             projection_sink: None,
+            terminal_projection_seqs: Mutex::new(VecDeque::new()),
+            repos_activity: None,
         }
+    }
+
+    /// Install the live repos-panel activity observer. Every event published
+    /// through this log updates it before reaching subscribers.
+    pub fn install_repos_activity(
+        &mut self,
+        activity: Arc<super::repos_activity::ReposActivityRegistry>,
+    ) {
+        self.repos_activity = Some(activity);
     }
 
     /// Install a projection replay sink. The sink receives every envelope
     /// published through this log, exactly once per envelope.
     pub fn install_projection_sink(&mut self, sink: Arc<dyn ProjectionSink>) {
         const PROJECTION_QUEUE_CAPACITY: usize = 1024;
-        let (tx, mut rx) = mpsc::channel(PROJECTION_QUEUE_CAPACITY);
+        let (tx, mut rx) = mpsc::channel::<PendingProjectionEnvelope>(PROJECTION_QUEUE_CAPACITY);
         tokio::spawn(async move {
-            while let Some(envelope) = rx.recv().await {
-                sink.publish(envelope).await;
+            while let Some(pending) = rx.recv().await {
+                let session_seq = sink.publish(pending.envelope).await;
+                if let Some(completion) = pending.completion {
+                    let _ = completion.send(session_seq);
+                }
             }
         });
         self.projection_sink = Some(tx);
@@ -151,6 +190,10 @@ impl EventLog {
             turn_id: turn_id.clone(),
             payload,
         };
+
+        if let Some(activity) = &self.repos_activity {
+            activity.observe(&envelope.payload);
+        }
 
         {
             let mut ring = self.ring.lock().await;
@@ -198,12 +241,34 @@ impl EventLog {
         }
 
         // Projection replay sink: invoked exactly once per published envelope.
-        // The sink observes the canonical envelope and routes accepted events
-        // into `projection_event` storage. `ProjectionStreamEvent` itself is
-        // classified `Internal` by the safe-publication gate and never recurses.
+        // Terminal events wait for their session-stream seq so the reaper can checkpoint it.
         if let Some(ref sink) = self.projection_sink {
-            match sink.try_send(envelope.clone()) {
-                Ok(()) => {}
+            let terminal = matches!(
+                &envelope.payload,
+                CoreEvent::TurnCompleted { .. } | CoreEvent::TurnFailed { .. }
+            );
+            let (completion, completed) = if terminal {
+                let (tx, rx) = oneshot::channel();
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
+            };
+            let pending = PendingProjectionEnvelope {
+                envelope: envelope.clone(),
+                completion,
+            };
+            match sink.try_send(pending) {
+                Ok(()) => {
+                    if let Some(completed) = completed {
+                        if let Ok(Some(session_seq)) = completed.await {
+                            let mut receipts = self.terminal_projection_seqs.lock().await;
+                            receipts.push_back((seq, session_seq));
+                            while receipts.len() > self.capacity {
+                                receipts.pop_front();
+                            }
+                        }
+                    }
+                }
                 Err(mpsc::error::TrySendError::Full(_)) => {
                     tracing::warn!(
                         event_seq = seq,
@@ -223,6 +288,17 @@ impl EventLog {
         seq
     }
 
+    /// Read the durable session-stream sequence assigned to one terminal
+    /// core event. The receipt is retained only within the event-log bound.
+    pub(crate) async fn terminal_projection_seq(&self, core_seq: u64) -> Option<u64> {
+        self.terminal_projection_seqs
+            .lock()
+            .await
+            .iter()
+            .rev()
+            .find_map(|(seq, projection_seq)| (*seq == core_seq).then_some(*projection_seq))
+    }
+
     /// Subscribe to live events.
     pub fn subscribe(&self) -> broadcast::Receiver<EventEnvelope<CoreEvent>> {
         self.tx.subscribe()
@@ -236,7 +312,7 @@ impl EventLog {
     /// Returns `false` for pool-less logs. A `false` result is advisory:
     /// two daemons may still race to publish; duplicates carry the
     /// identical notice id/status and consumers dedupe by notice id, so
-    /// the race is benign (see ADR-0031 §Decision.4/5).
+    /// the race is benign (see ADR-0031 Decision.4/5).
     pub async fn has_persisted_background_completion(&self, notice_id: &str) -> bool {
         let Some(ref pool) = self.pool else {
             return false;
@@ -864,6 +940,156 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_sessionless_file_change_is_delivered_only_when_it_names_a_workspace() {
+        let log = EventLog::new(100);
+        let mut rx = log.subscribe();
+        log.publish(
+            None,
+            None,
+            CoreEvent::FileChanged {
+                path: "src/lib.rs".into(),
+                action: "Modified".into(),
+                workspace_id: Some("workspace-a".into()),
+            },
+        )
+        .await;
+        log.publish(
+            None,
+            None,
+            CoreEvent::FileChanged {
+                path: "src/lib.rs".into(),
+                action: "Modified".into(),
+                workspace_id: None,
+            },
+        )
+        .await;
+
+        let scoped = rx.recv().await.unwrap();
+        let unscoped = rx.recv().await.unwrap();
+        let filter = EventFilter {
+            session_id: Some("s1".into()),
+            client_id: None,
+            include_global: true,
+        };
+        assert!(
+            event_matches_raw_filter(&filter, &scoped),
+            "a sessionless change that names its workspace reaches a raw subscriber"
+        );
+        assert!(
+            !event_matches_raw_filter(&filter, &unscoped),
+            "a sessionless change with no workspace identity is never broadcast"
+        );
+    }
+
+    #[test]
+    fn remote_host_events_are_raw_allowlisted_live_only_and_never_persisted() {
+        let status = CoreEvent::RemoteHostStatusChanged {
+            host_id: "rh_1".into(),
+            status: "error".into(),
+            status_detail: Some("auth_failed".into()),
+            unauthenticated_fingerprints: Vec::new(),
+        };
+        let removed = CoreEvent::RemoteHostRemoved {
+            host_id: "rh_1".into(),
+        };
+        assert!(!should_persist(&status));
+        assert!(!should_persist(&removed));
+        assert!(!event_matches_filter(
+            &EventFilter {
+                session_id: Some("s1".into()),
+                client_id: None,
+                include_global: false,
+            },
+            &crate::protocol::core::EventEnvelope {
+                protocol_version: crate::protocol::core::PROTOCOL_VERSION,
+                event_seq: 1,
+                timestamp_ms: 0,
+                session_id: None,
+                turn_id: None,
+                payload: status.clone(),
+            }
+        ));
+        assert!(event_matches_raw_filter(
+            &EventFilter::default(),
+            &crate::protocol::core::EventEnvelope {
+                protocol_version: crate::protocol::core::PROTOCOL_VERSION,
+                event_seq: 1,
+                timestamp_ms: 0,
+                session_id: None,
+                turn_id: None,
+                payload: status,
+            }
+        ));
+        assert!(event_matches_raw_filter(
+            &EventFilter::default(),
+            &crate::protocol::core::EventEnvelope {
+                protocol_version: crate::protocol::core::PROTOCOL_VERSION,
+                event_seq: 2,
+                timestamp_ms: 0,
+                session_id: None,
+                turn_id: None,
+                payload: removed,
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn attention_notifications_are_raw_live_only_and_never_persisted() {
+        let attention = CoreEvent::AttentionNotification {
+            session_id: "session-beta".into(),
+            project_id: "project-beta".into(),
+            class: crate::protocol::core::AttentionClass::AgentQuestion,
+            label: "Beta Project / Beta Session".into(),
+        };
+        assert!(!should_persist(&attention));
+
+        let log = EventLog::new(10);
+        let mut rx = log.subscribe();
+        log.publish(Some("session-beta".into()), None, attention.clone())
+            .await;
+        let envelope = rx.recv().await.expect("live attention envelope");
+        let foreign = EventFilter {
+            session_id: Some("session-alpha".into()),
+            client_id: None,
+            include_global: true,
+        };
+        let global_only = EventFilter {
+            session_id: None,
+            client_id: None,
+            include_global: false,
+        };
+        let origin = EventFilter {
+            session_id: Some("session-beta".into()),
+            client_id: None,
+            include_global: true,
+        };
+
+        assert!(event_matches_raw_filter(&foreign, &envelope));
+        assert!(event_matches_raw_filter(&global_only, &envelope));
+        assert!(!event_matches_filter(&foreign, &envelope));
+        assert!(!event_matches_filter(&global_only, &envelope));
+        assert!(!event_matches_filter(&origin, &envelope));
+        assert!(log.replay_from(0, &origin).await.is_empty());
+        assert!(log
+            .replay_ring_from_any(0, &[origin.clone(), foreign.clone()])
+            .await
+            .is_empty());
+
+        let pool = in_memory_pool().await;
+        let persistent = EventLog::new_with_pool(10, pool.clone());
+        persistent
+            .publish(Some("session-beta".into()), None, attention)
+            .await;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM core_event_log WHERE event_type = 'attention_notification'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count query");
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
     async fn subscriber_receives_live_events() {
         let log = EventLog::new(100);
         let mut rx = log.subscribe();
@@ -986,7 +1212,7 @@ mod tests {
             .await;
         }
         // current_seq is 5, ring covers 3..=5. Asking for from_event_seq=0
-        // means we need event 1, which the ring no longer has.
+        // means we need event 1, which the ring lacks.
         assert!(!log.covers_from(0).await);
         // Asking for from_event_seq=2 means we need event 3, which the
         // ring still has (front of ring is 3).

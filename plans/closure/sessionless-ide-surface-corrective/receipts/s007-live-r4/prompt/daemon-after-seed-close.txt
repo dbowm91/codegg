@@ -1,0 +1,13 @@
+Daemon is running
+  Daemon ID: codegg-57e12cac
+  Generation: 39bb9777-7294-40e2-b4a1-19339ffed757
+  PID: 55135
+  Started: 2026-12-15T02:35:52.198414+00:00
+  Protocol: v2
+  Binary: 0.1.0
+  Endpoint: unix:///Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/pd/core.sock
+  Uptime: 4s
+  Active sessions: 1
+  Connected clients: 1
+    Session: 291f5405 (Idle)
+  Scratch: 0 tree(s), 0 B

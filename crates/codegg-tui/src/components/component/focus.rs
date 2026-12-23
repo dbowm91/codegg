@@ -163,6 +163,11 @@ impl FocusManager {
 
     pub fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
         if key.code == crossterm::event::KeyCode::Tab {
+            if let Some(top) = self.stack.back_mut() {
+                if top.handles_tab() {
+                    return top.handle_key(key);
+                }
+            }
             return self.handle_tab(
                 key.modifiers
                     .contains(crossterm::event::KeyModifiers::SHIFT),
@@ -238,11 +243,24 @@ mod tests {
         dialog_type: DialogType,
         focused: usize,
         focusable: usize,
+        owns_tab: bool,
+        tab_seen: bool,
     }
 
     impl Component for StubComponent {
-        fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
+        fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+
+        fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
+            if key.code == crossterm::event::KeyCode::Tab {
+                self.tab_seen = true;
+            }
             None
+        }
+
+        fn handles_tab(&self) -> bool {
+            self.owns_tab
         }
 
         fn update(&mut self, _msg: TuiMsg) -> Option<TuiMsg> {
@@ -277,6 +295,8 @@ mod tests {
             dialog_type,
             focused: 0,
             focusable,
+            owns_tab: false,
+            tab_seen: false,
         })
     }
 
@@ -374,6 +394,27 @@ mod tests {
     }
 
     #[test]
+    fn tab_is_forwarded_when_the_component_owns_tab_fields() {
+        let mut focus = FocusManager::new();
+        focus.push(Box::new(StubComponent {
+            dialog_type: DialogType::Ssh,
+            focused: 0,
+            focusable: 3,
+            owns_tab: true,
+            tab_seen: false,
+        }));
+        focus.handle_key(KeyEvent::from(crossterm::event::KeyCode::Tab));
+        assert_eq!(
+            focus.top().unwrap().focused_index(),
+            0,
+            "the focus ring must not rotate for a component that owns Tab"
+        );
+        assert!(focus
+            .with_dialog::<StubComponent, _>(DialogType::Ssh, |component| { component.tab_seen })
+            .unwrap());
+    }
+
+    #[test]
     fn nested_modal_pop_restores_underlying_component_focus() {
         let mut focus = FocusManager::new();
         focus.push(stub(DialogType::Help));
@@ -397,5 +438,19 @@ mod tests {
             })
             .is_some());
         assert_eq!(focus.top().unwrap().focused_index(), 2);
+    }
+
+    #[test]
+    fn active_dialog_type_follows_the_stack_for_distinct_panel_identities() {
+        let mut focus = FocusManager::new();
+        focus.push(stub(DialogType::Control));
+        focus.push(stub(DialogType::Team));
+        focus.push(stub(DialogType::Queue));
+
+        assert_eq!(focus.active_dialog_type(), DialogType::Queue);
+        focus.pop();
+        assert_eq!(focus.active_dialog_type(), DialogType::Team);
+        focus.pop();
+        assert_eq!(focus.active_dialog_type(), DialogType::Control);
     }
 }

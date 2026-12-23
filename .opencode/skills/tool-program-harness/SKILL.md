@@ -82,7 +82,7 @@ protocol remains the baseline headless transport for harness evidence.
 
 `--mode native` is a thin client: it shells out to
 `cargo test -p codegg --test tool_programs -- tool_program_m015_daemon_failpoints`
-(`scripts/e2e/tool_program_harness.py:280`), the bounded real-process
+(`scripts/e2e/tool_program_harness.py`), the bounded real-process
 production suite. `--mode scripted` runs that native step too, after the
 four deterministic binaries. The older inline core-stdio client (SHA-256
 source staging, `JobSubmit`, `ToolProgramList`/`ToolProgramInspect`/
@@ -92,7 +92,7 @@ documentation after an unconditional `return`.
 Those artifact paths are production, not harness-owned:
 `src/tool/tool_program_source.rs` persists an immutable SHA-256 source
 reference under `.codegg/tool_program_sources/` and the executor verifies
-the digest before parsing; `src/tool/tool_program_ledger.rs:94` writes
+the digest before parsing; `src/tool/tool_program_ledger.rs` (`ToolProgramLedger`) writes
 only bounded redacted call summaries under `.codegg/tool_program_calls/`.
 Raw source, arguments, and result bodies are not part of the public
 inspection response (`ToolProgramDetail` in
@@ -130,7 +130,7 @@ Each scenario has:
 ## Resource Convergence
 
 Measured per scenario by `ResourceSnapshot`
-(`tests/tool_programs/tool_program_resource_convergence.inc:19`):
+(``tests/tool_programs/tool_program_resource_convergence.inc``):
 
 - `tasks_spawned` — no leaked tasks
 - `calls_completed` — should equal expected call count
@@ -165,7 +165,7 @@ When running for closure evidence:
 | `tests/tool_programs/tool_program_chaos.inc` | Deterministic fault injection, 13 tests |
 | `tests/tool_programs/tool_program_resource_convergence.inc` | Resource baseline/final probes, 10 tests |
 | `tests/tool_programs/tool_program_model_behavior.inc` | Scripted model behavior and direct/programmatic metric validation, 14 tests |
-| `tests/tool_programs/tool_program_m015_daemon_failpoints.inc` | Real-process production suite run by `--mode native` |
+| `tests/tool_programs/` | Real-process production suite run by `--mode native` |
 | `scripts/e2e/tool_program_harness.py` | External harness runner (scripted/native/eggpool/acp) |
 
 ## See Also
@@ -184,65 +184,4 @@ When running for closure evidence:
 
 ## Source verification
 
-Verified 2026-10-06 against `scripts/e2e/tool_program_harness.py`,
-`tests/tool_programs/tool_program_scenarios.inc`, `tests/tool_programs/tool_program_chaos.inc`,
-`tests/tool_programs/tool_program_resource_convergence.inc`,
-`tests/tool_programs/tool_program_model_behavior.inc`,
-`tests/tool_programs/tool_program_m015_daemon_failpoints.inc`,
-`src/tool/tool_program_source.rs`, `src/tool/tool_program_ledger.rs`,
-`crates/codegg-protocol/src/projection/dto.rs`, and
-`architecture/tool_programs.md`. Confirmed correct as written: the four
-CLI modes and their arguments, the `--no-model-fallback` and
-`CODEGG_EGGPOOL_CONNECTION_ID` preconditions, the `run_acp_mode`
-SKIPPED placeholder, the `Scenario` field list, all five broker names and
-their test files, and the four test counts. Rewrote "Native source and
-inspection artifacts": native mode is a `cargo test` wrapper for
-`tool_program_m015_daemon_failpoints` and the old inline client is
-unreachable after the `return` at
-`scripts/e2e/tool_program_harness.py:293`. Removed the `completed_calls`
-bullet (it is a test name, not a `ResourceSnapshot` field) and the
-`.gitignore` "captured response files" claim (the harness writes nothing
-outside `.codegg/`, which `.gitignore` already excludes wholesale).
-
-Second pass (2026-10-23): re-verified against
-`scripts/e2e/tool_program_harness.py`,
-`tests/tool_programs/{tool_program_scenarios,tool_program_chaos,tool_program_resource_convergence,tool_program_model_behavior,tool_program_m015_daemon_failpoints}.inc`,
-`src/tool/tool_program_source.rs`, `src/tool/tool_program_ledger.rs`,
-`crates/codegg-protocol/src/projection/dto.rs`, `src/acp.rs`, and
-`architecture/tool_programs.md`.
-
-Confirmed unchanged: the four test counts in the Test Files table — 13
-(`tool_program_scenarios`), 13 (`tool_program_chaos`), 10
-(`tool_program_resource_convergence`), 14 (`tool_program_model_behavior`) —
-measured by counting test attributes; `ResourceSnapshot` at
-`tests/tool_programs/tool_program_resource_convergence.inc:19`; the ledger's
-bounded-call directory at `src/tool/tool_program_ledger.rs:94`
-(`.codegg/tool_program_calls`); the native shell-out at
-`scripts/e2e/tool_program_harness.py:280`; the unreachable legacy inline
-client after the `return` at `:288-292`; the `run_acp_mode` SKIPPED
-placeholder; and the distinction between the tool-program harness transport
-and the separate `codegg acp` frontend (`src/acp.rs`,
-`architecture/acp.md`).
-
-Corrected: all four `cargo test --test <member>` commands and the
-`cargo test -p codegg --test tool_program_m015_daemon_failpoints` reference
-named targets that do not exist — the five members live in the
-`tool_programs` family, so the old form selected zero tests and exited 0.
-They now read `cargo test --test tool_programs -- <member>`. Added the
-missing `## See Also` section and a `tags` list to the frontmatter (the
-guard checks `name` and `description`; `tags` keeps this file consistent with
-the other skills).
-
-Fixed 2026-10-23 (source side): the harness script itself built the stale
-command. `run_cargo_test` assembled
-`["cargo", "test", "-p", "codegg", "--test", test_name]`, which is exactly the
-family-member form this pass corrected in the skill — so every harness mode
-that shells out to cargo invoked a non-existent test target. Confirmed against
-the live toolchain: `cargo test -p codegg --test tool_program_scenarios`
-fails immediately with `error: no test target named 'tool_program_scenarios'
-in 'codegg' package`, because `--test` names the **target** and the only
-declared target is the `tool_programs` family. The command now names the
-family and filters by member —
-`cargo test -p codegg --test tool_programs -- <member> --test-threads=1` —
-with the target held in a named `TOOL_PROGRAM_TEST_TARGET` constant so the
-family/target split is explicit at the call site.
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

@@ -12,7 +12,7 @@
 //! highlight — both from the shared `PanelChrome`, so this panel's edge cannot
 //! disagree with the other four.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{buffer::Buffer, layout::Rect};
 
 use crate::app::TuiMsg;
@@ -26,6 +26,20 @@ use super::{PanelCtx, PanelHints, PanelKey, SidePanel, SidePanelId};
 /// Session projection panel. Stateless — all view state lives in
 /// `SidebarWidget`.
 pub struct SessionPanel;
+
+fn section_editor_key(key: KeyEvent) -> Option<PanelKey> {
+    (key.code == KeyCode::Char('e') && key.modifiers == KeyModifiers::NONE)
+        .then_some(PanelKey::Intent(TuiMsg::OpenSessionPanelSections))
+}
+
+fn toggle_focused_row(ctx: &mut PanelCtx<'_>) -> PanelKey {
+    match ctx.session.toggle_focused() {
+        SidebarActivation::InsertSnippet(title) => PanelKey::Intent(TuiMsg::Snippet(
+            crate::commands::snippet::SnippetIntent::InsertTitle { title },
+        )),
+        _ => PanelKey::Consumed,
+    }
+}
 
 impl SidePanel for SessionPanel {
     fn id(&self) -> SidePanelId {
@@ -53,8 +67,8 @@ impl SidePanel for SessionPanel {
             HintLine::new()
                 .push("SESSIONS", "")
                 .push("jk", "move")
-                .push("↵", "open")
-                .push("space", "fold")
+                .push("↵", "open/fold")
+                .push("e", "sections")
                 .push("hl", "collapse/expand")
                 .push("⇧S", "panel")
                 .render(0)
@@ -67,6 +81,9 @@ impl SidePanel for SessionPanel {
         action: Option<InputAction>,
         ctx: &mut PanelCtx<'_>,
     ) -> PanelKey {
+        if let Some(intent) = section_editor_key(key) {
+            return intent;
+        }
         match action {
             Some(InputAction::NavigateUp) => ctx.session.focus_prev(),
             Some(InputAction::NavigateDown) => ctx.session.focus_next(),
@@ -74,24 +91,20 @@ impl SidePanel for SessionPanel {
             Some(InputAction::PageDown) => ctx.session.focus_page_next(ctx.area),
             Some(InputAction::Left) => ctx.session.collapse_or_parent(),
             Some(InputAction::Right) => ctx.session.expand_focused(),
-            // Normal-mode Space is the sidebar toggle row and Enter is
-            // `Send`; both act on the focused row, which is why they are
-            // matched separately rather than through one action.
+            // Normal-mode Space toggles the focused row; Enter (`Send`) activates it.
             Some(InputAction::ToggleSection) | Some(InputAction::FocusSidebar)
                 if key.code == KeyCode::Char(' ') =>
             {
-                ctx.session.toggle_focused();
+                return toggle_focused_row(ctx);
             }
-            Some(InputAction::ToggleSection) => ctx.session.toggle_focused(),
+            Some(InputAction::ToggleSection) => return toggle_focused_row(ctx),
             Some(InputAction::Send) => {
                 return match ctx.session.activate_focused() {
-                    SidebarActivation::ToggleSection | SidebarActivation::ToggleAgentNode(_) => {
+                    SidebarActivation::ToggleSection => {
                         ctx.session.toggle_focused();
                         PanelKey::Consumed
                     }
-                    SidebarActivation::InspectRun(run_id) => {
-                        PanelKey::Intent(TuiMsg::OpenRunDetail { run_id })
-                    }
+                    SidebarActivation::OpenMcp => PanelKey::Intent(TuiMsg::OpenMcpDialog),
                     // Opens the addressed subagent as a tab in the main buffer.
                     // Routed as an `Intent` rather than applied here: the panel
                     // does not own the tab set, and calling into the app
@@ -103,6 +116,10 @@ impl SidePanel for SessionPanel {
                     SidebarActivation::InspectJob(job_id) => {
                         PanelKey::Intent(TuiMsg::OpenJobDetail { job_id })
                     }
+                    SidebarActivation::InsertSnippet(title) => PanelKey::Intent(TuiMsg::Snippet(
+                        crate::commands::snippet::SnippetIntent::InsertTitle { title },
+                    )),
+                    SidebarActivation::Skill(name) => PanelKey::Intent(TuiMsg::Skill { name }),
                     SidebarActivation::None => PanelKey::Consumed,
                 };
             }
@@ -112,5 +129,45 @@ impl SidePanel for SessionPanel {
         }
         ctx.session.ensure_focused_visible(ctx.area);
         PanelKey::Consumed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_e_is_consumed_as_the_section_editor_open_intent() {
+        use ratatui::layout::Rect;
+        use std::sync::Arc;
+
+        let theme = Arc::new(crate::theme::Theme::default());
+        let mut session = crate::components::sidebar::SidebarWidget::new(Arc::clone(&theme));
+        let mut chat = crate::app::state::ChatState::default();
+        let mut terminal = crate::interactive_terminal::InteractiveTerminalController::new();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut ctx = PanelCtx {
+            theme,
+            now_ms: 0,
+            session: &mut session,
+            chat: &mut chat,
+            terminal: &mut terminal,
+            vim_mode: false,
+            keymap: None,
+            chat_project: None,
+            area,
+            focused: true,
+            input_mode: crate::input::InputMode::Normal,
+            caret_blink_on: true,
+        };
+        let mut panel = SessionPanel;
+        assert_eq!(
+            panel.handle_key(
+                KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+                None,
+                &mut ctx,
+            ),
+            PanelKey::Intent(TuiMsg::OpenSessionPanelSections)
+        );
     }
 }

@@ -1,22 +1,18 @@
-//! Rendering and view-model preparation for the TUI.
-//!
-//! This module owns the synchronous presentation pass. It may read cached
-//! application state and prepare ratatui widgets, but it must not perform
-//! filesystem, daemon, network, process, or other blocking work.
+//! Rendering and view-model preparation for the TUI. Owns the synchronous
+//! presentation pass: reads cached state and prepares widgets, but performs no
+//! filesystem, daemon, network, or blocking work.
 
 use super::*;
 use crate::app::state::subagents::SubagentRow;
 use crate::app::state::tasks::{is_live_state, TaskRow};
 use crate::components::hint_line::HintLine;
+use crate::components::section::Section;
 use crate::layout::FrameClaims;
 use crate::panels::{PanelPlacement, SidePanelId};
 use ratatui::style::Color;
 
-/// One overlay row, ellipsized to the strip width.
-///
-/// Wrapping is deliberately avoided: the overlay's height is computed once in
-/// `tasks_strip_height`, so a wrapped line would paint into the next row and a
-/// long job summary would silently corrupt the block below it.
+/// One overlay row, ellipsized to the strip width. Wrapping is avoided because
+/// `tasks_strip_height` computes height once; a wrapped line would corrupt below.
 fn strip_line<'a>(
     theme: &'a crate::theme::Theme,
     width: u16,
@@ -34,15 +30,8 @@ fn strip_line<'a>(
     ])
 }
 
-/// [`strip_line`] for a row the tasks overlay's cursor is resting on.
-///
-/// Same geometry as the unselected form — the budget arithmetic is shared, so
-/// moving the cursor can never change the overlay's height — with the row
-/// inverted instead of re-coloured. Inverting rather than switching to the
-/// primary colour is deliberate: a selected *job* may be rendered in the error
-/// colour, and an accent that merely happens to differ from both is weaker
-/// evidence of selection than the only styling convention every terminal
-/// already uses for it.
+/// [`strip_line`] for the tasks overlay's cursor row: same shared geometry,
+/// inverted for selection (reverse video beats an accent a job row may use).
 fn strip_line_selected<'a>(
     theme: &'a crate::theme::Theme,
     width: u16,
@@ -64,21 +53,597 @@ fn strip_line_selected<'a>(
     )
 }
 
+/// Prefer the full observer banner; narrow titles keep the guard and coarse state.
+fn observer_banner_for_width(banner: &str, width: u16) -> String {
+    let width = usize::from(width);
+    if width == 0 || banner.is_empty() {
+        return String::new();
+    }
+    if unicode_width::UnicodeWidthStr::width(banner) <= width {
+        return banner.to_string();
+    }
+
+    let Some((session_id, state)) = banner
+        .strip_prefix("👁 OBSERVING ")
+        .and_then(|rest| rest.split_once(" (read-only) · "))
+    else {
+        return crate::wrap::ellipsize_to_width(banner, width);
+    };
+    let coarse_state = state.split_once(" — ").map_or(state, |(state, _)| state);
+    let suffix = format!(" read-only · {coarse_state}");
+    let prefix = "👁 OBS ";
+    let fixed_width = unicode_width::UnicodeWidthStr::width(prefix)
+        + unicode_width::UnicodeWidthStr::width(suffix.as_str());
+    if fixed_width < width {
+        let locator_width = width - fixed_width;
+        let locator = crate::wrap::ellipsize_to_width(session_id, locator_width);
+        return format!("{prefix}{locator}{suffix}");
+    }
+
+    let guard_and_state = format!("read-only · {coarse_state}");
+    if unicode_width::UnicodeWidthStr::width(guard_and_state.as_str()) <= width {
+        return guard_and_state;
+    }
+
+    let compact_guard = "RO ";
+    let compact_guard_width = unicode_width::UnicodeWidthStr::width(compact_guard);
+    let state_width = unicode_width::UnicodeWidthStr::width(coarse_state);
+    if width > compact_guard_width && state_width + compact_guard_width <= width {
+        return format!("{compact_guard}{coarse_state}");
+    }
+    if width >= compact_guard_width + 2 {
+        let clipped_state =
+            crate::wrap::ellipsize_to_width(coarse_state, width - compact_guard_width);
+        let compact = format!("{compact_guard}{clipped_state}");
+        if unicode_width::UnicodeWidthStr::width(compact.as_str()) <= width && clipped_state != "…"
+        {
+            return compact;
+        }
+    }
+    crate::wrap::ellipsize_to_width(coarse_state, width)
+}
+
+fn render_observer_title_row(
+    frame: &mut Frame,
+    area: Rect,
+    banner: &str,
+    theme: &crate::theme::Theme,
+) {
+    if area.width == 0 || area.height == 0 || banner.is_empty() {
+        return;
+    }
+    let title = Line::from(Span::styled(
+        banner.to_string(),
+        Style::default()
+            .fg(theme.warning)
+            .add_modifier(Modifier::BOLD),
+    ));
+    frame.render_widget(
+        Paragraph::new(title).style(Style::default().bg(theme.background)),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+}
+
+#[cfg(test)]
+mod observer_banner_width_tests {
+    use super::observer_banner_for_width;
+
+    const STATES: &[&str] = &[
+        "idle",
+        "connecting…",
+        "live",
+        "reconnecting…",
+        "stale — refresh to resync",
+        "unavailable",
+    ];
+
+    #[test]
+    fn observer_banner_fits_every_width_and_lifecycle_state() {
+        for state in STATES {
+            let banner = format!("👁 OBSERVING session-observer-target (read-only) · {state}");
+            for width in 0..=40u16 {
+                let shown = observer_banner_for_width(&banner, width);
+                let shown_width = unicode_width::UnicodeWidthStr::width(shown.as_str());
+                assert!(
+                    shown_width <= usize::from(width),
+                    "state {state:?} rendered at {shown_width} columns in width {width}: {shown:?}"
+                );
+                if width == 0 {
+                    assert!(shown.is_empty());
+                }
+                if usize::from(width)
+                    >= unicode_width::UnicodeWidthStr::width(
+                        format!("read-only · {}", state.split(" — ").next().unwrap()).as_str(),
+                    )
+                {
+                    assert!(shown.contains("read-only"), "{state:?}: {shown:?}");
+                }
+                assert!(!shown.contains("refresh to resync"));
+            }
+        }
+    }
+
+    #[test]
+    fn observer_banner_prioritizes_state_and_read_only_before_locator() {
+        let banner = "👁 OBSERVING session-target (read-only) · stale — refresh to resync";
+        assert_eq!(observer_banner_for_width(banner, 0), "");
+        assert_eq!(observer_banner_for_width(banner, 17), "read-only · stale");
+        assert_eq!(observer_banner_for_width(banner, 8), "RO stale");
+        assert_eq!(observer_banner_for_width(banner, 4), "sta…");
+    }
+}
+
+const MAX_OBSERVED_ACTIVITY_ROWS: usize = 4;
+
+fn observed_turn_status_label(
+    status: codegg::protocol::projection::dto::TurnStatus,
+) -> &'static str {
+    use codegg::protocol::projection::dto::TurnStatus;
+    match status {
+        TurnStatus::Starting => "starting",
+        TurnStatus::Active => "active",
+        TurnStatus::AwaitingPermission => "awaiting permission",
+        TurnStatus::AwaitingQuestion => "awaiting question",
+        TurnStatus::Completing => "completing",
+        TurnStatus::Completed => "completed",
+        TurnStatus::Failed => "failed",
+        TurnStatus::Cancelled => "cancelled",
+    }
+}
+
+/// Resolve only the observer-owned subscription and cursor stream, never the active snapshot.
+fn observed_projection_snapshot<'a>(
+    observer: &crate::app::state::ObserverState,
+    projection: &'a crate::app::state::ProjectionClientState,
+) -> Option<&'a codegg::protocol::projection::snapshot::SessionProjectionSnapshot> {
+    use crate::app::state::observe::ObserveStatus;
+    use codegg::protocol::projection::replay::{ProjectionStreamKind, ProjectionSubscriptionState};
+
+    let target = observer.target()?;
+    if target.status != ObserveStatus::Live || !projection.is_projection_primary() {
+        return None;
+    }
+    let subscription_id = target.subscription_id.as_ref()?;
+    let cursor = target.cursor.as_ref()?;
+    let controller = projection.controller();
+    let subscription = controller.subscription(subscription_id)?;
+    if subscription.id.as_str() != subscription_id.as_str()
+        || subscription.scope != ProjectionStreamKind::Session
+        || subscription.state != ProjectionSubscriptionState::Live
+    {
+        return None;
+    }
+    let descriptor = controller.descriptor_for_subscription(subscription_id)?;
+    if descriptor.stream_id != cursor.stream_id
+        || descriptor.project_id != target.project_id
+        || descriptor.session_id.as_deref() != Some(target.session_id.as_str())
+        || descriptor.projection_version != cursor.projection_version
+    {
+        return None;
+    }
+    let snapshot = controller.snapshot_for(&descriptor.stream_id)?;
+    if snapshot.event_seq < cursor.event_seq
+        || snapshot.primary_session_id != target.session_id
+        || snapshot.primary_session.session_id != target.session_id
+        || snapshot.project_id != target.project_id
+        || snapshot.primary_session.project_id != target.project_id
+    {
+        return None;
+    }
+    Some(snapshot)
+}
+
+/// Small, content-free activity rows for the observer viewport.
+fn observed_activity_text(
+    observer: &crate::app::state::ObserverState,
+    projection: &crate::app::state::ProjectionClientState,
+    width: u16,
+) -> Vec<String> {
+    use crate::app::state::observe::ObserveStatus;
+
+    if width == 0 {
+        return Vec::new();
+    }
+    let Some(target) = observer.target() else {
+        return Vec::new();
+    };
+    let mut rows = vec!["OBSERVED SESSION · READ-ONLY".to_string()];
+    match target.status {
+        ObserveStatus::Loading => rows.push("Loading authorized activity…".to_string()),
+        ObserveStatus::Reconnecting | ObserveStatus::Error => {
+            rows.push("Waiting for a fresh authorized projection…".to_string());
+        }
+        ObserveStatus::Denied | ObserveStatus::Unsupported | ObserveStatus::Idle => {
+            rows.push("Observed activity unavailable".to_string());
+        }
+        ObserveStatus::Live => {
+            let Some(snapshot) = observed_projection_snapshot(observer, projection) else {
+                rows.push("Waiting for a fresh authorized projection…".to_string());
+                return rows
+                    .into_iter()
+                    .take(MAX_OBSERVED_ACTIVITY_ROWS)
+                    .map(|row| crate::wrap::ellipsize_to_width(&row, usize::from(width)))
+                    .collect();
+            };
+            let turn_status = snapshot
+                .active_turn
+                .as_ref()
+                .map(|turn| format!("Turn: {}", observed_turn_status_label(turn.status)))
+                .or_else(|| {
+                    snapshot.recent_turns.front().map(|turn| {
+                        format!("Recent turn: {}", observed_turn_status_label(turn.status))
+                    })
+                })
+                .unwrap_or_else(|| "No active or recent turn".to_string());
+            rows.push(turn_status);
+            rows.push(format!(
+                "Recent turns: {} · active subagents: {}",
+                snapshot.recent_turns.len(),
+                snapshot.primary_session.active_subagents,
+            ));
+            rows.push(format!(
+                "Pending: {} permissions · {} questions",
+                snapshot.primary_session.pending_permission_count,
+                snapshot.primary_session.pending_question_count,
+            ));
+        }
+    }
+    rows.into_iter()
+        .take(MAX_OBSERVED_ACTIVITY_ROWS)
+        .map(|row| crate::wrap::ellipsize_to_width(&row, usize::from(width)))
+        .collect()
+}
+
+#[cfg(test)]
+mod observed_activity_tests {
+    use super::{observed_activity_text, observed_projection_snapshot, MAX_OBSERVED_ACTIVITY_ROWS};
+    use crate::app::state::{observe::ObserverState, ProjectionClientState};
+    use codegg::protocol::projection::{
+        controller::ControllerApplyOutcome,
+        dto::{TurnProjection, TurnStatus},
+        event::{ProjectionEnvelope, ProjectionEvent},
+        replay::{
+            ProjectionCursor, ProjectionStreamDescriptor, ProjectionStreamId, ProjectionStreamKind,
+            ProjectionSubscriptionId,
+        },
+        snapshot::SessionProjectionSnapshot,
+    };
+
+    fn stream_id(id: &str) -> ProjectionStreamId {
+        ProjectionStreamId::new(id).expect("valid stream id")
+    }
+
+    fn descriptor(
+        project_id: &str,
+        session_id: &str,
+        stream: &ProjectionStreamId,
+    ) -> ProjectionStreamDescriptor {
+        ProjectionStreamDescriptor {
+            stream_id: stream.clone(),
+            kind: ProjectionStreamKind::Session,
+            project_id: project_id.into(),
+            workspace_id: Some("workspace".into()),
+            session_id: Some(session_id.into()),
+            projection_version: 1,
+            retention_floor_seq: 0,
+            high_water_seq: 0,
+            latest_checkpoint_seq: None,
+        }
+    }
+
+    fn install(
+        state: &mut ProjectionClientState,
+        project_id: &str,
+        session_id: &str,
+        stream: &ProjectionStreamId,
+        subscription: &ProjectionSubscriptionId,
+        snapshot: SessionProjectionSnapshot,
+    ) {
+        let _ = state.controller_mut().install_subscription(
+            subscription.clone(),
+            descriptor(project_id, session_id, stream),
+            snapshot,
+        );
+    }
+
+    fn live_observer(
+        project_id: &str,
+        session_id: &str,
+        stream: &ProjectionStreamId,
+        subscription: &ProjectionSubscriptionId,
+        event_seq: u64,
+    ) -> ObserverState {
+        let mut observer = ObserverState::new();
+        let request = observer
+            .begin_observe(project_id, session_id)
+            .expect("valid observer target");
+        let cursor = ProjectionCursor {
+            stream_id: stream.clone(),
+            event_seq,
+            projection_version: 1,
+        };
+        let epoch = observer.reconnect_epoch;
+        assert!(observer.apply_subscribed(
+            request,
+            project_id,
+            session_id,
+            subscription.clone(),
+            cursor,
+            epoch,
+        ));
+        observer
+    }
+
+    fn empty_snapshot(session_id: &str, project_id: &str) -> SessionProjectionSnapshot {
+        SessionProjectionSnapshot::empty(session_id, project_id, "workspace")
+    }
+
+    fn turn(status: TurnStatus) -> TurnProjection {
+        TurnProjection {
+            turn_id: "turn-1".into(),
+            status,
+            started_at: 0,
+            updated_at: 0,
+            stop_reason: None,
+            error: None,
+            messages: Vec::new().into(),
+            tools: Vec::new().into(),
+            pending_permissions: Vec::new().into(),
+            pending_questions: Vec::new().into(),
+            agent_tree: Vec::new().into(),
+            subagent_count: 0,
+            input_tokens: None,
+            output_tokens: None,
+            cached_tokens: None,
+            reasoning_tokens: None,
+            context_limit: None,
+        }
+    }
+
+    #[test]
+    fn observer_uses_its_cursor_stream_instead_of_the_primary_snapshot() {
+        let mut projection = ProjectionClientState::new();
+        let primary_stream = stream_id("stream-primary");
+        let primary_subscription = ProjectionSubscriptionId::new("sub-primary");
+        let mut primary = empty_snapshot("primary-session", "primary-project");
+        primary.primary_session.recent_summary = Some("primary secret".into());
+        install(
+            &mut projection,
+            "primary-project",
+            "primary-session",
+            &primary_stream,
+            &primary_subscription,
+            primary,
+        );
+        let observed_stream = stream_id("stream-observed");
+        let observed_subscription = ProjectionSubscriptionId::new("sub-observed");
+        let mut observed = empty_snapshot("observed-session", "observed-project");
+        observed.active_turn = Some(turn(TurnStatus::Active));
+        observed.primary_session.active_subagents = 3;
+        observed.primary_session.pending_permission_count = 2;
+        observed.primary_session.pending_question_count = 1;
+        observed.primary_session.recent_summary = Some("observed secret".into());
+        install(
+            &mut projection,
+            "observed-project",
+            "observed-session",
+            &observed_stream,
+            &observed_subscription,
+            observed,
+        );
+        projection.set_active_tab(Some("primary".into()));
+        assert_eq!(
+            projection.active_snapshot().expect("primary snapshot").0,
+            primary_stream
+        );
+
+        let observer = live_observer(
+            "observed-project",
+            "observed-session",
+            &observed_stream,
+            &observed_subscription,
+            0,
+        );
+        let selected = observed_projection_snapshot(&observer, &projection)
+            .expect("observer cursor resolves its snapshot");
+        assert_eq!(selected.primary_session.session_id, "observed-session");
+
+        let switched = live_observer(
+            "observed-project",
+            "switched-session",
+            &observed_stream,
+            &observed_subscription,
+            0,
+        );
+        assert!(observed_projection_snapshot(&switched, &projection).is_none());
+        let ahead_cursor = live_observer(
+            "observed-project",
+            "observed-session",
+            &observed_stream,
+            &observed_subscription,
+            1,
+        );
+        assert!(observed_projection_snapshot(&ahead_cursor, &projection).is_none());
+        assert!(observed_activity_text(&ahead_cursor, &projection, 100)
+            .iter()
+            .all(|row| !row.contains("Turn: active")));
+
+        let rows = observed_activity_text(&observer, &projection, 100);
+        assert!(rows.iter().any(|row| row == "Turn: active"));
+        assert!(rows.iter().any(|row| row.contains("active subagents: 3")));
+        assert!(rows
+            .iter()
+            .any(|row| row.contains("2 permissions · 1 questions")));
+        assert!(rows.iter().all(|row| !row.contains("secret")));
+    }
+
+    #[test]
+    fn observer_rejects_a_cursor_stream_not_owned_by_its_subscription() {
+        let mut projection = ProjectionClientState::new();
+        let descriptor_stream = stream_id("stream-bound");
+        let cursor_stream = stream_id("stream-cursor");
+        let subscription = ProjectionSubscriptionId::new("sub-bound");
+        let other_subscription = ProjectionSubscriptionId::new("sub-cursor");
+        install(
+            &mut projection,
+            "project",
+            "session",
+            &descriptor_stream,
+            &subscription,
+            empty_snapshot("session", "project"),
+        );
+        install(
+            &mut projection,
+            "project",
+            "session",
+            &cursor_stream,
+            &other_subscription,
+            empty_snapshot("session", "project"),
+        );
+        let observer = live_observer("project", "session", &cursor_stream, &subscription, 0);
+
+        assert!(
+            observed_projection_snapshot(&observer, &projection).is_none(),
+            "a matching snapshot is not enough when its stream is not bound to this subscription"
+        );
+    }
+
+    #[test]
+    fn activity_tracks_live_turn_start_and_completion() {
+        let mut projection = ProjectionClientState::new();
+        let stream = stream_id("stream-observed");
+        let subscription = ProjectionSubscriptionId::new("sub-observed");
+        install(
+            &mut projection,
+            "project",
+            "session",
+            &stream,
+            &subscription,
+            empty_snapshot("session", "project"),
+        );
+        let observer = live_observer("project", "session", &stream, &subscription, 0);
+        assert!(observed_activity_text(&observer, &projection, 100)
+            .iter()
+            .any(|row| row == "No active or recent turn"));
+
+        let start = ProjectionEnvelope::session_event(
+            1,
+            0,
+            "session",
+            Some("turn-1".into()),
+            ProjectionEvent::TurnStarted {
+                turn: turn(TurnStatus::Active),
+            },
+        );
+        assert!(matches!(
+            projection
+                .controller_mut()
+                .apply_envelope_on_stream(&subscription, &stream, start),
+            ControllerApplyOutcome::Applied { last_seq: 1 }
+        ));
+        let live_rows = observed_activity_text(&observer, &projection, 100);
+        assert!(live_rows.iter().any(|row| row == "Turn: active"));
+
+        let completed = ProjectionEnvelope::session_event(
+            2,
+            1,
+            "session",
+            Some("turn-1".into()),
+            ProjectionEvent::TurnCompleted {
+                turn_id: "turn-1".into(),
+                stop_reason: "completed".into(),
+                completed_at: 1,
+                input_tokens: None,
+                output_tokens: None,
+                cached_tokens: None,
+                reasoning_tokens: None,
+                provider_allowance_micros: None,
+                context_limit: None,
+            },
+        );
+        assert!(matches!(
+            projection
+                .controller_mut()
+                .apply_envelope_on_stream(&subscription, &stream, completed),
+            ControllerApplyOutcome::Applied { last_seq: 2 }
+        ));
+        let completed_rows = observed_activity_text(&observer, &projection, 100);
+        assert!(completed_rows
+            .iter()
+            .any(|row| row == "Recent turn: completed"));
+        assert!(completed_rows
+            .iter()
+            .any(|row| row.contains("Recent turns: 1")));
+    }
+
+    #[test]
+    fn stale_and_revoked_observations_never_show_the_cached_snapshot() {
+        let mut projection = ProjectionClientState::new();
+        let stream = stream_id("stream-observed");
+        let subscription = ProjectionSubscriptionId::new("sub-observed");
+        let mut snapshot = empty_snapshot("session", "project");
+        snapshot.active_turn = Some(turn(TurnStatus::Active));
+        install(
+            &mut projection,
+            "project",
+            "session",
+            &stream,
+            &subscription,
+            snapshot,
+        );
+        let mut observer = live_observer("project", "session", &stream, &subscription, 0);
+        assert!(observer.note_resync());
+        let stale_rows = observed_activity_text(&observer, &projection, 100);
+        assert!(stale_rows
+            .iter()
+            .any(|row| row.contains("fresh authorized projection")));
+        assert!(stale_rows.iter().all(|row| !row.contains("Turn: active")));
+
+        let (request, _, _) = observer.begin_resume().expect("resume begins");
+        let epoch = observer.reconnect_epoch;
+        assert!(observer.apply_denied(request, "session", epoch));
+        let revoked_rows = observed_activity_text(&observer, &projection, 100);
+        assert!(revoked_rows
+            .iter()
+            .any(|row| row == "Observed activity unavailable"));
+        assert!(revoked_rows.iter().all(|row| !row.contains("Turn: active")));
+        assert!(observed_projection_snapshot(&observer, &projection).is_none());
+    }
+
+    #[test]
+    fn observer_activity_has_a_fixed_row_and_width_budget() {
+        let mut projection = ProjectionClientState::new();
+        let stream = stream_id("stream-observed");
+        let subscription = ProjectionSubscriptionId::new("sub-observed");
+        let mut snapshot = empty_snapshot("session", "project");
+        snapshot.active_turn = Some(turn(TurnStatus::AwaitingPermission));
+        snapshot.primary_session.pending_permission_count = usize::MAX;
+        install(
+            &mut projection,
+            "project",
+            "session",
+            &stream,
+            &subscription,
+            snapshot,
+        );
+        let observer = live_observer("project", "session", &stream, &subscription, 0);
+        for width in 0..=48u16 {
+            let rows = observed_activity_text(&observer, &projection, width);
+            assert!(rows.len() <= MAX_OBSERVED_ACTIVITY_ROWS);
+            assert!(rows.iter().all(|row| {
+                unicode_width::UnicodeWidthStr::width(row.as_str()) <= usize::from(width)
+            }));
+        }
+    }
+}
+
 /// Maximum display width of the agent name shown beside the input-mode badge.
 const MAX_AGENT_BADGE_WIDTH: usize = 20;
 
 /// Which surface owns the viewport rect for this frame.
 ///
-/// The viewport rect has exactly **one** owner. It used to have two: the
-/// transcript was painted, and the subagent view was then painted *over* it,
-/// so a reader looking at a subagent saw the main conversation showing through
-/// the subagent's own text and in the rect's last column. The change review
-/// had the same problem one level up — it took the viewport, and the subagent
-/// view then took it back.
-///
-/// Naming the owner turns "one surface, one rect" from an ordering accident
-/// into a structural fact: exactly one branch renders into the rect, so no
-/// surface can be legible through another.
+/// Exactly one branch renders into the rect, so no surface shows through
+/// another; the change review outranks an open subagent tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewportOwner {
     /// The current route's own view — transcript, home, workspace, or editor.
@@ -92,14 +657,8 @@ enum ViewportOwner {
 
 /// Pick a foreground that stays legible on `background`.
 ///
-/// Theme palettes are authored independently, so a slot that reads well
-/// against the window background can be invisible against a different fill —
-/// a completion row's `selection` background is the common case, because
-/// themes set it from a widget-specific slot rather than deriving it from
-/// the background. Walk `candidates` (most-preferred first) and return the
-/// first whose WCAG contrast against `background` clears the legibility bar,
-/// falling back to the highest-contrast candidate so the result is always
-/// the best available rather than an arbitrary first pick.
+/// Walk `candidates` (most-preferred first) and return the first whose WCAG
+/// contrast clears the legibility bar, else the highest-contrast candidate.
 fn readable_on(
     preferred: Color,
     background: Color,
@@ -135,19 +694,37 @@ fn readable_on(
     }
 }
 
+/// Whether a turn has stopped.
+fn is_terminal(status: codegg_protocol::projection::dto::TurnStatus) -> bool {
+    use codegg_protocol::projection::dto::TurnStatus;
+    matches!(
+        status,
+        TurnStatus::Completed | TurnStatus::Failed | TurnStatus::Cancelled
+    )
+}
+
+/// Tokens per second over a completed turn, when its window is long enough to
+/// mean anything: a late start report leaves a divide-by-nothing.
+fn turn_rate(output: u64, elapsed_ms: i64) -> Option<u64> {
+    const RATE_WINDOW_MS: i64 = 100;
+    if elapsed_ms < RATE_WINDOW_MS {
+        return None;
+    }
+    let elapsed_ms = u128::try_from(elapsed_ms).ok()?;
+    let tokens_per_second = (u128::from(output) * 1_000 + elapsed_ms / 2) / elapsed_ms;
+    u64::try_from(tokens_per_second).ok()
+}
+
 impl App {
     pub fn render(&mut self, frame: &mut Frame) {
-        // M002: adopt a finished asynchronous box into the panel that is
+        // Adopt a finished asynchronous box into the panel that is
         // waiting for it, before anything is painted, so the column never
         // shows a modal it is about to absorb.
         self.dock_waiting_panel();
         let area = frame.area();
-        // M007: the Workspace route is a whole view, not a viewport inside the
-        // session frame. It owns every region and paints no sidebar, no
-        // composer, no hint row and no model/agent badge; the ordinary frame is
-        // restored, intact, when the route is left. A modal decision surface
-        // still outranks it, and a subagent tab is a session-route surface, so
-        // either falls through to the ordinary frame.
+        // The Workspace route is a whole view that owns every region and paints
+        // no sidebar, composer, hint row or badge; a modal or subagent tab still
+        // outranks it and falls through to the ordinary frame.
         if matches!(
             self.ui_state.routes.current(),
             crate::route::Route::Workspace
@@ -158,20 +735,17 @@ impl App {
             self.render_workspace_frame(frame);
             return;
         }
-        // Expire a lapsed confirmation rather than only on the next keypress:
-        // the pump runs on every animation tick, so a prompt the user walked
-        // away from clears itself instead of waiting to be overwritten by
-        // whatever they type next.
-        //
-        // Both arms live here now: the working strip used to own the stop
-        // arm's expiry because it drew the confirmation, and the strip is
-        // gone. The exit confirmation has the same lifetime, so it expires
-        // in the same place.
+        // Expire lapsed confirmations on every animation tick, not only on the
+        // next keypress, so a prompt the user walked away from clears itself.
         crate::commands::turn_control::expire_pending_stop_armed(self);
         crate::commands::exit_control::expire_pending_exit_arm(self);
         // The navigator's structure is pushed into every mounted `/files`
         // surface **before** any of them is drawn.
         self.refresh_file_tree_surfaces();
+        self.refresh_repos_surfaces();
+        self.refresh_ssh_surfaces();
+        self.refresh_git_surfaces();
+        self.refresh_debug_surfaces();
         // One rect per *occupied* edge, named rather than positional: the
         // transcript reads `regions.main` whatever the panels do, so adding a
         // second column cannot renumber the thing underneath it.
@@ -191,23 +765,14 @@ impl App {
         let outer = self.ui_state.layout.frame_outer(area, regions);
 
         let todo_rows = self.todo_strip_height();
-        // The hint line is built **once** for the frame: `is_some()` decides
-        // whether the row is reserved and the same string is carried to the
-        // draw site below. Its chunk is a split of the composer, so its width
-        // is the pane's and the budget is already known here.
-        let hint_budget = usize::from(outer.pane.width).saturating_sub(4);
-        let composer_hint = self.composer_hint_text_bounded(hint_budget);
-        let hint_rows = u16::from(composer_hint.is_some());
         let tab_rows = self.center_tab_strip_height();
         // The overlay's rows are derived **once** for the frame: the claim
         // below and the painter further down are two readers of one build.
         // `tasks_strip_height` reads this cache instead of deriving again.
         self.frame_task_rows = self.build_frame_task_rows();
         let tasks_rows = self.tasks_strip_height();
-        // The turn-tail card is derived from the transcript every frame —
-        // there is no second store of what a turn delivered — and it renders
-        // only on the session route, where the transcript it summarises is the
-        // surface on screen.
+        // The turn-tail card is derived from the transcript every frame and
+        // renders only on the session route.
         let present_files = match self.ui_state.routes.current() {
             Route::Session(_) => {
                 crate::app::present_card::latest_declaration(&self.messages_state.messages)
@@ -217,15 +782,16 @@ impl App {
         let present_rows = present_files
             .as_deref()
             .map_or(0, crate::app::present_card::card_height);
+        let toast_rows = self.messages_state.toasts.rows_for(outer.toast_width());
         // A document open on the editor route replaces the composer's rows.
         let editor_view =
             self.editor_state.is_open() && matches!(self.ui_state.routes.current(), Route::Editor);
         let claims = FrameClaims {
             todo_rows,
-            hint_rows,
             tab_rows,
             tasks_rows,
             present_rows,
+            toast_rows,
             // Measured at the pane's width; the chunk's width would be circular.
             prompt_rows: if editor_view {
                 0
@@ -241,15 +807,11 @@ impl App {
         self.frame_plan = self.ui_state.layout.plan_frame(outer, claims);
         let plan = self.frame_plan;
 
-        // Outer TUI frame: paint the left border on the reserved strip
-        // and the four corner cells that connect it with the header's
-        // bottom border (top) and the reserved bottom edge (bottom).
-        // The header supplies the top horizontal line via its own
-        // `Borders::BOTTOM`; the bottom line is painted in `finish_render`
-        // on the plan's bottom border, so the lower corners have to be
-        // anchored there too — anchoring them on the footer's last row left
-        // the bottom edge's own leftmost cell showing the `│` of the left
-        // strip and put a stray `└` up on the status line.
+        self.render_header(frame, plan.header);
+
+        // Paint the frame after the header so its corner glyphs remain visible
+        // where they meet the header's bottom border. The bottom line itself
+        // is painted later in `finish_render` on the reserved edge row.
         self.render_outer_borders(
             frame,
             plan.left_border,
@@ -258,23 +820,13 @@ impl App {
             plan.bottom_border,
         );
 
-        self.render_header(frame, plan.header);
-
         let viewport_chunk = plan.viewport;
 
         // Viewport (messages) — highest-risk surface for render panics
         //
-        // Exactly one surface owns the viewport rect. An open subagent buffer
-        // *replaces* the transcript in the same rect rather than opening a
-        // modal over it: Esc then has exactly one meaning — return to the
-        // main buffer — instead of being ambiguous between "close a dialog"
-        // and "go back". The change review is modal and outranks the tab.
-        // The scrollbar belongs to the transcript, and only the transcript
-        // draws one. Clear the rect before the dispatch so an owner that does
-        // not paint a scrollbar cannot inherit the last frame's — a rect that
-        // names a surface that is not on screen is a rect that mis-resolves a
-        // click. The plan is rebuilt from `None` every frame, and the session
-        // route records it again below.
+        // One surface owns the viewport rect: an open subagent buffer replaces
+        // the transcript there, the modal change review outranks it, and the
+        // scrollbar rect is cleared before dispatch so clicks cannot mis-resolve.
         let viewport_owner = self.viewport_owner();
         let viewport_result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
@@ -301,18 +853,11 @@ impl App {
             self.render_center_tab_strip(frame, area);
         }
 
-        // The subagent rows the `/subagent` addressee lookup reads are
-        // projected here rather than by a renderer: the working strip used to
-        // draw them and synced them on the way past, and it is gone.
-        //
-        // The position matters. It is *after* the subagent view is painted,
-        // exactly as the strip's own sync was: a tab whose subject has left
-        // the projection has to render its detached state for this frame, and
-        // a sync above the viewport would re-attach it before the body is
-        // drawn and leave the view claiming a run is live.
+        // Project the subagent rows the `/subagent` addressee lookup reads.
+        // Positioned after the subagent view is painted so a tab whose subject
+        // has left the projection renders detached for this frame.
         self.sync_subagent_rows_from_projection();
 
-        self.render_composer_hints(frame, plan.hint, composer_hint.as_deref());
         self.render_todo_strip(frame, plan.todo);
         // Hand the painter the rows the height already derived, and clear the
         // per-frame cache so a reader between frames cannot see a stale list.
@@ -324,31 +869,23 @@ impl App {
 
         // Panels — dynamic content can trigger panics
         //
-        // Each occupied edge paints itself from *its own* slot, so two edges
-        // can be up at once. Nothing here changes which edge the app thinks
-        // is selected: render is not allowed to move the keyboard, and the
-        // gesture dispatcher reads `placement()` after this returns.
+        // Each occupied edge paints from its own slot; render never moves the
+        // keyboard, and the gesture dispatcher reads `placement()` after.
         self.sidebar_area = None;
-        // Every occupied column records its rect so a later mouse event can
-        // resolve a click to a *panel* rather than to nothing. The list is
-        // rebuilt each frame alongside `sidebar_area`, so it can never name a
-        // panel that is no longer painted — which is what would otherwise let
-        // a click focus a column that has moved or closed.
+        // Record each occupied column's rect so a click resolves to a *panel*;
+        // rebuild per frame so it names only panels painted in that frame.
         self.panel_areas.clear();
-        // One population for the whole frame, and only when the Session panel
-        // is actually on screen. It used to run at the top of
-        // `render_panel_at`, which meant once per occupied panel — including
-        // when the occupied panel was not the Session panel at all.
+        // One population for the whole frame, only when the Session panel is
+        // actually on screen (not once per occupied panel).
         let session_panel_visible = regions.occupied().any(|(placement, rect)| {
             rect.width > 0
                 && rect.height > 0
                 && self.panel_host.panel_at(placement) == SidePanelId::Session
         });
         if session_panel_visible {
-            // The population used to sit inside `render_panel_at`, under the
-            // per-panel `catch_unwind`. It is hoisted now, so it keeps a
-            // containment of its own: a panic in a setter is recorded like
-            // any other component panic instead of taking the frame down.
+            // The hoisted population keeps its own `catch_unwind` containment:
+            // a panic in a setter is recorded like any component panic instead
+            // of taking the frame down.
             let population = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.populate_session_panel_if_needed();
             }));
@@ -386,8 +923,23 @@ impl App {
             }
         }
 
+        if let Some(toast_area) = plan.toast {
+            self.messages_state
+                .toasts
+                .render(frame, toast_area, &self.ui_state.theme);
+        }
+
+        // Logs are a careful-reading surface: confine them to the main pane so
+        // notification history never paints over an occupied panel column. Other
+        // dialogs retain their frame-wide placement.
+        let dialog_available = if self.focus_manager.active_dialog_type() == DialogType::Logs {
+            self.frame_plan.pane
+        } else {
+            area
+        };
+
         // Dialog — failures close only that dialog
-        if let Some(popup_area) = self.dialog_rect(area) {
+        if let Some(popup_area) = self.dialog_rect(dialog_available) {
             // The hit-test rect is the rect the dialog paints into: one path.
             self.dialog_area = Some(popup_area);
             let dialog_result =
@@ -455,35 +1007,23 @@ impl App {
             }
         }
 
-        if !self.messages_state.toasts.is_empty() {
-            let toast_area = Rect {
-                x: area.width.saturating_sub(60),
-                y: 2,
-                width: 60.min(area.width),
-                height: 10.min(area.height.saturating_sub(4)),
-            };
-            self.messages_state
-                .toasts
-                .render(frame, toast_area, &self.ui_state.theme);
-        }
-
         self.finish_render(frame);
+        self.render_space_menu_overlay(frame);
     }
 
-    /// Apply the live text selection over the finished frame, then retain
-    /// the frame so a drag can later be resolved to real text.
-    ///
-    /// The buffer is retained **only while a selection is live**. Its one
-    /// reader, [`Self::copy_selection_to_clipboard`],
-    /// returns early with no selection, so a copy made on every other frame
-    /// is work no interaction can spend — and `clear_selection` drops the
-    /// copy when the interaction ends.
-    ///
-    /// This runs last, after every overlay (dialogs, completions, toasts),
-    /// so a selection reads as a single continuous band over the whole
-    /// window rather than being partially overpainted. Mutating the buffer
-    /// directly — instead of re-rendering the widgets — is what keeps the
-    /// selected text byte-identical to what was already drawn.
+    /// Paint the contextual space menu last so it stays on top of every panel.
+    fn render_space_menu_overlay(&mut self, frame: &mut Frame) {
+        if !self.reconcile_space_menu() {
+            return;
+        }
+        let view = self.build_space_menu_view();
+        let theme = Arc::clone(&self.ui_state.theme);
+        crate::components::space_menu::render_space_menu(frame, frame.area(), &view, &theme);
+    }
+
+    /// Apply the live text selection over the finished frame, then retain the
+    /// frame while a selection is live so a drag resolves to real text. Runs
+    /// last, over every overlay, keeping selected bytes identical to what was drawn.
     fn finish_render(&mut self, frame: &mut Frame) {
         // Close the bottom edge last so nothing overwrites it.
         if let Some(area) = self.frame_plan.bottom_border {
@@ -634,103 +1174,81 @@ impl App {
         } else {
             String::new()
         };
-        // Presence M002: daemon-owned collaborator count for the active
+        // Daemon-owned collaborator count for the active
         // project. `None` when unavailable/loading/unauthorized so hidden
         // projects never leak through the header.
         let presence_summary = self
             .active_project_id()
             .and_then(|pid| self.presence.header_summary(pid))
             .unwrap_or_default();
-        // Presence M003: explicit read-only observer banner. `None` when
+        // Explicit read-only observer banner. `None` when
         // not observing. Carries only the opaque session locator + coarse
         // status — never prompts, content, or secrets.
-        let observer_banner = self.observer.banner_line().unwrap_or_default();
-        let title = match self.ui_state.routes.current() {
-            Route::Home => Line::from(vec![
+        let raw_observer_banner = self.observer.banner_line();
+        let observer_active = raw_observer_banner.is_some();
+        let preserves_corner = area.height == 1 && observer_active;
+        let title_width = area
+            .width
+            .saturating_sub(if preserves_corner { 1 } else { 0 });
+        let route_title_reserve = if !observer_active
+            && area.width >= 60
+            && !matches!(self.ui_state.routes.current(), Route::Session(_))
+        {
+            12
+        } else {
+            0
+        };
+        let banner_width = title_width.saturating_sub(route_title_reserve);
+        let observer_banner = raw_observer_banner
+            .map(|banner| observer_banner_for_width(&banner, banner_width))
+            .unwrap_or_default();
+        let observer_span = || {
+            if observer_banner.is_empty() {
+                Span::raw("")
+            } else {
                 Span::styled(
-                    " codegg ",
+                    format!("{observer_banner}  "),
                     Style::default()
-                        .fg(self.ui_state.theme.primary)
+                        .fg(self.ui_state.theme.warning)
                         .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw("  "),
-                if context_indicator.is_empty() {
-                    Span::raw("")
-                } else {
+                )
+            }
+        };
+        let title = if observer_active {
+            Line::from(vec![observer_span()])
+        } else {
+            match self.ui_state.routes.current() {
+                Route::Home => Line::from(vec![
+                    observer_span(),
                     Span::styled(
-                        context_indicator.clone(),
-                        Style::default()
-                            .fg(self.ui_state.theme.warning)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                },
-                Span::styled(
-                    format!("{mode_indicator}{sess_title}  "),
-                    Style::default()
-                        .fg(self.ui_state.theme.foreground)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!("agent:{agent_name}  model:{model_short}"),
-                    Style::default().fg(self.ui_state.theme.muted),
-                ),
-                // Project Work Orders M003: composer submission mode in
-                // the same semantic area as agent/model context. Session
-                // mode (the default) shows nothing extra; Task mode is
-                // explicit so a scheduled submit is never a surprise.
-                if self.prompt_state.composer_mode.is_task() {
-                    Span::styled(
-                        "  composer:task",
-                        Style::default()
-                            .fg(self.ui_state.theme.warning)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                } else {
-                    Span::raw("")
-                },
-                if presence_summary.is_empty() {
-                    Span::raw("")
-                } else {
-                    Span::styled(
-                        format!("  {presence_summary}"),
-                        Style::default().fg(self.ui_state.theme.secondary),
-                    )
-                },
-                if observer_banner.is_empty() {
-                    Span::raw("")
-                } else {
-                    Span::styled(
-                        format!("  {observer_banner}"),
-                        Style::default()
-                            .fg(self.ui_state.theme.warning)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                },
-            ]),
-            Route::Session(_) => Line::from(""),
-            Route::Workspace => {
-                let selected = self
-                    .dialog_state
-                    .workspace_dashboard
-                    .as_ref()
-                    .and_then(|dashboard| dashboard.selected())
-                    .map(|row| row.summary.display_name.clone())
-                    .unwrap_or_default();
-                let focus = match self.workspace_focus {
-                    crate::app::state::WorkspaceFocus::Chat => "chat",
-                    crate::app::state::WorkspaceFocus::Composer => "composer",
-                };
-                Line::from(vec![
-                    Span::styled(
-                        " workspace ",
+                        " codegg ",
                         Style::default()
                             .fg(self.ui_state.theme.primary)
                             .add_modifier(Modifier::BOLD),
                     ),
+                    Span::raw("  "),
+                    if context_indicator.is_empty() {
+                        Span::raw("")
+                    } else {
+                        Span::styled(
+                            context_indicator.clone(),
+                            Style::default()
+                                .fg(self.ui_state.theme.warning)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    },
                     Span::styled(
-                        format!(" selected:{selected}  focus:{focus}"),
+                        format!("{mode_indicator}{sess_title}  "),
+                        Style::default()
+                            .fg(self.ui_state.theme.foreground)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("agent:{agent_name}  model:{model_short}"),
                         Style::default().fg(self.ui_state.theme.muted),
                     ),
+                    // Composer submission mode beside agent/model context: Session
+                    // shows nothing extra; Task is explicit so a scheduled submit is never a surprise.
                     if self.prompt_state.composer_mode.is_task() {
                         Span::styled(
                             "  composer:task",
@@ -741,54 +1259,107 @@ impl App {
                     } else {
                         Span::raw("")
                     },
-                ])
-            }
-            Route::Editor => {
-                let path = self.editor_state.path.clone().unwrap_or_default();
-                // The same NOR/INS vocabulary the composer badge and every
-                // dockable box use. "focus:composer" named an axis that no
-                // longer exists, and read as a third mode.
-                let focus = if self.editor_state.buffer_focused(self.ui_state.input_mode) {
-                    "INS"
-                } else {
-                    "NOR"
-                };
-                Line::from(vec![
-                    Span::styled(
-                        " editor ",
-                        Style::default()
-                            .fg(self.ui_state.theme.primary)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!(" {path}  {focus}"),
-                        Style::default().fg(self.ui_state.theme.muted),
-                    ),
-                ])
+                    if presence_summary.is_empty() {
+                        Span::raw("")
+                    } else {
+                        Span::styled(
+                            format!("  {presence_summary}"),
+                            Style::default().fg(self.ui_state.theme.secondary),
+                        )
+                    },
+                ]),
+                Route::Session(_) => {
+                    if observer_banner.is_empty() {
+                        Line::from("")
+                    } else {
+                        Line::from(vec![observer_span()])
+                    }
+                }
+                Route::Workspace => {
+                    let selected = self
+                        .dialog_state
+                        .workspace_dashboard
+                        .as_ref()
+                        .and_then(|dashboard| dashboard.selected())
+                        .map(|row| row.summary.display_name.clone())
+                        .unwrap_or_default();
+                    let focus = match self.workspace_focus {
+                        crate::app::state::WorkspaceFocus::Chat => "chat",
+                        crate::app::state::WorkspaceFocus::Composer => "composer",
+                    };
+                    Line::from(vec![
+                        observer_span(),
+                        Span::styled(
+                            " project ",
+                            Style::default()
+                                .fg(self.ui_state.theme.primary)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!(" selected:{selected}  focus:{focus}"),
+                            Style::default().fg(self.ui_state.theme.muted),
+                        ),
+                        if self.prompt_state.composer_mode.is_task() {
+                            Span::styled(
+                                "  composer:task",
+                                Style::default()
+                                    .fg(self.ui_state.theme.warning)
+                                    .add_modifier(Modifier::BOLD),
+                            )
+                        } else {
+                            Span::raw("")
+                        },
+                    ])
+                }
+                Route::Editor => {
+                    let path = self.editor_state.path.clone().unwrap_or_default();
+                    // The same NOR/INS vocabulary the composer badge and every
+                    // dockable box use.
+                    let focus = if self.editor_state.buffer_focused(self.ui_state.input_mode) {
+                        "INS"
+                    } else {
+                        "NOR"
+                    };
+                    Line::from(vec![
+                        observer_span(),
+                        Span::styled(
+                            " editor ",
+                            Style::default()
+                                .fg(self.ui_state.theme.primary)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!(" {path}  {focus}"),
+                            Style::default().fg(self.ui_state.theme.muted),
+                        ),
+                    ])
+                }
             }
         };
+        let borders = if area.height == 1 && !observer_banner.is_empty() {
+            // A one-row bottom border consumes the only title row; let active
+            // observer status use it instead of disappearing behind the border.
+            Borders::NONE
+        } else {
+            Borders::BOTTOM
+        };
         let block = Block::default()
-            .borders(Borders::BOTTOM)
+            .borders(borders)
             .border_style(Style::default().fg(self.ui_state.theme.border))
             .style(Style::default().bg(self.ui_state.theme.background));
         let paragraph = Paragraph::new(title).block(block);
-        frame.render_widget(paragraph, area);
+        frame.render_widget(
+            paragraph,
+            Rect {
+                width: title_width,
+                ..area
+            },
+        );
     }
 
-    /// Draw the left border on the reserved 1-column strip and the
-    /// four corner cells that connect it with the header's bottom
-    /// border (top edge) and the reserved bottom edge (bottom edge).
-    /// The header supplies the top horizontal line via its own
-    /// `Borders::BOTTOM`, and the bottom horizontal line is painted
-    /// later by `finish_render` — the corners here are what make the
-    /// three sides look like a single connected frame instead of three
-    /// disjoint segments.
-    ///
-    /// `bottom_edge_area` is the row carved off for that bottom line,
-    /// so the lower corners are anchored on the edge itself. They used
-    /// to be placed on the footer's last row instead, which is one row
-    /// higher: the status line got a `└`/`┘` it never asked for and the
-    /// real bottom-left corner was left showing the left border's `│`.
+    /// Draw the left border on the reserved 1-column strip and the four corner
+    /// cells that join it to the header's bottom border and the reserved bottom
+    /// edge, anchoring the lower corners on `bottom_edge_area` itself.
     fn render_outer_borders(
         &mut self,
         frame: &mut Frame,
@@ -797,9 +1368,8 @@ impl App {
         header_area: Rect,
         bottom_edge_area: Option<Rect>,
     ) {
-        // Left border: paint a `Borders::LEFT` block on the reserved
-        // strip. Drawing on a dedicated strip keeps the line continuous
-        // since the content widgets never write into column 0.
+        // Left border on the reserved strip, which content widgets never write
+        // into, keeping the line continuous.
         let border_style = Style::default().fg(self.ui_state.theme.border);
         let bg_style = Style::default().bg(self.ui_state.theme.background);
         let left_block = Block::default()
@@ -808,18 +1378,14 @@ impl App {
             .style(bg_style);
         frame.render_widget(left_block, left_area);
 
-        // The bottom edge lives on its own reserved row (see `render`),
-        // painted in `finish_render`. Without it the main pane read as an
-        // open-ended window next to the sidebar, which draws a full
-        // `Borders::ALL`. This function only owns the corner glyphs that
-        // connect that edge to the side edges.
+        // The bottom edge lives on its own reserved row, painted in
+        // `finish_render`; this function owns only the corner glyphs connecting
+        // it to the side edges.
         let Some(bottom_edge_area) = bottom_edge_area else {
             return;
         };
-        // Corner cells: top-left, top-right, bottom-left, bottom-right.
-        // Drawn after the header widget (which supplies the top line) so
-        // the corner glyphs overwrite the line glyphs at the intersections
-        // and visually connect them.
+        // Corner cells, drawn after the header widget so they overwrite the
+        // line glyphs at the intersections.
         if header_area.height > 0 && content_area.width > 0 {
             let header_bottom_y = header_area.y + header_area.height - 1;
             let bottom_y = bottom_edge_area.y + bottom_edge_area.height.saturating_sub(1);
@@ -831,9 +1397,8 @@ impl App {
         }
     }
 
-    /// Paint a single corner glyph at `(x, y)` in the given style.
-    /// Uses a 1x1 [`Paragraph`] so the glyph goes through ratatui's
-    /// normal styling pipeline and respects the active background.
+    /// Paint a single corner glyph at `(x, y)` in the given style via a 1x1
+    /// [`Paragraph`], so it respects the active background.
     fn render_corner(&self, frame: &mut Frame, x: u16, y: u16, glyph: char, style: Style) {
         let cell = Paragraph::new(glyph.to_string()).style(style);
         frame.render_widget(cell, Rect::new(x, y, 1, 1));
@@ -863,23 +1428,17 @@ impl App {
         if subagent_count > 0 {
             return format!("[...{}]  ", subagent_count);
         }
-        // Turn state deliberately does NOT appear here. This prefix used to
-        // paint a second spinner here, driven by a private widget whose cadence
-        // disagreed with the working strip's — two indicators, two speeds, one
-        // of them on a row too small to read. The working strip is the single
-        // status surface now; keeping a token here would only re-create the
-        // ambiguity it replaced.
+        // Turn state deliberately does NOT appear here: the working strip is
+        // the single status surface, so this prefix carries no second spinner.
         String::new()
     }
 
-    /// Decide which surface owns the viewport rect this frame.
-    ///
-    /// The change review outranks the subagent tab: it is a modal decision
-    /// surface the user has to answer, so a subagent tab must not cover it.
-    /// The tab outranks the transcript, because the tab *is* the buffer the
-    /// user asked to read — the transcript is what is behind it, not what
-    /// shares it.
+    /// Decide which surface owns the viewport rect this frame: the change
+    /// review outranks an open subagent tab, which outranks the transcript.
     fn viewport_owner(&self) -> ViewportOwner {
+        if self.observer.is_observing() {
+            return ViewportOwner::Route;
+        }
         if self.change_review_state.is_open() {
             return ViewportOwner::ChangeReview;
         }
@@ -890,6 +1449,10 @@ impl App {
     }
 
     fn render_viewport(&mut self, frame: &mut Frame, area: Rect) {
+        if self.observer.is_observing() {
+            self.render_observed_session(frame, area);
+            return;
+        }
         match self.ui_state.routes.current() {
             Route::Home => self.render_home(frame, area),
             Route::Session(_) => self.render_session(frame, area),
@@ -898,11 +1461,8 @@ impl App {
         }
     }
 
-    /// Draw the modal change review into the viewport rect.
-    ///
-    /// M006-E: an open review takes over the viewport. It is a modal decision
-    /// surface — the user must accept or reject — so it is the one place M006
-    /// does not stay non-modal, and it is reachable only via an explicit
+    /// Draw the modal change review into the viewport rect. It takes over the
+    /// viewport because the user must accept or reject; reachable only via
     /// `/review-change files`.
     fn render_change_review(&mut self, frame: &mut Frame, area: Rect) {
         crate::components::change_review::ChangeReviewView::new(
@@ -912,22 +1472,42 @@ impl App {
         .render(frame, area);
     }
 
-    /// M006-A: non-modal document editor primary view. Reads the text
-    /// from a scoped borrow of the controller replica and drops it with
-    /// this call, so the frame holds no document buffer. The bottom
-    /// composer and the sidebar are rendered separately and are
-    /// unaffected.
+    /// Non-modal document editor primary view. Reads text from a scoped borrow
+    /// of the controller replica and drops it with this call; composer and
+    /// sidebar render separately.
     fn render_editor_view(&mut self, frame: &mut Frame, area: Rect) {
         let theme = Arc::clone(&self.ui_state.theme);
-        // M006-D: when the tree pane is visible the viewport splits. The tree
-        // is rendered first and borrows only its own state, so the editor's
-        // controller replica is still borrowed and dropped inside its own
-        // render below — the frame holds no document buffer either way.
-        let (tree_area, editor_area) =
-            crate::components::file_tree::split_pane(area, self.file_tree_state.visible);
+        // When the tree pane is visible the viewport splits: tree first, then
+        // the editor's scoped controller replica. An editable diff split hides
+        // the tree and gives the viewport to baseline, separator, document.
+        let split_active = self
+            .diff_view_state
+            .editable_split_active(&self.editor_state);
+        let (tree_area, editor_area) = if split_active {
+            (None, area)
+        } else {
+            crate::components::file_tree::split_pane(area, self.file_tree_state.visible)
+        };
+        let split_chunks: Option<Vec<Rect>> = if split_active {
+            Some(
+                Layout::horizontal([
+                    Constraint::Percentage(50),
+                    Constraint::Length(1),
+                    Constraint::Percentage(50),
+                ])
+                .split(editor_area)
+                .to_vec(),
+            )
+        } else {
+            None
+        };
+        let right_area = split_chunks
+            .as_ref()
+            .map(|chunks| chunks[2])
+            .unwrap_or(editor_area);
         let shell = |frame: &mut Frame, message: String, style: Style, area: Rect| {
             let block = Block::default()
-                .title(" Editor (/open <workspace-relative path> · Esc leaves) ")
+                .title(" Editor (/open <project-relative path> · Esc leaves) ")
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(theme.border))
                 .style(Style::default().bg(theme.background));
@@ -967,34 +1547,30 @@ impl App {
         let cursor = presentation.cursor_byte;
         let mode = presentation.mode;
         let focus = self.editor_state.buffer_focused(self.ui_state.input_mode);
-        // Hoisted like the search fields below: `EditorPrefix` is `Copy`, and
-        // reading it here rather than inside the widget literal ends the
-        // shared borrow of `session` before the tree pane is painted.
         let pending_prefix = presentation.pending_prefix;
-        // `EditorPrefix` and `FindNote` are `Copy`, and reading them here
-        // rather than inside the widget literal ends the shared borrow of
-        // `session` before the tree pane is painted. `FindNote::label`
-        // allocates, so it is done once per frame here instead of per banner
-        // line inside the widget.
+        // `EditorPrefix` and `FindNote` are `Copy`; reading them here ends the
+        // shared borrow of `session` before the tree pane is painted.
+        // `FindNote::label` allocates once per frame, not per banner line.
         let find_note = presentation.find_note.label();
-        // The pending count, rendered to text here for the same reason the
-        // find note is: the widget holds no domain state, and this allocates
-        // once per frame instead of once per banner line. It is **not** the
-        // notice: a count states what is about to happen, and the notice slot
-        // states what just did.
+        // Render the pending count once per frame (the widget holds no domain
+        // state). It is **not** the notice: a count states what is about to
+        // happen, the notice what just did.
         let count_label = crate::editor::pending_count_label(presentation.pending_count);
         let command_active = presentation.command_active;
         let command_line = presentation.command_line.clone();
         let command_selection = presentation.command_selection;
-        // Hoisted out of the widget construction below: it needs the mutable
-        // `session`, and holding the shared borrow this function started
-        // with across that point would be the same borrow the whole call is
-        // built around.
+        // Hoisted out of the widget construction: it needs the mutable
+        // `session` after the shared borrow above ends.
         let search_active = presentation.search_active;
         let search_line = presentation.search_line.clone();
         let search_count = presentation.search_matches.len();
         let search_partial = presentation.search_partial;
         let scope = self.editor_state.scope;
+        let profile = if self.ui_state.vim_mode {
+            "VIM"
+        } else {
+            "HELIX"
+        };
         let path = self
             .editor_state
             .path
@@ -1009,12 +1585,70 @@ impl App {
         let writable = self.editor_state.is_writer();
         let busy = self.editor_state.is_busy();
         self.render_file_tree_pane(frame, tree_area);
-        let menu = pending_prefix
-            .space_menu_path()
-            .and_then(|path| self.editor_state.keymap.menu_view(path));
+        let mut split_changed: Vec<codegg::protocol::git::GitLineRangeDto> = Vec::new();
+        let mut split_first_line = 0usize;
+        if let Some(chunks) = split_chunks.as_deref() {
+            if let Some(split) = self.diff_view_state.editable.as_mut() {
+                let live = snapshot
+                    .read_bytes(0, snapshot.len_bytes())
+                    .unwrap_or_default();
+                split.refresh_changed(snapshot.revision(), &live);
+                if let Some(session) = self.editor_state.session.as_mut() {
+                    let right_inner = Block::default().borders(Borders::ALL).inner(chunks[2]);
+                    let text_height = right_inner
+                        .height
+                        .saturating_sub(crate::components::editor::CHROME_ROWS);
+                    if right_inner.width > 0 && text_height > 0 {
+                        let viewport = crate::editor::resolve_viewport(
+                            session.presentation_mut(),
+                            &snapshot,
+                            right_inner.width,
+                            text_height,
+                        );
+                        split_first_line = viewport.first_line;
+                    }
+                }
+                split_changed = split.new_changed.clone();
+            }
+            let separator = Block::default()
+                .borders(Borders::LEFT)
+                .border_style(Style::default().fg(theme.border));
+            frame.render_widget(separator, chunks[1]);
+            if let Some(split) = self.diff_view_state.editable.as_ref() {
+                crate::components::diff::render_baseline_pane(
+                    frame,
+                    chunks[0],
+                    &split.path,
+                    &split.baseline,
+                    &split.old_changed,
+                    split_first_line,
+                    split.truncated,
+                    split.loaded && split.old_changed.is_empty() && split.new_changed.is_empty(),
+                    &theme,
+                );
+            }
+        }
+        let changed_lines: &[codegg::protocol::git::GitLineRangeDto] = if split_chunks.is_some() {
+            &split_changed
+        } else {
+            self.workspace_changes_state.ranges_for(&path)
+        };
+        let breakpoint_lines = self.debug_panel_state.breakpoint_lines(&path);
+        let execution_line = self
+            .debug_panel_state
+            .active_session()
+            .filter(|session| {
+                session.state == codegg::protocol::debug::DebugSessionStateDto::Stopped
+                    && session.source_path.as_deref() == Some(path.as_str())
+            })
+            .and_then(|session| session.line);
         if let Some(session) = self.editor_state.session.as_mut() {
             crate::components::editor::EditorWidget {
                 path: &path,
+                profile,
+                changed_lines,
+                breakpoints: &breakpoint_lines,
+                execution_line,
                 status: status.label(),
                 status_caveat: status.is_caveat(),
                 notice: notice.as_deref(),
@@ -1023,7 +1657,6 @@ impl App {
                 mode,
                 buffer_focused: focus,
                 pending_prefix,
-                menu: menu.as_ref(),
                 command_active,
                 command_line: &command_line,
                 command_selection,
@@ -1044,17 +1677,15 @@ impl App {
             }
             .render_with_inline_assist(
                 frame,
-                editor_area,
+                right_area,
                 Some(&self.editor_state.inline_assist),
                 region_applies,
             );
         }
     }
 
-    /// M006-D: render the project-scoped file tree beside the editor.
-    ///
-    /// Borrows only `file_tree_state` and the theme, and is a no-op when the
-    /// pane is hidden or did not fit.
+    /// Render the project-scoped file tree beside the editor; no-op when hidden
+    /// or it did not fit.
     fn render_file_tree_pane(&mut self, frame: &mut Frame, area: Option<Rect>) {
         let Some(area) = area else { return };
         if !self.file_tree_state.visible {
@@ -1065,16 +1696,14 @@ impl App {
             self.ui_state.tree_focused,
             Arc::clone(&self.ui_state.theme),
         )
+        .with_changes(&self.workspace_changes_state)
         .render(frame, area);
         self.file_tree_state.set_viewport_rows(layout.viewport_rows);
     }
 
-    /// Push the authority's tree structure into every mounted `/files` surface.
-    ///
-    /// Once per frame, ahead of the tree pane, the side panel and the modal
-    /// dialog. The copy happens only when the authority's revision moved, and
-    /// it reaches the **docked panel** as well as the modal box: a docked box
-    /// is owned by the panel host, not by the focus manager.
+    /// Push the authority's tree structure into every mounted `/files` surface
+    /// once per frame, ahead of painting. Copies only when the revision moved,
+    /// reaching the docked panel as well as the modal box.
     fn refresh_file_tree_surfaces(&mut self) {
         use crate::components::component::DialogType;
         use crate::components::dialogs::files::FilesDialog;
@@ -1082,31 +1711,129 @@ impl App {
         let authority = &self.file_tree_state;
         let revision = authority.revision;
         let build = || authority.structure();
+        let changes = &self.workspace_changes_state;
+        let changes_revision = changes.revision();
         self.focus_manager
             .with_dialog_mut::<FilesDialog, ()>(DialogType::Files, |dialog| {
                 dialog.adopt_structure(revision, &build);
+                dialog.adopt_changes(changes_revision, changes);
             });
         self.panel_host
             .with_hosted_mut::<FilesDialog, ()>(SidePanelId::Files, |dialog| {
                 dialog.adopt_structure(revision, &build);
+                dialog.adopt_changes(changes_revision, changes);
             });
     }
 
-    /// M007: paint the Workspace whole view.
-    ///
-    /// Paint the Workspace route's title, main body, route hints, and the
-    /// existing shared composer. Chat remains the destination; no second
-    /// chat buffer is introduced.
+    /// Push the repos-panel snapshot and fences into mounted `/repos` surfaces
+    /// once per frame, ahead of painting; copies only when a revision moved.
+    fn refresh_repos_surfaces(&mut self) {
+        use crate::components::component::DialogType;
+        use crate::components::dialogs::repos::ReposDialog;
+
+        let state = &mut self.repos_state;
+        self.focus_manager
+            .with_dialog_mut::<ReposDialog, ()>(DialogType::Repos, |dialog| {
+                dialog.adopt(state);
+            });
+        self.panel_host
+            .with_hosted_mut::<ReposDialog, ()>(SidePanelId::Repos, |dialog| {
+                dialog.adopt(state);
+            });
+    }
+
+    /// Push the cached SSH host list and request fences into the mounted
+    /// `/ssh` box once per frame. Adoption is revision-fenced, so an
+    /// unchanged list costs nothing.
+    fn refresh_ssh_surfaces(&mut self) {
+        use crate::components::component::DialogType;
+        use crate::components::dialogs::ssh::SshDialog;
+
+        let state = &self.ssh_state;
+        self.focus_manager
+            .with_dialog_mut::<SshDialog, ()>(DialogType::Ssh, |dialog| {
+                dialog.adopt(state);
+            });
+    }
+
+    /// Push the Git panel snapshot, fences and bounded display into every mounted
+    /// Git surface once per frame; the projection is derived once and adopted by
+    /// both the docked column and the modal box.
+    fn refresh_debug_surfaces(&mut self) {
+        use crate::components::component::DialogType;
+        use crate::components::dialogs::debug::DebugDialog;
+
+        let state = &self.debug_panel_state;
+        self.focus_manager
+            .with_dialog_mut::<DebugDialog, ()>(DialogType::Debug, |dialog| {
+                dialog.adopt(state);
+            });
+        self.panel_host
+            .with_hosted_mut::<DebugDialog, ()>(SidePanelId::Debug, |dialog| {
+                dialog.adopt(state);
+            });
+    }
+
+    fn refresh_git_surfaces(&mut self) {
+        use crate::components::component::DialogType;
+        use crate::components::dialogs::git::GitDialog;
+
+        let insert = matches!(self.ui_state.routes.current(), crate::route::Route::Editor)
+            && self.editor_state.path.as_deref()
+                == Some(codegg::protocol::git::COMMIT_MESSAGE_VIRTUAL_PATH)
+            && self.editor_state.scope == codegg::protocol::document::DocumentScope::CommitMessage
+            && self.ui_state.input_mode == crate::input::InputMode::Insert;
+        self.git_panel_state.set_insert_mode(insert);
+        let overlay = self.git_panel_state.take_overlay_request();
+        let display = crate::commands::git_panel::compute_display(self);
+        let state = &self.git_panel_state;
+        self.focus_manager
+            .with_dialog_mut::<GitDialog, ()>(DialogType::Git, |dialog| {
+                dialog.adopt(state, &display, overlay);
+            });
+        self.panel_host
+            .with_hosted_mut::<GitDialog, ()>(SidePanelId::Git, |dialog| {
+                dialog.adopt(state, &display, overlay);
+            });
+    }
+
+    /// Paint the Workspace whole view: title, main body, route hints, and the
+    /// shared composer. Chat remains the destination; no second chat buffer.
     fn render_workspace_frame(&mut self, frame: &mut Frame) {
         use crate::app::state::workspace_view::{
             LaunchStep, TreeKind, WorkspaceInputFocus, WorkspaceMode,
         };
         let area = frame.area();
         let theme = Arc::clone(&self.ui_state.theme);
+        let observer_banner = self
+            .observer
+            .banner_line()
+            .map(|banner| observer_banner_for_width(&banner, area.width))
+            .unwrap_or_default();
         frame.render_widget(
             ratatui::widgets::Block::default().style(Style::default().bg(theme.background)),
             area,
         );
+        render_observer_title_row(
+            frame,
+            Rect::new(area.x, area.y, area.width, 1),
+            &observer_banner,
+            &theme,
+        );
+        if self.observer.is_observing() {
+            if area.height > 1 {
+                self.render_observed_session(
+                    frame,
+                    Rect::new(
+                        area.x,
+                        area.y.saturating_add(1),
+                        area.width,
+                        area.height.saturating_sub(1),
+                    ),
+                );
+            }
+            return;
+        }
         if area.height < 7 || area.width < 40 {
             return;
         }
@@ -1118,10 +1845,20 @@ impl App {
         // across a panel render would borrow the app twice.
         let snapshot = {
             let Some(dashboard) = self.dialog_state.workspace_dashboard.as_ref() else {
+                let message_area = if observer_banner.is_empty() {
+                    area
+                } else {
+                    Rect::new(
+                        area.x,
+                        area.y.saturating_add(1),
+                        area.width,
+                        area.height.saturating_sub(1),
+                    )
+                };
                 frame.render_widget(
-                    Paragraph::new("Workspace closed — /workspace to open")
+                    Paragraph::new("Project view closed — /projects to open")
                         .style(Style::default().fg(theme.muted)),
-                    area,
+                    message_area,
                 );
                 return;
             };
@@ -1185,7 +1922,7 @@ impl App {
                     )));
                     detail_lines.push(Line::from(""));
                     detail_lines.push(Line::from(Span::styled(
-                        " workspaces",
+                        " projects",
                         Style::default().fg(theme.secondary),
                     )));
                     for workspace in detail.workspaces.iter() {
@@ -1305,10 +2042,10 @@ impl App {
                                 .find(|workspace| workspace.workspace_id == workspace_id);
                             lines.push(Line::from(Span::styled(
                                 format!(
-                                    " Workspace: {} ({workspace_id})",
+                                    " Project: {} ({workspace_id})",
                                     workspace
                                         .map(|row| row.display_name.as_str())
-                                        .unwrap_or("workspace")
+                                        .unwrap_or("project")
                                 ),
                                 Style::default()
                                     .fg(theme.primary)
@@ -1405,8 +2142,18 @@ impl App {
             }
         }
         let title = Line::from(vec![
+            if observer_banner.is_empty() {
+                Span::raw("")
+            } else {
+                Span::styled(
+                    format!("{observer_banner}  "),
+                    Style::default()
+                        .fg(theme.warning)
+                        .add_modifier(Modifier::BOLD),
+                )
+            },
             Span::styled(
-                " WORKSPACE ",
+                " PROJECTS ",
                 Style::default()
                     .fg(theme.primary)
                     .add_modifier(Modifier::BOLD),
@@ -1465,7 +2212,7 @@ impl App {
                 .and_then(|dashboard| dashboard.view.launch.as_ref())
                 .expect("launch_open checked");
             let mut lines = vec![Line::from(Span::styled(
-                format!(" {} · workspace {}", launch.project_id, launch.workspace_id),
+                format!(" {} · project {}", launch.project_id, launch.workspace_id),
                 Style::default().fg(theme.muted),
             ))];
             match launch.step {
@@ -1622,9 +2369,8 @@ impl App {
             }
         }
 
-        // Workspace always paints the existing Chat panel in its Right
-        // column. Entry docks that panel if its edge was previously closed;
-        // there is no unavailable-pane fallback on this route.
+        // Workspace always paints the existing Chat panel in its Right column;
+        // entry docks it if its edge is closed. No unavailable-pane fallback.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.render_panel_at(frame, crate::panels::PanelPlacement::Right, chat_area);
         }));
@@ -1652,22 +2398,21 @@ impl App {
         );
     }
 
-    /// M005: non-modal Workspace primary view. Reads the bounded
-    /// `WorkspaceDashboardState` projection; performs no I/O. The bottom
-    /// composer stays editable (rendered separately) and the sidebar
-    /// shows project chat for the same selection.
+    /// Non-modal Workspace primary view. Reads the bounded
+    /// `WorkspaceDashboardState` projection and performs no I/O; composer and
+    /// sidebar render separately.
     fn render_workspace_view(&mut self, frame: &mut Frame, area: Rect) {
         use crate::app::state::MAX_DASHBOARD_VISIBLE_ROWS;
         let theme = Arc::clone(&self.ui_state.theme);
         let block = Block::default()
-            .title(" Workspace (Esc leaves · Enter descends when prompt empty · Space expands) ")
+            .title(" Project view (Esc leaves · Enter descends when prompt empty · Space expands) ")
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme.border))
             .style(Style::default().bg(theme.background));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let Some(dashboard) = self.dialog_state.workspace_dashboard.as_ref() else {
-            let paragraph = Paragraph::new("Workspace closed — /workspace to open")
+            let paragraph = Paragraph::new("Project view closed — /projects to open")
                 .style(Style::default().fg(theme.muted));
             frame.render_widget(paragraph, inner);
             return;
@@ -1675,7 +2420,7 @@ impl App {
         let mut lines: Vec<Line> = Vec::new();
         if dashboard.loading {
             lines.push(Line::from(Span::styled(
-                "Loading workspace…",
+                "Loading projects…",
                 Style::default().fg(theme.muted),
             )));
         }
@@ -1806,9 +2551,9 @@ impl App {
             Line::from(""),
             Line::from(Span::styled(
                 HintLine::from_items(&[
-                    ("Ctrl+N", "new session"),
+                    ("/new", "new session"),
                     ("Ctrl+L", "change model"),
-                    ("?", "help"),
+                    ("/help", "help"),
                 ])
                 .render(0),
                 Style::default().fg(self.ui_state.theme.muted),
@@ -1820,7 +2565,62 @@ impl App {
         frame.render_widget(paragraph, area);
     }
 
+    fn render_observed_session(&mut self, frame: &mut Frame, area: Rect) {
+        let theme = Arc::clone(&self.ui_state.theme);
+        let rows = observed_activity_text(&self.observer, &self.projection_client, area.width);
+        let lines = rows
+            .into_iter()
+            .take(area.height as usize)
+            .enumerate()
+            .map(|(index, row)| {
+                let style = if index == 0 {
+                    Style::default()
+                        .fg(theme.primary)
+                        .add_modifier(Modifier::BOLD)
+                } else if row.contains("unavailable") || row.contains("fresh authorized") {
+                    Style::default().fg(theme.warning)
+                } else if index == 1 {
+                    Style::default().fg(theme.foreground)
+                } else {
+                    Style::default().fg(theme.muted)
+                };
+                Line::from(Span::styled(row, style))
+            })
+            .collect::<Vec<_>>();
+        frame.render_widget(
+            Block::default().style(Style::default().bg(theme.background)),
+            area,
+        );
+        frame.render_widget(Paragraph::new(lines), area);
+    }
+
+    /// Paint the one vertical scrollbar primitive the transcript and the
+    /// subagent view share, so the two gutters cannot drift apart.
+    fn render_vertical_scrollbar(
+        frame: &mut Frame,
+        area: Rect,
+        theme: &Theme,
+        state: &mut ratatui::widgets::ScrollbarState,
+    ) {
+        frame.render_stateful_widget(
+            Scrollbar::default()
+                .orientation(ScrollbarOrientation::VerticalRight)
+                .thumb_style(Style::default().fg(theme.foreground))
+                .track_style(Style::default().fg(theme.border))
+                .begin_symbol(None)
+                .end_symbol(None),
+            area,
+            state,
+        );
+    }
+
     fn render_session(&mut self, frame: &mut Frame, area: Rect) {
+        if self.observer.is_observing() {
+            // An observer must never fall through to this frontend's transcript.
+            self.frame_plan.scrollbar = None;
+            self.render_observed_session(frame, area);
+            return;
+        }
         self.messages_state.messages.set_theme(&self.ui_state.theme);
         self.messages_state
             .messages
@@ -1844,26 +2644,18 @@ impl App {
                 .messages_state
                 .messages
                 .scrollbar_state(scrollbar_area.height as usize);
-            frame.render_stateful_widget(
-                Scrollbar::default()
-                    .orientation(ScrollbarOrientation::VerticalRight)
-                    .thumb_style(Style::default().fg(self.ui_state.theme.foreground))
-                    .track_style(Style::default().fg(self.ui_state.theme.border))
-                    .begin_symbol(None)
-                    .end_symbol(None),
+            Self::render_vertical_scrollbar(
+                frame,
                 scrollbar_area,
+                &self.ui_state.theme,
                 &mut state,
             );
         }
     }
 
-    /// Draw the todo strip directly above the input box.
-    ///
-    /// Always a single `n/m completed` progress line. The strip has no
-    /// expanded form: the full todo list is a group inside the tasks overlay
-    /// (`Ctrl+T`), next to the subagents and jobs the session is also waiting
-    /// on. Keeping it to one row is what lets row 0 stay reserved and the
-    /// transcript above it stay put while a turn composes.
+    /// Draw the todo strip directly above the input box: always one `n/m
+    /// completed` line, since the full list lives in the tasks overlay
+    /// (`Ctrl+T`). Keeping row 0 reserved keeps the transcript in place.
     fn render_todo_strip(&mut self, frame: &mut Frame, area: Option<Rect>) {
         let Some(area) = area else { return };
         if area.width == 0 || area.height == 0 || self.todos.is_empty() {
@@ -1888,11 +2680,8 @@ impl App {
 
     /// Draw the unified tasks overlay (`Ctrl+T`) directly above the input.
     ///
-    /// Renders three projection-backed groups — todos, in-flight subagents,
-    /// in-flight jobs — each preceded by its own header, with empty groups
-    /// omitted entirely. Every line is ellipsized to the available width
-    /// rather than wrapped, so a long description can never change the
-    /// overlay's height and reflow the transcript underneath it.
+    /// Three groups (todos, subagents, jobs) with headers; lines are ellipsized
+    /// so height never reflows the transcript underneath.
     fn render_tasks_strip(
         &mut self,
         frame: &mut Frame,
@@ -1948,11 +2737,9 @@ impl App {
             )));
         } else {
             for (index, row) in rows.iter().enumerate() {
-                // The cursor renders as a leading marker as well as the
-                // inversion, because `REVERSED` is a hint some themes and
-                // some terminals flatten — and a selection the user cannot
-                // see is a selection they will press Enter against the wrong
-                // row on.
+                // The cursor renders as a leading marker as well as inversion:
+                // `REVERSED` can be flattened by a theme or terminal, leaving
+                // a selection the user cannot see.
                 let is_selected = selected == Some(index);
                 let lead = if is_selected { "▸" } else { " " };
                 let line = match row {
@@ -2019,10 +2806,8 @@ impl App {
                         } else {
                             format!(" {label} ({agent}) ")
                         };
-                        // Descriptor when the projection carried one, the task
-                        // description otherwise — `SubagentRow::topic`'s rule,
-                        // applied to the same row so this overlay and the
-                        // working strip cannot describe one subagent two ways.
+                        // Descriptor when carried, else task description —
+                        // `SubagentRow::topic`'s rule, shared with the strip.
                         let topic = profile.as_deref().unwrap_or(description.as_str());
                         let text = if topic.trim().is_empty() {
                             text
@@ -2082,13 +2867,8 @@ impl App {
     }
 
     /// Draw the turn-tail deliverable card.
-    ///
-    /// The files come straight from the `present` tool result in the
-    /// transcript: this painter holds no list of its own, so there is exactly
-    /// one record of what a turn delivered. The rect is optional because the
-    /// card claims no rows at all when the transcript holds no verified
-    /// declaration — and a refused declaration is a failed tool call at its
-    /// own position, not a card with the reason moved into it.
+    /// Files come from the `present` tool result, so one record exists; the rect
+    /// is `None` without a verified declaration.
     fn render_present_card(
         &self,
         frame: &mut Frame,
@@ -2103,26 +2883,12 @@ impl App {
 
     /// Render the open subagent buffer into the viewport rect.
     ///
-    /// This surface **owns** the rect it is given: the transcript is not
-    /// painted underneath it, so nothing of the main conversation shows
-    /// through. It is a run inspector **and** the delegated run's recorded
-    /// transcript: it shows what the projection vouches for — the agent, its
-    /// task description, the lifecycle status, and the canonical ids needed
-    /// to reach durable run detail — and then the conversation the child
-    /// actually had, in the order it happened.
-    ///
-    /// The inspector metadata is retained rather than replaced. The user
-    /// still needs the status at a glance, and a transcript without the run
-    /// it belongs to is a wall of text.
-    ///
-    /// It deliberately does not synthesize progress text: the projection
-    /// adapter hardcodes `progress: None`, so an invented "working on step
-    /// 3" line would be a lie the user acts on.
+    /// This surface **owns** the rect: projection-vouched metadata plus the
+    /// child's recorded conversation, in order. No synthesized progress text —
+    /// the adapter hardcodes `progress: None`.
     fn render_subagent_view(&mut self, frame: &mut Frame, area: Rect) {
-        // Borrow the tab rather than cloning it. The clone this replaced
-        // copied the tab's row and both transcript windows (up to two
-        // 512-entry caches) so a view that paints roughly forty rows could
-        // read them. The borrow ends before the scroll write-back below.
+        // Borrow the tab rather than cloning its row and both transcript
+        // windows; the borrow ends before the scroll write-back below.
         let Some(tab) = self.ui_state.subagents.active_tab() else {
             return;
         };
@@ -2130,10 +2896,8 @@ impl App {
             return;
         }
         let theme = self.ui_state.theme.clone();
-        // Fill the rect before decorating it. A row or a paragraph painted on
-        // its own leaves every cell it does not cover showing whatever was
-        // there before, and this surface is the only thing drawn into the
-        // viewport now.
+        // Fill the rect before decorating it, or uncovered cells show whatever
+        // was there before; this surface is the only thing drawn in the viewport.
         let block = Block::default().style(Style::default().bg(theme.background));
         frame.render_widget(block, area);
         let status_style = if tab.is_running() {
@@ -2143,9 +2907,8 @@ impl App {
         };
 
         let mut lines: Vec<Line> = Vec::new();
-        // Lead with the curated display name where there is one, so the tab
-        // bar and this view name the same run identically — a tab reading
-        // `Sally` over a body reading `explore` would make the user hunt.
+        // Lead with the curated display name so the tab bar and this view name
+        // the run identically.
         let title = match tab.row.display_name.as_deref() {
             Some(name) if !name.trim().is_empty() && name != tab.row.agent => {
                 format!(" Subagent · {} ({})", name, tab.row.agent)
@@ -2162,12 +2925,9 @@ impl App {
             format!(" {}", tab.row.status),
             status_style,
         )));
-        // The terminal state for "my subject left the projection". This is a
-        // first-class outcome, not an error: the per-turn agent tree is
-        // cleared when the turn ends, so a tab opened during a turn outliving
-        // that turn is expected rather than exceptional. Stating it plainly is
-        // the whole point — the alternative is a view that keeps rendering
-        // `running` for a run the projection has stopped reporting.
+        // The terminal state for "my subject left the projection": the per-turn
+        // tree is cleared when the turn ends, so a tab outliving its turn is
+        // expected rather than exceptional.
         if !tab.liveness.is_attached() {
             lines.push(Line::from(Span::styled(
                 " This run is no longer in the session's projection.",
@@ -2187,12 +2947,9 @@ impl App {
             format!("   {}", tab.row.description),
             Style::default().fg(theme.foreground),
         )));
-        // The curated pool's description of this agent. This is the one
-        // surface that carries Task *and* Agent side by side, which is why the
-        // one-line rows may spend their single slot on the descriptor: here
-        // both are shown, wrapped and untruncated. A node recorded before
-        // descriptors existed has neither field and the section is omitted —
-        // no heading over an empty body.
+        // The curated pool's description of this agent: the one surface showing
+        // Task and Agent side by side, so rows can spend their slot on the
+        // descriptor. A node with neither omits the section.
         let profile = tab.row.profile.as_deref().filter(|p| !p.trim().is_empty());
         let usefulness = tab
             .row
@@ -2233,32 +2990,38 @@ impl App {
                 Style::default().fg(theme.foreground),
             )));
         }
-        // The delegated run's recorded conversation, beneath the metadata
-        // above. The three states are three different facts and each one is
-        // stated: complete, truncated (with the point it stops at), and
-        // absent (with the reason it is absent). A transcript rendered as an
-        // empty pane would read as "the child did nothing", which is a claim
-        // the system does not know.
+        // The delegated run's recorded conversation. Complete, truncated (with
+        // its stop point), and absent (with the reason) are three distinct
+        // facts; an empty pane would claim "the child did nothing".
         let overflow_index = lines.len();
         lines.push(Line::default());
         lines.extend(self.delegated_transcript_lines(tab));
         lines.push(Line::default());
         lines.push(Line::from(Span::styled(
-            " Esc returns to the main buffer".to_string(),
+            " Esc returns to the main buffer · Shift+X closes the tab".to_string(),
             Style::default().fg(theme.muted),
         )));
-        // The scroll offset is the renderer's to clamp: it is the only place
-        // that knows how tall the content is, so a tab that guessed would
-        // either stop short of the end or run past it into blank space.
-        //
-        // The height that matters is the **wrapped** height. A body that
-        // wraps onto three visual rows is three rows on screen, and a scroll
-        // extent computed from the number of logical lines would let the view
-        // stop short of the real end — and would claim a line count the
-        // screen never showed.
+        // The renderer clamps the scroll offset: only it knows the content
+        // height, and the **wrapped** height is what the scroll extent must
+        // measure.
         let viewport = area.height as usize;
-        let probe = Paragraph::new(lines.clone()).wrap(ratatui::widgets::Wrap { trim: false });
-        let content_height = probe.line_count(area.width);
+        let full_probe = Paragraph::new(lines.clone()).wrap(ratatui::widgets::Wrap { trim: false });
+        let full_height = full_probe.line_count(area.width);
+        // The scrollbar gutter is conditional: content that fits keeps the
+        // whole width; overflow reserves one column and re-measures at it.
+        let show_scrollbar = full_height > viewport && area.width > 1;
+        let (content_area, scrollbar_area) = if show_scrollbar {
+            self.ui_state.layout.viewport_with_scrollbar(area)
+        } else {
+            (area, Rect::default())
+        };
+        let content_height = if show_scrollbar {
+            Paragraph::new(lines.clone())
+                .wrap(ratatui::widgets::Wrap { trim: false })
+                .line_count(content_area.width)
+        } else {
+            full_height
+        };
         let max_scroll = content_height.saturating_sub(viewport);
         // Whether the view was at the bottom **before** this frame's content
         // grew. A view that was at the bottom follows the new rows; a view
@@ -2273,6 +3036,11 @@ impl App {
         } else {
             (tab.scroll as usize).min(max_scroll)
         };
+        let scrollbar = crate::app::state::center_tabs::subagent_scrollbar_geometry(
+            content_height,
+            viewport,
+            scroll,
+        );
         // Say how much is below the fold. A transcript longer than the
         // viewport that says nothing about it reads as a complete
         // conversation, and the user never learns to scroll.
@@ -2285,10 +3053,9 @@ impl App {
         if let Some(line) = lines.get_mut(overflow_index) {
             *line = Line::from(Span::styled(overflow, Style::default().fg(theme.muted)));
         }
-        // Write the two facts the tab cannot compute back onto the tab: how
-        // far the view can scroll, and whether it is pinned to the bottom.
-        // The pin is what decides whether newly recorded rows pull the view
-        // down; a reader who scrolled up keeps their place.
+        // Write back the two facts the tab cannot compute: how far the view can
+        // scroll, and whether it is pinned to the bottom (which decides whether
+        // new rows pull the view down).
         if let Some(tab) = self.ui_state.subagents.active_tab_mut() {
             tab.scroll = scroll as u16;
             tab.scroll_max = Some(max_scroll as u16);
@@ -2296,27 +3063,23 @@ impl App {
                 tab.follow_bottom = true;
             }
         }
-        // The full width of the rect. A one-column inset left the last
-        // column of the viewport unpainted, which read as the transcript
-        // showing through the tab.
+        // Use the full content rect width; when content overflows, the last
+        // column becomes the scrollbar gutter instead of staying unpainted.
         let paragraph = Paragraph::new(lines)
             .wrap(ratatui::widgets::Wrap { trim: false })
             .scroll((scroll as u16, 0));
-        frame.render_widget(paragraph, area);
+        frame.render_widget(paragraph, content_area);
+        if scrollbar.visible && scrollbar_area.width > 0 {
+            let mut state = ratatui::widgets::ScrollbarState::new(scrollbar.content_length)
+                .position(scrollbar.position)
+                .viewport_content_length(scrollbar.viewport_length);
+            Self::render_vertical_scrollbar(frame, scrollbar_area, &theme, &mut state);
+        }
     }
     /// The delegated run's recorded transcript, as view lines.
     ///
-    /// Two sources, in one order: the **fetched** rows win, because a page
-    /// read is strictly newer than the projection's boundary preview for the
-    /// same run. The preview is still used — for a daemon that does not
-    /// serve the page read, and for the frame before any page has landed —
-    /// so a tab is never blank while a read is on its way.
-    ///
-    /// `None` in the preview means the projection carried no transcript at
-    /// all — an older daemon, or a summary built for a lifecycle event
-    /// rather than read at a boundary. The tab then stays the run inspector
-    /// it was, and says that live follow is unavailable rather than painting
-    /// an empty pane.
+    /// Fetched rows win over the projection preview, which still keeps a tab
+    /// from being blank; `None` means live follow is unavailable.
     fn delegated_transcript_lines(
         &self,
         tab: &crate::app::state::center_tabs::SubagentTabState,
@@ -2324,10 +3087,8 @@ impl App {
         use codegg::protocol::projection::dto::AgentRunTranscriptProjection;
         let theme = self.ui_state.theme.clone();
         let mut lines: Vec<Line<'static>> = Vec::new();
-        // The live-follow state comes first: it says what the tab is doing
-        // about the recording. A user who cannot see that cannot tell a
-        // paused follow from a finished run, and an empty pane must never
-        // read as "the subagent did nothing".
+        // Live-follow state first: it says what the tab is doing about the
+        // recording, so an empty pane never reads as "the subagent did nothing".
         lines.extend(self.transcript_follow_lines(tab));
         let fetched = tab
             .transcript
@@ -2345,9 +3106,8 @@ impl App {
             for entry in cache.entries.iter() {
                 lines.extend(self.transcript_entry_lines(entry));
             }
-            // The cache's own cap is a **window** fact, and it is distinct
-            // from the store's per-run truncation and from the viewport's own
-            // fold. A view that scrolled to the top of a bounded window must
+            // The cache cap is a **window** fact, distinct from per-run
+            // truncation and viewport fold: the top of a bounded window must
             // not claim to be the whole conversation.
             if cache.has_evicted_entries() {
                 lines.push(Line::from(Span::styled(
@@ -2430,12 +3190,8 @@ impl App {
         }
         lines
     }
-    /// One recorded entry, as view lines.
-    ///
-    /// The per-entry **display** bound is a viewport fact: the row is
-    /// clipped so one enormous tool output cannot push the rest of the
-    /// conversation off the screen. It says so when it clips, because a
-    /// silently shortened row reads as a short row.
+    /// One recorded entry, as view lines: clipped to a viewport bound and says
+    /// so when it clips.
     fn transcript_entry_lines(
         &self,
         entry: &codegg::protocol::projection::dto::AgentRunTranscriptEntryProjection,
@@ -2484,11 +3240,8 @@ impl App {
         }
         lines
     }
-    /// The one-line state of the fetched transcript.
-    ///
-    /// Four different facts, four different lines: the run may still be
-    /// recording, the run has finished and every row is here, the run's own
-    /// recording stopped at the store's bound, or the tab is behind.
+    /// The one-line state of the fetched transcript: still recording, complete,
+    /// truncated at the store's bound, or behind.
     fn fetched_transcript_state_line(
         &self,
         cache: &crate::app::state::transcript_cache::TranscriptCache,
@@ -2514,12 +3267,9 @@ impl App {
             ),
         }
     }
-    /// What the tab is doing about the delegated run's recording.
-    ///
-    /// These are several different facts and the tab says which one it is.
-    /// "The daemon is older", "the daemon refused", "the daemon is
-    /// unreachable", "the run recorded nothing" and "the read failed" are
-    /// not the same claim, and none of them is "the subagent did nothing".
+    /// What the tab is doing about the delegated run's recording. The distinct
+    /// failures — older daemon, refused, unreachable, nothing recorded, read
+    /// failed — are stated separately; none is "the subagent did nothing".
     fn transcript_follow_lines(
         &self,
         tab: &crate::app::state::center_tabs::SubagentTabState,
@@ -2528,11 +3278,9 @@ impl App {
         let theme = self.ui_state.theme.clone();
         let mut lines: Vec<Line<'static>> = Vec::new();
         let Some(cache) = tab.transcript.as_ref() else {
-            // No cache. Either the run has no durable identity — there is
-            // nothing to read at all — or the follow has simply not been
-            // started yet. The two are different claims and the tab says
-            // which one it is, because an empty pane must never read as a
-            // subagent that did nothing.
+            // No cache: either the run has no durable identity, or follow has
+            // not started yet. The tab states which, so an empty pane never
+            // reads as "the subagent did nothing".
             let reason = tab.follow_unavailable.as_deref();
             let (head, tail) = match reason {
                 Some(reason) => (
@@ -2614,28 +3362,16 @@ impl App {
     }
     /// Draw the one-row subagent tab bar directly under the header.
     ///
-    /// Carved off the **top** of the viewport chunk rather than the prompt
-    /// chunk: a tab bar belongs to the buffer it labels, and the working strip
-    /// already owns the bottom edge of the transcript. The rows are reserved
-    /// from the prompt allocation instead (see the `prompt_height` sum) so
-    /// opening a tab does not shrink the input box.
-    ///
-    /// The active entry is styled, not merely ordered, because at a narrow
-    /// width the bar trims older tabs and "which one am I reading" can no
-    /// longer be answered by position.
-    ///
-    /// The row carries three things on **one** width budget: the tab labels,
-    /// the active tab's persona, and the key hints. The budget is computed
-    /// once, in [`plan_strip`], so what is drawn is what was measured.
+    /// Carved off the top of the viewport chunk; rows are reserved from the
+    /// prompt allocation so opening a tab does not shrink the input box. Labels,
+    /// persona, and hints share one width budget computed in [`plan_strip`].
     fn render_center_tab_strip(&mut self, frame: &mut Frame, area: Rect) {
         if area.width == 0 || area.height == 0 {
             return;
         }
         let theme = self.ui_state.theme.clone();
-        // The row is carved out of the viewport chunk, so nothing else ever
-        // paints it: without a background of its own it was the one surface in
-        // the TUI with no fill, and whatever the terminal had underneath showed
-        // through. A carved-out row is still a row — fill it, then decorate it.
+        // Fill the carved-out row before decorating it; otherwise whatever the
+        // terminal had underneath shows through.
         let block = Block::default().style(Style::default().bg(theme.background));
         frame.render_widget(block, area);
         let plan =
@@ -2650,9 +3386,8 @@ impl App {
                 spans.push(Span::styled(separator.to_string(), muted));
             }
             let style = if entry.active {
-                // The same treatment the project tab strip gives its active
-                // entry: the strip trims older tabs at narrow widths, so "which
-                // one am I reading" cannot be answered by position alone.
+                // The active entry is styled because narrow widths trim older
+                // tabs, so position alone cannot say which one is active.
                 Style::default()
                     .fg(theme.primary)
                     .bg(theme.selection)
@@ -2712,47 +3447,6 @@ impl App {
         }
     }
 
-    /// The contextual key line for whatever currently owns the keyboard.
-    ///
-    /// Rendered from the panel's own `composer_hints`, so a panel advertises
-    /// its verbs once and they appear next to the input they modify. Kept out
-    /// of each panel's own chrome: inside the panel they described the
-    /// panel, while the keys actually operate on the shared composer.
-    ///
-    /// `text` is the frame's **one** build of the line, made where the row's
-    /// height was decided. This function only draws it.
-    fn render_composer_hints(
-        &mut self,
-        frame: &mut Frame,
-        chunk: Option<Rect>,
-        text: Option<&str>,
-    ) {
-        let Some(area) = chunk else {
-            return;
-        };
-        if area.width < 4 || area.height == 0 {
-            return;
-        }
-        let budget = usize::from(area.width).saturating_sub(4);
-        let Some(text) = text else {
-            return;
-        };
-        let theme = &self.ui_state.theme;
-        let line = Line::from(vec![
-            Span::styled(
-                " \u{258c} ",
-                Style::default()
-                    .fg(theme.primary)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                crate::wrap::ellipsize_to_width(text, budget),
-                Style::default().fg(theme.muted),
-            ),
-        ]);
-        frame.render_widget(Paragraph::new(line), area);
-    }
-
     fn render_prompt(&mut self, frame: &mut Frame, area: Rect) {
         if area.width == 0 || area.height == 0 {
             return;
@@ -2760,60 +3454,44 @@ impl App {
         let bg_block = Block::default().style(Style::default().bg(self.ui_state.theme.input_bg));
         frame.render_widget(bg_block, area);
 
-        // The active agent rides alongside the input-mode badge (`[INS]
-        // [build]`) so the mode a prompt will actually run under is visible
-        // without opening the agent picker. Bounded so a long agent name
-        // cannot crowd out the prompt's own prefix row.
-        //
-        // The mode comes from `App::composer_input_mode`, not from
-        // `ui_state.input_mode`. The raw field is the *composer's* mode, and
-        // `focus_panel` forces it to `Normal` whenever a panel takes the
-        // keyboard — so a terminal panel holding a live PTY in Insert rendered
-        // `[NOR]` above the input while the user was typing into a shell. The
-        // badge and the contextual hint line read this one derived answer, so
-        // a surface that owns the keyboard is named by both or by neither. The
-        // derivation is a read: the render pass never moves the keyboard.
-        //
-        // The destination badge names the surface that currently has the
-        // keyboard — `[LLM]`, `[CHAT]`, `[SESSIONS]` — rather than listing
-        // every reachable destination. Showing both send targets at once was
-        // meant to answer "where am I about to send this?", but it rendered
-        // `[CHAT]` unconditionally and put a second `[BUILD]` beside the agent
-        // name, so the row read as three badges about two axes and answered
-        // the question worse than a single accurate one does.
+        // The active agent rides beside the input-mode badge (`[INS] [build]`).
+        // The mode comes from `App::composer_input_mode`, not the raw
+        // `ui_state.input_mode`, which `focus_panel` forces to `Normal`. The
+        // destination badge names the surface holding the keyboard; render
+        // never moves it.
         let target = self.input_target();
-        // One destination badge, naming the surface that currently has the
-        // keyboard. See `App::composer_destination_title`.
-        //
-        // C007 overrides it when a subagent addressee is armed. `[LLM]` beside a
-        // `[TO Sally]` badge would be two claims about one destination and the
-        // wrong one: Enter does not start a turn, it hands text to the agent
-        // that is already running. The badge names what Enter actually does.
+        // One destination badge (see `App::composer_destination_title`); a
+        // subagent addressee overrides it with `[TO Sally]`, naming what Enter
+        // actually does.
         let addressee_badge = self
             .prompt_state
             .subagent_addressee
             .as_ref()
             .map(|addressee| addressee.label().to_string());
-        let destination_title: String = match addressee_badge.as_deref() {
-            Some(name) => format!("TO {name}"),
-            None => self.composer_destination_title().to_string(),
+        let shell_ask_badge = self.prompt_state.pending_shell_ask;
+        let destination_title: String = if let Some(id) = shell_ask_badge {
+            format!("ASK #{id}")
+        } else if let Some(name) = addressee_badge.as_deref() {
+            format!("TO {name}")
+        } else {
+            self.composer_destination_title().to_string()
         };
-        let destination_style =
-            if target == crate::panels::InputTarget::Chat || addressee_badge.is_some() {
-                Style::default()
-                    .fg(self.ui_state.theme.warning)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-                    .fg(self.ui_state.theme.primary)
-                    .add_modifier(Modifier::BOLD)
-            };
-        // The agent only runs a prompt; naming it while chat is armed would
-        // imply a delivery that is not going to happen.
+        let destination_style = if target == crate::panels::InputTarget::Chat
+            || addressee_badge.is_some()
+            || shell_ask_badge.is_some()
+        {
+            Style::default()
+                .fg(self.ui_state.theme.warning)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+                .fg(self.ui_state.theme.primary)
+                .add_modifier(Modifier::BOLD)
+        };
+        // The agent only runs a prompt; chat and addressed replies do not run
+        // the selected agent.
         let agent_badge = match target {
-            // C007: an addressed reply is not run by the selected agent — it
-            // is read by the agent already running the turn. Naming the
-            // selected one would imply this submission picks a runner.
+            // An addressed reply goes to the running agent, not the selected one.
             _ if addressee_badge.is_some() => String::new(),
             crate::panels::InputTarget::Chat => String::new(),
             crate::panels::InputTarget::Build => self
@@ -2827,27 +3505,9 @@ impl App {
                 .unwrap_or_default(),
         };
         let input_mode = self.composer_input_mode();
-        // The badge describes the **surface that holds the keyboard**.
-        //
-        // It used to read the editor's *select* mode over the composer, so
-        // an editor in select mode showed `[SEL]` above a composer that was
-        // in Normal mode — and the composer had no select mode of its own
-        // to report, so the row was describing a surface that was not the
-        // one the reader was typing into.
-        //
-        // The composer is a surface with a mode of its own now, so the badge
-        // asks the surface that holds the keyboard: the composer's
-        // Insert/Normal half from the app's own resolution, and its select
-        // half from the widget, because the select mode is the composer's
-        // own and the app has no word for it.
-        //
-        // **Three** surfaces can hold the keys, and the third is the one
-        // that must not be mistaken for the editor: a focused **panel** or
-        // the timeline overlay takes the composer out without the editor
-        // taking over. The badge then reads the composer's own resolved
-        // mode, which is what it read before it learned to ask the surface
-        // — a terminal panel holding a live PTY claims the Insert keys, and
-        // the row said `[NOR]` while the reader was typing into a shell.
+        // The badge describes the **surface that holds the keyboard**: the
+        // composer's resolved Insert/Normal and select modes, even when a panel
+        // or the timeline overlay takes the composer out.
         let composer_holds_keyboard = self.composer_holds_keyboard();
         let (mode_label, mode_span_style) = if composer_holds_keyboard {
             match input_mode {
@@ -2894,12 +3554,9 @@ impl App {
                 ),
             }
         } else {
-            // Neither the composer nor the editor holds the keys: a focused
-            // panel, the timeline overlay or a modal does. The fact that is
-            // true about the composer here is its own **resolved** mode — a
-            // panel that claims the Insert keys puts the composer in Insert
-            // — and that is the answer the badge gave before it learned to
-            // ask which surface holds the keyboard.
+            // Neither composer nor editor holds the keys: a focused panel, the
+            // timeline overlay, or a modal does. The badge shows the composer's
+            // own resolved mode (a panel claiming Insert puts it in Insert).
             match input_mode {
                 InputMode::Insert => (
                     "[INS]",
@@ -2915,10 +3572,8 @@ impl App {
                 ),
             }
         };
-        // An armed chat reply/edit is a *third* state neither badge covers:
-        // `[CHAT]` says the destination but not that Enter will thread or
-        // replace a specific message, which is exactly what a user needs to
-        // be reminded of before pressing it.
+        // An armed chat reply/edit is a *third* state: Enter will thread or
+        // replace a specific message.
         let context_badge = self
             .prompt_state
             .chat_seed
@@ -2970,7 +3625,9 @@ impl App {
         // it starts with a shell marker, and a frame that cloned the whole
         // buffer to ask that paid for the buffer on every frame.
         let prompt_text = self.prompt_state.prompt.text();
-        let placeholder = if let Some(name) = addressee_badge.as_deref() {
+        let placeholder = if let Some(id) = shell_ask_badge {
+            format!("Ask about shell run {id}… (Enter sends · Esc cancels)")
+        } else if let Some(name) = addressee_badge.as_deref() {
             format!("Reply to the agent about {name}…")
         } else if target == crate::panels::InputTarget::Chat {
             "Message the project chat…".to_string()
@@ -2982,26 +3639,17 @@ impl App {
             "Ask anything…".to_string()
         };
         self.prompt_state.prompt.set_placeholder(placeholder);
-        // The composer wraps at the pane's width, which is the width this
-        // chunk has: the layout splits the pane vertically, so the chunk's
-        // width is the pane's width and the height the box asked for was
-        // computed against it.
+        // The composer wraps at the pane's width, which this chunk shares because
+        // the layout splits the pane vertically.
         self.prompt_state.prompt.set_wrap_width(area.width);
         let visible_rows = self.prompt_state.prompt.visible_text_rows(area.height);
         self.prompt_state
             .prompt
             .ensure_cursor_visible_with_width(visible_rows, area.width);
 
-        // The cursor rules and the badge read the same two facts: the resolved
-        // mode and the derived keyboard ownership. A caret that disagrees with
-        // the `[INS]`/`[NOR]` badge teaches the wrong keymap, so both are
-        // computed here, once, from the same derivation.
-        //
-        // Normal mode paints a solid block. Insert mode positions the
-        // terminal's own cursor, which blinks at the terminal's rate — the app
-        // runs one animation cadence, and a second one for a blinking caret is
-        // not allowed. The fake block and the real terminal cursor are mutually
-        // exclusive by construction: exactly one of the two branches below runs.
+        // The cursor rules and badge read the same resolved mode and keyboard
+        // ownership. Normal paints a solid block; Insert positions the terminal
+        // cursor (one cadence). Exactly one branch runs.
         let holds_keyboard = self.composer_holds_keyboard();
         let block_cursor = holds_keyboard && input_mode == InputMode::Normal;
         self.prompt_state.prompt.set_cursor_style(if block_cursor {
@@ -3012,27 +3660,18 @@ impl App {
 
         frame.render_widget(&self.prompt_state.prompt, area);
 
-        // Ratatui hides the terminal cursor whenever a frame did not position
-        // it, so "position nothing" is how the composer shows no cursor at
-        // all — when another surface holds the keyboard, and in Normal mode,
-        // where the painted block is the caret instead.
+        // Ratatui hides the terminal cursor when a frame did not position it, so
+        // "position nothing" is how the composer shows no cursor when another
+        // surface holds the keyboard or in Normal mode.
         if holds_keyboard && input_mode == InputMode::Insert {
             if let Some((x, y)) = self.prompt_state.prompt.caret_cell(area) {
                 frame.set_cursor_position(Position::new(x, y));
             }
         }
 
-        // Command mode deliberately does NOT draw `dialog_state.command_palette`
-        // over the prompt any more. That widget is a second, independent
-        // slash-command popup: 50 columns instead of 110, a raw
-        // `selection`-on-`primary` highlight that themes render as an
-        // unreadable solid block, and its own fuzzy ordering. Because
-        // `update_completions` used to leave `show_completions` false in
-        // command mode, typing `/logs` showed that box, while backspacing to
-        // a bare `/` cleared command mode and showed `render_completions`
-        // instead — one interaction, two boxes. `render_completions` is now
-        // the only popup, and it is driven by `show_completions` in every
-        // mode.
+        // One popup in every mode: `render_completions`, driven by
+        // `show_completions`. `dialog_state.command_palette` is not drawn over
+        // the prompt.
     }
 
     fn render_tab_strip(&mut self, frame: &mut Frame, area: Rect) {
@@ -3110,65 +3749,49 @@ impl App {
     }
 
     fn render_footer(&mut self, frame: &mut Frame, area: Rect) {
-        let mut summary = self.build_status_summary();
-
-        let token_str = format_token_line(
-            self.session_state.token_in,
-            self.session_state.token_out,
-            self.session_state.live_output_tokens,
-            self.session_state.context_tokens as u64,
-            self.session_state.context_limit as u64,
-        );
-        summary.secondary = Some(token_str);
+        // The App computes what the row could say; the row places the segments
+        // in the persisted order without re-deriving it.
+        let facts = self.build_status_summary();
+        let selection = self.status_bar.selection().to_vec();
 
         self.status_bar.set_theme(&self.ui_state.theme);
-        self.status_bar.apply_summary(&summary);
         self.status_bar
-            .set_project_context(self.active_project_display_context());
-
-        // M007: daemon-resolved effective policy line (cached from the
-        // last snapshot; cleared until the first snapshot lands).
-        self.status_bar
-            .set_policy_status(self.policy_ui.status_line());
-
-        // The LSP status is a cache: computing it awaits the live LSP
-        // service, which cannot happen here (the render pass runs inside
-        // the event loop's runtime context, where `Handle::block_on`
-        // panics). `maybe_refresh_lsp_status` refreshes it off the render
-        // path and `LspStatusRefreshed` fills this cache.
-        self.status_bar
-            .set_lsp_status(self.lsp_status_cache.clone());
+            .set_segments(crate::components::status_segments::compose(
+                &facts, &selection,
+            ));
 
         frame.render_widget(&self.status_bar, area);
     }
 
     pub fn build_status_summary(&self) -> TuiStatusSummary {
-        crate::render_cost::count_status_summary_build();
-        let mut primary = String::from("idle");
-        let mut activity: Vec<String> = Vec::new();
+        use crate::components::status_segments::{branch_label, compact_cost, StatusKind};
 
-        if let Some(ref err) = self.ui_state.last_render_error {
-            primary = format!("degraded: {err}");
+        crate::render_cost::count_status_summary_build();
+        let status = if let Some(ref err) = self.ui_state.last_render_error {
+            StatusKind::Degraded(err.clone())
         } else if self.session_state.permission_pending {
-            primary = "permission pending".to_string();
+            StatusKind::PermissionPending
         } else if self.dialog_state.question_dialog.is_some() {
-            primary = "question pending".to_string();
+            StatusKind::QuestionPending
         } else if self.security_review_running.is_some() {
-            primary = "security review".to_string();
+            StatusKind::SecurityReview
         } else if self.session_state.session_status == SessionStatus::Working {
-            primary = "working".to_string();
+            StatusKind::Working
         } else if !self.shell_handles.is_empty() {
-            primary = "shell running".to_string();
+            StatusKind::ShellRunning(self.shell_handles.len())
         } else if self.task_registry.active_count() > 0 {
-            primary = format!("bg:{}", self.task_registry.active_count());
+            StatusKind::Background(self.task_registry.active_count())
         } else if self.session_state.session_status == SessionStatus::Error {
-            primary = "error".to_string();
-        }
+            StatusKind::Error
+        } else {
+            StatusKind::Idle
+        };
+        let mut activity: Vec<String> = Vec::new();
 
         let undo_message = if self.undo_session_id.is_some() {
             if let Some(until) = self.undo_until {
                 if Instant::now() < until {
-                    Some("Session deleted — press U to undo".to_string())
+                    Some("deleted".to_string())
                 } else {
                     None
                 }
@@ -3179,22 +3802,16 @@ impl App {
             None
         };
 
-        let agent_name = &self.agent_state.agents[self.agent_state.current_agent].name;
+        let agent_name = self.agent_state.agents[self.agent_state.current_agent]
+            .name
+            .clone();
         activity.push(format!("agent:{agent_name}"));
 
-        // Provider reasoning control (M004): the daemon-owned extended-
-        // thinking selection, shown next to the daemon-resolved policy line
-        // because it is the same kind of fact — a setting the daemon owns and
-        // the frontend only displays. It is **content in an existing chip
-        // chain**, never a condition on a row's presence: the footer is a
-        // fixed-height surface, so a chip cannot reflow the transcript the
-        // way a row could, and it adds no second spinner and no second
-        // cadence (it is static text in a bar the one 100 ms frame table
-        // already redraws).
-        activity.push(format!(
-            "reasoning:{}",
-            self.ui_state.reasoning_mode.detail()
-        ));
+        // Provider reasoning control: the daemon-owned extended-thinking
+        // selection in the existing chip chain — fixed-height, so it cannot
+        // reflow the transcript and adds no second spinner or cadence.
+        let reasoning = self.ui_state.reasoning_mode.detail();
+        activity.push(format!("reasoning:{reasoning}"));
 
         if self.session_state.subagent_count > 0 {
             activity.push(format!("subagents:{}", self.session_state.subagent_count));
@@ -3298,7 +3915,7 @@ impl App {
             activity.push("security".to_string());
         }
 
-        // M004: shared-session controller indicator (cached lease for
+        // Shared-session controller indicator (cached lease for
         // the active session; display only, refreshed via `/control`).
         let active_session = self.active_session_id().map(str::to_string);
         if let Some(indicator) =
@@ -3311,22 +3928,321 @@ impl App {
             activity.push(format!("goal:{}", format_goal_status_line(goal)));
         }
 
+        let (thinking, undo_cache) = self.status_bar.carried_facts();
+        let undo = undo_message.or(undo_cache);
+
+        // The token readout is two facts, not one display string: the counts and
+        // the percentage. The context element repeats only the percentage, so a
+        // user who wants the number without the counts can have just the number.
+        let displayed_output = self.session_state.token_out + self.session_state.live_output_tokens;
+        let displayed_context =
+            self.session_state.context_tokens as u64 + self.session_state.live_output_tokens;
+        let output_prefix = if self.session_state.live_output_tokens > 0 {
+            "\u{2191}~"
+        } else {
+            "\u{2191}"
+        };
+        let tokens = format!(
+            "\u{2193}{} {}{}",
+            format_token_short(self.session_state.token_in),
+            output_prefix,
+            format_token_short(displayed_output)
+        );
+        let context_pct = crate::components::session_vitals::context_percentage(
+            displayed_context,
+            self.session_state.context_limit as u64,
+        );
+
+        // The project fact is the name and the directory fact is the path,
+        // split here once rather than held as a two-element string.
+        let (project, cwd) = match self.active_project_display_context() {
+            Some(context) => match context.split_once(" \u{00b7} ") {
+                Some((name, root)) => (Some(name.to_string()), Some(root.to_string())),
+                None if context.starts_with('/') => (None, Some(context)),
+                None => (Some(context), None),
+            },
+            None => (None, None),
+        };
+
+        let model = self
+            .agent_state
+            .current_model
+            .rsplit('/')
+            .next()
+            .filter(|short| !short.is_empty())
+            .map(str::to_string);
+
+        let git = &self.session_state.git_sidebar;
+        let branch = git.branch.as_deref().map(|name| {
+            branch_label(
+                name,
+                git.dirty,
+                git.ahead.unwrap_or(0),
+                git.behind.unwrap_or(0),
+            )
+        });
+
+        let cost = compact_cost(&estimate_cost(
+            &self.session_state.token_in,
+            &self.session_state.token_out,
+            &self.agent_state.current_model,
+        ));
+        let goal = self.active_goal.as_ref().map(format_goal_status_line);
+
         TuiStatusSummary {
-            primary,
-            secondary: None,
+            status,
+            notices: self.status_notices(),
+            project,
+            cwd,
+            agent: Some(agent_name),
+            model,
+            reasoning,
+            policy: self.policy_ui.status_line(),
+            lsp: self.lsp_status_cache.clone(),
+            branch,
+            tokens,
+            context_pct,
+            cost: Some(cost),
+            goal,
+            subagents: self.session_state.subagent_count,
+            tasks: active_tasks,
+            mem: memory_tasks,
             activity,
-            undo_message,
+            undo,
+            thinking,
+            loading: None,
         }
     }
 
-    /// Paint the panel docked to `placement`.
-    ///
-    /// Split from [`render_sidebar`](Self::render_sidebar) so the two differ in
-    /// exactly one thing: which slot's panel they read, and whether that slot is
-    /// the one holding the keyboard. Keeping them together is what would let the
-    /// focus flag drift between "the edge I am painting" and "the edge I am
-    /// driving", which shows up as a panel that renders unfocused while the badge
-    /// claims it is focused.
+    /// Build the Session panel's display-only facts from cached session and projection state.
+    pub fn build_session_vitals(&self) -> crate::components::session_vitals::SessionVitals {
+        use crate::components::session_vitals::{
+            context_percentage, CacheVitals, ContextVitals, SessionVitals, SpeedVitals,
+        };
+        use codegg_protocol::projection::dto::{TurnProjection, TurnStatus};
+
+        let Some(session) = self.session_state.session.as_ref() else {
+            return SessionVitals::default();
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
+        let age = |timestamp_ms: i64| {
+            let timestamp_seconds = timestamp_ms / 1_000;
+            let seconds = now.saturating_sub(timestamp_seconds).max(0) as u64;
+            if seconds < 60 {
+                format!("{seconds}s")
+            } else if seconds < 3_600 {
+                format!("{}m", seconds / 60)
+            } else if seconds < 86_400 {
+                format!("{}h", seconds / 3_600)
+            } else {
+                format!("{}d", seconds / 86_400)
+            }
+        };
+        let rate_of = |turn: &TurnProjection| {
+            let output = u64::try_from(turn.output_tokens?).ok()?;
+            turn_rate(output, turn.updated_at.checked_sub(turn.started_at)?)
+        };
+
+        let snapshot = self
+            .projection_client
+            .active_snapshot()
+            .map(|(_, snapshot)| snapshot);
+        let current_turn = snapshot.and_then(|snapshot| {
+            snapshot
+                .active_turn
+                .as_ref()
+                .or_else(|| snapshot.recent_turns.front())
+        });
+        // A running turn reports no usage until it completes, so read the last
+        // turn that did rather than claiming the run spent nothing.
+        let active_turn = current_turn.filter(|turn| !is_terminal(turn.status));
+        let metrics_turn = current_turn.filter(|turn| {
+            is_terminal(turn.status) || turn.output_tokens.is_some_and(|tokens| tokens > 0)
+        });
+        let projected_last_completed = snapshot.and_then(|snapshot| {
+            snapshot
+                .recent_turns
+                .iter()
+                .find(|turn| turn.status == TurnStatus::Completed)
+        });
+        let fallback_turn = self
+            .session_state
+            .completed_turn_vitals
+            .as_ref()
+            .filter(|turn| turn.session_id == session.id);
+        let fallback_timestamp_ms = fallback_turn
+            .and_then(|turn| turn.completed_at.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok());
+        let fallback_is_latest =
+            fallback_turn.is_some_and(|fallback| match projected_last_completed {
+                None => true,
+                Some(projected) if projected.turn_id == fallback.turn_id => false,
+                Some(projected) => {
+                    fallback_timestamp_ms.is_some_and(|timestamp| timestamp >= projected.updated_at)
+                }
+            });
+        // A running turn says nothing about what it spent, so the locally
+        // measured last turn is the only data there is.
+        let current_turn_reports_usage =
+            current_turn.is_some_and(|turn| turn.output_tokens.is_some_and(|tokens| tokens > 0));
+        let use_fallback_metrics = fallback_is_latest && !current_turn_reports_usage;
+        let status = match self.build_status_summary().status {
+            crate::components::status_segments::StatusKind::Idle => "idle".to_string(),
+            crate::components::status_segments::StatusKind::Working => "working".to_string(),
+            crate::components::status_segments::StatusKind::Error => "error".to_string(),
+            crate::components::status_segments::StatusKind::PermissionPending => {
+                "permission pending".to_string()
+            }
+            crate::components::status_segments::StatusKind::QuestionPending => {
+                "question pending".to_string()
+            }
+            crate::components::status_segments::StatusKind::SecurityReview => {
+                "security review".to_string()
+            }
+            crate::components::status_segments::StatusKind::ShellRunning(count) => {
+                format!("shell running ({count})")
+            }
+            crate::components::status_segments::StatusKind::Background(count) => {
+                format!("background ({count})")
+            }
+            crate::components::status_segments::StatusKind::Degraded(error) => {
+                format!("degraded: {error}")
+            }
+        };
+        let (provider, model) = match self.agent_state.current_model.split_once('/') {
+            Some((provider, model)) => (
+                (!provider.is_empty()).then(|| provider.to_string()),
+                (!model.is_empty()).then(|| model.to_string()),
+            ),
+            None => (None, {
+                (!self.agent_state.current_model.is_empty())
+                    .then(|| self.agent_state.current_model.clone())
+            }),
+        };
+        let session_id = (!session.id.is_empty()).then(|| session.id.chars().take(8).collect());
+        let session_name = (!session.title.is_empty()).then(|| session.title.clone());
+        let metrics_turn = metrics_turn.or(projected_last_completed);
+        let output_tokens = if use_fallback_metrics {
+            fallback_turn.and_then(|turn| turn.output_tokens)
+        } else {
+            metrics_turn.and_then(|turn| u64::try_from(turn.output_tokens?).ok())
+        };
+        let last_turn_age = if fallback_is_latest {
+            fallback_timestamp_ms.map(age)
+        } else {
+            projected_last_completed
+                .filter(|turn| turn.updated_at > 0)
+                .map(|turn| age(turn.updated_at))
+        };
+        let context_limit = metrics_turn
+            .and_then(|turn| turn.context_limit)
+            .map(|limit| limit as u64)
+            .or_else(|| {
+                (self.session_state.context_limit > 0)
+                    .then_some(self.session_state.context_limit as u64)
+            });
+        let context_used =
+            self.session_state.context_tokens as u64 + self.session_state.live_output_tokens;
+        let context = context_limit.and_then(|limit| {
+            context_percentage(context_used, limit).map(|percentage| ContextVitals {
+                used: context_used,
+                limit,
+                percentage,
+            })
+        });
+        let cache = if use_fallback_metrics {
+            fallback_turn.and_then(|turn| {
+                let input = turn.input_tokens?;
+                let read_tokens = turn.cached_tokens?;
+                (input > 0).then(|| CacheVitals {
+                    read_tokens,
+                    new_tokens: input.saturating_sub(read_tokens),
+                    hit_percentage: (((u128::from(read_tokens) * 100 + u128::from(input / 2))
+                        / u128::from(input))
+                    .min(100)) as u8,
+                })
+            })
+        } else {
+            metrics_turn.and_then(|turn| {
+                let input = u64::try_from(turn.input_tokens?).ok()?;
+                let read_tokens = u64::try_from(turn.cached_tokens?).ok()?;
+                (input > 0).then(|| CacheVitals {
+                    read_tokens,
+                    new_tokens: input.saturating_sub(read_tokens),
+                    hit_percentage: (((u128::from(read_tokens) * 100 + u128::from(input / 2))
+                        / u128::from(input))
+                    .min(100)) as u8,
+                })
+            })
+        };
+        let mut samples = snapshot
+            .map(|snapshot| {
+                snapshot
+                    .recent_turns
+                    .iter()
+                    .filter(|turn| turn.status == TurnStatus::Completed)
+                    .take(24)
+                    .filter_map(rate_of)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if samples.is_empty() {
+            samples = fallback_turn
+                .and_then(|turn| {
+                    let output = turn.output_tokens?;
+                    turn_rate(output, i64::try_from(turn.elapsed?.as_millis()).ok()?)
+                })
+                .into_iter()
+                .collect();
+        }
+        samples.reverse();
+        let speed = samples
+            .last()
+            .copied()
+            .map(|tokens_per_second| SpeedVitals {
+                tokens_per_second,
+                samples,
+            });
+
+        // A lane can run a turn the projection never carries.
+        let local_run_start = self
+            .session_state
+            .turn_vitals_start
+            .as_ref()
+            .filter(|start| {
+                self.session_state.active_turn_id.as_deref() == Some(start.turn_id.as_str())
+            })
+            .map(|start| start.started_at.elapsed());
+        let running_for = active_turn
+            .filter(|turn| turn.started_at > 0)
+            .map(|turn| age(turn.started_at))
+            .or_else(|| {
+                local_run_start.map(|elapsed| {
+                    let elapsed_secs = i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX);
+                    age(now.saturating_sub(elapsed_secs) * 1_000)
+                })
+            });
+        SessionVitals {
+            status: Some(status),
+            last_turn_age,
+            running_for,
+            session_id,
+            session_name,
+            model,
+            provider,
+            thinking: Some(self.ui_state.reasoning_mode.detail()),
+            context,
+            cache,
+            output_tokens,
+            speed,
+        }
+    }
+
+    /// Paint the panel docked to `placement`; split from [`render_sidebar`]
+    /// (Self::render_sidebar) so both read one slot and focus flag.
     fn render_panel_at(&mut self, frame: &mut Frame, placement: PanelPlacement, area: Rect) {
         let mut ctx = crate::panels::PanelCtx {
             theme: Arc::clone(&self.ui_state.theme),
@@ -3339,6 +4255,7 @@ impl App {
             chat: &mut self.chat,
             terminal: &mut self.interactive_terminals,
             vim_mode: self.ui_state.vim_mode,
+            keymap: Some(&self.editor_state.keymap),
             chat_project: self.chat_panel_project.as_deref(),
             area,
             focused: self.panel_host.is_focused_at(placement),
@@ -3355,14 +4272,8 @@ impl App {
             .render_at(placement, &mut ctx, frame.buffer_mut(), area);
     }
 
-    /// Populate the Session panel, once per frame and only when it moved.
-    ///
-    /// The population step is a copy of the projection and of the session's
-    /// own sidebar-visible state. It runs when **either** the projection
-    /// revision **or** one of those session-derived inputs differs from what
-    /// the sidebar already holds. A frame that changed neither does no work;
-    /// a projection that arrives is always reflected, because its
-    /// `(stream_id, event_seq)` is the first half of the test.
+    /// Populate the Session panel once per frame when either the projection
+    /// revision or a session-derived input differs.
     fn populate_session_panel_if_needed(&mut self) {
         if self.sidebar_projection_is_current() && self.sidebar_inputs_are_current() {
             return;
@@ -3402,24 +4313,35 @@ impl App {
             .split('/')
             .next()
             .unwrap_or("");
+        let thinking = self.ui_state.reasoning_mode.detail();
         let derived = &self.session_state_derived;
-        let git = session.map(|_| &self.session_state.git_sidebar);
-        let git_fallback_root = session.map(|session| session.project_id.as_str());
+        let git = Some(&self.session_state.git_sidebar);
+        let git_fallback_root = session
+            .map(|session| session.project_id.clone())
+            .or_else(|| {
+                self.active_workspace_root()
+                    .map(|root| root.to_string_lossy().into_owned())
+            });
         let inputs = SidebarPopulationInputs {
             project_scope,
             session,
             agent: &current_agent.name,
             provider,
             model: &self.agent_state.current_model,
-            mcp_servers: &self.session_state.mcp_servers,
+            thinking: session.map(|_| thinking.as_str()),
             file_changes: &self.session_state.changed_files,
             git,
-            git_fallback_root,
+            git_fallback_root: git_fallback_root.as_deref(),
             goal: derived.goal.as_deref(),
             plan: derived.plan.as_ref(),
             live_work_status: self.sidebar_live_work_status(),
         };
-        self.sidebar.population_is_current(&inputs)
+        if !self.sidebar.population_is_current(&inputs) {
+            return false;
+        }
+        let mut current_vitals = self.build_session_vitals();
+        current_vitals.last_turn_age = self.sidebar.session_vitals().last_turn_age.clone();
+        self.sidebar.session_vitals() == &current_vitals
     }
 
     /// The sidebar's live-work badge, derived from the projection's status.
@@ -3449,19 +4371,15 @@ impl App {
         });
     }
 
-    /// Push session projection into the Session panel's widget.
-    ///
-    /// Split out of `render_panel_at` so the sidebar's field population is
-    /// readable on its own; it performs no I/O and reads only cached state.
+    /// Push session projection into the Session panel's widget; no I/O, cached
+    /// state only.
     fn populate_session_panel(&mut self) {
         crate::render_cost::count_sidebar_population();
         // One focus reconciliation for the whole population, rather than one
         // per row setter.
         self.sidebar.begin_population();
-        // The Workspace route no longer forces this panel. It selects the
-        // Chat panel through the host instead (see
-        // `workspace_dashboard::open_workspace`), which keeps the previous
-        // behaviour while leaving the choice switchable on every route.
+        // The Workspace route selects the Chat panel through the host instead
+        // (see `workspace_dashboard::open_workspace`); this one stays switchable.
         let project_scope = self.active_project_id().map(str::to_string);
         self.sidebar.set_project_scope(project_scope.as_deref());
         if let Some(ref sess) = self.session_state.session {
@@ -3470,6 +4388,7 @@ impl App {
         self.sidebar
             .set_agent(&self.agent_state.agents[self.agent_state.current_agent].name);
         self.sidebar.set_model(&self.agent_state.current_model);
+        self.sidebar.set_session_vitals(self.build_session_vitals());
         let provider = self
             .agent_state
             .current_model
@@ -3478,8 +4397,6 @@ impl App {
             .unwrap_or("")
             .to_string();
         self.sidebar.set_provider(&provider);
-        self.sidebar
-            .set_mcp_servers(self.session_state.mcp_servers.clone());
         self.sidebar.set_file_changes(
             self.session_state
                 .changed_files
@@ -3493,32 +4410,32 @@ impl App {
                 .collect(),
         );
 
-        if let Some(ref sess) = self.session_state.session {
-            let cached = &self.session_state.git_sidebar;
-            let display_root = cached
-                .root
-                .clone()
-                .or_else(|| Some(sess.project_id.clone()));
-            self.sidebar
-                .set_git_status(cached.loading, cached.error.clone());
-            self.sidebar.set_git_info(GitSidebarInfo {
-                root: display_root,
-                branch: cached.branch.clone(),
-                dirty: cached.dirty,
-                staged_count: cached.staged_count,
-                unstaged_count: cached.unstaged_count,
-                untracked_count: cached.untracked_count,
-                conflicted_count: cached.conflicted_count,
-                ahead: cached.ahead,
-                behind: cached.behind,
-                operation_state_label: cached.operation_state_label.clone(),
-                available_actions: cached.available_actions.clone(),
-                conflicted_paths: cached.conflicted_paths.clone(),
+        let cached = &self.session_state.git_sidebar;
+        let fallback_root = self
+            .session_state
+            .session
+            .as_ref()
+            .map(|session| session.project_id.clone())
+            .or_else(|| {
+                self.active_workspace_root()
+                    .map(|root| root.to_string_lossy().into_owned())
             });
-        } else {
-            self.sidebar.set_git_status(false, None);
-            self.sidebar.set_git_info(GitSidebarInfo::default());
-        }
+        self.sidebar
+            .set_git_status(cached.loading, cached.error.clone());
+        self.sidebar.set_git_info(GitSidebarInfo {
+            root: cached.root.clone().or(fallback_root),
+            branch: cached.branch.clone(),
+            dirty: cached.dirty,
+            staged_count: cached.staged_count,
+            unstaged_count: cached.unstaged_count,
+            untracked_count: cached.untracked_count,
+            conflicted_count: cached.conflicted_count,
+            ahead: cached.ahead,
+            behind: cached.behind,
+            operation_state_label: cached.operation_state_label.clone(),
+            available_actions: cached.available_actions.clone(),
+            conflicted_paths: cached.conflicted_paths.clone(),
+        });
 
         let derived = &self.session_state_derived;
         self.sidebar.set_goal(derived.goal.clone());
@@ -3536,9 +4453,7 @@ impl App {
 
         // Populate tool programs from projection snapshot
         if let Some((_, snapshot)) = self.projection_client.active_snapshot() {
-            use crate::components::sidebar::{
-                SidebarAgentRun, SidebarConvergence, SidebarJob, SidebarToolProgram,
-            };
+            use crate::components::sidebar::{SidebarConvergence, SidebarJob, SidebarToolProgram};
             self.sidebar.set_tool_programs(
                 snapshot
                     .tool_programs
@@ -3550,50 +4465,6 @@ impl App {
                         calls_completed: p.calls_completed,
                         summary: p.last_progress.clone(),
                     })
-                    .collect(),
-            );
-            self.sidebar.set_agent_runs(
-                snapshot
-                    .agent_runs
-                    .iter()
-                    .map(|run| SidebarAgentRun {
-                        run_id: run.run_id.clone(),
-                        task_id: Some(run.task_id.clone()),
-                        agent: run.agent.clone(),
-                        status: run.status.clone(),
-                        worktree: run.worktree_id.clone(),
-                        branch: run.branch.clone(),
-                        read_only_worktree: run.read_only_worktree,
-                        result_commit: run.result_commit.clone(),
-                        attention_required: run.attention_required,
-                        progress: run.progress.clone(),
-                    })
-                    .collect(),
-            );
-            self.sidebar.set_run_groups(
-                snapshot
-                    .run_groups
-                    .iter()
-                    .take(crate::components::sidebar::MAX_SIDEBAR_RUN_GROUPS)
-                    .cloned()
-                    .collect(),
-            );
-            let agent_tree = snapshot
-                .active_turn
-                .as_ref()
-                .map(|turn| turn.agent_tree.iter())
-                .or_else(|| {
-                    snapshot
-                        .recent_turns
-                        .front()
-                        .map(|turn| turn.agent_tree.iter())
-                });
-            self.sidebar.set_agent_tree(
-                agent_tree
-                    .into_iter()
-                    .flatten()
-                    .take(crate::components::sidebar::MAX_SIDEBAR_AGENT_TREE_NODES)
-                    .cloned()
                     .collect(),
             );
             self.sidebar.set_convergences(
@@ -3617,14 +4488,9 @@ impl App {
                     })
                     .collect(),
             );
-            // Jobs are filtered with the *same* `is_live_state` the `Ctrl+T`
-            // overlay uses, so "jobs this session is waiting on" means one
-            // thing across both surfaces rather than two rules that drift the
-            // first time a producer invents a new state token.
-            //
-            // The total is read off the filtered references *before* a row is
-            // cloned: the bound truncates what is displayed, never what the
-            // header counts.
+            // Jobs use the same `is_live_state` as the `Ctrl+T` overlay, so both
+            // surfaces agree on what this session waits on. The total is read
+            // before truncating rows: the bound limits display, not the header.
             let live_jobs: Vec<_> = snapshot
                 .jobs
                 .iter()
@@ -3647,25 +4513,17 @@ impl App {
             );
         } else {
             self.sidebar.set_tool_programs(Vec::new());
-            self.sidebar.set_agent_runs(Vec::new());
-            self.sidebar.set_agent_tree(Vec::new());
             self.sidebar.set_convergences(Vec::new());
             self.sidebar.set_jobs(Vec::new());
         }
 
-        // Only a snapshot that *arrives* replaces the rows. A missing
-        // snapshot is not evidence that no subagents exist — it means the
-        // projection stream has not spoken yet or just hiccupped — so
-        // clearing on it would blank the strip mid-turn and hide work that
-        // is genuinely in flight. An arriving snapshot with no tree is
-        // authoritative emptiness and does clear.
+        // Only an arriving snapshot replaces rows: a missing snapshot is not
+        // evidence of emptiness and would blank the strip mid-turn, while an
+        // arriving empty tree is authoritative.
         if let Some(rows) = subagent_rows {
-            // The panel reads the *same* derived rows rather than re-projecting
-            // the agent tree a third time. That is what makes the panel, the
-            // `Ctrl+T` overlay, and the tab bar show one name per subagent:
-            // they are three renderings of one vector, not three independent
-            // reads that could disagree. `label()` supplies the same
-            // name-else-agent-type fallback the overlay uses.
+            // The panel reads the same derived rows as the `Ctrl+T` overlay and
+            // tab bar, so all three show one name per subagent; `label()`
+            // supplies the same name-else-agent-type fallback.
             let subagent_total = rows.len();
             self.sidebar.set_subagents_with_total(
                 rows.iter()
@@ -3687,38 +4545,20 @@ impl App {
         self.record_sidebar_projection_revision();
     }
 
-    /// Project the snapshot's agent tree into the main buffer's subagent rows.
-    ///
-    /// Reads the same `active_turn` (falling back to the newest
-    /// `recent_turns`) tree the sidebar renders, so the two surfaces cannot
-    /// disagree about which delegated runs exist. The durable `run_id` and the
-    /// human-readable `display_name` are read straight off the node, having
-    /// been carried there by the event; a task with no matching run still gets
-    /// a row rather than being hidden, because the agent tree is the
-    /// authoritative record that the task was dispatched.
-    ///
     /// Refresh the shared subagent rows from the active projection snapshot.
     ///
-    /// This is the one place the working strip's count and the sidebar's list
-    /// are both written from, so they cannot disagree. It is deliberately
-    /// independent of whether the session panel is being drawn this frame:
-    /// row 0 of the strip reports `awaiting N tasks` from this vector, and a
-    /// hidden sidebar must not turn that into `idle`.
-    ///
-    /// A snapshot that has not arrived yet is not evidence of emptiness, so
-    /// the rows are left alone rather than cleared.
+    /// Reads the same `active_turn` (else newest `recent_turns`) tree as the
+    /// sidebar, independent of whether the sidebar is painted: row 0 reports
+    /// `awaiting N tasks` from this vector. A missing snapshot leaves rows alone.
     fn sync_subagent_rows_from_projection(&mut self) {
         if let Some((_, snapshot)) = self.projection_client.active_snapshot() {
             if let Some(rows) = Self::sync_subagents_from_snapshot(snapshot) {
                 self.apply_subagent_rows(rows);
             }
         }
-        // A subagent that starts while `/sessions` is open has to appear there
-        // without the user closing and reopening the dialog. Refreshing only
-        // when the dialog is mounted keeps this off the hot path for the
-        // common case where it is closed, and — as with the rows above — a
-        // snapshot that has not arrived is not evidence of emptiness, so a
-        // missing snapshot leaves the sections exactly as they were.
+        // Keep the open `/sessions` dialog's live sections fresh without a
+        // reopen; skipped when closed, and a missing snapshot leaves sections
+        // untouched.
         self.refresh_sessions_dialog_pending_rows();
     }
 
@@ -3752,21 +4592,33 @@ impl App {
             return;
         }
 
+        // `/worktree`: the App owns the rows, so the App paints them.
+        if self.focus_manager.active_dialog_type() == DialogType::WorktreePicker {
+            crate::commands::worktree_picker::render(self, frame, popup_area);
+            return;
+        }
+
         self.focus_manager
             .render(frame, popup_area, &self.ui_state.theme);
     }
 
     fn render_project_picker(&mut self, frame: &mut Frame, dialog_area: Rect) {
-        use crate::components::dialogs::project_picker::render_picker_body;
+        use crate::components::dialogs::project_picker::{footer_hint, render_picker_body};
 
         frame.render_widget(Clear, dialog_area);
 
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(self.ui_state.theme.border))
-            .title(" Project Picker ");
-        let inner = block.inner(dialog_area);
-        frame.render_widget(block, dialog_area);
+        // The frame owns the edge, Title-Cased label, and border hint; the rows
+        // are App-owned and painted by `render_picker_body`.
+        let hint = self
+            .dialog_state
+            .project_picker
+            .as_ref()
+            .map(|picker| footer_hint(picker, usize::from(dialog_area.width.saturating_sub(4))))
+            .unwrap_or_default();
+        let inner = Section::new("Project Picker", &self.ui_state.theme)
+            .focused(true)
+            .hint(&hint)
+            .draw(dialog_area, frame.buffer_mut());
 
         if let Some(picker) = self.dialog_state.project_picker.as_ref() {
             let filtered = picker.filtered_indices(&self.project_catalog.entries);
@@ -3796,30 +4648,19 @@ impl App {
                 )
             },
         );
-        // Popup inner width, so descriptions get an ellipsis instead of
-        // being cut mid-word by the widget's hard clip.
-        //
-        // The popup used to be pinned to 40 columns, which clipped almost
-        // every command description ("Show the aggregated token/cost usage
-        // breakdown for this session" became "Show the aggregated …"). Size
-        // it against the prompt area instead, capped so it still reads as a
-        // popup anchored to the composer rather than a full-screen overlay.
+        // Popup inner width, so descriptions get an ellipsis instead of a hard
+        // clip mid-word. Sized against the prompt area and capped so it still
+        // reads as a popup anchored to the composer.
         const MAX_COMPLETION_WIDTH: u16 = 110;
-        // Rendered on the popup's top border row, so it costs no content
-        // height. The retired command palette advertised its keys this way and
-        // the single popup now needs to stand on its own.
+        // Rendered on the popup's top border row, so it costs no content height;
+        // the keys are advertised there.
         const COMPLETION_HINT: &str =
             " \u{2191}\u{2193} navigate \u{b7} Enter run \u{b7} Esc cancel ";
         let compl_w = MAX_COMPLETION_WIDTH.min(prompt_area.width.saturating_sub(2));
         let inner_w = (compl_w as usize).saturating_sub(2);
-        // The selected row is painted with an explicit background, so its
-        // colors have to be resolved against *that* background rather than
-        // the popup's. Themes are free to pick a `selection` and an accent
-        // that sit at the same luminance, which renders the highlighted row
-        // as a solid block of one color — unreadable, and indistinguishable
-        // from the surrounding background. Resolve both foregrounds against
-        // the selection fill by contrast so the highlighted row is legible
-        // under every theme, including the 50 bundled Halloy imports.
+        // Resolve both foregrounds against the selected row's explicit background
+        // rather than the popup's: themes can pick a `selection` and accent at
+        // the same luminance, rendering the highlight unreadable.
         let sel_bg = self.ui_state.theme.selection;
         let sel_label_fg = readable_on(
             self.ui_state.theme.primary,
@@ -3852,8 +4693,7 @@ impl App {
                         Style::default().fg(self.ui_state.theme.foreground)
                     };
                     // The description shares the label's background on the
-                    // selected row; without this it kept the popup fill and
-                    // the highlight bar visibly stopped mid-line.
+                    // selected row; otherwise the highlight stops mid-line.
                     let desc_style = if i == sel {
                         Style::default().bg(sel_bg).fg(sel_desc_fg)
                     } else {
@@ -3930,10 +4770,8 @@ impl App {
                 .collect(),
         };
         if items.is_empty() {
-            // A trigger is active but nothing matched. Say so instead of
-            // leaving the user looking at an unchanged screen; the old
-            // command-palette popup rendered a " No results " row here and
-            // this is the one popup now serving that path.
+            // A trigger is active but nothing matched: say so rather than
+            // leaving the user looking at an unchanged screen.
             let compl_h = 3u16;
             let empty_area = Rect {
                 x: prompt_area.x + 1,
@@ -3951,8 +4789,15 @@ impl App {
             let empty_message = slash_level
                 .as_ref()
                 .and_then(|level| level.current)
-                .filter(|node| node.argument_required)
-                .map(|node| format!(" accepted args: {} ", node.argument_hint))
+                .and_then(|node| {
+                    if node.argument_source.is_some() {
+                        // An empty list from a declared source is an empty
+                        // *project*, not an unmatched filter.
+                        return Some(" no worktrees in this project ".to_string());
+                    }
+                    node.argument_required
+                        .then(|| format!(" accepted args: {} ", node.argument_hint))
+                })
                 .unwrap_or_else(|| " No results ".to_string());
             frame.render_widget(
                 Paragraph::new(empty_message)
@@ -3966,14 +4811,9 @@ impl App {
         }
         let max_h = 8.min(items.len() as u16);
         let compl_h = max_h + 2;
-        // Scroll the list so the selection is always on screen. Without this
-        // the popup was a fixed 8-row window over the whole result set, so
-        // arrowing past row 8 highlighted an entry that was not drawn — the
-        // selection silently vanished. `completion_sel` is reset to 0 on
-        // every filter change (`update_completions`), so anchoring the
-        // window so the selection sits on its last row keeps navigation
-        // monotonic without carrying a second piece of scroll state that
-        // could drift out of sync with the filter.
+        // Scroll so the selection is always on screen; `completion_sel` resets on
+        // every filter change, so anchoring the window to its last row keeps
+        // navigation monotonic without second scroll state.
         let visible = max_h as usize;
         let total = items.len();
         let sel = sel.min(total.saturating_sub(1));
@@ -4006,19 +4846,9 @@ impl App {
 mod subagent_row_chain_tests {
     //! The untested middle of the subagent naming chain.
     //!
-    //! Every TUI test that shows a named subagent hand-seeds `display_name`,
-    //! which means the chain
+    //! Every TUI test hand-seeds `display_name`, so the chain
     //! `CoreEvent::SubagentStarted -> adapter -> reducer -> snapshot -> row`
-    //! had **no** coverage at all: every one of those links could drop the
-    //! name and the suite would stay green while the feature stopped working.
-    //! The user-visible symptom is a subagent row that shows its agent type
-    //! instead of `Sally`, with nothing failing.
-    //!
-    //! C005 rides the same seam with the pool descriptors. They are asserted
-    //! **in these tests rather than in parallel ones**: this chain has exactly
-    //! one snapshot→row derivation, and a second suite for the second pair of
-    //! fields would be a second thing to keep in step rather than a second
-    //! defect to catch.
+    //! needs coverage here; pool descriptors ride the same chain.
 
     use super::App;
     use codegg::protocol::projection::dto::{AgentTreeNodeProjection, AgentTreeStatus};
@@ -4085,11 +4915,8 @@ mod subagent_row_chain_tests {
     }
 
     /// A node recorded before names existed still renders — as its agent type,
-    /// never as a blank row.
-    ///
-    /// C005: the same holds for the descriptors. A pre-milestone node has no
-    /// descriptor, so the row must fall back to its task description rather
-    /// than leaving an empty column.
+    /// never as a blank row. The same holds for descriptors: a node with none
+    /// falls back to its task description.
     #[test]
     fn an_unnamed_node_still_renders_a_row() {
         let mut snapshot = active_turn_snapshot();
@@ -4136,12 +4963,9 @@ mod subagent_row_chain_tests {
         );
     }
 
-    /// Rows survive the parent turn completing.
-    ///
-    /// `sync_subagents_from_snapshot` reads `active_turn` and falls back to the
-    /// newest `recent_turns`. Without that fallback a subagent would vanish the
-    /// moment its turn ended, which is the "row disappeared" report this
-    /// fallback exists to prevent.
+    /// Rows survive the parent turn completing: `sync_subagents_from_snapshot`
+    /// reads `active_turn` and falls back to the newest `recent_turns`, so a
+    /// subagent does not vanish the moment its turn ends.
     #[test]
     fn rows_survive_the_parent_turn_completing() {
         let mut snapshot = active_turn_snapshot();
@@ -4201,15 +5025,8 @@ mod subagent_row_chain_tests {
 mod viewport_owner_tests {
     //! Who owns the viewport rect.
     //!
-    //! The viewport used to have two owners: the transcript was painted, and
-    //! the subagent view was then painted *over* it, so a reader looking at a
-    //! subagent saw the main conversation showing through the subagent's own
-    //! text and in the rect's last column. The change review had the same
-    //! defect one level up — it took the viewport, and the subagent view took
-    //! it back.
-    //!
-    //! These tests pin the **decision**, so "one surface, one rect" is a fact
-    //! about the code rather than a fact about the order two calls happen in.
+    //! These tests pin the decision: the transcript paints only when it owns the
+    //! rect, a subagent view replaces it, and the change review outranks the tab.
 
     use super::{App, ViewportOwner};
     use crate::app::state::subagents::SubagentRow;
@@ -4284,6 +5101,23 @@ mod viewport_owner_tests {
             "a modal decision surface must never be covered by a tab"
         );
     }
+
+    #[test]
+    fn observer_view_replaces_change_review_and_subagent_viewports() {
+        let mut app = app();
+        app.ui_state.subagents.set_rows(vec![row()]);
+        assert!(app.open_subagent_tab("1"), "the tab opens");
+        open_review(&mut app);
+        app.observer
+            .begin_observe("project-observed", "session-observed")
+            .expect("observer target is valid");
+
+        assert_eq!(
+            app.viewport_owner(),
+            ViewportOwner::Route,
+            "the route renderer's observer guard must replace both other viewport owners"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -4331,10 +5165,8 @@ mod reasoning_indicator_tests {
         );
     }
 
-    /// The indicator is **content in an existing chain**, never a condition
-    /// on the surface's presence. The footer is a fixed-height row, so the
-    /// chip cannot move the transcript the way a row could: the number of
-    /// chips changes, but nothing about the layout does.
+    /// The indicator is content in an existing chain, never a condition on the
+    /// surface's presence: the footer is fixed-height, so the layout never moves.
     #[test]
     fn the_indicator_does_not_reflow_the_transcript() {
         let mut app = App::new_for_testing("/tmp".to_string());
@@ -4355,10 +5187,8 @@ mod reasoning_indicator_tests {
         );
     }
 
-    /// The indicator adds no second spinner and no second cadence: it is
-    /// static text in a bar that the one 100 ms frame table already
-    /// redraws, so two renders of the same selection are byte-identical and
-    /// the chip carries no animation glyph of its own.
+    /// No second spinner or cadence: static text in the existing 100 ms frame
+    /// table, so two renders of the same selection are byte-identical.
     #[test]
     fn the_indicator_adds_no_second_spinner_or_cadence() {
         let mut app = App::new_for_testing("/tmp".to_string());
@@ -4379,10 +5209,682 @@ mod reasoning_indicator_tests {
 }
 
 #[cfg(test)]
+mod session_panel_vitals_tests {
+    use super::*;
+    use crate::components::session_vitals::{CacheVitals, ContextVitals, SessionVitals};
+    use codegg::protocol::core::ReasoningMode;
+    use std::collections::VecDeque;
+
+    /// The panel's cached rows must not outlive a reasoning change: the footer
+    /// paints the new level at once, so the panel cannot keep the previous one.
+    #[test]
+    fn a_reasoning_change_invalidates_the_panels_population_cache() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-reasoning-panel".to_string(),
+            ..Default::default()
+        });
+        app.agent_state.current_model = "opencode_zen/big-pickle".to_string();
+        app.ui_state.reasoning_mode = ReasoningMode::Effort("high".to_string());
+        app.populate_session_panel();
+        assert!(
+            app.sidebar_inputs_are_current(),
+            "the population must leave the gate satisfied, or this test proves nothing"
+        );
+
+        app.ui_state.reasoning_mode = ReasoningMode::Effort("max".to_string());
+        assert!(
+            !app.sidebar_inputs_are_current(),
+            "a reasoning change must invalidate the cached panel rows"
+        );
+
+        app.populate_session_panel();
+        assert_eq!(
+            app.sidebar.session_vitals().thinking.as_deref(),
+            Some("max"),
+            "the panel must repaint the level the footer shows"
+        );
+    }
+
+    #[test]
+    fn no_session_has_no_panel_vitals() {
+        let app = App::new_for_testing("/tmp".to_string());
+        assert_eq!(app.build_session_vitals(), SessionVitals::default());
+    }
+
+    #[test]
+    fn builder_uses_session_context_and_selected_agent_facts_without_fabricating_projection_metrics(
+    ) {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-123456".to_string(),
+            ..Default::default()
+        });
+        app.session_state.context_tokens = 25;
+        app.session_state.context_limit = 100;
+        app.agent_state.current_model = "opencode_zen/big-pickle".to_string();
+        app.ui_state.reasoning_mode = ReasoningMode::Effort("high".to_string());
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(vitals.session_id.as_deref(), Some("session-"));
+        assert_eq!(vitals.provider.as_deref(), Some("opencode_zen"));
+        assert_eq!(vitals.model.as_deref(), Some("big-pickle"));
+        assert_eq!(vitals.thinking.as_deref(), Some("high"));
+        assert_eq!(
+            vitals.context,
+            Some(ContextVitals {
+                used: 25,
+                limit: 100,
+                percentage: "25%".to_string(),
+            })
+        );
+        assert!(vitals.last_turn_age.is_none());
+        assert!(vitals.cache.is_none());
+        assert!(vitals.speed.is_none());
+    }
+
+    #[test]
+    fn session_vitals_follow_the_reconciled_runtime_model() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-model".to_string(),
+            ..Default::default()
+        });
+        app.set_models(vec![
+            "zhipu/glm-5.3".to_string(),
+            "openscale/deepseek/deepseek-v4.1-flash".to_string(),
+        ]);
+        app.agent_state.current_model = "zhipu/glm-5.3".to_string();
+        let durable = crate::app::state::DurableModelSelection {
+            session_id: None,
+            connection_id: None,
+            connection_display_name: None,
+            provider_kind: "openscale".into(),
+            model_id: "deepseek/deepseek-v4.1-flash".into(),
+        };
+        assert!(app.reconcile_durable_selection(&durable));
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(
+            vitals.provider.as_deref(),
+            Some("openscale"),
+            "the panel must name the running provider"
+        );
+        assert_eq!(
+            vitals.model.as_deref(),
+            Some("deepseek/deepseek-v4.1-flash"),
+            "the panel must name the running model, not the stale glm entry"
+        );
+        let summary = app.build_status_summary();
+        assert_eq!(
+            summary.model.as_deref(),
+            Some("deepseek-v4.1-flash"),
+            "the status line must name the model the turn runs"
+        );
+
+        app.agent_state.current_model = "opencode_go:beta/missing-model".to_string();
+        let vitals = app.build_session_vitals();
+        assert_eq!(vitals.provider.as_deref(), Some("opencode_go:beta"));
+        assert_eq!(vitals.model.as_deref(), Some("missing-model"));
+    }
+
+    #[test]
+    fn core_completion_invalidates_cached_vitals_without_projection_advance() {
+        use codegg::protocol::core::CoreEvent;
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-core-cache".to_string(),
+            ..Default::default()
+        });
+        app.populate_session_panel();
+        assert!(app.sidebar_inputs_are_current());
+
+        app.apply_core_event(CoreEvent::TurnStarted {
+            session_id: "session-core-cache".to_string(),
+            turn_id: "turn-core-cache".to_string(),
+        });
+        app.session_state
+            .turn_vitals_start
+            .as_mut()
+            .expect("matching start captured")
+            .started_at = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        app.apply_core_event(CoreEvent::TurnCompleted {
+            session_id: "session-core-cache".to_string(),
+            turn_id: "turn-core-cache".to_string(),
+            stop_reason: "completed".to_string(),
+            input_tokens: Some(64),
+            output_tokens: Some(18),
+            cached_tokens: Some(16),
+            reasoning_tokens: None,
+            provider_allowance_micros: None,
+            context_limit: Some(128_000),
+        });
+
+        assert!(
+            !app.sidebar_inputs_are_current(),
+            "core-owned metrics must invalidate rows even when the projection cursor did not move"
+        );
+        app.populate_session_panel_if_needed();
+        let vitals = app.sidebar.session_vitals();
+        assert_eq!(
+            vitals.context.as_ref().map(|context| context.used),
+            Some(64)
+        );
+        assert_eq!(
+            vitals.context.as_ref().map(|context| context.limit),
+            Some(128_000)
+        );
+        assert_eq!(
+            vitals.cache.as_ref().map(|cache| cache.read_tokens),
+            Some(16)
+        );
+        assert_eq!(
+            vitals.cache.as_ref().map(|cache| cache.new_tokens),
+            Some(48)
+        );
+        assert_eq!(
+            vitals.speed.as_ref().map(|speed| speed.tokens_per_second),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn core_completion_populates_session_vitals_without_projection_data() {
+        use codegg::protocol::core::CoreEvent;
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-core-vitals".to_string(),
+            ..Default::default()
+        });
+        app.apply_core_event(CoreEvent::TurnStarted {
+            session_id: "session-core-vitals".to_string(),
+            turn_id: "turn-core-vitals".to_string(),
+        });
+        app.session_state
+            .turn_vitals_start
+            .as_mut()
+            .expect("matching start captured")
+            .started_at = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        app.apply_core_event(CoreEvent::TurnStarted {
+            session_id: "another-session".to_string(),
+            turn_id: "another-turn".to_string(),
+        });
+        app.apply_core_event(CoreEvent::TurnCompleted {
+            session_id: "session-core-vitals".to_string(),
+            turn_id: "turn-core-vitals".to_string(),
+            stop_reason: "completed".to_string(),
+            input_tokens: Some(64),
+            output_tokens: Some(18),
+            cached_tokens: Some(16),
+            reasoning_tokens: None,
+            provider_allowance_micros: None,
+            context_limit: None,
+        });
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(vitals.last_turn_age.as_deref(), Some("0s"));
+        assert_eq!(vitals.output_tokens, Some(18));
+        assert_eq!(
+            vitals.cache,
+            Some(CacheVitals {
+                hit_percentage: 25,
+                read_tokens: 16,
+                new_tokens: 48,
+            })
+        );
+        assert_eq!(
+            vitals.speed.as_ref().map(|speed| speed.tokens_per_second),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn core_completion_without_matching_start_does_not_infer_speed_from_watchdog() {
+        use codegg::protocol::core::CoreEvent;
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-without-start".to_string(),
+            ..Default::default()
+        });
+        app.session_state.working_since =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        app.apply_core_event(CoreEvent::TurnCompleted {
+            session_id: "session-without-start".to_string(),
+            turn_id: "turn-without-start".to_string(),
+            stop_reason: "completed".to_string(),
+            input_tokens: Some(64),
+            output_tokens: Some(18),
+            cached_tokens: Some(16),
+            reasoning_tokens: None,
+            provider_allowance_micros: None,
+            context_limit: None,
+        });
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(vitals.last_turn_age.as_deref(), Some("0s"));
+        assert_eq!(vitals.output_tokens, Some(18));
+        assert!(vitals.cache.is_some());
+        assert!(vitals.speed.is_none());
+    }
+
+    #[test]
+    fn core_completion_vitals_do_not_leak_across_sessions() {
+        use codegg::protocol::core::CoreEvent;
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-one".to_string(),
+            ..Default::default()
+        });
+        app.apply_core_event(CoreEvent::TurnStarted {
+            session_id: "session-one".to_string(),
+            turn_id: "turn-one".to_string(),
+        });
+        app.apply_core_event(CoreEvent::TurnCompleted {
+            session_id: "session-one".to_string(),
+            turn_id: "turn-one".to_string(),
+            stop_reason: "completed".to_string(),
+            input_tokens: Some(64),
+            output_tokens: Some(18),
+            cached_tokens: Some(16),
+            reasoning_tokens: None,
+            provider_allowance_micros: None,
+            context_limit: None,
+        });
+
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-two".to_string(),
+            ..Default::default()
+        });
+        let vitals = app.build_session_vitals();
+        assert!(vitals.last_turn_age.is_none());
+        assert!(vitals.output_tokens.is_none());
+        assert!(vitals.cache.is_none());
+        assert!(vitals.speed.is_none());
+
+        app.apply_core_event(CoreEvent::TurnCompleted {
+            session_id: "session-one".to_string(),
+            turn_id: "late-turn".to_string(),
+            stop_reason: "completed".to_string(),
+            input_tokens: Some(64),
+            output_tokens: Some(18),
+            cached_tokens: Some(16),
+            reasoning_tokens: None,
+            provider_allowance_micros: None,
+            context_limit: None,
+        });
+        let vitals = app.build_session_vitals();
+        assert!(vitals.last_turn_age.is_none());
+        assert!(vitals.output_tokens.is_none());
+        assert!(vitals.cache.is_none());
+        assert!(vitals.speed.is_none());
+    }
+
+    fn app_with_one_completed_turn() -> (
+        App,
+        codegg::protocol::projection::replay::ProjectionSubscriptionId,
+        codegg::protocol::projection::replay::ProjectionStreamId,
+    ) {
+        use codegg::protocol::projection::dto::{TurnProjection, TurnStatus};
+        use codegg::protocol::projection::event::{ProjectionEnvelope, ProjectionEvent};
+        use codegg::protocol::projection::replay::{
+            ProjectionStreamDescriptor, ProjectionStreamId, ProjectionStreamKind,
+            ProjectionSubscriptionId,
+        };
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-123456".to_string(),
+            title: "Panel title".to_string(),
+            ..Default::default()
+        });
+        let now_seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock is after the Unix epoch")
+            .as_secs() as i64;
+        let updated_at_ms = now_seconds.saturating_sub(7_200) * 1_000;
+        let started_at_ms = updated_at_ms - 2_000;
+        let subscription_id = ProjectionSubscriptionId::new("sub-session-vitals");
+        let stream_id = ProjectionStreamId::new("stream-session-vitals").expect("valid stream id");
+        let snapshot = codegg::protocol::projection::SessionProjectionSnapshot::empty(
+            "session-123456",
+            "project-1",
+            "workspace-1",
+        );
+        let installed = app.projection_client.controller_mut().install_subscription(
+            subscription_id.clone(),
+            ProjectionStreamDescriptor {
+                stream_id: stream_id.clone(),
+                kind: ProjectionStreamKind::Session,
+                project_id: "project-1".to_string(),
+                workspace_id: Some("workspace-1".to_string()),
+                session_id: Some("session-123456".to_string()),
+                projection_version: 1,
+                retention_floor_seq: 0,
+                high_water_seq: 0,
+                latest_checkpoint_seq: None,
+            },
+            snapshot,
+        );
+        assert!(matches!(
+            installed,
+            codegg::protocol::projection::controller::ControllerSubscribeOutcome::Subscribed { .. }
+        ));
+
+        let started = ProjectionEnvelope::session_event(
+            1,
+            started_at_ms,
+            "session-123456",
+            Some("turn-1".into()),
+            ProjectionEvent::TurnStarted {
+                turn: TurnProjection {
+                    turn_id: "turn-1".to_string(),
+                    status: TurnStatus::Starting,
+                    started_at: started_at_ms,
+                    updated_at: started_at_ms,
+                    stop_reason: None,
+                    error: None,
+                    messages: VecDeque::new(),
+                    tools: VecDeque::new(),
+                    pending_permissions: VecDeque::new(),
+                    pending_questions: VecDeque::new(),
+                    agent_tree: VecDeque::new(),
+                    subagent_count: 0,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cached_tokens: None,
+                    reasoning_tokens: None,
+                    context_limit: None,
+                },
+            },
+        );
+        assert!(matches!(
+            app.apply_projection_envelope_on_stream(
+                &subscription_id,
+                &stream_id,
+                "session-vitals-tab",
+                started,
+            ),
+            codegg::protocol::projection::controller::ControllerApplyOutcome::Applied {
+                last_seq: 1
+            }
+        ));
+
+        let completed = ProjectionEnvelope::session_event(
+            2,
+            updated_at_ms,
+            "session-123456",
+            Some("turn-1".into()),
+            ProjectionEvent::TurnCompleted {
+                turn_id: "turn-1".into(),
+                stop_reason: "completed".into(),
+                completed_at: updated_at_ms,
+                input_tokens: Some(64),
+                output_tokens: Some(18),
+                cached_tokens: Some(16),
+                reasoning_tokens: None,
+                provider_allowance_micros: None,
+                context_limit: None,
+            },
+        );
+        assert!(matches!(
+            app.apply_projection_envelope_on_stream(
+                &subscription_id,
+                &stream_id,
+                "session-vitals-tab",
+                completed,
+            ),
+            codegg::protocol::projection::controller::ControllerApplyOutcome::Applied {
+                last_seq: 2
+            }
+        ));
+
+        (app, subscription_id, stream_id)
+    }
+
+    #[test]
+    fn a_window_below_a_tenth_of_a_second_yields_no_rate() {
+        assert_eq!(turn_rate(18, 2), None, "a 2ms window printed 43940 tok/s");
+        assert_eq!(turn_rate(18, 99), None, "99ms is still timer noise");
+        assert_eq!(
+            turn_rate(18, 100),
+            Some(180),
+            "a tenth of a second is a window"
+        );
+        assert_eq!(
+            turn_rate(5, 700),
+            Some(7),
+            "a fast turn still reports a rate"
+        );
+        assert_eq!(turn_rate(18, 2_000), Some(9), "the honest ratio survives");
+    }
+
+    #[test]
+    fn a_run_without_a_projection_turn_still_reports_its_age() {
+        use crate::app::state::session::TurnVitalsStart;
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-run-age".to_string(),
+            ..Default::default()
+        });
+        app.session_state.active_turn_id = Some("turn-local".to_string());
+        app.session_state.turn_vitals_start = Some(TurnVitalsStart {
+            session_id: "session-run-age".to_string(),
+            turn_id: "turn-local".to_string(),
+            started_at: std::time::Instant::now() - std::time::Duration::from_secs(90),
+        });
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(
+            vitals.running_for.as_deref(),
+            Some("1m"),
+            "90s of run reads as 1m"
+        );
+        assert!(vitals.speed.is_none(), "nothing has reported a rate yet");
+
+        let rendered = vitals
+            .paint(
+                &app.ui_state.theme,
+                &crate::components::session_sections::SessionPanelSelection::default(),
+                80,
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("CACHE") && line.contains("run 1m")),
+            "the cache row must not claim idle while the turn runs"
+        );
+    }
+
+    #[tokio::test]
+    async fn turn_completed_projection_envelope_populates_session_vitals() {
+        let (app, _, _) = app_with_one_completed_turn();
+        let vitals = app.build_session_vitals();
+        assert_eq!(vitals.last_turn_age.as_deref(), Some("2h"));
+        assert_eq!(vitals.session_name.as_deref(), Some("Panel title"));
+        assert_eq!(vitals.output_tokens, Some(18));
+        assert_eq!(
+            vitals.cache,
+            Some(CacheVitals {
+                hit_percentage: 25,
+                read_tokens: 16,
+                new_tokens: 48,
+            })
+        );
+        assert_eq!(
+            vitals.speed.as_ref().map(|speed| speed.tokens_per_second),
+            Some(9)
+        );
+
+        let rendered = vitals
+            .paint(
+                &app.ui_state.theme,
+                &crate::components::session_sections::SessionPanelSelection::default(),
+                80,
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("LAST TURN") && line.contains("2h")));
+        assert!(rendered[0].contains("Panel title"));
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("CACHE") && line.contains("25% hit")));
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("read 16 · write – · new 48")));
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("SPEED (TURN)") && line.contains("9 tok/s")));
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("avg 9 · peak 9 · out 18")));
+    }
+
+    /// A started turn reports no usage, so its rows keep the last turn that did.
+    #[tokio::test]
+    async fn a_running_turn_keeps_the_last_reported_metrics_and_marks_the_run() {
+        use codegg::protocol::projection::dto::{TurnProjection, TurnStatus};
+        use codegg::protocol::projection::event::{ProjectionEnvelope, ProjectionEvent};
+
+        let (mut app, subscription_id, stream_id) = app_with_one_completed_turn();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock is after the Unix epoch")
+            .as_millis() as i64;
+        let started = ProjectionEnvelope::session_event(
+            3,
+            now_ms,
+            "session-123456",
+            Some("turn-2".into()),
+            ProjectionEvent::TurnStarted {
+                turn: TurnProjection {
+                    turn_id: "turn-2".to_string(),
+                    status: TurnStatus::Starting,
+                    started_at: now_ms,
+                    updated_at: now_ms,
+                    stop_reason: None,
+                    error: None,
+                    messages: VecDeque::new(),
+                    tools: VecDeque::new(),
+                    pending_permissions: VecDeque::new(),
+                    pending_questions: VecDeque::new(),
+                    agent_tree: VecDeque::new(),
+                    subagent_count: 0,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cached_tokens: None,
+                    reasoning_tokens: None,
+                    context_limit: None,
+                },
+            },
+        );
+        assert!(matches!(
+            app.apply_projection_envelope_on_stream(
+                &subscription_id,
+                &stream_id,
+                "session-vitals-tab",
+                started,
+            ),
+            codegg::protocol::projection::controller::ControllerApplyOutcome::Applied {
+                last_seq: 3
+            }
+        ));
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(
+            vitals.output_tokens,
+            Some(18),
+            "the running turn reported nothing, so the last reported turn supplies the count"
+        );
+        assert_eq!(
+            vitals.cache.as_ref().map(|cache| cache.hit_percentage),
+            Some(25)
+        );
+        assert_eq!(
+            vitals.speed.as_ref().map(|speed| speed.tokens_per_second),
+            Some(9)
+        );
+        assert!(
+            vitals.running_for.is_some(),
+            "a running turn reports its age"
+        );
+
+        let rendered = vitals
+            .paint(
+                &app.ui_state.theme,
+                &crate::components::session_sections::SessionPanelSelection::default(),
+                80,
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("CACHE") && line.contains("25% hit · run 0s")),
+            "the cache row must say the turn is running, not idle"
+        );
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("avg 9 · peak 9 · out 18")));
+    }
+}
+
+#[cfg(test)]
 mod dialog_sizing_tests {
     use super::*;
+    use crate::app::state::project_picker::ProjectPickerState;
     use crate::components::component::centered_rect;
-    use crate::components::dialogs::project_picker::ProjectPickerDialog;
+    use crate::components::dialogs::project_picker::{footer_hint, ProjectPickerDialog};
+
+    /// The picker's verbs are the frame's, on its bottom edge: `Section` paints
+    /// the focused edge and Title-Cased label, and the hint rides the border.
+    #[test]
+    fn the_project_picker_paints_its_verbs_on_the_bottom_edge() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.dialog_state.project_picker = Some(ProjectPickerState::new(true, 0));
+        let width = 100u16;
+        let height = 24u16;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                .expect("test terminal");
+        terminal
+            .draw(|frame| app.render_project_picker(frame, frame.area()))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let row = |y: u16| -> String {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect()
+        };
+        let hint = footer_hint(
+            app.dialog_state
+                .project_picker
+                .as_ref()
+                .expect("the picker is mounted"),
+            usize::from(width - 4),
+        );
+        let bottom = row(height - 1);
+        assert!(
+            bottom.contains(&hint),
+            "the verbs must be painted on the bottom edge: {bottom:?}"
+        );
+        let body: Vec<String> = (1..height - 1).map(row).collect();
+        assert!(
+            !body.iter().any(|line| line.contains(&hint)),
+            "the same verbs must not also be a body row: {body:?}"
+        );
+    }
 
     #[test]
     fn a_mounted_picker_is_sized_by_its_preference_not_by_the_legacy_popup() {

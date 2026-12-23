@@ -1,34 +1,15 @@
-//! M006-D: project-scoped file-tree view state.
-//!
-//! This holds *view* state only. The walk itself lives in
-//! [`crate::file_tree`], and opening a selected entry is the caller's
-//! job through `open_editor`, which is the only path that turns a path into a
-//! document attachment. No document text is retained here.
-//!
-//! Request/generation discipline matches `EditorState`: a walk that completes
-//! after the user switched project tab or asked for a rebuild is discarded
-//! rather than applied to the wrong workspace.
-//!
-//! ## The pane has a scope, and the scope moves
+//! Project-scoped file-tree view state: the walk lives in [`crate::file_tree`],
+//! and `open_editor` is the only path that turns a path into a document
+//! attachment. A walk completing after a project switch or rebuild is discarded.
 //!
 //! [`FileTreeState::root_prefix`] is the directory whose children the pane
-//! lists; `""` is the workspace root. Navigation is a **peek** motion, not a
-//! re-root: `l` opens the selected directory *in place* and leaves the cursor
-//! on it, and `h` closes the open folder the cursor is on. The daemon's
-//! listing window is three levels deep, so a directory at the window's edge
-//! cannot show its children — the scope **slides** instead.
-//!
-//! [`FileTreeState::root_history`] is the chain of scopes the pane has moved
-//! through, so a scope slide can be walked back out one level at a time.
-//!
-//! A scope change is a **daemon round-trip**, not a local filter: the scope
-//! is carried as `WorkspaceDirectoryListRequestDto::prefix`, and the daemon
-//! walks that subtree with the same bounded walker.
-//!
-//! ## The panel's own filter is not a scope
-//!
-//! [`FileTreeState::filter`] narrows the rows the pane *shows*; it never
-//! changes what was asked for, so it issues no request.
+//! lists (`""` is the workspace root). Navigation is a **peek** motion: `l`
+//! opens a directory in place leaving the cursor on it, and `h` closes the open
+//! folder the cursor is on; a directory at the listing window's edge **slides**
+//! the scope, which [`FileTreeState::root_history`] walks back one level at a
+//! time. A scope change is a daemon round-trip carried as
+//! `WorkspaceDirectoryListRequestDto::prefix`; [`FileTreeState::filter`] narrows
+//! only the rows shown and issues no request.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -39,24 +20,20 @@ use std::sync::{
 
 use crate::app::state::AsyncUiRequestState;
 use crate::file_tree::{visible_rows, TreeListing, TreeNodeKind, TreeRow};
+use codegg_protocol::workspace_files::WorkspaceFileOperationDto;
 
 /// Page size used when the pane has not rendered yet and therefore has no
 /// measured viewport. A first keypress can arrive before the first frame on a
 /// very fast paste, and a page verb must never become a no-op there.
 pub const FALLBACK_PAGE_ROWS: usize = 10;
 
-/// Deepest indent a row may draw.
-///
-/// Indentation is orientation, the name is content: past this a nested row
-/// would push its name out of a narrow column entirely. The cap is a
-/// *render* bound, not a navigation one, because the indent is relative to
-/// the scope ([`FileTreeState::display_depth`]).
+/// Deepest indent a row may draw: a *render* bound, since the indent is
+/// relative to the scope ([`FileTreeState::display_depth`]). Past this a
+/// nested row would push its name out of a narrow column.
 pub const MAX_INDENT_DEPTH: usize = 8;
 
-/// How deep to draw one row, and whether it closes its own level.
-///
-/// Purely presentational: nothing here feeds back into navigation, expansion or
-/// selection, which is what keeps the hierarchy fix out of the walk.
+/// How deep to draw one row, and whether it closes its own level. Purely
+/// presentational: nothing feeds back into navigation, expansion or selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TreeIndent {
     /// Depth to draw, scope included. `0` draws no guide at all.
@@ -73,10 +50,8 @@ pub enum FileTreeStatus {
     Idle,
     /// A walk is in flight.
     Loading,
-    /// C004: a rebuild is queued behind an in-flight blocking scan. The
-    /// newest request is coalesced as the single pending intent; no new
-    /// blocking work spawns until the active worker exits. The event loop
-    /// stays responsive; this is not an empty workspace.
+    /// A rebuild is queued behind an in-flight blocking scan; the newest
+    /// request is coalesced and no new work spawns until the active worker exits.
     Waiting,
     /// A walk completed for the current root.
     Ready,
@@ -84,14 +59,9 @@ pub enum FileTreeStatus {
     Error(String),
 }
 
-/// The navigator's tree structure, as a surface sees it.
-///
-/// A **read-only** projection of [`FileTreeState`]: the fields a surface
-/// renders from, and nothing a surface may write. It is a distinct type on
-/// purpose — a widget holding one cannot hold a field it might mutate.
-///
-/// The rows are the **unfiltered** listing; each surface narrows them with
-/// its own filter.
+/// The navigator's tree structure, as a surface sees it: a **read-only**
+/// projection of [`FileTreeState`], so a widget holding one cannot mutate it.
+/// The rows are the **unfiltered** listing; each surface narrows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileTreeStructure {
     /// Every row the listing holds, ignoring any surface's filter.
@@ -106,13 +76,16 @@ pub struct FileTreeStructure {
     pub truncated: Option<String>,
     /// The listing's status.
     pub status: FileTreeStatus,
+    /// The inline name field both surfaces draw by the file/folder icon.
+    pub inline_edit: Option<InlineEdit>,
+    /// Whether the daemon's last mutation result reported an undo entry.
+    pub undo_available: bool,
+    /// Whether the daemon's last mutation result reported a redo entry.
+    pub redo_available: bool,
 }
 
-/// The tree pane's own input mode.
-///
-/// Deliberately **not** the app-wide `InputMode`: the composer badge
-/// reports the app-level mode, and a panel-local insert must never be
-/// reported as the composer's insert.
+/// The tree pane's own input mode, deliberately **not** the app-wide
+/// `InputMode`: a panel-local insert must never report as the composer's insert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TreePanelMode {
     /// Navigation keys: `j`/`k`, `l`/`h`, `Enter`, `r`, paging.
@@ -123,11 +96,91 @@ pub enum TreePanelMode {
     Insert,
 }
 
-/// What a peek motion decided to do.
-///
-/// The decision is taken on the state (it is pure navigation arithmetic over
-/// the current listing); the *effect* that needs the daemon — a scope slide —
-/// is applied by the command layer.
+/// What an inline file-name field in the files tree is editing for. Both
+/// surfaces publish the result as a daemon request; the TUI never touches the
+/// filesystem to create or rename.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineEditKind {
+    /// `n`: create a new empty file under `parent`.
+    NewFile,
+    /// `d`: create a new directory under `parent`.
+    NewDirectory,
+    /// `r`: rename an existing row whose path is `original`.
+    Rename,
+}
+
+/// One inline name field drawn by the file/folder icon in the tree. The daemon
+/// validates the single component and owns the mutation; a blank Enter or `Esc`
+/// cancels and never removes anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineEdit {
+    /// What the field will ask the daemon to do when submitted.
+    pub kind: InlineEditKind,
+    /// Workspace-relative directory the new entry belongs to; `""` is the
+    /// workspace root (or the current scope's root).
+    pub parent: String,
+    /// For [`InlineEditKind::Rename`], the existing workspace-relative path
+    /// being renamed. `None` for a create.
+    pub original: Option<String>,
+    /// The editable single-component name.
+    pub buffer: String,
+}
+
+impl InlineEdit {
+    /// The workspace-relative path this edit will act on when submitted: the
+    /// renamed row, or the joined parent and trimmed buffer. `None` when a
+    /// create name is blank or a rename has no original row.
+    pub fn target_path(&self) -> Option<String> {
+        match self.kind {
+            InlineEditKind::Rename => self.original.clone(),
+            InlineEditKind::NewFile | InlineEditKind::NewDirectory => {
+                let name = self.buffer.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                Some(join_relative_name(&self.parent, name))
+            }
+        }
+    }
+}
+
+/// Join a workspace-relative parent directory and one validated component.
+pub fn join_relative_name(parent: &str, name: &str) -> String {
+    let parent = parent.trim_matches('/');
+    if parent.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+/// Fencing record for the one in-flight daemon file mutation this tree awaits.
+/// A completion applies only when its serial, request id and workspace root all
+/// match; a stale answer is dropped without touching the current listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileMutationHistoryDirection {
+    Undo,
+    Redo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileMutationFence {
+    /// Monotonic request serial allocated by the authority.
+    pub serial: u64,
+    /// The daemon request id chosen for the completion to echo.
+    pub request_id: String,
+    /// The workspace root the request was issued for.
+    pub root: PathBuf,
+    /// The operation the request asked for; `None` for undo/redo. Carried with
+    /// the fence so a completion reports what the *caller* requested rather
+    /// than inferring it from the echoed journal operation.
+    pub operation: Option<WorkspaceFileOperationDto>,
+    /// History direction for undo/redo; `None` for a direct mutation.
+    pub history_direction: Option<FileMutationHistoryDirection>,
+}
+
+/// What a peek motion decided to do: pure navigation arithmetic over the
+/// current listing. A scope slide is applied by the command layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeekStep {
     /// Open `directory` in place: the cursor **stays on it**, because
@@ -142,9 +195,8 @@ pub enum PeekStep {
         directory: String,
     },
     /// The directory's children are outside the listing window: slide the
-    /// scope to `scope` (the directory's **grandparent**) and open the
-    /// directory there. The grandparent is the *shallowest* scope in which
-    /// the children fit back inside the window.
+    /// scope to `scope` (the directory's **grandparent**), the shallowest scope
+    /// in which the children fit back inside the window, and open it there.
     Slide {
         /// The new scope: the directory's grandparent.
         scope: String,
@@ -170,9 +222,8 @@ pub enum PeekUp {
         /// The parent row's path.
         parent: String,
     },
-    /// The cursor was on a top-level row that is not an open directory and
-    /// the scope can go up: slide the scope to `scope` (the current scope's
-    /// parent) with the old scope root expanded there.
+    /// The cursor was on a top-level row that is not an open directory and the
+    /// scope can go up: slide to `scope` (its parent), old scope root expanded.
     Slide {
         /// The new scope.
         scope: String,
@@ -180,8 +231,7 @@ pub enum PeekUp {
         root: String,
     },
     /// The cursor was on an **open** directory: close it where it stands.
-    /// Checked first, so an open folder closes at every depth and in every
-    /// scope.
+    /// Checked first, so an open folder closes at every depth and scope.
     Collapse {
         /// The directory to collapse.
         directory: String,
@@ -191,26 +241,11 @@ pub enum PeekUp {
     None,
 }
 
-/// The file tree's **row vocabulary**, built on a mutation rather than on a
-/// read.
-///
-/// Flattening the listing clones two `String`s per row and filtering it
-/// clones the whole vector again, and both used to happen once per consumer
-/// per frame: the `Ctrl+T` pane rebuilt the vocabulary on every draw and the
-/// `/files` box re-filtered its adopted listing three to four times. The
-/// cache is the vocabulary's **only** producer, and it holds **paths** — so
-/// it carries the milestone's load-bearing obligation: a path the listing no
-/// longer holds must be gone from the cache at the same moment it is gone
-/// from the tree.
-///
-/// The key names exactly what the rows depend on — the state's `revision`
-/// (which every render-changing mutation bumps) and the panel's `filter` —
-/// and [`FileTreeState::rebuild_rows_if_stale`] is the only writer.
-///
-/// Crate-visible because the field that holds it is: the public struct's
-/// fields are public so a caller can write `visible` and friends through
-/// `..FileTreeState::default()`, and a `pub(crate)` field may not name a
-/// narrower type.
+/// The file tree's **row vocabulary**, built on a mutation rather than a read.
+/// The cache holds **paths**: removing a path from the tree removes it from
+/// the cache on rebuild. The key is `(revision, filter)`, and
+/// [`FileTreeState::rebuild_rows_if_stale`] is its only writer.
+/// Crate-visible because the field that holds it is.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RowCache {
     /// The revision the rows were built at.
@@ -225,38 +260,20 @@ pub(crate) struct RowCache {
 
 /// The single authority for the navigator's tree.
 ///
-/// ## The ownership split
-///
-/// The authority owns the tree's **structure**: `nodes`, `expanded`,
-/// `selected`, `root`/`root_history`, `listing_prefix` and `pending_cursor`.
-/// A surface may hold a read-only [`FileTreeStructure`] of that structure and
-/// may not hold a second mutable copy of it.
-///
-/// It also owns the **Ctrl+T tree pane's** own state, because that pane *is*
-/// this value's surface: `filter`, `panel_mode`, `scroll` and `viewport_rows`.
-///
-/// Every other surface owns its own: the `/files` box keeps its **box-local**
-/// filter, insert mode, scroll offset and viewport height.
-///
-/// ## The row cache is maintained by the mutation verbs
-///
-/// `rows` and `all_rows` borrow [`RowCache`] instead of rebuilding the
-/// vocabulary, and the cache is rebuilt inside `bump` and nowhere else. The
-/// row-affecting fields stay public because a surface constructs and reads
-/// them, but a **mutation** goes through a verb: a direct write to `nodes`,
-/// `expanded` or `filter` would leave the cache describing the previous
-/// listing. Every production path uses the verbs, and the unit tests that
-/// need a bare write call `bump` themselves.
+/// It owns the tree's **structure** (`nodes`, `expanded`, `selected`,
+/// `root`/`root_history`, `listing_prefix`, `pending_cursor`) and the Ctrl+T
+/// pane's own state (`filter`, `panel_mode`, `scroll`, `viewport_rows`). A
+/// surface may hold a read-only [`FileTreeStructure`] but not a second mutable
+/// copy. `rows` and `all_rows` borrow [`RowCache`], rebuilt inside `bump` and
+/// nowhere else; a direct write to `nodes`, `expanded` or `filter` would leave
+/// the cache describing the previous listing.
 #[derive(Debug, Clone, Default)]
 pub struct FileTreeState {
-    /// Bumped by every mutation that changes what a surface would render.
-    ///
-    /// The refresh into every mounted `/files` surface is gated on this, so it
-    /// costs no copy on an unchanged frame and cannot be forgotten.
+    /// Bumped by every mutation that changes what a surface would render; the
+    /// refresh into mounted `/files` surfaces is gated on it.
     pub revision: u64,
-    /// Whether the pane is rendered. `Default` is hidden so every pre-existing
-    /// TUI test and the whole M006-A surface are unaffected until the user
-    /// explicitly opens the tree.
+    /// Whether the pane is rendered. `Default` is hidden so the surface is
+    /// unchanged until the user opens the tree.
     pub visible: bool,
     /// The workspace root the current listing belongs to, captured at request
     /// time so a completion can be matched against the tab it was issued for.
@@ -278,29 +295,18 @@ pub struct FileTreeState {
     /// Bumped on every rebuild and on every project switch, so a completion
     /// for a previous walk is discarded.
     pub generation: u64,
-    /// Cooperative cancellation for the in-flight blocking walk.
-    ///
-    /// C002: set on every rebuild and project reset, checked by
-    /// `build_tree_with_cancel` on every entry. Shared with the spawned
-    /// blocking task, so it is deliberately not part of equality or debug
-    /// output beyond the pointer.
+    /// Cooperative cancellation for the in-flight blocking walk, set on every
+    /// rebuild and project reset and checked by `build_tree_with_cancel` on
+    /// each entry; excluded from equality/debug beyond the pointer.
     pub cancel_flag: Option<Arc<AtomicBool>>,
     /// Directories walked into with `l`, oldest first; the last entry is the
-    /// directory this pane is listing right now. Starts empty, which reads as
-    /// the workspace root.
+    /// current scope. Empty reads as the workspace root.
     pub root_history: Vec<String>,
     /// The scope the in-flight walk was issued for, captured at
-    /// `begin_rebuild` time.
-    ///
-    /// Separate from the current root because they answer different
-    /// questions: this one is "what did I ask the daemon for", which is what
-    /// an arriving completion is checked against.
+    /// `begin_rebuild` time: what an arriving completion is checked against.
     pub listing_prefix: String,
-    /// Rows the pane can currently show, published by the renderer after it
-    /// has computed the viewport.
-    ///
-    /// Layout, not navigation: `move_selection` cannot scroll sensibly
-    /// without knowing how many rows fit. `0` means "not measured yet".
+    /// Rows the pane can currently show, published by the renderer. `0` means
+    /// "not measured yet"; `move_selection` needs this to scroll.
     pub viewport_rows: usize,
     /// The pane's own input mode. See [`TreePanelMode`].
     pub panel_mode: TreePanelMode,
@@ -308,34 +314,38 @@ pub struct FileTreeState {
     ///
     /// Empty means "no filter", which shows every row.
     pub filter: String,
-    /// The directory the cursor must enter once the relist lands.
-    ///
-    /// A scope slide replaces the listing, so the row the cursor belongs on
-    /// is not known until the daemon answers.
+    /// The directory the cursor must enter once the relist lands: a scope
+    /// slide replaces the listing, so the target row is unknown until the daemon answers.
     pub pending_cursor: Option<String>,
-    /// The file opened from this pane, awaiting the editor handoff.
-    ///
-    /// The open is asynchronous, so the handoff cannot happen when the key
-    /// is pressed. The completion path calls
-    /// `commands::file_tree::complete_editor_open_handoff`, which only hands
-    /// over if this is still the document that was opened.
+    /// The file opened from this pane, awaiting the editor handoff. The open is
+    /// asynchronous; `commands::file_tree::complete_editor_open_handoff` only
+    /// hands over if this is still the document that was opened.
     pub pending_editor_handoff: Option<String>,
+    /// The inline name field, when one files-tree surface is editing a name.
+    /// Shared by both surfaces through [`Self::structure`].
+    pub inline_edit: Option<InlineEdit>,
+    /// Whether the daemon's last mutation result reported an undo entry; never
+    /// inferred locally, so status surfaces describe what the daemon holds.
+    pub undo_available: bool,
+    /// Whether the daemon's last mutation result reported a redo entry.
+    pub redo_available: bool,
+    /// The workspace-relative row marked by `Shift+C` for a later paste:
+    /// survives scope navigation, reconciles after rename/delete, grants no authority.
+    pub paste_source: Option<String>,
+    /// Monotonic serial allocated to each workspace file mutation request.
+    pub mutation_serial: u64,
+    /// The one in-flight file mutation/undo/redo this tree is waiting on.
+    pub pending_mutation: Option<FileMutationFence>,
     /// The row vocabulary every surface draws from. See [`RowCache`].
     ///
-    /// Rebuilt by `bump` and written nowhere else. It is deliberately more
-    /// private than the fields it is derived from: the inputs are public so a
-    /// surface can read them and a constructor can set them, and the derived
-    /// value is not, so it has exactly one writer.
+    /// Rebuilt by `bump` and written nowhere else, so it has exactly one writer.
     pub(crate) row_cache: RowCache,
 }
 
 impl FileTreeState {
-    /// The structure a surface renders from.
-    ///
-    /// The one place a [`FileTreeStructure`] is built. The rows are a copy of
-    /// the cache's **unfiltered** rows: each surface applies its own filter,
-    /// and the copy is gated on [`Self::revision`] by the caller, so it never
-    /// happens on an unchanged frame.
+    /// The structure a surface renders from: the one place a
+    /// [`FileTreeStructure`] is built. Rows are a copy of the cache's
+    /// **unfiltered** rows, gated on [`Self::revision`] by the caller.
     pub fn structure(&self) -> FileTreeStructure {
         FileTreeStructure {
             rows: self.all_rows().to_vec(),
@@ -344,28 +354,23 @@ impl FileTreeState {
             scope: self.root_prefix().to_string(),
             truncated: self.truncated.clone(),
             status: self.status.clone(),
+            inline_edit: self.inline_edit.clone(),
+            undo_available: self.undo_available,
+            redo_available: self.redo_available,
         }
     }
 
-    /// Record that the tree changed in a way a surface would render
-    /// differently.
-    ///
-    /// This is the **single choke point** for the row cache: every mutation
-    /// that changes the rendered result calls it, so rebuilding here covers
-    /// nodes, expansions, selection and the filter in one place — and a
-    /// mutation cannot rebuild the revision without rebuilding the rows.
+    /// Record that the tree changed in a way a surface would render differently.
+    /// The **single choke point** for the row cache: rebuilding here covers
+    /// nodes, expansions, selection and the filter in one place.
     fn bump(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.rebuild_rows_if_stale();
     }
 
-    /// Rebuild the cached row vocabulary when its key moved.
-    ///
-    /// The key is `(revision, filter)` and nothing else: the rows depend on
-    /// the listing, the expansion set (both carried by the revision) and the
-    /// panel's filter. Dropping either half serves the **previous** listing
-    /// to the next read, which is a stale path — so the check is written as
-    /// a key comparison rather than assumed from the call site.
+    /// Rebuild the cached row vocabulary when its key moved. The key is
+    /// `(revision, filter)` and nothing else; dropping either half would serve
+    /// the **previous** listing to the next read.
     fn rebuild_rows_if_stale(&mut self) {
         if self.row_cache.revision == self.revision && self.row_cache.filter == self.filter {
             return;
@@ -382,18 +387,14 @@ impl FileTreeState {
         };
     }
 
-    /// Every row the listing holds, ignoring the panel's filter.
-    ///
-    /// The expansion set decides which rows exist at all. Served from the
-    /// row cache: the listing is flattened by [`Self::bump`], not here.
+    /// Every row the listing holds, ignoring the panel's filter, served from the
+    /// row cache (flattened by [`Self::bump`], not here).
     pub fn all_rows(&self) -> &[TreeRow] {
         &self.row_cache.unfiltered
     }
 
-    /// Rows the user can currently move between.
-    ///
-    /// The listing the daemon returned, narrowed by the panel's live filter.
-    /// Served from the row cache; a read costs no allocation at all.
+    /// Rows the user can currently move between: the daemon listing narrowed by
+    /// the panel's live filter, served from the row cache with no allocation.
     pub fn rows(&self) -> &[TreeRow] {
         &self.row_cache.filtered
     }
@@ -408,10 +409,8 @@ impl FileTreeState {
         matches_filter(row, &self.filter.to_lowercase())
     }
 
-    /// Keep the cursor on a row the filter still shows.
-    ///
-    /// The filter can hide the selected row; the cursor then falls back to
-    /// the first row that survives.
+    /// Keep the cursor on a row the filter still shows, falling back to the
+    /// first surviving row.
     pub fn reanchor_selection(&mut self) {
         // The replacement is computed from a borrow that ends before the
         // assignment: `rows` borrows `self` and `self.selected` writes to it.
@@ -439,12 +438,8 @@ impl FileTreeState {
         self.selected_index_in(self.rows())
     }
 
-    /// Index of the selected row within `rows`, which is the surface's own
-    /// slice of [`Self::rows`].
-    ///
-    /// A surface that already holds the slice calls this rather than
-    /// [`Self::selected_index`], so the answer and the rows drawn come from
-    /// the same borrow.
+    /// Index of the selected row within `rows`, the surface's own slice of
+    /// [`Self::rows`]; answers from the same borrow the surface draws from.
     pub fn selected_index_in(&self, rows: &[TreeRow]) -> Option<usize> {
         if rows.is_empty() {
             return None;
@@ -481,11 +476,8 @@ impl FileTreeState {
         self.bump();
     }
 
-    /// Make `path` the selection, if the listing holds it.
-    ///
-    /// The path-bearing half of every navigation verb: a surface names the
-    /// row it wants and the authority records it, so the selection is a
-    /// **path** rather than an index into whichever rows a surface showed.
+    /// Make `path` the selection, if the listing holds it. The selection is a
+    /// **path**, not an index into whichever rows a surface showed.
     pub fn select(&mut self, path: &str) -> bool {
         if !self.all_rows().iter().any(|row| row.path == path) {
             return false;
@@ -498,9 +490,7 @@ impl FileTreeState {
         true
     }
 
-    /// How many rows the pane can show right now.
-    ///
-    /// [`Self::viewport_rows`] is `0` until the first frame has been drawn, so
+    /// How many rows the pane can show right now; `0` until the first frame, so
     /// the unmeasured case falls back to [`FALLBACK_PAGE_ROWS`].
     pub fn viewport_height(&self) -> usize {
         if self.viewport_rows == 0 {
@@ -510,11 +500,8 @@ impl FileTreeState {
         }
     }
 
-    /// Scroll so the selected row stays inside the measured window.
-    ///
-    /// The clamp is against the **window**, not against the row count: a
-    /// scroll offset of `total - 1` means a page has scrolled off the top.
-    /// The offset may therefore never exceed `total - viewport_height`.
+    /// Scroll so the selected row stays inside the measured window. The clamp is
+    /// against the **window**: the offset never exceeds `total - viewport_height`.
     pub fn reveal_selected(&mut self, index: usize, total: usize) {
         if total == 0 {
             self.scroll = 0;
@@ -542,20 +529,14 @@ impl FileTreeState {
         }
     }
 
-    /// Rows one `Ctrl+d`/`Ctrl+u` press moves.
-    ///
-    /// Two thirds of the viewport, so consecutive pages keep a row of overlap
-    /// — a full page scrolls *past* a name the user was reaching for, and a
-    /// paging verb that overshoots reads as a broken one.
+    /// Rows one `Ctrl+d`/`Ctrl+u` press moves: two thirds of the viewport, so
+    /// consecutive pages keep a row of overlap.
     pub fn page_step(&self) -> isize {
         ((self.viewport_height() * 2) / 3).max(1) as isize
     }
 
-    /// Page the cursor by `direction` pages: `1` down, `-1` up.
-    ///
-    /// The selection moves a full page *and* the scroll follows it, because a
-    /// page verb that moved the highlight without moving the listing would
-    /// scroll only after the cursor had already left the screen.
+    /// Page the cursor by `direction` pages: `1` down, `-1` up. The scroll
+    /// follows the selection so the cursor never leaves the screen.
     pub fn page_selection(&mut self, direction: isize) {
         if self.rows().is_empty() {
             return;
@@ -566,11 +547,9 @@ impl FileTreeState {
         }
     }
 
-    /// Decide what `l`/right/Enter does with the current selection.
-    ///
-    /// A directory at the window's edge slides the scope; a **closed** one
-    /// opens in place and keeps the cursor; an **open** one is stepped into.
-    /// A file has nothing to peek into, so the motion opens it.
+    /// Decide what `l`/right/Enter does with the current selection: a directory
+    /// at the window's edge slides the scope, a **closed** one opens in place,
+    /// an **open** one is stepped into, and a file is opened.
     pub fn peek_into_selected(&self) -> PeekStep {
         let Some(row) = self.selected_row() else {
             return PeekStep::None;
@@ -578,11 +557,9 @@ impl FileTreeState {
         self.peek_into(&row.path)
     }
 
-    /// Decide what `l`/right/Enter does with `path`.
-    ///
-    /// The decision is taken over the whole listing, not the filtered view:
-    /// the filter decides what the pane *shows*, and a path the filter
-    /// happens to hide is still a directory the daemon listed.
+    /// Decide what `l`/right/Enter does with `path`, over the whole listing
+    /// rather than the filtered view: a path the filter hides is still a
+    /// directory the daemon listed.
     pub fn peek_into(&self, path: &str) -> PeekStep {
         let Some(row) = self.all_rows().iter().find(|row| row.path == path) else {
             return PeekStep::None;
@@ -614,17 +591,11 @@ impl FileTreeState {
 
     /// Decide what `h`/left/Backspace does with `path`.
     ///
-    /// **An open directory closes where it stands**, at every depth and in
-    /// every scope: the row the cursor is on is the thing the verb acts on.
-    ///
-    /// A row that is not an open directory goes up one level: the cursor
-    /// inside a directory moves to its parent row and that directory
+    /// **An open directory closes where it stands**, at every depth and scope.
+    /// A row that is not an open directory goes up one level: inside a
+    /// directory the cursor moves to its parent row and that directory
     /// collapses; a top-level row of a scoped listing slides the scope up.
-    /// At the workspace root there is no scope and no parent to go to.
-    ///
-    /// The named path is resolved against the **unfiltered** row set, the way
-    /// [`Self::peek_into`] already does: "the parent of this row" is a
-    /// structural question, not a filtered one.
+    /// Resolved against the **unfiltered** row set.
     pub fn peek_up(&self, path: &str) -> PeekUp {
         let rows = self.all_rows();
         let Some(index) = rows.iter().position(|row| row.path == path) else {
@@ -633,9 +604,8 @@ impl FileTreeState {
         let Some(row) = rows.get(index) else {
             return PeekUp::None;
         };
-        // Checked before the scope slide and the parent jump: an open
-        // directory is closed by the row the cursor stands on. A scoped
-        // pane's top-level row used to slide the scope away instead.
+        // Checked before the scope slide and parent jump: an open directory is
+        // closed by the row the cursor stands on, even at the scope's top level.
         if row.kind == TreeNodeKind::Directory && row.expanded {
             return PeekUp::Collapse {
                 directory: row.path.clone(),
@@ -659,25 +629,19 @@ impl FileTreeState {
         PeekUp::None
     }
 
-    /// Open `directory` in place, leaving the cursor on it.
-    ///
-    /// The rows the opening adds sit **below** the directory's own row, so the
-    /// cursor is on the same row before and after.
+    /// Open `directory` in place, leaving the cursor on it: the rows it adds
+    /// sit **below** its own row.
     pub fn expand_in_place(&mut self, directory: &str) {
         self.expanded.insert(directory.to_string());
         self.bump();
     }
 
-    /// Move the cursor into `directory`: onto its first child when one is
-    /// visible, otherwise onto the directory itself.
-    ///
-    /// A directory that is not a row leaves the cursor alone: pointing the
-    /// selection at a path nothing shows would leave the pane with no
-    /// highlighted row at all.
+    /// Move the cursor into `directory`: onto its first visible child, otherwise
+    /// onto the directory itself. A directory that is not a row leaves the
+    /// cursor alone.
     pub fn enter_directory(&mut self, directory: &str) {
-        // The target is read through a borrow that ends before the
-        // assignment: the rows are borrowed from the cache, and the cursor
-        // lives in the same value.
+        // The target is read through a borrow that ends before the assignment:
+        // rows are borrowed from the cache and the cursor lives in the same value.
         let next = {
             let rows = self.rows();
             let Some(index) = rows.iter().position(|row| row.path == directory) else {
@@ -705,20 +669,16 @@ impl FileTreeState {
         self.reveal_selection();
     }
 
-    /// Collapse `directory` in place, leaving the cursor where it is.
-    ///
-    /// The cursor is on the directory this names, and the directory is still
-    /// a row once it is closed, so the cursor does not move.
+    /// Collapse `directory` in place, leaving the cursor where it is: the
+    /// directory is still a row once closed.
     pub fn collapse(&mut self, directory: &str) {
         self.expanded.remove(directory);
         self.bump();
         self.reveal_selection();
     }
 
-    /// Re-reveal the selected row after the row count changed under it.
-    ///
-    /// The index and the total are read through one borrow that ends before
-    /// the scroll is written.
+    /// Re-reveal the selected row after the row count changed under it; index
+    /// and total are read through one borrow that ends before the scroll write.
     fn reveal_selection(&mut self) {
         let (index, total) = {
             let rows = self.rows();
@@ -727,22 +687,17 @@ impl FileTreeState {
         self.reveal_selected(index, total);
     }
 
-    /// Expand `root` in the current scope and put the cursor on it.
-    ///
-    /// The scope slide: the old scope root becomes a top-level row of the
-    /// new scope, expanded, with the cursor on it.
+    /// Expand `root` in the current scope and put the cursor on it: the old
+    /// scope root becomes a top-level row of the new scope.
     pub fn expand_and_select(&mut self, root: &str) {
         self.expanded.insert(root.to_string());
         self.selected = Some(root.to_string());
         self.bump();
     }
 
-    /// Expand the directories between `scope` and `directory`.
-    ///
-    /// A scope slide replaces the listing, and in the new scope the target
-    /// sits at the bottom of a chain that starts at the scope root. Expanding
-    /// only the target leaves that chain collapsed, and the row the user
-    /// pressed `l` on is not on screen at all.
+    /// Expand the directories between `scope` and `directory`: a scope slide
+    /// replaces the listing, and expanding only the target would leave the row
+    /// the user pressed `l` on off screen.
     pub fn expand_ancestors_of(&mut self, scope: &str, directory: &str) {
         let scope = scope.trim_matches('/');
         let mut path = directory.to_string();
@@ -767,10 +722,8 @@ impl FileTreeState {
         self.bump();
     }
 
-    /// Ask for the cursor to enter `directory` once the relist lands.
-    ///
-    /// A scope slide replaces the listing, so the row the cursor belongs on
-    /// is not known until the daemon answers.
+    /// Ask for the cursor to enter `directory` once the relist lands; the
+    /// target row is unknown until the daemon answers.
     pub fn set_pending_cursor(&mut self, directory: &str) {
         self.pending_cursor = Some(directory.to_string());
     }
@@ -791,17 +744,9 @@ impl FileTreeState {
         self.pending_editor_handoff.take()
     }
 
-    /// Step the pane's scope back one level through the recorded history.
-    ///
-    /// The cursor lands on the directory just left behind, so stepping out
-    /// and back in returns to the same place.
-    ///
-    /// It is **not** the `h`/left-arrow motion any more — that is
-    /// [`Self::peek_up`], which slides the scope to the *parent* of the
-    /// current scope. The two answer different questions: this one walks back
-    /// the way the pane came, the other walks one level shallower.
-    ///
-    /// `false` means the pane is already showing the workspace root.
+    /// Step the pane's scope back one level through recorded history, with the
+    /// cursor landing on the directory just left behind; not the `h` motion
+    /// ([`Self::peek_up`]). `false` at the workspace root.
     pub fn ascend_root(&mut self) -> bool {
         if self.root_history.len() < 2 {
             return false;
@@ -812,32 +757,23 @@ impl FileTreeState {
             .expect("length checked immediately above");
         self.reset_scope();
         // The directory we came out of is a row again in the new root; if the
-        // daemon reports it gone (it was removed between two listings) the
-        // listing pass falls back to the first row rather than stranding the
-        // cursor on a path that is no longer on screen.
+        // daemon reports it gone, the listing pass falls back to the first row.
         self.selected = Some(left);
         self.bump();
         true
     }
 
-    /// Point the pane at `prefix` as its root, remembering the way back.
-    ///
-    /// Returns `false` when that is already the root, so the caller can skip
-    /// a round-trip rather than relist the same directory.
-    ///
-    /// Ancestry is preserved when the move stays inside the current root and
-    /// reset when it does not, because a history claiming the pane arrived
-    /// from a directory it never listed would make `h` go somewhere the user
-    /// cannot predict.
+    /// Point the pane at `prefix` as its root, remembering the way back;
+    /// `false` when already there. Ancestry resets outside the current root so
+    /// `h` never walks through a directory the pane never listed.
     pub fn set_root_prefix(&mut self, prefix: &str) -> bool {
         let prefix = prefix.trim_matches('/').to_string();
         if prefix == self.root_prefix() {
             return false;
         }
         if !prefix.starts_with(&format!("{}/", self.root_prefix())) {
-            // Re-seeded with the workspace root before the new entry: a chain
-            // that starts at `src` has no way back out of it, which is how
-            // `h` silently became a no-op after the first `l`.
+            // Re-seeded with the workspace root before the new entry, so the
+            // chain always has a way back out.
             self.root_history.clear();
             self.root_history.push(String::new());
         }
@@ -852,26 +788,16 @@ impl FileTreeState {
         self.root_history.last().map(String::as_str).unwrap_or("")
     }
 
-    /// How deep to *display* `row`.
-    ///
-    /// **Relative to the scope.** A walk of a subtree counts depth from the
-    /// subtree, so the top level of a listing scoped with `l` arrives at
-    /// exactly the depth the workspace root's own top level arrives at. The
-    /// scope's position is carried by the scope path, which the pane already
-    /// shows, and the guide keeps describing the *current* view.
-    ///
-    /// Display arithmetic over an unchanged listing: it reads the row and
-    /// clamps, and touches nothing else.
+    /// How deep to *display* `row`, **relative to the scope**: a scoped walk
+    /// counts depth from the subtree, so its top level matches the workspace
+    /// root's top level. Display arithmetic only; it reads and clamps.
     pub fn display_depth(&self, row: &TreeRow) -> usize {
         row.depth.min(MAX_INDENT_DEPTH)
     }
 
-    /// How deep `row` sits **relative to the current scope**.
-    ///
-    /// The scope's own children are relative depth 0, their children 1, and
-    /// their children 2 — the three levels the daemon's listing window
-    /// carries. A row at relative depth 2 is the last one whose children
-    /// are still inside the window.
+    /// How deep `row` sits **relative to the current scope**: children are 0,
+    /// grandchildren 1, great-grandchildren 2 — the three levels the daemon's
+    /// listing window carries.
     pub fn relative_depth(&self, row: &TreeRow) -> usize {
         row.depth.saturating_sub(1)
     }
@@ -885,10 +811,8 @@ impl FileTreeState {
             .count()
     }
 
-    /// How one visible row should be indented.
-    ///
-    /// Delegates to the free [`indent_for`], so the method and the function
-    /// cannot drift apart.
+    /// How one visible row should be indented; delegates to [`indent_for`] so
+    /// the method and function cannot drift.
     pub fn indent_for(&self, rows: &[TreeRow], index: usize) -> TreeIndent {
         indent_for(rows, index)
     }
@@ -907,16 +831,12 @@ impl FileTreeState {
         self.scroll = 0;
         self.truncated = None;
         self.pending_cursor = None;
+        self.inline_edit = None;
     }
 
-    /// Publish the row count the tree pane's renderer measured.
-    ///
-    /// The write happens **during a render pass**, so it cannot bump the
-    /// revision on every frame. It bumps only when the measurement actually
-    /// changed, which is a resize and nothing else.
-    ///
-    /// The number is the **tree pane's** viewport: it is what the pane pages
-    /// against. Every other surface pages against its own measured height.
+    /// Publish the row count the tree pane's renderer measured. The write
+    /// happens **during a render pass**, so it bumps the revision only when the
+    /// measurement changed (a resize).
     pub fn set_viewport_rows(&mut self, rows: usize) {
         if self.viewport_rows == rows {
             return;
@@ -958,15 +878,247 @@ impl FileTreeState {
         true
     }
 
-    /// Go up one level *within* the current scope.
-    ///
-    /// The in-scope half of the `h` motion ([`Self::peek_up`]): an open
-    /// directory closes where it stands, and a row that is not an open
-    /// directory moves to its parent row and collapses it.
-    ///
-    /// A top-level row in a scope that *can* slide is not handled here: that
-    /// is the scope slide, which the command layer owns because it has to
-    /// issue the daemon request.
+    /// Open an inline create field for `kind` under the selected directory (or
+    /// the selected file's parent, or the current scope). A selected directory
+    /// is expanded so the new child row is visible when the relist lands.
+    pub fn begin_inline_create(&mut self, kind: InlineEditKind) -> bool {
+        if !matches!(kind, InlineEditKind::NewFile | InlineEditKind::NewDirectory) {
+            return false;
+        }
+        let selected = self.selected_row();
+        let (parent, expand) = match selected {
+            Some(row) if row.kind == TreeNodeKind::Directory => (row.path, true),
+            Some(row) => (parent_path(&row.path), false),
+            None => (self.root_prefix().to_string(), false),
+        };
+        if expand {
+            self.expanded.insert(parent.clone());
+        }
+        self.inline_edit = Some(InlineEdit {
+            kind,
+            parent,
+            original: None,
+            buffer: String::new(),
+        });
+        self.bump();
+        true
+    }
+
+    /// Open an inline rename field for the selected row; `false` when there is
+    /// no selection.
+    pub fn begin_inline_rename(&mut self) -> bool {
+        let Some(row) = self.selected_row() else {
+            return false;
+        };
+        self.inline_edit = Some(InlineEdit {
+            kind: InlineEditKind::Rename,
+            parent: parent_path(&row.path),
+            original: Some(row.path.clone()),
+            buffer: row.name.clone(),
+        });
+        self.bump();
+        true
+    }
+
+    /// Append one character to the inline name field. A space is ordinary text
+    /// here: the space menu is never opened while a name is typed.
+    pub fn inline_push(&mut self, character: char) {
+        if let Some(edit) = self.inline_edit.as_mut() {
+            edit.buffer.push(character);
+            self.bump();
+        }
+    }
+
+    /// Delete the last character from the inline name field.
+    pub fn inline_backspace(&mut self) {
+        let popped = self
+            .inline_edit
+            .as_mut()
+            .is_some_and(|edit| edit.buffer.pop().is_some());
+        if popped {
+            self.bump();
+        }
+    }
+
+    /// Cancel the inline name field without issuing a request.
+    pub fn cancel_inline_edit(&mut self) -> bool {
+        if self.inline_edit.take().is_none() {
+            return false;
+        }
+        self.bump();
+        true
+    }
+
+    /// Take the inline name field closed, as a submit does.
+    pub fn take_inline_edit(&mut self) -> Option<InlineEdit> {
+        let edit = self.inline_edit.take()?;
+        self.bump();
+        Some(edit)
+    }
+
+    /// Allocate the fence for one daemon file mutation request, replacing any
+    /// earlier fence: the newest request owns the completion, and an older
+    /// answer is dropped by serial mismatch.
+    pub fn begin_pending_mutation(
+        &mut self,
+        root: PathBuf,
+        operation: Option<WorkspaceFileOperationDto>,
+    ) -> (u64, String) {
+        self.mutation_serial = self.mutation_serial.wrapping_add(1);
+        let serial = self.mutation_serial;
+        let request_id = format!("workspace-file-{serial}");
+        self.pending_mutation = Some(FileMutationFence {
+            serial,
+            request_id: request_id.clone(),
+            root,
+            operation,
+            history_direction: None,
+        });
+        (serial, request_id)
+    }
+
+    pub fn begin_pending_history(
+        &mut self,
+        root: PathBuf,
+        history_direction: FileMutationHistoryDirection,
+    ) -> (u64, String) {
+        let result = self.begin_pending_mutation(root, None);
+        if let Some(pending) = self.pending_mutation.as_mut() {
+            pending.history_direction = Some(history_direction);
+        }
+        result
+    }
+
+    /// Retire the pending mutation fence when the completion matches it.
+    /// Returns `None` for a stale completion or one from another workspace;
+    /// on a match returns the requested operation (`None` for undo/redo).
+    pub fn finish_pending_mutation(
+        &mut self,
+        serial: u64,
+        request_id: &str,
+        root: &std::path::Path,
+    ) -> Option<Option<WorkspaceFileOperationDto>> {
+        self.finish_pending_mutation_with_history(serial, request_id, root)
+            .map(|(operation, _)| operation)
+    }
+
+    pub fn finish_pending_mutation_with_history(
+        &mut self,
+        serial: u64,
+        request_id: &str,
+        root: &std::path::Path,
+    ) -> Option<(
+        Option<WorkspaceFileOperationDto>,
+        Option<FileMutationHistoryDirection>,
+    )> {
+        let matches = self.pending_mutation.as_ref().is_some_and(|pending| {
+            pending.serial == serial
+                && pending.request_id == request_id
+                && pending.root.as_path() == root
+        });
+        if !matches {
+            return None;
+        }
+        let pending = self.pending_mutation.take()?;
+        if self.root.as_deref().is_some_and(|current| current != root) {
+            return None;
+        }
+        Some((pending.operation, pending.history_direction))
+    }
+
+    /// Mirror the daemon's reported undo/redo availability; never inferred
+    /// locally.
+    pub fn set_mutation_availability(&mut self, undo_available: bool, redo_available: bool) {
+        if self.undo_available == undo_available && self.redo_available == redo_available {
+            return;
+        }
+        self.undo_available = undo_available;
+        self.redo_available = redo_available;
+        self.bump();
+    }
+
+    /// Mark `path` as the source row for a later `Shift+P` paste into the
+    /// selected directory. Completions reconcile it; workspace changes clear it.
+    pub fn mark_paste_source(&mut self, path: &str) {
+        self.paste_source = Some(path.to_string());
+    }
+
+    pub fn reconcile_paste_source(
+        &mut self,
+        operation: Option<&WorkspaceFileOperationDto>,
+        result_path: Option<&str>,
+        history_direction: Option<FileMutationHistoryDirection>,
+    ) {
+        let Some(source) = self.paste_source.as_deref() else {
+            return;
+        };
+        if !is_safe_workspace_relative_path(source) {
+            self.clear_paste_source();
+            return;
+        }
+        let Some(operation) = operation else {
+            return;
+        };
+
+        match operation {
+            WorkspaceFileOperationDto::MoveToTrash { relative_path }
+                if history_direction != Some(FileMutationHistoryDirection::Undo) =>
+            {
+                if is_same_or_descendant(source, relative_path) {
+                    self.clear_paste_source();
+                }
+            }
+            WorkspaceFileOperationDto::DeletePermanent { relative_path } => {
+                if is_same_or_descendant(source, relative_path) {
+                    self.clear_paste_source();
+                }
+            }
+            WorkspaceFileOperationDto::Rename { from, to } => {
+                let (source_root, destination) =
+                    if history_direction == Some(FileMutationHistoryDirection::Undo) {
+                        let Some(renamed_path) = rename_destination(from, to, None) else {
+                            self.clear_paste_source();
+                            return;
+                        };
+                        if !is_same_or_descendant(source, &renamed_path) {
+                            return;
+                        }
+                        if result_path.is_some_and(|path| path != from) {
+                            self.clear_paste_source();
+                            return;
+                        }
+                        (renamed_path, from.clone())
+                    } else {
+                        let Some(destination) = rename_destination(from, to, result_path) else {
+                            if is_same_or_descendant(source, from) {
+                                self.clear_paste_source();
+                            }
+                            return;
+                        };
+                        (from.clone(), destination)
+                    };
+                if !is_same_or_descendant(source, &source_root) {
+                    return;
+                }
+                let suffix = &source[source_root.len()..];
+                let remapped = format!("{destination}{suffix}");
+                if is_safe_workspace_relative_path(&remapped) {
+                    self.paste_source = Some(remapped);
+                } else {
+                    self.clear_paste_source();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Forget the paste source (`Shift+P` then becomes a no-op again).
+    pub fn clear_paste_source(&mut self) {
+        self.paste_source = None;
+    }
+
+    /// Go up one level *within* the current scope: the in-scope half of `h`
+    /// ([`Self::peek_up`]); a top-level row's scope slide is the command layer's.
     pub fn leave_selected(&mut self, path: &str) -> Option<String> {
         match self.peek_up(path) {
             PeekUp::Leave { parent } => {
@@ -981,13 +1133,9 @@ impl FileTreeState {
         }
     }
 
-    /// Apply a completed walk, if it belongs to the current generation, root,
-    /// and scope.
-    ///
-    /// A stale completion is dropped rather than applied, which is what keeps
-    /// a tree from rendering against a workspace the user has left. The
-    /// daemon echoes the prefix it answered for, so a listing that came back
-    /// for a *different* subtree is refused on the same grounds.
+    /// Apply a completed walk if it belongs to the current generation, root and
+    /// scope. A stale completion is dropped; the daemon echoes the prefix it
+    /// answered for, so a listing for a different subtree is refused too.
     pub fn apply_listing(
         &mut self,
         generation: u64,
@@ -1008,26 +1156,22 @@ impl FileTreeState {
         }
         self.nodes = listing.nodes;
         // The depth window is a navigational bound, not a loss: the panel
-        // slides its scope when a directory's children fall outside it, so a
-        // notice about it would report a limit the user does not have. Every
-        // other bound hides entries the panel cannot show, and stays.
+        // slides its scope when children fall outside it. Every other bound
+        // hides entries the panel cannot show, and stays.
         self.truncated = listing
             .truncated_reason
             .filter(|reason| !codegg::directory_listing::is_depth_stop_reason(reason));
         self.status = FileTreeStatus::Ready;
-        // Drop expansions for directories that no longer exist so a rebuild
-        // cannot leave the tree holding a path it will never match again.
+        // Drop expansions for absent directories before rebuilding rows.
         let present = collect_directory_paths(&self.nodes);
         self.expanded.retain(|path| present.contains(path));
-        // **Before** anything below reads the rows. The selection fix-up and
-        // the reveal both read the row list, and the cache is rebuilt by the
-        // bump: a read placed above this line would be served the *previous*
-        // listing — the stale path this milestone exists to forbid.
+        // **Before** anything below reads the rows: the selection fix-up and
+        // reveal read the row list, and the cache is rebuilt by the bump, so an
+        // earlier read would see the *previous* listing.
         self.bump();
-        // The replacement selection is computed from a borrow that ends
-        // before the assignment. `None` means the cursor is still on a row
-        // the new listing holds; `Some(None)` means the listing is empty and
-        // the cursor goes with it.
+        // The replacement selection is computed from a borrow that ends before
+        // the assignment. `None` keeps the cursor on a row the listing holds;
+        // `Some(None)` clears it when the listing is empty.
         let replacement = {
             let rows = self.rows();
             let still_shown = self
@@ -1039,9 +1183,8 @@ impl FileTreeState {
         if let Some(selection) = replacement {
             self.selected = selection;
         }
-        // A scope slide knows where the cursor goes only once the relist
-        // lands: the directory the user opened is a row of the *new* scope,
-        // and the cursor belongs **on** it.
+        // A scope slide knows where the cursor goes only once the relist lands:
+        // the directory opened is a row of the *new* scope.
         if let Some(target) = self.take_pending_cursor() {
             if self.rows().iter().any(|row| row.path == target) {
                 self.selected = Some(target);
@@ -1077,13 +1220,9 @@ impl FileTreeState {
         true
     }
 
-    /// Begin a rebuild against the current root and current scope.
-    ///
-    /// The generation bump is what invalidates any walk already in flight,
-    /// and the scope is captured here so an arriving completion can be
-    /// checked against what was actually asked for. The previous walk's
-    /// cooperative flag is set first, so a superseded blocking scan exits at
-    /// its next entry rather than running to the examined-entry cap.
+    /// Begin a rebuild against the current root and scope. The generation bump
+    /// invalidates any walk in flight, and the scope is captured for the
+    /// completion check; the previous walk's cooperative flag is set first.
     pub fn begin_rebuild(&mut self, root: PathBuf) -> (u64, u64) {
         self.cancel_in_flight();
         if self.root.as_deref() != Some(root.as_path()) {
@@ -1091,6 +1230,10 @@ impl FileTreeState {
             // project is meaningless in the next.
             self.root_history.clear();
             self.reset_scope();
+            self.pending_mutation = None;
+            self.undo_available = false;
+            self.redo_available = false;
+            self.paste_source = None;
         }
         if self.root_history.is_empty() {
             self.root_history.push(String::new());
@@ -1106,19 +1249,14 @@ impl FileTreeState {
         (self.generation, request_id)
     }
 
-    /// The cooperative flag for the walk started by [`Self::begin_rebuild`].
-    ///
-    /// Moved into the `spawn_blocking` task by the command layer. `None`
-    /// when no rebuild has begun (the command layer then refuses to walk).
+    /// The cooperative flag for the walk started by [`Self::begin_rebuild`],
+    /// moved into the `spawn_blocking` task; `None` when no rebuild has begun.
     pub fn take_cancel_flag(&self) -> Option<Arc<AtomicBool>> {
         self.cancel_flag.clone()
     }
 
-    /// Signal any in-flight blocking walk to stop at its next entry.
-    ///
-    /// Idempotent: safe to call when nothing is walking. Called by
-    /// `begin_rebuild`, `reset_for_project`, and TUI shutdown paths that
-    /// drop file-tree work.
+    /// Signal any in-flight blocking walk to stop at its next entry. Idempotent;
+    /// called by `begin_rebuild`, `reset_for_project`, and shutdown paths.
     pub fn cancel_in_flight(&mut self) {
         if let Some(flag) = self.cancel_flag.take() {
             flag.store(true, Ordering::Relaxed);
@@ -1132,6 +1270,10 @@ impl FileTreeState {
         self.generation = self.generation.wrapping_add(1);
         self.root = None;
         self.reset_scope();
+        self.pending_mutation = None;
+        self.undo_available = false;
+        self.redo_available = false;
+        self.paste_source = None;
         self.root_history.clear();
         self.listing_prefix.clear();
         self.status = FileTreeStatus::Idle;
@@ -1139,26 +1281,66 @@ impl FileTreeState {
     }
 }
 
+fn is_safe_workspace_relative_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.contains('\0')
+        && !(bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn is_same_or_descendant(path: &str, parent: &str) -> bool {
+    is_safe_workspace_relative_path(path)
+        && is_safe_workspace_relative_path(parent)
+        && (path == parent
+            || path
+                .strip_prefix(parent)
+                .is_some_and(|suffix| suffix.starts_with('/')))
+}
+
+fn rename_destination(from: &str, to: &str, result_path: Option<&str>) -> Option<String> {
+    let destination = full_rename_destination(from, to)?;
+    match result_path {
+        Some(path) if is_safe_workspace_relative_path(path) && path == destination => {
+            Some(path.to_string())
+        }
+        Some(_) => None,
+        None => Some(destination),
+    }
+}
+
+fn full_rename_destination(from: &str, to: &str) -> Option<String> {
+    if !is_safe_workspace_relative_path(from) || !is_safe_workspace_relative_path(to) {
+        return None;
+    }
+    if to.contains('/') {
+        return (parent_path(from) == parent_path(to)).then(|| to.to_string());
+    }
+    let parent = parent_path(from);
+    let destination = if parent.is_empty() {
+        to.to_string()
+    } else {
+        format!("{parent}/{to}")
+    };
+    is_safe_workspace_relative_path(&destination).then_some(destination)
+}
+
 /// The parent of a workspace-relative path.
-fn parent_path(path: &str) -> String {
+pub(crate) fn parent_path(path: &str) -> String {
     match path.rfind('/') {
         Some(index) => path[..index].to_string(),
         None => String::new(),
     }
 }
 
-/// How one visible row should be indented.
-///
-/// Depth and last-ness travel together because both renderers need them
-/// together and neither may compute them alone. `rows` is the caller's
-/// visible-row slice and `index` addresses it.
-///
-/// The depth is **relative to the scope** ([`FileTreeState::display_depth`]),
-/// and last-ness reads the **immediately next** row: deeper means the row has
-/// children still coming, same-or-shallower means it was the last entry in
-/// its directory. Only the next row, never the rest of the slice: "every row
-/// after me is deeper" holds for a whole chain of parents, so testing all of
-/// them would close every level at once.
+/// How one visible row should be indented: depth is **relative to the scope**
+/// ([`FileTreeState::display_depth`]) and last-ness reads only the **immediately
+/// next** row — deeper means children follow, same-or-shallower means it was
+/// last in its directory.
 pub fn indent_for(rows: &[TreeRow], index: usize) -> TreeIndent {
     let Some(row) = rows.get(index) else {
         return TreeIndent::default();
@@ -1176,11 +1358,9 @@ fn matches_filter(row: &TreeRow, needle: &str) -> bool {
     row.name.to_lowercase().contains(needle) || row.path.to_lowercase().contains(needle)
 }
 
-/// The rows of `rows` that survive `filter`.
-///
-/// One filter for every surface: the Ctrl+T pane narrows the authority's
-/// rows with it and the `/files` box narrows its own view's rows with it. An
-/// empty filter keeps every row.
+/// The rows of `rows` that survive `filter`. One filter for every surface: the
+/// Ctrl+T pane and the `/files` box both narrow with it. An empty filter keeps
+/// every row.
 pub fn filter_rows(rows: &[TreeRow], filter: &str) -> Vec<TreeRow> {
     crate::render_cost::count_file_tree_filter_pass();
     if filter.is_empty() {
@@ -1282,21 +1462,16 @@ mod tests {
         state
     }
 
-    /// Expand `path` the way a navigation verb does.
-    ///
-    /// `expanded` is a public field, but the row cache is rebuilt by
-    /// [`FileTreeState::bump`] and nowhere else: a test that wrote the field
-    /// directly would read the rows of the *previous* expansion. This helper
-    /// is what a verb does, without the cursor move the test does not want.
+    /// Expand `path` the way a navigation verb does. `expanded` is public, but
+    /// the row cache is rebuilt only by [`FileTreeState::bump`], so a test that
+    /// wrote the field directly would read the *previous* expansion.
     fn expand(state: &mut FileTreeState, path: &str) {
         state.expanded.insert(path.to_string());
         state.bump();
     }
 
-    /// Set the whole filter text the way typing it would.
-    ///
-    /// Same reason as [`expand`]: the filter is half the row cache's key, so
-    /// the write has to invalidate the cache.
+    /// Set the whole filter text the way typing it would; same reason as
+    /// [`expand`] — the filter is half the row cache's key.
     fn set_filter(state: &mut FileTreeState, filter: &str) {
         state.filter.clear();
         state.filter.push_str(filter);
@@ -1310,16 +1485,8 @@ mod tests {
         crate::render_cost::snapshot().since(&before)
     }
 
-    /// The worked example from the peek design:
-    ///
-    /// ```text
-    /// /workspace
-    ///   src/
-    ///     tui/
-    ///       editor.rs
-    ///       app/          <- the window's edge: its children are not here
-    ///   Cargo.toml
-    /// ```
+    /// Example listing: one file under `src/tui` is visible, while its nested
+    /// directory sits at the window's edge so its children are not listed.
     fn worked_example_listing() -> Vec<crate::file_tree::TreeNode> {
         vec![
             node(
@@ -1489,9 +1656,8 @@ mod tests {
         assert_eq!(state.root_prefix(), "");
         assert_eq!(state.selected.as_deref(), Some("a"));
 
-        // At the workspace root there is no level to leave, and `h` must not
-        // be a key that quietly does nothing at the one depth every listing
-        // starts at — the command falls back to the in-scope verb.
+        // At the workspace root there is no level to leave; `h` falls back to
+        // the in-scope verb rather than quietly doing nothing.
         assert!(!state.ascend_root(), "the workspace root has no parent");
     }
 
@@ -1523,9 +1689,8 @@ mod tests {
         assert!(state.set_root_prefix("a"));
         let (generation, request_id) = state.begin_rebuild(root.path().to_path_buf());
         let mut listing = crate::file_tree::build_tree(root.path());
-        // A completion that came back for a different subtree than the one
-        // requested: `l` twice in quick succession produces exactly this,
-        // and only the echoed prefix says which one answered.
+        // A completion for a different subtree than requested (`l` twice in
+        // quick succession); only the echoed prefix says which answered.
         listing.prefix = "a/inner".to_string();
 
         assert!(
@@ -1574,9 +1739,8 @@ mod tests {
             "the directory being left is collapsed"
         );
 
-        // One more step leaves `dir` the same way, from the row the cursor
-        // is on: the verb names the row, and the relation is resolved
-        // against the authority.
+        // One more step leaves `dir` from the row the cursor is on: the verb
+        // names the row and resolves the relation against the authority.
         assert_eq!(state.leave_selected("dir/nested").as_deref(), Some("dir"));
         assert_eq!(state.selected.as_deref(), Some("dir"));
         assert!(!state.expanded.contains("dir"));
@@ -1629,8 +1793,7 @@ mod tests {
     }
 
     /// A keypress can arrive before the first frame, when the pane has no
-    /// measured height. The page verb falls back to a page size and still
-    /// keeps the listing on the page.
+    /// measured height; the page verb falls back to a page size.
     #[test]
     fn a_page_before_the_first_frame_uses_the_fallback_and_stays_on_the_page() {
         let root = temp();
@@ -1827,10 +1990,8 @@ mod tests {
 
     #[test]
     fn descending_from_a_never_rebuilt_pane_can_still_walk_back_out() {
-        // `Default` has an empty root history, so `root_prefix()` reads as the
-        // workspace root without one having been pushed. The first `l` must
-        // still leave a chain that `h` can pop — otherwise the very first
-        // descent in a pane is one-way.
+        // `Default` has an empty root history; the first `l` must still leave a
+        // chain that `h` can pop.
         let mut state = FileTreeState::default();
         assert!(state.at_workspace_root());
         assert!(state.set_root_prefix("src"));
@@ -1868,9 +2029,8 @@ mod tests {
             "the listing scrolls to keep the cursor on screen"
         );
 
-        // Paging back is the same minimal scroll in reverse: row 6 is still
-        // inside the rows on screen, so the listing holds still instead of
-        // jumping a whole page for a cursor that never left it.
+        // Paging back is the same minimal scroll in reverse: row 6 is still on
+        // screen, so the listing holds still.
         state.page_selection(-1);
         assert_eq!(state.selected_index(), Some(6));
         assert_eq!(state.scroll, 3);
@@ -2071,13 +2231,9 @@ mod tests {
         );
     }
 
-    /// Past the cap the answer stops growing. A name is content and a guide is
-    /// orientation, so the guide is what runs out of room first — silently
-    /// pushing the name off a narrow column is the failure this prevents.
-    ///
-    /// The cap is a *render* bound now: the relative depth cannot grow past
-    /// the listing window, so it only ever bites on a column too narrow for
-    /// the guide.
+    /// Past the cap the answer stops growing: the guide is orientation and runs
+    /// out of room before the name, which is content. The cap is a *render*
+    /// bound and only bites on a column too narrow for the guide.
     #[test]
     fn display_depth_clamps_at_the_one_cap_both_renderers_share() {
         let mut state = FileTreeState::default();
@@ -2092,13 +2248,8 @@ mod tests {
         assert_eq!(state.display_depth(&deep), MAX_INDENT_DEPTH);
     }
 
-    /// Depth is display arithmetic and must stay that way: reading it on every
-    /// row may not move the cursor, open a directory, or change what the walk
-    /// would hand back. A hierarchy fix that reached into navigation would make
-    /// "visually deeper" and "reachable differently" the same change.
-    ///
-    /// Under the peek motion the two are *deliberately* different: the guide
-    /// is relative to the scope, and reaching a deeper row is a navigation
+    /// Depth is display arithmetic: reading it may not move the cursor, open a
+    /// directory, or change the walk. Reaching a deeper row is a navigation
     /// decision (`l`), never a consequence of where the row is drawn.
     #[test]
     fn display_depth_is_a_read_and_changes_nothing_about_navigation() {
@@ -2229,10 +2380,8 @@ mod tests {
         );
     }
 
-    /// A scope slide has to open the chain between the new scope and the
-    /// directory, or the row the user pressed `l` on is not on screen at all:
-    /// in the new scope the directory's *ancestors* are the rows, and they
-    /// arrive collapsed.
+    /// A scope slide opens the chain between the new scope and the directory:
+    /// in the new scope its *ancestors* are the rows, and they arrive collapsed.
     #[test]
     fn a_slide_opens_the_chain_down_to_the_directory() {
         let root = temp();
@@ -2348,9 +2497,8 @@ mod tests {
         );
     }
 
-    /// The revision is what makes the refresh cheap **and** total: a
-    /// mutation that changes what a surface would render must move it, or
-    /// the surface keeps showing the tree as it was.
+    /// The revision makes the refresh cheap **and** total: a render-changing
+    /// mutation must move it, or the surface keeps the old tree.
     #[test]
     fn a_mutation_that_changes_the_rendered_result_bumps_the_revision() {
         let root = temp();
@@ -2388,9 +2536,8 @@ mod tests {
         );
     }
 
-    /// The tree pane measures its viewport **during a render**, so the write
-    /// happens on every frame. It may not bump the revision every frame, or
-    /// the refresh would copy the whole tree on every frame.
+    /// The tree pane measures its viewport **during a render**; it may not bump
+    /// the revision every frame, or the whole tree would be copied each frame.
     #[test]
     fn a_viewport_height_write_bumps_the_revision_only_when_the_height_changed() {
         let root = temp();
@@ -2419,14 +2566,10 @@ mod tests {
         );
     }
 
-    // ── M002: the row cache ────────────────────────────────────────────
+    // ── The row cache ──────────────────────────────────────────────────
     //
-    // The cache holds **paths**, so it is the one piece of derived state in
-    // this module whose invalidation is a correctness obligation rather than
-    // a cost one. The matrix below is per invalidation source: each test
-    // asserts that the *next read* does not hold a path the tree no longer
-    // does — the stale path C006 stopped short of, and the reason this
-    // milestone exists.
+    // The cache holds **paths**, so invalidation is a correctness obligation:
+    // each test verifies the next read contains only paths present in the tree.
 
     /// A read is not a build: the second and later reads of an unchanged
     /// state reuse the cache.
@@ -2477,8 +2620,7 @@ mod tests {
         );
     }
 
-    /// The selection is rendered, so moving it moves the revision and the
-    /// rows are rebuilt with it — the plan's expected cost of one coarse key.
+    /// Moving the selection moves the revision, so the rows rebuild with it.
     #[test]
     fn a_selection_change_rebuilds_once() {
         let root = temp();
@@ -2840,8 +2982,8 @@ mod tests {
         );
     }
 
-    /// /// The selection is a **path**, so it does not depend on a filter or on
-    /// two copies agreeing about an index.
+    /// The selection is a **path**, so it does not depend on a filter or on two
+    /// copies agreeing about an index.
     #[test]
     fn the_selection_names_a_path_and_an_unknown_path_is_refused() {
         let root = temp();
@@ -2867,9 +3009,8 @@ mod tests {
         );
     }
 
-    /// "The parent of this row" is a structural question, so it is answered
-    /// against the **unfiltered** row set. The filtered set is what made `h`
-    /// collapse the wrong directory — or nothing at all.
+    /// "The parent of this row" is structural, so it is answered against the
+    /// **unfiltered** row set, not the filtered one.
     #[test]
     fn peek_up_resolves_the_parent_against_the_unfiltered_row_set() {
         let root = temp();
@@ -2913,11 +3054,8 @@ mod tests {
         assert!(structure.rows.iter().any(|row| row.path == "src/tui"));
     }
 
-    /// An open directory closes where the cursor stands, at every depth and
-    /// in every scope.
-    ///
-    /// The scoped case is the one that was broken: a scoped pane's top-level
-    /// row slid the scope away instead of closing the folder.
+    /// An open directory closes where the cursor stands, at every depth and in
+    /// every scope, including a scoped pane's top-level row.
     #[test]
     fn an_open_directory_closes_where_the_cursor_stands() {
         let root = temp();
@@ -3001,5 +3139,282 @@ mod tests {
             TreeNodeKind::Directory,
             Some(vec![node("src/tui/editor.rs", 2, TreeNodeKind::File, None)]),
         )]
+    }
+
+    #[test]
+    fn paste_source_is_transient_and_cleared_by_workspace_change_or_project_reset() {
+        let root = temp();
+        let other = temp();
+        let mut state = state_with_listing(root.path(), worked_example_listing());
+
+        state.mark_paste_source("src/tui/editor.rs");
+        assert_eq!(state.paste_source.as_deref(), Some("src/tui/editor.rs"));
+        // Rebuilding the same root keeps the source so repeated pastes work.
+        let _ = state.begin_rebuild(root.path().to_path_buf());
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/tui/editor.rs"),
+            "a same-workspace rebuild never forgets the paste source"
+        );
+
+        // A different workspace root forgets the source.
+        let _ = state.begin_rebuild(other.path().to_path_buf());
+        assert!(
+            state.paste_source.is_none(),
+            "a workspace change clears the paste source"
+        );
+
+        state.mark_paste_source("src/tui/editor.rs");
+        state.clear_paste_source();
+        assert!(state.paste_source.is_none());
+
+        state.mark_paste_source("src/tui/editor.rs");
+        state.reset_for_project();
+        assert!(
+            state.paste_source.is_none(),
+            "a project reset clears the paste source"
+        );
+    }
+
+    #[test]
+    fn completed_mutations_reconcile_exact_and_descendant_paste_sources() {
+        let mut state = FileTreeState::default();
+        state.mark_paste_source("src/file.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::MoveToTrash {
+                relative_path: "src/file.rs".to_string(),
+            }),
+            Some("src/file.rs"),
+            None,
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "trash clears the exact source"
+        );
+
+        state.mark_paste_source("src/nested/file.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::DeletePermanent {
+                relative_path: "src".to_string(),
+            }),
+            Some("src"),
+            None,
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "directory deletion clears a descendant"
+        );
+
+        state.mark_paste_source("src/old.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::Rename {
+                from: "src/old.rs".to_string(),
+                to: "new.rs".to_string(),
+            }),
+            Some("src/new.rs"),
+            None,
+        );
+        assert_eq!(state.paste_source.as_deref(), Some("src/new.rs"));
+
+        state.mark_paste_source("src/old/nested/file.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::Rename {
+                from: "src/old".to_string(),
+                to: "new".to_string(),
+            }),
+            Some("src/new"),
+            None,
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/new/nested/file.rs"),
+            "renaming a directory remaps the marked descendant"
+        );
+
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::CreateFile {
+                relative_path: "unrelated.txt".to_string(),
+            }),
+            Some("unrelated.txt"),
+            None,
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/new/nested/file.rs"),
+            "an unrelated completed operation leaves the source alone"
+        );
+    }
+
+    #[test]
+    fn unsafe_paste_sources_or_rename_destinations_are_cleared() {
+        let mut state = FileTreeState::default();
+        state.mark_paste_source("src/old.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::Rename {
+                from: "src/old.rs".to_string(),
+                to: "../outside.rs".to_string(),
+            }),
+            Some("../outside.rs"),
+            None,
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "traversal destinations are rejected"
+        );
+
+        state.mark_paste_source("src/old.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::Rename {
+                from: "src/old.rs".to_string(),
+                to: "new.rs".to_string(),
+            }),
+            Some("/outside/new.rs"),
+            None,
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "absolute result paths are rejected"
+        );
+
+        state.mark_paste_source("../outside.rs");
+        state.reconcile_paste_source(None, Some("../outside.rs"), None);
+        assert!(
+            state.paste_source.is_none(),
+            "an unsafe stored source is cleared"
+        );
+
+        state.mark_paste_source("/outside.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::Rename {
+                from: "inside.rs".to_string(),
+                to: "new.rs".to_string(),
+            }),
+            Some("new.rs"),
+            None,
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "an absolute stored source is cleared"
+        );
+    }
+
+    #[test]
+    fn undo_and_redo_reconcile_journaled_rename_and_trash_in_the_right_direction() {
+        let mut state = FileTreeState::default();
+        let rename = WorkspaceFileOperationDto::Rename {
+            from: "src/old".to_string(),
+            to: "new".to_string(),
+        };
+        state.mark_paste_source("src/new/nested/child.txt");
+        state.reconcile_paste_source(
+            Some(&rename),
+            Some("src/old"),
+            Some(FileMutationHistoryDirection::Undo),
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/old/nested/child.txt")
+        );
+
+        state.reconcile_paste_source(
+            Some(&rename),
+            Some("src/new"),
+            Some(FileMutationHistoryDirection::Redo),
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/new/nested/child.txt")
+        );
+
+        state.mark_paste_source("unrelated/source.txt");
+        state.reconcile_paste_source(
+            Some(&rename),
+            Some("unexpected/path"),
+            Some(FileMutationHistoryDirection::Undo),
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("unrelated/source.txt"),
+            "an unrelated source survives an inconsistent undo result path"
+        );
+
+        let trash = WorkspaceFileOperationDto::MoveToTrash {
+            relative_path: "src/file.rs".to_string(),
+        };
+        state.mark_paste_source("src/file.rs");
+        state.reconcile_paste_source(
+            Some(&trash),
+            Some("src/file.rs"),
+            Some(FileMutationHistoryDirection::Undo),
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/file.rs"),
+            "undo restores the source rather than clearing it"
+        );
+        state.reconcile_paste_source(
+            Some(&trash),
+            Some("src/file.rs"),
+            Some(FileMutationHistoryDirection::Redo),
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "redo removes the source again"
+        );
+    }
+
+    #[test]
+    fn pending_mutation_fence_remembers_the_requested_operation_and_drops_stale_answers() {
+        let root = temp();
+        let other = temp();
+        let mut state = state_with_listing(root.path(), worked_example_listing());
+        let operation = WorkspaceFileOperationDto::Duplicate {
+            from: "src/tui/editor.rs".to_string(),
+        };
+        let (serial, request_id) =
+            state.begin_pending_mutation(root.path().to_path_buf(), Some(operation.clone()));
+        assert_eq!(
+            state.finish_pending_mutation(serial, &request_id, root.path()),
+            Some(Some(operation.clone())),
+            "the fence returns the mutation the request asked for"
+        );
+        assert_eq!(
+            state.finish_pending_mutation(serial, &request_id, root.path()),
+            None,
+            "the fence is consumed: a replayed completion is stale"
+        );
+
+        // Undo/redo carry no requested mutation and report Some(None).
+        let (serial, request_id) = state.begin_pending_mutation(root.path().to_path_buf(), None);
+        assert_eq!(
+            state.finish_pending_mutation(serial, &request_id, root.path()),
+            Some(None),
+            "undo/redo are distinguishable from a stale completion"
+        );
+
+        // A mismatched request id or serial leaves the fence pending for the real answer.
+        let (serial, request_id) =
+            state.begin_pending_mutation(root.path().to_path_buf(), Some(operation.clone()));
+        assert!(state
+            .finish_pending_mutation(serial, "workspace-file-999", root.path())
+            .is_none());
+        assert!(state
+            .finish_pending_mutation(serial + 1, &request_id, root.path())
+            .is_none());
+        assert_eq!(
+            state.finish_pending_mutation(serial, &request_id, root.path()),
+            Some(Some(operation.clone()))
+        );
+
+        // A root move after the request makes the completion stale.
+        let (serial, request_id) =
+            state.begin_pending_mutation(root.path().to_path_buf(), Some(operation));
+        let _ = state.begin_rebuild(other.path().to_path_buf());
+        assert!(
+            state
+                .finish_pending_mutation(serial, &request_id, root.path())
+                .is_none(),
+            "a completion for the old root is dropped after the tree moved"
+        );
     }
 }

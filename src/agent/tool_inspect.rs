@@ -1,6 +1,6 @@
 //! Tool-call inspection and model-surface classification helpers.
 //!
-//! Physical decomposition of [`super::r#loop`] (M003): pure/typed helpers
+//! Physical decomposition of [`super::r#loop`]: pure/typed helpers
 //! with narrow inputs live here with their focused tests. This module owns
 //! no provider, broker, scheduler, or persistence authority.
 
@@ -12,6 +12,14 @@ use crate::provider::ToolCall;
 
 pub(super) fn is_soft_stop_reason(stop_reason: Option<&str>) -> bool {
     matches!(stop_reason, Some("stop" | "end_turn"))
+}
+
+pub(super) fn post_tool_stop_is_unanswered(
+    just_executed_tools: bool,
+    stop_reason: Option<&str>,
+    visible_text: &str,
+) -> bool {
+    just_executed_tools && visible_text.trim().is_empty() && is_soft_stop_reason(stop_reason)
 }
 
 #[derive(Copy, Clone)]
@@ -159,6 +167,19 @@ pub(super) fn extract_git_subcommand(tc: &ToolCall) -> Option<String> {
     tc.arguments.get("subcommand")?.as_str().map(String::from)
 }
 
+pub(super) fn extract_git_invocation(tc: &ToolCall) -> Option<(String, Vec<String>)> {
+    let subcommand = extract_git_subcommand(tc)?;
+    let args = match tc.arguments.get("args") {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(value) => value
+            .as_array()?
+            .iter()
+            .map(|argument| argument.as_str().map(String::from))
+            .collect::<Option<Vec<_>>>()?,
+    };
+    Some((subcommand, args))
+}
+
 pub(super) fn parse_mcp_tool_name(name: &str) -> Option<(&str, &str)> {
     let rest = name.strip_prefix("mcp__")?;
     let delimiter_pos = rest.rfind("__")?;
@@ -192,6 +213,9 @@ pub(super) enum ToolPermissionOutcome {
         tool_call: ToolCall,
         receipt: PermissionDecisionReceipt,
         command_preflight: Option<crate::tool::authorization::CommandPreflightResult>,
+        /// The exact policy snapshot the acceptance was decided under; it
+        /// travels with the receipt into the execution context.
+        snapshot: codegg_core::approval::ExecutionPolicySnapshot,
     },
     Denied {
         tool_id: String,
@@ -240,9 +264,9 @@ pub(super) fn filter_tools_for_model<'a>(
     flags: &ModelFlags,
 ) -> Vec<&'a dyn crate::tool::Tool> {
     // Plan-mode surface is owned by the canonical disclosure module
-    // (M002). It includes `tool_search` so deferred capability remains
+    // It includes `tool_search` so deferred capability remains
     // discoverable, and both the canonical `repo_search` and the retained
-    // `codesearch` alias (M001) for repo inspection.
+    // `codesearch` alias for repo inspection.
     tools
         .iter()
         .filter(|t| {
@@ -271,7 +295,7 @@ pub(super) fn compute_model_flags(
     // model catalog independent of provider-specific environment variables;
     // execution reports an actionable eggsearch/bootstrap error instead.
     // The backend comes from the loop-owned explicit search context
-    // (M005), never a process-global slot.
+    // never a process-global slot.
     let search_provider_available = !matches!(
         search_backend,
         crate::config::schema::SearchBackendConfig::Disabled
@@ -303,6 +327,34 @@ mod tests {
         assert!(!is_soft_stop_reason(Some("tool_calls")));
         assert!(!is_soft_stop_reason(Some("length")));
         assert!(!is_soft_stop_reason(None));
+    }
+
+    #[test]
+    fn a_soft_stop_with_visible_text_is_the_answer_not_an_unanswered_turn() {
+        assert!(!post_tool_stop_is_unanswered(
+            true,
+            Some("stop"),
+            "DONE-CAP"
+        ));
+        assert!(!post_tool_stop_is_unanswered(true, Some("stop"), "ok.\n"));
+    }
+
+    #[test]
+    fn a_silent_soft_stop_after_tools_earns_one_recovery_request() {
+        assert!(post_tool_stop_is_unanswered(true, Some("stop"), ""));
+        assert!(post_tool_stop_is_unanswered(
+            true,
+            Some("end_turn"),
+            "   \n"
+        ));
+    }
+
+    #[test]
+    fn recovery_needs_both_a_soft_stop_and_tool_results() {
+        assert!(!post_tool_stop_is_unanswered(true, Some("tool_calls"), ""));
+        assert!(!post_tool_stop_is_unanswered(true, Some("length"), ""));
+        assert!(!post_tool_stop_is_unanswered(true, None, ""));
+        assert!(!post_tool_stop_is_unanswered(false, Some("stop"), ""));
     }
 
     /// `terminal` is `ToolCategory::ShellExec` but carries its payload as
@@ -347,6 +399,38 @@ mod tests {
             id: "call_3".to_string().into(),
         };
         assert!(extract_bash_command(&tc).is_none());
+    }
+
+    #[test]
+    fn git_invocation_keeps_the_subcommand_and_all_arguments() {
+        let tc = ToolCall {
+            name: "git".to_string().into(),
+            arguments: serde_json::json!({
+                "subcommand": "branch",
+                "args": ["-D", "topic"],
+            }),
+            id: "call_git".to_string().into(),
+        };
+        assert_eq!(
+            extract_git_invocation(&tc),
+            Some((
+                "branch".to_string(),
+                vec!["-D".to_string(), "topic".to_string()]
+            ))
+        );
+    }
+
+    #[test]
+    fn malformed_git_arguments_do_not_look_like_a_read_only_invocation() {
+        let tc = ToolCall {
+            name: "git".to_string().into(),
+            arguments: serde_json::json!({
+                "subcommand": "branch",
+                "args": ["-D", 7],
+            }),
+            id: "call_git".to_string().into(),
+        };
+        assert!(extract_git_invocation(&tc).is_none());
     }
 
     #[test]
@@ -399,8 +483,8 @@ mod tests {
 
     #[test]
     fn test_is_test_command_rejects_prefix_collisions() {
-        // Regression guard: the legacy `cmd.starts_with(pattern)` detector
-        // accepted these. The strict argv-token allowlist must reject them
+        // A prefix-matching `cmd.starts_with(pattern)` detector
+        // would accept these; the strict argv-token allowlist rejects them
         // so they don't pollute test-run history.
         assert!(!is_test_command("pytestevil"));
         assert!(!is_test_command("cargo testify"));

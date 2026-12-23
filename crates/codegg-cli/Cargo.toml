@@ -54,3 +54,7 @@ decision-runtime-sdm = ["codegg/decision-runtime-sdm"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "cli_protocols"
+path = "tests/cli_protocols/mod.rs"

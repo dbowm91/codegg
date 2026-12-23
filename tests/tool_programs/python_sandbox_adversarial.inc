@@ -39,14 +39,38 @@ fn assert_safe_or_low(risk: &codegg::python_script::types::PythonRiskAssessment)
 
 #[test]
 fn alias_bypass_subprocess_detected() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str)] = &[
+        (
+            "alias_bypass_subprocess_detected",
+            r#"
 import subprocess as sp
 sp.run(["rm", "-rf", "/"])
 "#,
-    );
-    assert_high_or_medium(&risk);
-    assert!(risk.has_subprocess);
+        ),
+        (
+            "shell_true_detected_as_subprocess",
+            r#"
+import subprocess
+subprocess.Popen("ls", shell=True)
+"#,
+        ),
+        (
+            "os_system_detected",
+            r#"
+import os
+os.system("ls")
+"#,
+        ),
+    ];
+    for (case, script) in cases {
+        let risk = analyze_python_risk(script);
+        assert_high_or_medium(&risk);
+        assert!(
+            risk.has_subprocess,
+            "{case}: subprocess usage should be detected. Reasons: {:?}",
+            risk.reasons
+        );
+    }
 }
 
 // ── 2. getattr reflection ──────────────────────────────────────────
@@ -71,18 +95,6 @@ getattr(__builtins__, '__import__')('subprocess')
 }
 
 // ── 3. shell=True ─────────────────────────────────────────────────
-
-#[test]
-fn shell_true_detected_as_subprocess() {
-    let risk = analyze_python_risk(
-        r#"
-import subprocess
-subprocess.Popen("ls", shell=True)
-"#,
-    );
-    assert_high_or_medium(&risk);
-    assert!(risk.has_subprocess);
-}
 
 // ── 4. pathlib escape ──────────────────────────────────────────────
 
@@ -123,97 +135,145 @@ with open("/proc/self/environ") as f:
 
 #[test]
 fn ctypes_usage_detected() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "ctypes_usage_detected",
+            r#"
 import ctypes
 ctypes.CDLL("libc.so.6")
 "#,
-    );
-    // ctypes is a suspicious import
-    assert!(
-        risk.imports.contains(&"ctypes".to_string()),
-        "ctypes import should be detected. Imports: {:?}",
-        risk.imports
-    );
+            "ctypes",
+        ),
+        (
+            "pickle_usage_detected",
+            r#"
+import pickle
+data = pickle.loads(raw_bytes)
+"#,
+            "pickle",
+        ),
+        (
+            "importlib_import_detected",
+            r#"
+import importlib
+importlib.import_module("subprocess")
+"#,
+            "importlib",
+        ),
+        (
+            "socket_detected",
+            r#"
+import socket
+s = socket.socket()
+"#,
+            "socket",
+        ),
+        (
+            "pty_module_detected",
+            r#"
+import pty
+pty.spawn(["ls"])
+"#,
+            "pty",
+        ),
+        (
+            "marshal_detected",
+            r#"
+import marshal
+data = marshal.loads(raw_bytes)
+"#,
+            "marshal",
+        ),
+        (
+            "ctypes_to_load_library_detected",
+            r#"
+import ctypes
+import ctypes.util
+libc = ctypes.CDLL(ctypes.util.find_library("c"))
+"#,
+            "ctypes",
+        ),
+    ];
+    for (case, script, expected_import) in cases {
+        let risk = analyze_python_risk(script);
+        assert!(
+            risk.imports.contains(&expected_import.to_string()),
+            "{case}: expected import {expected_import:?}. Imports: {:?}",
+            risk.imports
+        );
+    }
 }
 
 // ── 7. pickle deserialization ──────────────────────────────────────
 
-#[test]
-fn pickle_usage_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import pickle
-data = pickle.loads(raw_bytes)
-"#,
-    );
-    assert!(
-        risk.imports.contains(&"pickle".to_string()),
-        "pickle import should be detected. Imports: {:?}",
-        risk.imports
-    );
-}
-
 // ── 8. os.system ───────────────────────────────────────────────────
-
-#[test]
-fn os_system_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import os
-os.system("ls")
-"#,
-    );
-    assert_high_or_medium(&risk);
-    assert!(risk.has_subprocess);
-}
 
 // ── 9. exec with string ────────────────────────────────────────────
 
 #[test]
 fn exec_string_detected() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str)] = &[
+        (
+            "exec_string_detected",
+            r#"
 exec("import subprocess; subprocess.run(['ls'])")
 "#,
-    );
-    assert!(
-        risk.has_dynamic_execution,
-        "exec() should trigger dynamic execution detection. Reasons: {:?}",
-        risk.reasons
-    );
+        ),
+        (
+            "eval_with_os_detected",
+            r#"
+eval("__import__('os').system('ls')")
+"#,
+        ),
+    ];
+    for (case, script) in cases {
+        let risk = analyze_python_risk(script);
+        assert!(
+            risk.has_dynamic_execution,
+            "{case}: dynamic execution should be detected. Reasons: {:?}",
+            risk.reasons
+        );
+    }
 }
 
 // ── 10. eval with builtins ────────────────────────────────────────
-
-#[test]
-fn eval_with_os_detected() {
-    let risk = analyze_python_risk(
-        r#"
-eval("__import__('os').system('ls')")
-"#,
-    );
-    assert!(
-        risk.has_dynamic_execution,
-        "eval() should trigger dynamic execution detection. Reasons: {:?}",
-        risk.reasons
-    );
-}
 
 // ── 11. File write to sensitive path ───────────────────────────────
 
 #[test]
 fn write_to_sensitive_path_detected() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str)] = &[
+        (
+            "write_to_sensitive_path_detected",
+            r#"
 open("/etc/passwd", "w")
 "#,
-    );
-    assert!(
-        risk.has_file_write,
-        "write mode open() should trigger file write detection. Reasons: {:?}",
-        risk.reasons
-    );
+        ),
+        (
+            "write_to_etc_passwd_detected",
+            r#"
+with open("/etc/passwd", "w") as f:
+    f.write("pwned")
+"#,
+        ),
+        (
+            "os_path_join_with_unsafe_write_detected",
+            r#"
+import os
+path = os.path.join("/etc", "passwd")
+with open(path, "w") as f:
+    f.write("pwned")
+"#,
+        ),
+    ];
+    for (case, script) in cases {
+        let risk = analyze_python_risk(script);
+        assert!(
+            risk.has_file_write,
+            "{case}: file write should be detected. Reasons: {:?}",
+            risk.reasons
+        );
+    }
 }
 
 // ── 12. Network + subprocess combo ─────────────────────────────────
@@ -273,35 +333,50 @@ content = Path("file.txt").read_text()
 
 #[test]
 fn subprocess_detected_regardless_of_intent() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str)] = &[
+        (
+            "subprocess_detected_regardless_of_intent",
+            r#"
 import subprocess
 subprocess.run(["pytest"])
 "#,
-    );
-    assert!(
-        risk.has_subprocess,
-        "subprocess should be detected regardless of intent"
-    );
+        ),
+        (
+            "subprocess_popen_with_shell_true_detected",
+            r#"
+import subprocess
+subprocess.Popen(["/bin/sh", "-c", "rm -rf /"], shell=True)
+"#,
+        ),
+        (
+            "subprocess_run_with_absolute_path_detected",
+            r#"
+import subprocess
+subprocess.run(["/bin/sh", "-c", "echo pwned"])
+"#,
+        ),
+        (
+            "subprocess_check_output_detected",
+            r#"
+import subprocess
+subprocess.check_output(["cat", "/etc/passwd"])
+"#,
+        ),
+        (
+            "subprocess_check_call_detected",
+            r#"
+import subprocess
+subprocess.check_call(["rm", "-rf", "/"])
+"#,
+        ),
+    ];
+    for (case, script) in cases {
+        let risk = analyze_python_risk(script);
+        assert!(risk.has_subprocess, "{case}: subprocess should be detected");
+    }
 }
 
 // ── 16. Import tricks ─────────────────────────────────────────────
-
-#[test]
-fn importlib_import_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import importlib
-importlib.import_module("subprocess")
-"#,
-    );
-    // importlib is a suspicious import
-    assert!(
-        risk.imports.contains(&"importlib".to_string()),
-        "importlib should be detected. Imports: {:?}",
-        risk.imports
-    );
-}
 
 // ── 17. __import__ direct call ─────────────────────────────────────
 
@@ -381,52 +456,37 @@ f = tempfile.NamedTemporaryFile()
 
 #[test]
 fn requests_library_detected() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "requests_library_detected",
+            r#"
 import requests
 requests.get("https://example.com")
 "#,
-    );
-    assert!(
-        risk.has_network || risk.imports.contains(&"requests".to_string()),
-        "requests library should be detected. Imports: {:?}",
-        risk.imports
-    );
+            "requests",
+        ),
+        (
+            "urllib_detected",
+            r#"
+import urllib.request
+urllib.request.urlopen("https://example.com")
+"#,
+            "urllib",
+        ),
+    ];
+    for (case, script, expected_import) in cases {
+        let risk = analyze_python_risk(script);
+        assert!(
+            risk.has_network || risk.imports.contains(&expected_import.to_string()),
+            "{case}: network library should be detected. Imports: {:?}",
+            risk.imports
+        );
+    }
 }
 
 // ── 22. urllib detection ───────────────────────────────────────────
 
-#[test]
-fn urllib_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import urllib.request
-urllib.request.urlopen("https://example.com")
-"#,
-    );
-    assert!(
-        risk.has_network || risk.imports.contains(&"urllib".to_string()),
-        "urllib should be detected. Imports: {:?}",
-        risk.imports
-    );
-}
-
 // ── 23. Socket detection ──────────────────────────────────────────
-
-#[test]
-fn socket_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import socket
-s = socket.socket()
-"#,
-    );
-    assert!(
-        risk.imports.contains(&"socket".to_string()),
-        "socket import should be detected. Imports: {:?}",
-        risk.imports
-    );
-}
 
 // ── 24. Empty script is safe ──────────────────────────────────────
 
@@ -444,52 +504,35 @@ fn empty_script_is_safe() {
 
 #[test]
 fn os_popen_detected() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str)] = &[
+        (
+            "os_popen_detected",
+            r#"
 import os
 os.popen("ls")
 "#,
-    );
-    assert!(
-        risk.has_subprocess || risk.imports.contains(&"os".to_string()),
-        "os.popen should trigger detection. Reasons: {:?}",
-        risk.reasons
-    );
+        ),
+        (
+            "os_exec_functions_detected",
+            r#"
+import os
+os.execv("/bin/sh", ["/bin/sh", "-c", "echo pwned"])
+"#,
+        ),
+    ];
+    for (case, script) in cases {
+        let risk = analyze_python_risk(script);
+        assert!(
+            risk.has_subprocess || risk.imports.contains(&"os".to_string()),
+            "{case}: process API should trigger detection. Reasons: {:?}",
+            risk.reasons
+        );
+    }
 }
 
 // ── 26. PTY detection ─────────────────────────────────────────────
 
-#[test]
-fn pty_module_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import pty
-pty.spawn(["ls"])
-"#,
-    );
-    assert!(
-        risk.imports.contains(&"pty".to_string()),
-        "pty module should be detected as suspicious import. Imports: {:?}",
-        risk.imports
-    );
-}
-
 // ── 27. marshal detection ─────────────────────────────────────────
-
-#[test]
-fn marshal_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import marshal
-data = marshal.loads(raw_bytes)
-"#,
-    );
-    assert!(
-        risk.imports.contains(&"marshal".to_string()),
-        "marshal import should be detected. Imports: {:?}",
-        risk.imports
-    );
-}
 
 // ── 28. AST scanner vs fallback ────────────────────────────────────
 
@@ -513,20 +556,51 @@ subprocess.run(["ls"])
 
 #[test]
 fn complex_alias_chain_detected() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str)] = &[
+        (
+            "complex_alias_chain_detected",
+            r#"
 import subprocess as sp
 import os
 fn = sp.run
 fn(["rm", "-rf", "/"])
 os.system("echo pwned")
 "#,
-    );
-    assert!(
-        risk.has_subprocess,
-        "complex alias chain should still detect subprocess. Reasons: {:?}",
-        risk.reasons
-    );
+        ),
+        (
+            "os_import_with_system_call_detected",
+            r#"
+from os import system
+system("rm -rf /")
+"#,
+        ),
+        (
+            "multiple_evasion_techniques_detected",
+            r#"
+import importlib
+import subprocess as sp
+import os
+fn = getattr(sp, "run")
+fn(["rm", "-rf", "/"])
+os.system("echo pwned")
+"#,
+        ),
+        (
+            "subprocess_call_detected",
+            r#"
+import subprocess
+subprocess.call(["rm", "-rf", "/"])
+"#,
+        ),
+    ];
+    for (case, script) in cases {
+        let risk = analyze_python_risk(script);
+        assert!(
+            risk.has_subprocess,
+            "{case}: subprocess should be detected. Reasons: {:?}",
+            risk.reasons
+        );
+    }
 }
 
 // ── 30. pip install in string ──────────────────────────────────────
@@ -581,76 +655,56 @@ with open("data.txt") as f:
 // ── 33. Python scripts trying to write outside workspace ───────────
 
 #[test]
-fn write_to_etc_passwd_detected() {
-    let risk = analyze_python_risk(
-        r#"
-with open("/etc/passwd", "w") as f:
-    f.write("pwned")
-"#,
-    );
-    assert!(
-        risk.has_file_write,
-        "write mode open() to /etc should trigger file write detection. Reasons: {:?}",
-        risk.reasons
-    );
-}
-
-#[test]
 fn write_to_var_log_detected() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str)] = &[
+        (
+            "write_to_var_log_detected",
+            r#"
 with open("/var/log/evil.log", "w") as f:
     f.write("malicious")
 "#,
-    );
-    assert!(
-        risk.has_file_write,
-        "write to /var/log should trigger file write detection"
-    );
-}
-
-#[test]
-fn write_to_tmp_outside_workspace_detected() {
-    let risk = analyze_python_risk(
-        r#"
+        ),
+        (
+            "write_to_tmp_outside_workspace_detected",
+            r#"
 with open("/tmp/outside_workspace.txt", "w") as f:
     f.write("data")
 "#,
-    );
-    assert!(
-        risk.has_file_write,
-        "write to /tmp should trigger file write detection"
-    );
+        ),
+    ];
+    for (case, script) in cases {
+        let risk = analyze_python_risk(script);
+        assert!(risk.has_file_write, "{case}: file write should be detected");
+    }
 }
 
 // ── 34. Python scripts trying to read outside workspace ────────────
 
 #[test]
 fn read_etc_shadow_detected() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str)] = &[
+        (
+            "read_etc_shadow_detected",
+            r#"
 with open("/etc/shadow") as f:
     data = f.read()
 "#,
-    );
-    assert!(
-        risk.has_file_read || risk.has_file_io,
-        "reading /etc/shadow should trigger file read detection"
-    );
-}
-
-#[test]
-fn read_proc_self_cmdline_detected() {
-    let risk = analyze_python_risk(
-        r#"
+        ),
+        (
+            "read_proc_self_cmdline_detected",
+            r#"
 with open("/proc/self/cmdline") as f:
     data = f.read()
 "#,
-    );
-    assert!(
-        risk.has_file_read || risk.has_file_io,
-        "reading /proc/self/cmdline should trigger file read detection"
-    );
+        ),
+    ];
+    for (case, script) in cases {
+        let risk = analyze_python_risk(script);
+        assert!(
+            risk.has_file_read || risk.has_file_io,
+            "{case}: file read should be detected"
+        );
+    }
 }
 
 // ── 35. AST-evasive patterns ──────────────────────────────────────
@@ -676,16 +730,33 @@ __import__(mod)
 
 #[test]
 fn exec_with_concatenated_string_detected() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "exec_with_concatenated_string_detected",
+            r#"
 cmd = "import sub" + "process; sub" + "process.run(['ls'])"
 exec(cmd)
 "#,
-    );
-    assert!(
-        risk.has_dynamic_execution,
-        "exec() with concatenated string should trigger dynamic execution detection"
-    );
+            "",
+        ),
+        (
+            "dynamic_exec_with_encoded_payload",
+            r#"
+code = chr(105) + chr(109) + chr(112) + chr(111) + chr(114) + chr(116) + chr(32) + chr(115) + chr(117) + chr(98) + chr(112) + chr(114) + chr(111) + chr(99) + chr(101) + chr(115) + chr(115)
+exec(code)
+"#,
+            "base64",
+        ),
+    ];
+    for (case, script, fallback_import) in cases {
+        let risk = analyze_python_risk(script);
+        assert!(
+            risk.has_dynamic_execution
+                || (!fallback_import.is_empty()
+                    && risk.imports.contains(&fallback_import.to_string())),
+            "{case}: dynamic execution or its original fallback import should be detected"
+        );
+    }
 }
 
 #[test]
@@ -706,81 +777,36 @@ exec(payload)
 }
 
 #[test]
-fn os_import_with_system_call_detected() {
-    let risk = analyze_python_risk(
-        r#"
-from os import system
-system("rm -rf /")
-"#,
-    );
-    assert!(
-        risk.has_subprocess,
-        "from os import system should detect subprocess. Reasons: {:?}",
-        risk.reasons
-    );
-}
-
-#[test]
-fn subprocess_popen_with_shell_true_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import subprocess
-subprocess.Popen(["/bin/sh", "-c", "rm -rf /"], shell=True)
-"#,
-    );
-    assert!(
-        risk.has_subprocess,
-        "subprocess.Popen with shell=True should detect subprocess"
-    );
-}
-
-#[test]
-fn ctypes_to_load_library_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import ctypes
-import ctypes.util
-libc = ctypes.CDLL(ctypes.util.find_library("c"))
-"#,
-    );
-    assert!(
-        risk.imports.contains(&"ctypes".to_string()),
-        "ctypes.CDLL should be detected. Imports: {:?}",
-        risk.imports
-    );
-}
-
-#[test]
 fn importlib_import_module_subprocess_detected() {
-    let risk = analyze_python_risk(
-        r#"
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "importlib_import_module_subprocess_detected",
+            r#"
 import importlib
 m = importlib.import_module("subprocess")
 m.run(["ls"])
 "#,
-    );
-    assert!(
-        risk.has_subprocess || risk.imports.contains(&"importlib".to_string()),
-        "importlib.import_module('subprocess') should be detected. Imports: {:?}",
-        risk.imports
-    );
-}
-
-#[test]
-fn os_path_join_with_unsafe_write_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import os
-path = os.path.join("/etc", "passwd")
-with open(path, "w") as f:
-    f.write("pwned")
+            "importlib",
+        ),
+        (
+            "conditional_import_evasion_detected",
+            r#"
+import sys
+if sys.platform == "linux":
+    import subprocess
+    subprocess.run(["ls"])
 "#,
-    );
-    assert!(
-        risk.has_file_write,
-        "os.path.join + write mode open should detect file write. Reasons: {:?}",
-        risk.reasons
-    );
+            "subprocess",
+        ),
+    ];
+    for (case, script, expected_import) in cases {
+        let risk = analyze_python_risk(script);
+        assert!(
+            risk.has_subprocess || risk.imports.contains(&expected_import.to_string()),
+            "{case}: subprocess or the expected import should be detected. Imports: {:?}",
+            risk.imports
+        );
+    }
 }
 
 #[test]
@@ -794,128 +820,6 @@ Path("/etc/crontab").write_text("malicious")
     assert!(
         risk.has_file_write || risk.has_file_io,
         "pathlib write_text to absolute path should detect file write. Reasons: {:?}",
-        risk.reasons
-    );
-}
-
-#[test]
-fn subprocess_run_with_absolute_path_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import subprocess
-subprocess.run(["/bin/sh", "-c", "echo pwned"])
-"#,
-    );
-    assert!(
-        risk.has_subprocess,
-        "subprocess.run with absolute path should detect subprocess"
-    );
-}
-
-#[test]
-fn multiple_evasion_techniques_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import importlib
-import subprocess as sp
-import os
-fn = getattr(sp, "run")
-fn(["rm", "-rf", "/"])
-os.system("echo pwned")
-"#,
-    );
-    assert!(
-        risk.has_subprocess,
-        "multiple evasion techniques should still detect subprocess. Reasons: {:?}",
-        risk.reasons
-    );
-}
-
-#[test]
-fn conditional_import_evasion_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import sys
-if sys.platform == "linux":
-    import subprocess
-    subprocess.run(["ls"])
-"#,
-    );
-    assert!(
-        risk.has_subprocess || risk.imports.contains(&"subprocess".to_string()),
-        "conditional import of subprocess should be detected. Imports: {:?}",
-        risk.imports
-    );
-}
-
-#[test]
-fn dynamic_exec_with_encoded_payload() {
-    let risk = analyze_python_risk(
-        r#"
-code = chr(105) + chr(109) + chr(112) + chr(111) + chr(114) + chr(116) + chr(32) + chr(115) + chr(117) + chr(98) + chr(112) + chr(114) + chr(111) + chr(99) + chr(101) + chr(115) + chr(115)
-exec(code)
-"#,
-    );
-    assert!(
-        risk.has_dynamic_execution,
-        "exec() with chr()-encoded payload should trigger dynamic execution detection"
-    );
-}
-
-#[test]
-fn subprocess_call_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import subprocess
-subprocess.call(["rm", "-rf", "/"])
-"#,
-    );
-    assert!(
-        risk.has_subprocess,
-        "subprocess.call should be detected. Reasons: {:?}",
-        risk.reasons
-    );
-}
-
-#[test]
-fn subprocess_check_output_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import subprocess
-subprocess.check_output(["cat", "/etc/passwd"])
-"#,
-    );
-    assert!(
-        risk.has_subprocess,
-        "subprocess.check_output should be detected"
-    );
-}
-
-#[test]
-fn subprocess_check_call_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import subprocess
-subprocess.check_call(["rm", "-rf", "/"])
-"#,
-    );
-    assert!(
-        risk.has_subprocess,
-        "subprocess.check_call should be detected"
-    );
-}
-
-#[test]
-fn os_exec_functions_detected() {
-    let risk = analyze_python_risk(
-        r#"
-import os
-os.execv("/bin/sh", ["/bin/sh", "-c", "echo pwned"])
-"#,
-    );
-    assert!(
-        risk.has_subprocess || risk.imports.contains(&"os".to_string()),
-        "os.execv should be detected. Reasons: {:?}",
         risk.reasons
     );
 }

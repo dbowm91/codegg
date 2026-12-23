@@ -1,4 +1,4 @@
-//! Team Collaboration Corrective M003 — membership and device-token administration.
+//! Membership and device-token administration.
 //!
 //! Boundary proof for the canonical team administration surface:
 //! project Owners manage memberships inside their own project through
@@ -17,7 +17,7 @@
 //!   debug/audit/events/list/chat.
 //! - Token revocation rejects new authentications.
 //! - Stale membership revisions conflict without overwrite.
-//! - M002 chat overrides stay revision-safe through the `/team` path.
+//! - chat overrides stay revision-safe through the `/team` path.
 //! - `/collaborators` presence behavior is unchanged.
 
 use codegg::core::daemon::CoreDaemon;

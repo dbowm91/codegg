@@ -40,7 +40,7 @@ It fails when:
 * a chord-bound app-level action is missing from either binding map;
 * a chord-bound app-level action has no chord to reach it by, or still answers
   to a key the composer can claim — which is how the old letter keeps reaching
-  it, since all four old letters are claimed;
+  it, since every letter it moved off is claimed;
 * a claimed capital letter is not reachable under both the shifted and the
   unshifted encoding;
 * a claimed key is bound under a modifier that Insert mode does not skip,
@@ -60,7 +60,10 @@ It fails when:
 * **the help advertises a reserved claim**, which would teach a gesture that
   does nothing;
 * **a chord-bound action is not documented under a modifier chord**, or is
-  documented under its old bare letter.
+  documented under its old bare letter;
+* **a retired action is bound in a map, or its dead chord is still taught by
+  the help** — `OpenDiff`'s `Ctrl+Alt+D` reached an inert dispatch arm, so the
+  chord is gone and the guard keeps it gone.
 
 The two help rules are separate on purpose. One asks "does the help describe
 the composer's verbs?"; the other asks "does the help describe the *app's*
@@ -103,7 +106,6 @@ INPUT_SRC = REPO_ROOT / "crates" / "codegg-tui" / "src" / "input.rs"
 # typed slash command land as text.
 RESPELLED_ACTIONS = {
     "ToggleAgentRun": "x",
-    "OpenDiff": "d",
     "FocusPrompt": "i",
     "FocusSidebar": "a",
 }
@@ -130,6 +132,26 @@ CHORD_ONLY_ACTIONS = {
 # a chord-only action cannot slip past the "bound in both maps" and "documented
 # under its chord" checks just because it was never re-spelled.
 CHORD_BOUND_ACTIONS = {**RESPELLED_ACTIONS, **CHORD_ONLY_ACTIONS}
+
+# The actions the app has **retired**: the serialized vocabulary keeps the
+# name so a persisted or hand-written binding still parses, but no built-in
+# key reaches it and the help does not teach it.
+#
+# `OpenDiff` is the first. ADR-0042 moved it off the composer's `d` onto
+# `Ctrl+Alt+D`, and the dispatch arm that chord reached was inert — the diff
+# review dialog is opened by `ReviewOpenDiff`, a different command. A chord
+# that does nothing is worse than an absent chord: it teaches a gesture whose
+# only outcome is to prove the user found nothing. So the chord is gone, and
+# `architecture/tui.md` records that this section implies no replacement.
+#
+# The value is the chord the guard has to keep dead. It is written down here,
+# unlike every other chord the guard reads from the binding maps, because a
+# retired chord has no binding left to read: the entry's whole point is that
+# the action must never appear in a map again. The composer's claim on `d`
+# needs no entry here — G2 already refuses any binding that a claim can reach.
+RETIRED_ACTIONS = {
+    "OpenDiff": "Ctrl+Alt+D",
+}
 
 # The actions that move the composer caret.
 #
@@ -1174,6 +1196,34 @@ def check_help(parsed: Parsed) -> list[str]:
                     f"the composer"
                 )
 
+    # G12 — a retired action is gone from every map and from the help.
+    #
+    # The deliberate inverse of G4/G5/G11. Those three exist so a capability
+    # cannot be lost; this one exists so a *dead* capability cannot be taught.
+    # An action lives in exactly one of `CHORD_BOUND_ACTIONS` and
+    # `RETIRED_ACTIONS`, so every action the guard knows about is either
+    # proven reachable by a chord or proven to have no chord at all, and
+    # neither state can drift into the other in silence.
+    for action, dead_chord in RETIRED_ACTIONS.items():
+        for map_name, bindings in (
+            ("default", parsed.default_map),
+            ("vim", parsed.vim_map),
+        ):
+            for binding in [b for b in bindings if b.action == action]:
+                findings.append(
+                    f"the retired action {action} is bound to "
+                    f"{chord_label(binding)!r} in the {map_name} map "
+                    f"(input.rs:{binding.line_no}); its dispatch arm is inert, "
+                    f"so the binding teaches a gesture with no behaviour"
+                )
+        for entry in parsed.help_entries:
+            if dead_chord in f"{entry.key} {entry.action}":
+                findings.append(
+                    f"the help still documents {dead_chord} "
+                    f"(input.rs:{entry.line_no}); {action} is retired and no key "
+                    f"reaches it, so the chord would be a false promise"
+                )
+
     return findings
 
 
@@ -1199,18 +1249,21 @@ def _binding(
 def _chords() -> list[Binding]:
     """The chord spelling every chord-bound action must have.
 
-    Each re-spelled action is reachable by a `Ctrl+Alt+<letter>` chord in both
-    maps, and so is every action that was born as a chord. The letters
-    themselves are the ones the composer claims, so a synthetic tree that
-    bound them bare would be violating the rule it is meant to test.
+    Each re-spelled action is reachable by a chord in both maps, and so is
+    every action that was born as a chord: `Ctrl+Alt+X`, `Ctrl+Alt+E` and
+    `Ctrl+Alt+S` for the three that moved off a claimed letter, and
+    `Ctrl+Alt+O` for the expand-all gesture. `E` and `S` are the deliverable
+    letters `architecture/tui.md` records: `Ctrl+Alt+I` is unimplementable
+    (the terminal delivers it as `Tab` with ALT) and `Ctrl+Alt+S` was already
+    the sidebar's spelling in both maps.
 
     The list is the guard's model of the binding maps' chord set, so its
     length is a recorded count: a chord-bound action that is not in it is a
-    chord-bound action the guard does not police.
+    chord-bound action the guard does not police. No retired action is in it,
+    because `RETIRED_ACTIONS` requires the opposite of every entry here.
     """
     return [
         _binding(("CONTROL", "ALT"), "x", "ToggleAgentRun"),
-        _binding(("CONTROL", "ALT"), "d", "OpenDiff"),
         _binding(("CONTROL", "ALT"), "e", "FocusPrompt"),
         _binding(("CONTROL", "ALT"), "s", "FocusSidebar"),
         _binding(("CONTROL", "ALT"), "o", "ExpandAllDisclosures"),
@@ -1455,10 +1508,7 @@ def self_test() -> int:
         "a claimed letter that can reach an app-level action",
         _baseline(
             claims=[_claim("d", verb="DeleteSelection")],
-            vim_map=[
-                _binding(("NONE",), "d", "OpenDiff"),
-                _binding(("CONTROL", "ALT"), "d", "OpenDiff"),
-            ],
+            vim_map=[_binding(("NONE",), "d", "SomeAction")],
         ),
         "must not fall through",
     )
@@ -1558,12 +1608,12 @@ def self_test() -> int:
             default_map=[
                 _binding(("CONTROL", "ALT"), "q", "SomeAction"),
                 _binding(("CONTROL", "ALT"), "x", "ToggleAgentRun"),
-                _binding(("CONTROL", "ALT"), "d", "OpenDiff"),
+                _binding(("CONTROL", "ALT"), "s", "FocusSidebar"),
                 _binding(("CONTROL", "ALT"), "e", "FocusPrompt"),
             ],
             vim_map=[
                 _binding(("CONTROL", "ALT"), "x", "ToggleAgentRun"),
-                _binding(("CONTROL", "ALT"), "d", "OpenDiff"),
+                _binding(("CONTROL", "ALT"), "s", "FocusSidebar"),
                 _binding(("CONTROL", "ALT"), "e", "FocusPrompt"),
             ],
             normal_only={"SomeAction"},
@@ -1579,7 +1629,7 @@ def self_test() -> int:
             default_map=[
                 _binding(("SHIFT",), "U", "SomeAction"),
                 _binding(("CONTROL", "ALT"), "x", "ToggleAgentRun"),
-                _binding(("CONTROL", "ALT"), "d", "OpenDiff"),
+                _binding(("CONTROL", "ALT"), "s", "FocusSidebar"),
                 _binding(("CONTROL", "ALT"), "e", "FocusPrompt"),
             ],
         ),
@@ -1594,13 +1644,13 @@ def self_test() -> int:
         _baseline(
             default_map=[
                 _binding(("NONE",), "x", "ToggleAgentRun"),
-                _binding(("CONTROL", "ALT"), "d", "OpenDiff"),
+                _binding(("CONTROL", "ALT"), "s", "FocusSidebar"),
                 _binding(("CONTROL", "ALT"), "e", "FocusPrompt"),
             ],
             vim_map=[
                 _binding(("NONE",), "h", "Left"),
                 _binding(("NONE",), "x", "ToggleAgentRun"),
-                _binding(("CONTROL", "ALT"), "d", "OpenDiff"),
+                _binding(("CONTROL", "ALT"), "s", "FocusSidebar"),
                 _binding(("CONTROL", "ALT"), "e", "FocusPrompt"),
             ],
         ),
@@ -1614,13 +1664,13 @@ def self_test() -> int:
             default_map=[
                 _binding(("NONE",), "h", "Left"),
                 _binding(("NONE",), "x", "ToggleAgentRun"),
-                _binding(("CONTROL", "ALT"), "d", "OpenDiff"),
+                _binding(("CONTROL", "ALT"), "s", "FocusSidebar"),
                 _binding(("CONTROL", "ALT"), "e", "FocusPrompt"),
             ],
             vim_map=[
                 _binding(("NONE",), "h", "Right"),
                 _binding(("NONE",), "x", "ToggleAgentRun"),
-                _binding(("CONTROL", "ALT"), "d", "OpenDiff"),
+                _binding(("CONTROL", "ALT"), "s", "FocusSidebar"),
                 _binding(("CONTROL", "ALT"), "e", "FocusPrompt"),
             ],
         ),
@@ -1636,18 +1686,56 @@ def self_test() -> int:
             default_map=[
                 _binding(("NONE",), None, "Home", code="Home"),
                 _binding(("NONE",), "x", "ToggleAgentRun"),
-                _binding(("CONTROL", "ALT"), "d", "OpenDiff"),
+                _binding(("CONTROL", "ALT"), "s", "FocusSidebar"),
                 _binding(("CONTROL", "ALT"), "e", "FocusPrompt"),
             ],
             vim_map=[
                 _binding(("NONE",), None, "Home", code="Home"),
                 _binding(("NONE",), None, "Left", code="Left"),
                 _binding(("NONE",), "x", "ToggleAgentRun"),
-                _binding(("CONTROL", "ALT"), "d", "OpenDiff"),
+                _binding(("CONTROL", "ALT"), "s", "FocusSidebar"),
                 _binding(("CONTROL", "ALT"), "e", "FocusPrompt"),
             ],
         ),
         "does not bind that key at all",
+    )
+
+    # G12 — a retired action's chord came back.
+    #
+    # `OpenDiff`'s `Ctrl+Alt+D` reached an inert dispatch arm, so the tree
+    # retired it. Re-adding the binding puts a dead gesture back in front of
+    # the user, which is the defect the retirement removed — and re-adding a
+    # help row for it is the same defect, one layer up: the help would teach
+    # a chord that no map answers.
+    expect(
+        "a retired action that came back to the default map",
+        _baseline(
+            default_map=_chords() + [_binding(("CONTROL", "ALT"), "d", "OpenDiff")],
+        ),
+        "is bound to 'Ctrl+Alt+D' in the default map",
+    )
+    expect(
+        "a retired action that came back to the vim map",
+        _baseline(
+            vim_map=_chords() + [_binding(("CONTROL", "ALT"), "d", "OpenDiff")],
+        ),
+        "is bound to 'Ctrl+Alt+D' in the vim map",
+    )
+    expect(
+        "a retired chord still taught by the help",
+        _baseline(
+            help_entries=_chord_rows()
+            + [
+                HelpEntry(
+                    mode="Normal",
+                    key="Ctrl+Alt+D",
+                    action="Open diff",
+                    condition=None,
+                    line_no=1,
+                )
+            ],
+        ),
+        "the help still documents Ctrl+Alt+D",
     )
 
     # The real tree must be clean.
@@ -1700,7 +1788,8 @@ def main() -> int:
     print(
         "Composer key-ownership guard passed — the claim table is closed, "
         "single-owner, leaks no key to an app-level action, and every caret "
-        "motion is bound the same way in both maps"
+        "motion is bound the same way in both maps. No retired action has a key "
+        "or a help row"
     )
     return 0
 

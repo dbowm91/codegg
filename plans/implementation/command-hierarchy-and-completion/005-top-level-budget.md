@@ -50,6 +50,35 @@ recording the survivors, which is what M006's guard needs as input.
   `/review-change`, `/security-review*`, `/stop-observing`, `/subagent-send`, `/task-del`,
   `/tool-*`, `/tui-stats`). Quote the method with the number, always.
 
+### 3.1 Measured after the consolidation (recorded 2026-12-02)
+
+The top level holds **81** commands. Measured, not asserted:
+
+```bash
+python3 scripts/command_surface_census.py --json   # catalog_ids 81, composer_rows 81, builtin_rows 76
+```
+
+Three independent counts agree, which is why the number is trustworthy:
+
+| Source | Count |
+| --- | --- |
+| `python3 scripts/command_surface_census.py --json` → `catalog_ids` | 81 |
+| the same census → `composer_rows` | 81 |
+| `codegg_core::command_tree::top_level().len()`, asserted in `command_tree.rs` | 81 |
+
+The prediction above survived the arithmetic but was **two** off, and the direction is the
+interesting half. Immediately before M003 the catalog held **89** identities (counted from
+`git show HEAD:crates/codegg-core/src/command_catalog.rs | grep -c 'command_id:'`), one *above*
+the predicted 88 — the prediction had excluded the review merge, and the merge cost one row,
+not the one-and-a-bit the note implied. M003 then removed **eight net**: ten identities retired
+(`/thinking`, `/agent`, `/task`, `/task-del`, `/tests`, `/edit-undo`, `/edit-reapply`,
+`/edit-checkpoints`, `/tool-backends`, `/tool-contracts`) and two parents created (`/edit`,
+`/tool`). 89 − 8 = 81.
+
+The hyphenated survivors are five, each recorded in `docs/command-hyphen-allowlist.toml` with a
+reason: `/expand-all`, `/review-change`, `/security-review`, `/stop-observing`,
+`/subagent-send`.
+
 ## 4. Invariants that must not regress
 
 - **I1 level 0 is the command set.** No form appears at level 0; no command appears inside

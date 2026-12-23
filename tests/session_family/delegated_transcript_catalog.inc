@@ -73,6 +73,7 @@ impl Provider for CatalogProvider {
             id: format!("{}/model", self.id),
             name: "Test Model".to_string(),
             provider: self.id.clone(),
+            reasoning_capability: None,
             context_window: 4096,
             max_output_tokens: Some(2048),
             supports_tools: true,
@@ -85,6 +86,7 @@ impl Provider for CatalogProvider {
 fn create_test_agent(name: &str, model: &str) -> Agent {
     Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: name.to_string(),
         role: None,
         description: format!("Test agent {}", name),
@@ -99,6 +101,9 @@ fn create_test_agent(name: &str, model: &str) -> Agent {
         system_prompt: Some("You are a delegated test agent".to_string()),
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -278,6 +283,7 @@ async fn a_delegated_run_appears_in_no_session_enumeration_and_leaves_the_catalo
         max_wall_clock_secs: None,
         parent_model: None,
         workspace_root: Some(std::env::current_dir().expect("workspace root")),
+        remote_execution: None,
         default_working_directory: None,
         workspace_id: None,
         workspace_locks: None,
@@ -286,6 +292,7 @@ async fn a_delegated_run_appears_in_no_session_enumeration_and_leaves_the_catalo
         process_admission: None,
         writer_fence: None,
         execution_audit: None,
+        parent_approval_mode: None,
     };
     let task_store = subagent_pool.task_store();
     let spawner = subagent_pool.spawner();

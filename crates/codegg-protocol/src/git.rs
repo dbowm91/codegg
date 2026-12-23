@@ -10,6 +10,7 @@
 //! so a renderer can draw a complete picture from a single response without
 //! a follow-up round trip.
 
+use crate::core::ReasoningOverride;
 use serde::{Deserialize, Serialize};
 
 /// Maximum number of rows (changed files, branches) one git read returns.
@@ -17,6 +18,30 @@ use serde::{Deserialize, Serialize};
 /// The daemon clamps a client-requested `max_rows` to this value, so a client
 /// can narrow the bound but never widen it.
 pub const MAX_GIT_READ_ROWS: usize = 500;
+
+/// Maximum number of inclusive line ranges carried for one changed file.
+pub const MAX_GIT_CHANGED_LINE_RANGES_PER_FILE: usize = 256;
+
+/// Maximum number of inclusive line ranges carried across one workspace
+/// change response.
+pub const MAX_GIT_CHANGED_LINE_RANGES: usize = 4096;
+
+/// Virtual path of the in-memory commit-message document scope.
+pub const COMMIT_MESSAGE_VIRTUAL_PATH: &str = "COMMIT_EDITMSG";
+
+/// Validate a commit OID carried by a diff request.
+///
+/// Only a bounded ASCII hex object name is accepted: no revision syntax, no
+/// path, no option, no whitespace.
+pub fn validate_git_commit_oid(value: &str) -> Result<(), &'static str> {
+    if value.len() < 7 || value.len() > 64 {
+        return Err("commit id must be 7-64 hex characters");
+    }
+    if !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("commit id must be hexadecimal");
+    }
+    Ok(())
+}
 
 /// Which read-only fact set a git read asks for.
 ///
@@ -35,6 +60,13 @@ pub enum GitReadOperationDto {
     Diff,
     /// The local branches with their upstream tracking information.
     Branches,
+    /// The bounded working-tree change projection for one named workspace.
+    WorkspaceChanges,
+    /// The panel Changes projection: branch/upstream facts plus tracked and
+    /// untracked rows with staged/unstaged/conflicted flags.
+    Changes,
+    /// Bounded commit history for the panel History view.
+    History,
 }
 
 /// One read-only git request, scoped to a project.
@@ -53,6 +85,14 @@ pub struct GitReadRequestDto {
     /// daemon's cap".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rows: Option<usize>,
+    /// The workspace whose checkout the read is scoped to.
+    ///
+    /// Existing operations ignore it and keep their project-scoped
+    /// behaviour. `WorkspaceChanges` requires it: the daemon resolves the
+    /// workspace root from its durable project binding and refuses an
+    /// absent or unknown workspace rather than falling back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
 }
 
 /// The result of a git read.
@@ -69,9 +109,15 @@ pub enum GitReadResultDto {
     Diff(GitDiffSummaryDto),
     /// The repository's local branch list.
     Branches(GitBranchListDto),
+    /// The bounded working-tree change projection for the named workspace.
+    WorkspaceChanges(GitWorkspaceChangesDto),
+    /// The panel Changes projection.
+    Changes(GitChangesDto),
+    /// The bounded commit history.
+    History(GitHistoryDto),
 }
 
-/// The daemon's git revert request (M007-H, work package C).
+/// The daemon's git revert request.
 ///
 /// The daemon resolves the checkout from its own durable project binding,
 /// so this request carries identifiers and repository-relative paths — never
@@ -106,7 +152,7 @@ pub struct GitRevertResultDto {
     pub outcome: String,
 }
 
-/// The daemon's diff request (M007-I, work package A).
+/// The daemon's diff request.
 ///
 /// The daemon resolves the checkout from its own durable project binding, so
 /// this request carries identifiers and a repository-relative path — never a
@@ -130,6 +176,12 @@ pub struct GitDiffRequestDto {
     /// against `HEAD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Optional commit OID to diff against its parent (strictly hex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Diff the index against `HEAD` instead of the working tree.
+    #[serde(default)]
+    pub staged: bool,
 }
 
 /// The result of a diff read.
@@ -155,12 +207,12 @@ pub struct GitDiffResultDto {
     pub new_content: String,
     /// The title the diff view carries.
     pub title: String,
-    /// M003: the working-tree change set split per file, for the aggregate
+    /// The working-tree change set split per file, for the aggregate
     /// branch. Empty on the single-file branch and on an older daemon, so a
     /// client falls back to the unified patch in new_content.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<GitDiffFileDto>,
-    /// M003: true when the aggregate hit a file-count or byte bound and the
+    /// True when the aggregate hit a file-count or byte bound and the
     /// list is incomplete. A truncated answer is still an answer, but the
     /// reader must be told.
     #[serde(default)]
@@ -184,6 +236,191 @@ pub struct GitDiffFileDto {
     /// True when this file's section was cut by the per-file bound.
     #[serde(default)]
     pub truncated: bool,
+}
+
+/// One bounded panel Changes projection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitChangesDto {
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    #[serde(default)]
+    pub detached: bool,
+    pub upstream: Option<String>,
+    pub ahead: Option<i32>,
+    pub behind: Option<i32>,
+    #[serde(default)]
+    pub tracked: Vec<GitChangeRowDto>,
+    #[serde(default)]
+    pub untracked: Vec<GitChangeRowDto>,
+    #[serde(default)]
+    pub staged_count: usize,
+    #[serde(default)]
+    pub unstaged_count: usize,
+    #[serde(default)]
+    pub untracked_count: usize,
+    #[serde(default)]
+    pub conflicted_count: usize,
+    #[serde(default)]
+    pub total_files: usize,
+    #[serde(default)]
+    pub truncated: bool,
+    pub consistency: GitReadConsistencyDto,
+}
+
+/// One tracked or untracked changed path in the panel Changes view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitChangeRowDto {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub kind: GitChangeKindDto,
+    #[serde(default)]
+    pub staged: bool,
+    #[serde(default)]
+    pub unstaged: bool,
+    #[serde(default)]
+    pub conflicted: bool,
+}
+
+/// One bounded commit history list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHistoryDto {
+    pub commits: Vec<GitCommitDto>,
+    pub total: usize,
+    pub truncated: bool,
+    pub consistency: GitReadConsistencyDto,
+}
+
+/// One commit row in the panel History view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCommitDto {
+    pub oid: String,
+    pub short_oid: String,
+    #[serde(default)]
+    pub parents: Vec<String>,
+    pub author_name: String,
+    pub author_email: String,
+    pub author_time: i64,
+    pub committer_name: String,
+    pub committer_email: String,
+    pub committer_time: i64,
+    pub subject: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decorations: Option<String>,
+}
+
+/// Stage or unstage validated paths in the daemon-bound checkout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitStageRequestDto {
+    pub project_id: String,
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub stage: bool,
+}
+
+/// Result of one stage or unstage request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitStageResultDto {
+    pub project_id: String,
+    pub workspace_id: String,
+    pub paths: Vec<String>,
+    pub staged: bool,
+    pub outcome: String,
+}
+
+/// Create a commit from staged changes or a selected path set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCommitRequestDto {
+    pub project_id: String,
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
+    #[serde(default)]
+    pub amend: bool,
+    #[serde(default)]
+    pub allow_empty: bool,
+}
+
+/// Result of one commit request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCommitResultDto {
+    pub project_id: String,
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oid: Option<String>,
+    pub amended: bool,
+    pub outcome: String,
+}
+
+/// Push the current branch to a remote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPushRequestDto {
+    pub project_id: String,
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub set_upstream: bool,
+    #[serde(default)]
+    pub tags: bool,
+    #[serde(default)]
+    pub force_with_lease: bool,
+}
+
+/// Result of one push request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPushResultDto {
+    pub project_id: String,
+    pub workspace_id: String,
+    pub remote: Option<String>,
+    pub branch: Option<String>,
+    pub set_upstream: bool,
+    pub tags: bool,
+    pub force_with_lease: bool,
+    pub outcome: String,
+}
+
+/// Request one short commit message generated from the staged diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCommitMessageGenerateRequestDto {
+    pub project_id: String,
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reasoning: Option<ReasoningOverride>,
+}
+
+/// Outcome of one commit-message generation request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum GitCommitMessageOutcome {
+    Generated {
+        text: String,
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning: Option<String>,
+    },
+    Refused {
+        code: String,
+    },
 }
 
 /// The status of one repository.
@@ -274,6 +511,50 @@ pub enum GitChangeKindDto {
     Other,
 }
 
+/// A bounded working-tree change projection for one workspace.
+///
+/// Paths are workspace-root-relative and line ranges are inclusive 1-based
+/// numbers in the current on-disk file, sorted and non-overlapping. The
+/// projection never carries patch text or absolute daemon paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitWorkspaceChangesDto {
+    /// The changed files, capped at the daemon's row bound.
+    pub files: Vec<GitWorkspaceChangedFileDto>,
+    /// How many files changed before the cap was applied.
+    pub total_files: usize,
+    /// Whether `files` was shortened by the cap.
+    pub truncated: bool,
+    /// The consistency class the read was obtained under.
+    pub consistency: GitReadConsistencyDto,
+}
+
+/// One changed file in a workspace change projection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitWorkspaceChangedFileDto {
+    /// The workspace-root-relative path of the changed file.
+    pub path: String,
+    /// What happened to the file.
+    pub kind: GitChangeKindDto,
+    /// Inclusive 1-based line ranges in the current on-disk file.
+    #[serde(default)]
+    pub line_ranges: Vec<GitLineRangeDto>,
+    /// How many line ranges there were before the cap was applied.
+    pub line_ranges_total: usize,
+    /// Whether `line_ranges` was shortened or could not be derived within
+    /// the bounded read.
+    #[serde(default)]
+    pub line_ranges_truncated: bool,
+}
+
+/// One inclusive 1-based line range in a changed file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitLineRangeDto {
+    /// The first changed line, at least 1.
+    pub start: u32,
+    /// The last changed line, at least `start`.
+    pub end: u32,
+}
+
 /// A bounded list of the repository's local branches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitBranchListDto {
@@ -332,6 +613,71 @@ mod tests {
             "a client-supplied path must not survive into the request"
         );
         assert!(rendered.get("repository_root").is_none());
+        assert!(
+            rendered.get("workspace_id").is_none(),
+            "an absent workspace id stays off the wire so existing reads are unchanged"
+        );
+    }
+
+    #[test]
+    fn workspace_changes_request_round_trips_its_workspace_id() {
+        let request = GitReadRequestDto {
+            project_id: "project-1".into(),
+            operation: GitReadOperationDto::WorkspaceChanges,
+            max_rows: None,
+            workspace_id: Some("workspace-7".into()),
+        };
+        let json = serde_json::to_value(&request).expect("the request renders");
+        assert_eq!(
+            json.get("operation").and_then(|value| value.as_str()),
+            Some("workspace_changes")
+        );
+        assert_eq!(
+            json.get("workspace_id").and_then(|value| value.as_str()),
+            Some("workspace-7")
+        );
+        assert!(json.get("max_rows").is_none());
+        let decoded: GitReadRequestDto =
+            serde_json::from_value(json).expect("the request decodes back");
+        assert_eq!(decoded, request);
+    }
+
+    #[test]
+    fn workspace_changes_result_round_trips_ranges_and_flags() {
+        let result = GitReadResultDto::WorkspaceChanges(GitWorkspaceChangesDto {
+            files: vec![GitWorkspaceChangedFileDto {
+                path: "src/lib.rs".into(),
+                kind: GitChangeKindDto::Modified,
+                line_ranges: vec![
+                    GitLineRangeDto { start: 2, end: 4 },
+                    GitLineRangeDto { start: 9, end: 9 },
+                ],
+                line_ranges_total: 3,
+                line_ranges_truncated: true,
+            }],
+            total_files: 7,
+            truncated: true,
+            consistency: GitReadConsistencyDto::ImmutableGeneration,
+        });
+        let json = serde_json::to_value(&result).expect("the result renders");
+        assert_eq!(
+            json.get("kind").and_then(|value| value.as_str()),
+            Some("workspace_changes")
+        );
+        assert_eq!(
+            json.get("total_files").and_then(|value| value.as_u64()),
+            Some(7)
+        );
+        let decoded: GitReadResultDto =
+            serde_json::from_value(json).expect("the result decodes back");
+        assert_eq!(decoded, result);
+    }
+
+    #[test]
+    fn workspace_changes_bounds_are_positive() {
+        assert_eq!(MAX_GIT_CHANGED_LINE_RANGES_PER_FILE, 256);
+        assert_eq!(MAX_GIT_CHANGED_LINE_RANGES, 4096);
+        assert!(MAX_GIT_READ_ROWS > 0);
     }
 
     #[test]
@@ -343,6 +689,7 @@ mod tests {
             project_id: "project-1".into(),
             operation: GitReadOperationDto::Diff,
             max_rows: Some(10),
+            workspace_id: None,
         };
         let json = serde_json::to_value(&request).expect("the request renders");
         assert_eq!(
@@ -442,5 +789,158 @@ mod tests {
                 serde_json::from_value(json).expect("the result decodes back");
             assert_eq!(decoded, result);
         }
+    }
+    #[test]
+    fn git_diff_request_defaults_keep_older_clients_working() {
+        let decoded: GitDiffRequestDto = serde_json::from_value(serde_json::json!({
+            "project_id": "p",
+            "workspace_id": "w",
+            "path": "src/lib.rs"
+        }))
+        .expect("an older diff request decodes");
+        assert_eq!(decoded.commit, None);
+        assert!(!decoded.staged);
+    }
+
+    #[test]
+    fn panel_changes_history_and_mutation_dtos_round_trip() {
+        let changes = GitReadResultDto::Changes(GitChangesDto {
+            branch: Some("main".into()),
+            head: Some("abc1234".into()),
+            detached: false,
+            upstream: Some("origin/main".into()),
+            ahead: Some(1),
+            behind: Some(0),
+            tracked: vec![GitChangeRowDto {
+                path: "src/lib.rs".into(),
+                old_path: None,
+                kind: GitChangeKindDto::Modified,
+                staged: true,
+                unstaged: false,
+                conflicted: false,
+            }],
+            untracked: vec![GitChangeRowDto {
+                path: "notes.txt".into(),
+                old_path: None,
+                kind: GitChangeKindDto::Added,
+                staged: false,
+                unstaged: false,
+                conflicted: false,
+            }],
+            staged_count: 1,
+            unstaged_count: 0,
+            untracked_count: 1,
+            conflicted_count: 0,
+            total_files: 2,
+            truncated: false,
+            consistency: GitReadConsistencyDto::NoObjectGeneration,
+        });
+        let json = serde_json::to_value(&changes).expect("changes render");
+        assert_eq!(json.get("kind").and_then(|v| v.as_str()), Some("changes"));
+        assert_eq!(
+            serde_json::from_value::<GitReadResultDto>(json).unwrap(),
+            changes
+        );
+
+        let history = GitReadResultDto::History(GitHistoryDto {
+            commits: vec![GitCommitDto {
+                oid: "0123456789abcdef".into(),
+                short_oid: "0123456".into(),
+                parents: vec!["fedcba9876543210".into()],
+                author_name: "Test".into(),
+                author_email: "test@example.invalid".into(),
+                author_time: 10,
+                committer_name: "Test".into(),
+                committer_email: "test@example.invalid".into(),
+                committer_time: 11,
+                subject: "subject".into(),
+                body: "body".into(),
+                decorations: Some("HEAD -> main".into()),
+            }],
+            total: 1,
+            truncated: false,
+            consistency: GitReadConsistencyDto::LiveMutable,
+        });
+        let json = serde_json::to_value(&history).expect("history renders");
+        assert_eq!(json.get("kind").and_then(|v| v.as_str()), Some("history"));
+        assert_eq!(
+            serde_json::from_value::<GitReadResultDto>(json).unwrap(),
+            history
+        );
+
+        for outcome in [
+            GitCommitMessageOutcome::Generated {
+                text: "fix: thing".into(),
+                model: "openai/gpt-4o".into(),
+                reasoning: Some("high".into()),
+            },
+            GitCommitMessageOutcome::Refused {
+                code: "commit_message_unavailable".into(),
+            },
+        ] {
+            let json = serde_json::to_value(&outcome).expect("outcome renders");
+            assert!(json.get("status").is_some());
+            assert_eq!(
+                serde_json::from_value::<GitCommitMessageOutcome>(json).unwrap(),
+                outcome
+            );
+        }
+
+        let stage = GitStageRequestDto {
+            project_id: "p".into(),
+            workspace_id: "w".into(),
+            session_id: None,
+            paths: vec!["src/lib.rs".into()],
+            stage: true,
+        };
+        let decoded: GitStageRequestDto =
+            serde_json::from_value(serde_json::to_value(&stage).unwrap()).unwrap();
+        assert_eq!(decoded, stage);
+
+        let commit = GitCommitRequestDto {
+            project_id: "p".into(),
+            workspace_id: "w".into(),
+            session_id: Some("s".into()),
+            message: "fix: thing".into(),
+            paths: None,
+            amend: false,
+            allow_empty: false,
+        };
+        assert_eq!(
+            serde_json::from_value::<GitCommitRequestDto>(serde_json::to_value(&commit).unwrap())
+                .unwrap(),
+            commit
+        );
+        let push = GitPushRequestDto {
+            project_id: "p".into(),
+            workspace_id: "w".into(),
+            session_id: None,
+            remote: Some("origin".into()),
+            branch: Some("main".into()),
+            set_upstream: true,
+            tags: false,
+            force_with_lease: false,
+        };
+        assert_eq!(
+            serde_json::from_value::<GitPushRequestDto>(serde_json::to_value(&push).unwrap())
+                .unwrap(),
+            push
+        );
+        let generate = GitCommitMessageGenerateRequestDto {
+            project_id: "p".into(),
+            workspace_id: "w".into(),
+            session_id: None,
+            model: Some("openai/gpt-4o".into()),
+            reasoning: None,
+            fallback_model: None,
+            fallback_reasoning: None,
+        };
+        assert_eq!(
+            serde_json::from_value::<GitCommitMessageGenerateRequestDto>(
+                serde_json::to_value(&generate).unwrap()
+            )
+            .unwrap(),
+            generate
+        );
     }
 }

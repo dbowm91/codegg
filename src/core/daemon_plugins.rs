@@ -1,4 +1,4 @@
-//! M007-G (ADR-0057): the daemon's plugin registry and its published
+//! The daemon's plugin registry and its published
 //! catalogue. The registry is the **single authority** for the catalogue: this
 //! module owns the process-lifetime registry, the catalogue published on the
 //! session projection, and the four mutating forms. Its files are

@@ -1,6 +1,6 @@
-//! M003 integration: ApprovalRouter + durable mode state.
+//! Integration: ApprovalRouter + durable mode state.
 //!
-//! Covers the plan §10 integration/restart/contention/security/migration
+//! Covers the plan integration/restart/contention/security/migration
 //! bullets at the narrowest meaningful scope: router routing, human-wait
 //! UX preservation, Yolo/Automatic semantics, durable preference + decision
 //! restart, CAS contention, child ceilings, and protocol compatibility.
@@ -355,7 +355,7 @@ fn permission_level_ask_maps_to_router_escalate() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn pending_human_wait_uses_captured_snapshot_despite_mode_toggle() {
-    // M007 contention: a permission already pending under Interactive
+    // Contention: a permission already pending under Interactive
     // keeps its captured snapshot when another frontend toggles the mode
     // to Yolo mid-wait. The pending item still resolves via the human
     // answer (no retroactive blessing); only new escalations follow the

@@ -18,6 +18,17 @@ tests. The stale claim that production artifacts are session-local /
 in-memory is corrected: `FileArtifactStore` is the current production
 store.
 
+## Media payload sidecars and projection
+
+`ContextArtifactStore::put_media_bytes` and `get_media_bytes` keep media payloads
+separate from textual artifact records; `MAX_MEDIA_ARTIFACT_BYTES` bounds each
+payload. `MediaPartDto` carries a handle and bounded metadata, not payload bytes,
+and `project_media_part` validates a tool-scoped handle and metadata before
+copying the DTO. This helper is not yet connected to the protocol projection
+adapters or durable session-part conversion: a persisted media part and
+handle-only transcript replay are not implemented. Do not infer replay support
+from the sidecar or validator alone.
+
 ## Where It Lives
 
 ### Application context module (`src/context/`)
@@ -61,6 +72,21 @@ Deterministic token estimation. See [Related Docs](#related-docs).
 64,000 maximum) and an explicit next byte offset. Its result bypasses another
 projection pass, preventing a page from being compressed into an inaccessible
 preview.
+
+### The artifact cache's retention
+
+`.codegg/context_artifacts` is machine-written and bounded by the policy
+`src/context/artifact.rs` declares: `MAX_ARTIFACT_AGE_DAYS` (7 days) and
+`MAX_ARTIFACT_TOTAL_BYTES` (100 MB). `gc_context_artifacts_dir` performs the
+reclaim, oldest-first, by the record's own `created_at_ms`.
+
+The policy is applied in production by `src/workspace_cache.rs::gc_workspace_caches`,
+which the daemon calls at the turn boundary — `src/core/daemon_turns.rs`, where
+the turn's authoritative `execution.workspace_root` is bound. The call sits
+behind a cheap gate: a turn that finds no aged file and a cache under the cap
+pays for a directory listing, not for a parse of every artifact. The sweep
+reaches the artifact cache and the test-run log tree and nothing else under
+`.codegg/`.
 
 ### Handle Format
 
@@ -311,6 +337,21 @@ cargo test --test tool_programs -- tool_program_context_artifacts
 
 ## Source Verification
 
+Verified 2026-12-08 against `src/workspace_cache.rs::gc_workspace_caches`,
+`src/workspace_cache.rs::artifact_cache_needs_gc`,
+`src/context/artifact.rs::gc_context_artifacts_dir`,
+`src/context/artifact.rs::MAX_ARTIFACT_AGE_DAYS`,
+`src/context/artifact.rs::MAX_ARTIFACT_TOTAL_BYTES`, and the turn-boundary
+call in `src/core/daemon_turns.rs`.
+
+Verified 2026-12-04 against `ContextArtifactStore::put_media_bytes`,
+`ContextArtifactStore::get_media_bytes` and `MAX_MEDIA_ARTIFACT_BYTES` in
+`src/context/artifact.rs`; `MediaPartDto` in
+`crates/codegg-protocol/src/core.rs`; `project_media_part` in
+`src/context/projection.rs`; and the current `PartData` variants in
+`crates/codegg-core/src/session/message.rs`. The sidecar and DTO validator exist,
+but their durable/projection replay wiring does not.
+
 Verified 2026-10-06 against source. Corrected: `FileArtifactStore`
 `artifact.rs:98` → `:129`, `ContextArtifact` `artifact.rs:22` → `:34`,
 `ArtifactKind` `artifact.rs:9` → `:11`, `ContextArtifactStore` `artifact.rs:36`
@@ -389,3 +430,11 @@ only; no build or test run):
   (`crates/codegg-config/src/schema.rs:972`); and the accepted user config
   filenames `codegg.jsonc` / `codegg.json`
   (`crates/codegg-config/src/paths.rs:46-73`).
+
+2026-12-17 — checked `src/workspace_cache.rs::ensure_codegg_gitignore` and
+`gc_workspace_caches`: when a `.codegg` tree sits under a Git ancestor, the runtime
+writes a self-ignoring `.codegg/.gitignore` that keeps runtime state out of
+`git status` while `.codegg/skills/`, `.codegg/agents/` and `.codegg/instructions.md`
+stay visible; an existing ignore file is never overwritten. Checked
+`src/tool/broker.rs::register_artifacts`: persisted artifact text is redacted
+before storage, and its hash, length and token estimate derive from the redacted body.

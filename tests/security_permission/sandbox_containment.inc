@@ -187,8 +187,7 @@ fn launch_helper_impl(helper: PathBuf, spec: &Path, overrides: &[(&str, &str)]) 
 ///
 /// This is the positive control for descriptor hygiene: it reaches the real
 /// helper directly, so containment is applied but the daemon's `pre_exec`
-/// closure is not in the path — the descriptor arrives exactly as an
-/// unclosed launch would deliver it.
+/// callback is absent — the descriptor arrives as an unclosed launch delivers it.
 #[cfg(unix)]
 fn launch_helper_with_inherited_fd(
     helper: PathBuf,
@@ -1238,7 +1237,7 @@ fn hold_inheritable_descriptor(source: &std::fs::File) -> RawFd {
 }
 
 /// Run a real `SandboxRequest::Required` launch through the production process
-/// owner, which is where the `pre_exec` descriptor closure lives.
+/// owner, which installs the `pre_exec` descriptor-cleanup callback.
 async fn run_contained_request(
     workspace: &Path,
     spec: SandboxLaunchSpec,
@@ -1260,10 +1259,9 @@ async fn run_contained_request(
 /// A descriptor the launching process holds is not readable by a contained
 /// child on macOS or on the default Linux tier.
 ///
-/// The probe is bash, not host sh: dash rejects <& above 9 before reading.
-/// The positive control reaches the real helper directly, so that descriptor
-/// is readable there: the refusal is the closure, not the sandbox mechanism.
-/// The process-isolation tier uses the same closure and keeps its behaviour.
+/// The probe uses bash because dash rejects `<&` above 9 before reading.
+/// The positive control reads the descriptor through the helper; the production
+/// `pre_exec` callback closes it, including on the process-isolation tier.
 #[tokio::test(flavor = "current_thread")]
 async fn a_contained_child_cannot_read_an_inherited_descriptor() {
     require_backend!();

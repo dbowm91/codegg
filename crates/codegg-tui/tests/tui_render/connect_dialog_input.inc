@@ -2,7 +2,7 @@
 //! sanitization at the secret boundary, and single-option credential
 //! auto-advance.
 //!
-//! Regression cover for three reported `/connect` defects:
+//! The `/connect` input contract covers typeable vim keys, sanitized pasted credentials, and
 //!  - `j`/`k` were swallowed on every text-input step, so a display name or
 //!    host containing them silently lost those characters.
 //!  - A pasted credential carrying the source line's trailing newline was
@@ -37,6 +37,8 @@ fn dto(id: &str, kinds: &[&str], policy: &str) -> ProviderSetupEntryDto {
         default_endpoint: Some("https://example.test/v1".to_string()),
         requires_endpoint: false,
         env_var: None,
+        credential_required: true,
+        auth_flow: "credential".to_string(),
     }
 }
 

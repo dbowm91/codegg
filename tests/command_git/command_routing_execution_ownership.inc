@@ -321,7 +321,7 @@ async fn active_search_routes_to_managed_argv_caller_owned() {
     assert_eq!(m.actual_backend, Some(ActualBackend::ManagedArgv));
     let argv = m.invocation.argv.as_ref().expect("argv present");
     assert_eq!(argv[0], "rg");
-    // MUST NOT be `[sh, -c, command]` — that was the bug.
+    // ManagedArgv passes `rg` directly, without a `[sh, -c, ...]` wrapper.
     assert_ne!(
         argv,
         &vec![

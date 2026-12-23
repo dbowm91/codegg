@@ -21,6 +21,8 @@ async-trait.workspace = true
 bytes = "1"
 futures-util.workspace = true
 eggfetch-core = { workspace = true, features = ["http1", "tls-rustls", "json"] }
+eggpass-auth.workspace = true
+eggpass-provider.workspace = true
 http.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true

@@ -1,6 +1,6 @@
-//! M005 corrective C006 — the restricted shared checkout, qualified.
+//! The restricted shared checkout, qualified.
 //!
-//! The shared profile is the last piece of the M005 writer-containment
+//! The shared profile is the last piece of the writer-containment
 //! corrective: two bounded agents on **one** managed checkout, with
 //! CodeGG-mediated serialized native writes and every process-capable
 //! surface refused.
@@ -16,7 +16,7 @@
 //! * a run outside the group may not write the shared checkout at all;
 //! * the placement is refused for an unknown group and for a run that is
 //!   not a member of the named group;
-//! * a live persistent process refuses the placement — the C005 reservation
+//! * a live persistent process refuses the placement — the reservation
 //!   preflight — and the placement succeeds once the process is drained;
 //! * a process effect is refused on a shared checkout;
 //! * the shared profile is **off** on a platform with no native containment
@@ -224,7 +224,7 @@ impl Shared {
         // unavailable in this tree by design**: `git worktree add` needs a
         // contained Git backend that does not exist here, and the tree's own
         // tests assert that refusal. The checkout therefore arrives already
-        // built and leased, which is the shape C006's placement joins.
+        // built and leased, which is the shape the placement joins.
         let worktree_id = WorktreeId::new();
         let now = chrono::Utc::now().timestamp_millis();
         sqlx::query(
@@ -246,7 +246,7 @@ impl Shared {
         .expect("insert the group's managed checkout");
 
         // The admission authority, wired to the same reservation state the
-        // daemon uses, so the C005 preflight is the real one.
+        // daemon uses, so the preflight is the real one.
         let reservations = codegg_core::checkout_reservation::CheckoutReservationService::new(
             worktrees.clone(),
             Some(groups.clone()),
@@ -826,7 +826,7 @@ async fn a_process_effect_is_refused_on_a_shared_checkout() {
 }
 
 // ---------------------------------------------------------------------------
-// The C005 preflight
+// The preflight
 // ---------------------------------------------------------------------------
 
 /// succeeds once the process is drained. The process's lifetime belongs to
@@ -1197,6 +1197,7 @@ async fn two_members_placed_through_the_real_scheduler_share_one_checkout() {
                             group_id: shared.group_id.clone(),
                         },
                         default_working_directory: None,
+                        parent_approval_mode: None,
                     },
                     resource_request: ResourceRequest::default(),
                     timeout: None,
@@ -1248,14 +1249,8 @@ async fn two_members_placed_through_the_real_scheduler_share_one_checkout() {
         );
     }
 
-    // M005 corrective C007 (implementation review): the group's shared lease
-    // is released once the group has finished, so the checkout returns to the
-    // pool.
-    //
-    // The release used to be decided **before** the run's terminal transition
-    // was durable, so the group still looked live and the lease was retained
-    // for good — the checkout never returned to the pool and the group held
-    // its reservation forever.
+    // The executor releases the group's shared lease after the terminal
+    // transition is durable, returning the checkout when the group finishes.
     let record = shared
         .worktrees
         .get(&shared.worktree_id)
@@ -1295,18 +1290,8 @@ async fn two_members_placed_through_the_real_scheduler_share_one_checkout() {
         "both runs resolve the same checkout"
     );
 
-    // The first writer is refused: the group has finished, and a finished
-    // group has no write authority left.
-    //
-    // The group's lease was released above, so the checkout has no lease
-    // holder, and the fence's authorization step — "the run holds the lease,
-    // or shares a live group with the run that holds it" — has nothing to
-    // authorize. This is the correct disposition, and it is the disposition
-    // the milestone's ordering defect concealed: with the lease wrongly
-    // retained, this writer was still authorized to take the permit.
-    //
-    // The serialization of two writers on a **live** group is proven
-    // separately, by `two_writers_on_the_shared_checkout_never_overlap`.
+    // A finished group releases its lease and has no authority to authorize another writer.
+    // Live-group writer serialization is covered by `two_writers_on_the_shared_checkout_never_overlap`.
     let refused = first
         .begin(shared.request(
             shared.repository_root.path(),
@@ -1331,13 +1316,11 @@ async fn two_members_placed_through_the_real_scheduler_share_one_checkout() {
     );
 }
 
-/// M005 corrective C007 §6.2: the group's shared checkout lease belongs to
+/// The group's shared checkout lease belongs to
 /// the **group**, not to the run that happened to allocate it.
 ///
-/// The lease used to be released when the allocating run ended. The fence
-/// reads `managed_worktree.owner_run_id`, so clearing it stripped the
-/// surviving member of its write authority, lapsed the group's reservation,
-/// and let the group split across two checkouts.
+/// The fence reads `managed_worktree.owner_run_id`, so the shared lease stays
+/// attached to the group while another member still needs write authority.
 #[tokio::test]
 async fn the_groups_lease_is_held_while_the_group_is_live() {
     let shared = Shared::new("lease-held").await;
@@ -1457,7 +1440,7 @@ async fn the_groups_lease_is_released_when_the_group_has_finished() {
     );
 }
 
-/// M005 corrective C007 (implementation review): the group's liveness is
+/// The group's liveness is
 /// derived from its **members' durable statuses**, not from the group's
 /// stored status.
 ///
@@ -1500,9 +1483,8 @@ async fn the_groups_lease_is_released_even_when_the_groups_stored_status_is_stal
             )
             .await
             .expect("finish the group member");
-        // The group is deliberately **not** recomputed here: its stored
-        // status stays `running`, which is exactly the state the executor's
-        // release used to consult.
+        // The group keeps its stored `running` status; the executor checks it
+        // before releasing the shared lease.
     }
 
     let stored = shared
@@ -1543,13 +1525,12 @@ async fn the_groups_lease_is_released_even_when_the_groups_stored_status_is_stal
     );
 }
 
-/// M005 corrective C007 §6.3: a failed lookup is not "the group has no
+/// A failed lookup is not "the group has no
 /// checkout".
 ///
-/// The resolution used to collapse a store error into "skip this candidate",
-/// so a transient read failure fell through the whole candidate list,
-/// returned `Ok(None)`, and `acquire` allocated a **second** checkout for a
-/// group that already held one.
+/// A failed lookup remains an error; skipping a candidate could return
+/// `Ok(None)` and make `acquire` allocate a second checkout for a group that
+/// already holds one.
 #[tokio::test]
 async fn a_failed_lookup_while_resolving_the_groups_checkout_is_a_typed_error() {
     let shared = Shared::new("lookup-error").await;

@@ -1,6 +1,6 @@
-//! M013 notification lifecycle SQLite authority tests.
+//! Notification lifecycle SQLite authority tests.
 //!
-//! Covers closure criteria related to F03 / C1-C5:
+//! Verifies SQLite notification lifecycle authority:
 //! - C1: One canonical textual state representation in SQLite (no JSON-quoted enum strings).
 //! - C2: SQLite compare-and-set transitions are authoritative for all state changes.
 //! - C3: Durable injection identity is persisted with uniqueness constraint.
@@ -61,7 +61,7 @@ fn make_notification(
     }
 }
 
-/// M013 C1: state column in SQLite stores a raw textual value, not a JSON-quoted string.
+/// C1: state column in SQLite stores a raw textual value, not a JSON-quoted string.
 #[tokio::test(flavor = "current_thread")]
 async fn c1_state_column_is_raw_text_not_json_quoted() {
     let pool = common::pool::isolated_pool().await;
@@ -88,7 +88,7 @@ async fn c1_state_column_is_raw_text_not_json_quoted() {
     );
 }
 
-/// M013 C1: state column updates with raw tokens on every transition.
+/// C1: state column updates with raw tokens on every transition.
 #[tokio::test(flavor = "current_thread")]
 async fn c1_state_transitions_use_raw_tokens() {
     let pool = common::pool::isolated_pool().await;
@@ -123,7 +123,7 @@ async fn c1_state_transitions_use_raw_tokens() {
     );
 }
 
-/// M013 C5: independent service instances with separate connections sharing one database.
+/// C5: independent service instances with separate connections sharing one database.
 #[tokio::test(flavor = "current_thread")]
 async fn c5_two_independent_services_share_database() {
     let pool = common::pool::isolated_pool().await;
@@ -151,7 +151,7 @@ async fn c5_two_independent_services_share_database() {
     assert!(row.1.is_some(), "claim_owner must be persisted");
 }
 
-/// M013 C2: SQL error on transition propagates as Result::Err.
+/// C2: SQL error on transition propagates as Result::Err.
 #[tokio::test(flavor = "current_thread")]
 async fn c4_sql_error_propagates_as_err() {
     // Closed pool: every operation that touches the pool must return Err.
@@ -173,7 +173,7 @@ async fn c4_sql_error_propagates_as_err() {
     );
 }
 
-/// M013 C1: SQLite CHECK or unique constraint proves state values are bounded.
+/// C1: SQLite CHECK or unique constraint proves state values are bounded.
 #[tokio::test(flavor = "current_thread")]
 async fn c1_record_notification_writes_raw_state() {
     let pool = common::pool::isolated_pool().await;
@@ -194,7 +194,7 @@ async fn c1_record_notification_writes_raw_state() {
     assert_eq!(state.len(), "pending".len());
 }
 
-/// M013 C-13: Restart-via-drop — notification state survives service restart.
+/// C-13: Restart-via-drop — notification state survives service restart.
 /// Drops the service and creates a new one on the same pool, verifying
 /// durable state is authoritative.
 #[tokio::test(flavor = "current_thread")]
@@ -248,7 +248,7 @@ async fn c13_notification_state_survives_service_restart() {
     }
 }
 
-/// M013 C-13: Restart after acknowledge — delivered state persists.
+/// C-13: Restart after acknowledge — delivered state persists.
 #[tokio::test(flavor = "current_thread")]
 async fn c13_delivered_state_survives_restart() {
     let pool = common::pool::isolated_pool().await;
@@ -279,7 +279,7 @@ async fn c13_delivered_state_survives_restart() {
     }
 }
 
-/// M013 C-13: Restart before claim — pending notification is claimable by new service.
+/// C-13: Restart before claim — pending notification is claimable by new service.
 #[tokio::test(flavor = "current_thread")]
 async fn c13_pending_notification_claimable_after_restart() {
     let pool = common::pool::isolated_pool().await;
@@ -303,7 +303,7 @@ async fn c13_pending_notification_claimable_after_restart() {
     }
 }
 
-/// M013 C-13: Restart after injection reservation (claim + mark_injected
+/// C-13: Restart after injection reservation (claim + mark_injected
 /// but before acknowledge) — the new service must not re-inject.
 #[tokio::test(flavor = "current_thread")]
 async fn c13_injection_reservation_survives_restart() {
@@ -363,7 +363,7 @@ async fn c13_injection_reservation_survives_restart() {
     }
 }
 
-/// M013 C-13: Restart after durable append (claim + mark_injected + persisted
+/// C-13: Restart after durable append (claim + mark_injected + persisted
 /// to SQLite but notification not yet delivered) — the new service sees the
 /// injected state and can complete delivery.
 #[tokio::test(flavor = "current_thread")]
@@ -426,4 +426,224 @@ async fn c13_durable_append_survives_restart() {
             "must reach delivered after acknowledge from new service"
         );
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn parity_simultaneous_claims_have_one_winner_and_duplicate_ack_is_idempotent() {
+    let pool = common::pool::isolated_pool().await;
+    let service1 = ToolProgramNotificationService::with_pool(pool.clone());
+    let service2 = ToolProgramNotificationService::with_pool(pool.clone());
+    service1
+        .record_notification(make_notification(
+            "tp-parity-race",
+            "sess-parity",
+            "completed",
+            true,
+        ))
+        .await
+        .unwrap();
+
+    let (a, b) = tokio::join!(
+        service1.claim_as("tp-parity-race", "owner-a"),
+        service2.claim_as("tp-parity-race", "owner-b")
+    );
+    let wins = [a.unwrap(), b.unwrap()].iter().filter(|&&v| v).count();
+    assert_eq!(wins, 1, "exactly one claimant wins the SQLite CAS");
+
+    assert!(service1.acknowledge("tp-parity-race").await.unwrap());
+    assert!(
+        !service1.acknowledge("tp-parity-race").await.unwrap(),
+        "duplicate acknowledge must be idempotent"
+    );
+    assert!(!service2.acknowledge("tp-parity-race").await.unwrap());
+    let row: (String, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT state, claim_owner, delivered_at FROM tool_program_notification WHERE notification_id = ?1",
+    )
+    .bind("tp-parity-race")
+    .fetch_one(&pool)
+    .await
+    .expect("read durable notification");
+    assert_eq!(row.0, "delivered");
+    assert!(row.1.is_none());
+    assert!(row.2.is_some());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn parity_stale_claim_expires_terminally_and_lease_is_persisted() {
+    let pool = common::pool::isolated_pool().await;
+    let mut service = ToolProgramNotificationService::with_pool(pool.clone());
+    service.policy.claim_lease_ms = 50;
+    service
+        .record_notification(make_notification(
+            "tp-parity-expire",
+            "sess-parity",
+            "completed",
+            true,
+        ))
+        .await
+        .unwrap();
+    assert!(service
+        .claim_as("tp-parity-expire", "owner-a")
+        .await
+        .unwrap());
+
+    let row: (String, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT state, claim_owner, claim_lease_until FROM tool_program_notification WHERE notification_id = ?1",
+    )
+    .bind("tp-parity-expire")
+    .fetch_one(&pool)
+    .await
+    .expect("read claimed notification");
+    assert_eq!(row.0, "claimed");
+    assert_eq!(row.1.as_deref(), Some("owner-a"));
+    assert!(row.2.is_some(), "claim lease deadline must be persisted");
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let expired = service.expire_stale(50).await;
+    assert!(expired.iter().any(|id| id == "tp-parity-expire"));
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM tool_program_notification WHERE notification_id = ?1",
+    )
+    .bind("tp-parity-expire")
+    .fetch_one(&pool)
+    .await
+    .expect("read expired state");
+    assert_eq!(state, "expired");
+    let restarted = ToolProgramNotificationService::with_pool(pool.clone());
+    let got = restarted.get("tp-parity-expire").await.unwrap().unwrap();
+    assert_eq!(got.state, NotificationState::Expired);
+    assert!(!restarted
+        .claim_as("tp-parity-expire", "owner-b")
+        .await
+        .unwrap());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn parity_session_bound_suppresses_oldest_durably() {
+    let pool = common::pool::isolated_pool().await;
+    let service = ToolProgramNotificationService::with_pool(pool.clone());
+    for i in 0..3 {
+        let id = format!("tp-parity-bound-{i}");
+        service
+            .record_notification(make_notification(
+                &id,
+                "sess-parity-bound",
+                "completed",
+                true,
+            ))
+            .await
+            .unwrap();
+    }
+    let suppressed = service
+        .enforce_session_bound("sess-parity-bound", 2)
+        .await
+        .unwrap();
+    assert_eq!(suppressed, vec!["tp-parity-bound-0".to_string()]);
+    let pending: Vec<String> = service
+        .pending_for_session("sess-parity-bound")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|n| n.notification_id)
+        .collect();
+    assert_eq!(pending, vec!["tp-parity-bound-1", "tp-parity-bound-2"]);
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM tool_program_notification WHERE notification_id = ?1",
+    )
+    .bind("tp-parity-bound-0")
+    .fetch_one(&pool)
+    .await
+    .expect("read suppressed state");
+    assert_eq!(state, "suppressed");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn parity_claimed_and_delivered_state_survive_restart_without_recreation() {
+    let pool = common::pool::isolated_pool().await;
+    let service = ToolProgramNotificationService::with_pool(pool.clone());
+    service
+        .record_notification(make_notification(
+            "tp-parity-restart",
+            "sess-parity-restart",
+            "completed",
+            true,
+        ))
+        .await
+        .unwrap();
+    assert!(service
+        .claim_as("tp-parity-restart", "owner-restart")
+        .await
+        .unwrap());
+    let live = service.get("tp-parity-restart").await.unwrap().unwrap();
+    assert_eq!(live.retry_count, 1);
+
+    let claimed_view = ToolProgramNotificationService::with_pool(pool.clone());
+    let claimed = claimed_view
+        .get("tp-parity-restart")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.state, NotificationState::Claimed);
+    assert_eq!(claimed.claim_owner.as_deref(), Some("owner-restart"));
+    assert!(claimed.claim_lease_until.is_some());
+    assert!(claimed_view
+        .pending_for_session("sess-parity-restart")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!claimed_view
+        .claim_as("tp-parity-restart", "owner-other")
+        .await
+        .unwrap());
+    assert!(claimed_view.acknowledge("tp-parity-restart").await.unwrap());
+
+    let delivered_view = ToolProgramNotificationService::with_pool(pool.clone());
+    let delivered = delivered_view
+        .get("tp-parity-restart")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivered.state, NotificationState::Delivered);
+    assert!(delivered.delivered_at.is_some());
+    assert!(delivered.claim_owner.is_none());
+    assert!(delivered.claim_lease_until.is_none());
+    assert!(delivered_view
+        .pending_for_session("sess-parity-restart")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!delivered_view.claim("tp-parity-restart").await.unwrap());
+    assert!(!delivered_view
+        .acknowledge("tp-parity-restart")
+        .await
+        .unwrap());
+    let row: (String, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT state, claim_owner, delivered_at FROM tool_program_notification WHERE notification_id = ?1",
+    )
+    .bind("tp-parity-restart")
+    .fetch_one(&pool)
+    .await
+    .expect("read delivered notification after restart");
+    assert_eq!(row.0, "delivered");
+    assert!(row.1.is_none());
+    assert!(row.2.is_some());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn parity_empty_session_notification_is_rejected_before_persistence() {
+    let pool = common::pool::isolated_pool().await;
+    let service = ToolProgramNotificationService::with_pool(pool.clone());
+    let err = service
+        .record_notification(make_notification("tp-parity-empty", "", "completed", true))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, NotificationStoreError::Storage(_)));
+    let persisted: Option<String> = sqlx::query_scalar(
+        "SELECT notification_id FROM tool_program_notification WHERE notification_id = ?1",
+    )
+    .bind("tp-parity-empty")
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert!(persisted.is_none());
 }

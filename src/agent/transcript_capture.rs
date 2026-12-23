@@ -99,7 +99,7 @@ pub struct StoreTranscriptCapture {
     /// Whether at least one write failed. A failed write is remembered as a
     /// recording failure and never reported as an absent transcript.
     write_failed: AtomicBool,
-    /// M002: the post-commit publisher that announces the run's transcript
+    /// The post-commit publisher that announces the run's transcript
     /// advanced.
     ///
     /// It is `None` when the daemon that owns this run does not publish
@@ -247,7 +247,7 @@ impl AgentRunTranscriptCapture for StoreTranscriptCapture {
                         "the delegated run's transcript reached its per-run bound; recording stopped"
                     );
                 }
-                // M002: the advisory is published **after** the append has
+                // The advisory is published **after** the append has
                 // committed, and never inside the store's write
                 // transaction. A hint can therefore only ever describe a
                 // row the store already holds.
@@ -449,7 +449,7 @@ mod tests {
         async fn flush(&self, _run_id: &str) {}
     }
 
-    /// M002: a committed append announces the run's transcript advancing.
+    /// A committed append announces the run's transcript advancing.
     #[tokio::test]
     async fn a_committed_append_announces_the_advance() {
         let store = StdArc::new(RecordingStore::default());
@@ -482,7 +482,7 @@ mod tests {
         );
     }
 
-    /// M002: a failed write announces nothing, because no ordinal was
+    /// A failed write announces nothing, because no ordinal was
     /// committed.
     ///
     /// The failed write also cannot write its own explanatory note, so the

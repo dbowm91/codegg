@@ -903,7 +903,7 @@ mod tests {
     use super::*;
     use crate::config::schema::{SearchBackendConfig, SearchConfig};
 
-    // M005: these tests construct isolated `SearchRuntimeContext` values
+    // These tests construct isolated `SearchRuntimeContext` values
     // directly. No process-global install/reset and no cross-process
     // serialization locks are needed.
 

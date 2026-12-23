@@ -1,9 +1,9 @@
 //! The composer's undo and redo verbs.
 //!
-//! M006 made `u` and `U` live. The verbs reach the composer's text model,
+//! `u` and `U` are live. The verbs reach the composer's text model,
 //! which is the only thing that owns the composer's history — so the tests
 //! here go through the **key chain** (`App::on_key`), because the dispatch is
-//! what M006 changed. A test that called `ComposerText::undo` directly would
+//! under test. A test that called `ComposerText::undo` directly would
 //! pass even if the claim table and the runner had drifted apart.
 //!
 //! The undo scope is the composer's own text (ADR-0042 part 4; the roadmap's
@@ -234,7 +234,7 @@ fn a_successful_undo_reports() {
 
 /// A paste larger than the byte bound is still undoable.
 ///
-/// This is the defect M006 fixed. The history's byte bound evicted the
+/// This is the defect the byte bound had: the history evicted the
 /// **oldest** entry, and on an oversized paste the oldest entry *was* the
 /// paste — it was evicted the moment it was made, so the history was empty
 /// and the user's last action could not be undone at all.

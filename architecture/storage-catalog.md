@@ -13,10 +13,10 @@ Each table names the module that owns it in
 `docs/storage-table-owners.toml` — the one hand-maintained input. A table
 with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
-- Layout version: **95**
-- Migrations: **95**
-- Tables: **122**
-- Indexes: **223**
+- Layout version: **107**
+- Migrations: **107**
+- Tables: **129**
+- Indexes: **230**
 
 ## Migrations
 
@@ -117,6 +117,18 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | v93 | none |
 | v94 | 1 table, 1 index |
 | v95 | 1 table, 1 index |
+| v96 | 1 index |
+| v97 | 1 index |
+| v98 | 1 table |
+| v99 | none |
+| v100 | 1 table |
+| v101 | 1 table, 1 index |
+| v102 | 1 table, 1 index |
+| v103 | none |
+| v104 | none |
+| v105 | 1 table |
+| v106 | 1 table, 1 index |
+| v107 | 1 table, 2 indexes |
 
 ## Tables
 
@@ -1557,6 +1569,21 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
 - Indexes: none
 
+### `model_favorites`
+
+- Owner: `crates/codegg-core/src/approval.rs`
+- Introduced: v105
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `favorites_json` | TEXT | NOT NULL | 0 | - |
+| `principal_id` | TEXT | NULL | 1 | - |
+| `revision` | INTEGER | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
+
+- Indexes: none
+
 ### `notification_history`
 
 - Owner: `src/core/notification.rs`
@@ -1677,6 +1704,24 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `idx_personal_auth_token_principal` | v52 |
 | `idx_personal_auth_token_revoked` | v52 |
 
+### `plan_corpus_binding`
+
+- Owner: `src/plan_corpus_repository_binding.rs`
+- Introduced: v98
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `corpus_root` | TEXT | NOT NULL | 0 | - |
+| `created_at` | INTEGER | NOT NULL | 0 | - |
+| `head_commit` | TEXT | NULL | 0 | - |
+| `last_observed_digest` | TEXT | NULL | 0 | - |
+| `project_identity` | TEXT | NULL | 1 | - |
+| `repository_identity` | TEXT | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
+
+- Indexes: none
+
 ### `principal`
 
 - Owner: `crates/codegg-core/src/team.rs`
@@ -1720,6 +1765,26 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `worktree` | TEXT | NOT NULL | 0 | - |
 
 - Indexes: none
+
+### `project_agent_trust`
+
+- Owner: `crates/codegg-core/src/project_agent_trust.rs`
+- Introduced: v102
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `canonical_root` | TEXT | NULL | 1 | - |
+| `decided_at` | INTEGER | NULL | 0 | - |
+| `git_common_dir` | TEXT | NULL | 0 | - |
+| `state` | TEXT | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
+
+- Indexes:
+
+| Index | Introduced |
+| --- | --- |
+| `idx_project_agent_trust_git_common_dir` | v102 |
 
 ### `project_health`
 
@@ -2079,6 +2144,36 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `idx_provider_provisioning_connection` | v26 |
 | `idx_provider_provisioning_state` | v26 |
 
+### `remote_host`
+
+- Owner: `crates/codegg-core/src/remote_host.rs`
+- Introduced: v107
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `config_source` | TEXT | NOT NULL | 0 | - |
+| `deleted_at` | INTEGER | NULL | 0 | - |
+| `display_name` | TEXT | NOT NULL | 0 | - |
+| `endpoint_key` | TEXT | NOT NULL | 0 | - |
+| `has_password` | INTEGER | NOT NULL | 0 | - |
+| `host` | TEXT | NOT NULL | 0 | - |
+| `id` | TEXT | NULL | 1 | - |
+| `identity_kind` | TEXT | NULL | 0 | - |
+| `identity_path` | TEXT | NULL | 0 | - |
+| `node_binary` | TEXT | NULL | 0 | - |
+| `port` | INTEGER | NOT NULL | 0 | - |
+| `time_created` | INTEGER | NOT NULL | 0 | - |
+| `time_updated` | INTEGER | NOT NULL | 0 | - |
+| `user_name` | TEXT | NULL | 0 | - |
+
+- Indexes:
+
+| Index | Introduced |
+| --- | --- |
+| `idx_remote_host_deleted_at` | v107 |
+| `idx_remote_host_endpoint` | v107 |
+
 ### `repository`
 
 - Owner: `crates/codegg-core/src/project_catalog.rs`
@@ -2286,10 +2381,12 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | Column | Type | Nullable | Primary key | Notes |
 | --- | --- | --- | --- | --- |
 | `agent` | TEXT | NULL | 0 | - |
+| `archive_cause` | TEXT | NOT NULL | 0 | - |
 | `directory` | TEXT | NOT NULL | 0 | - |
 | `id` | TEXT | NULL | 1 | - |
 | `model` | TEXT | NULL | 0 | - |
 | `model_catalog_revision` | TEXT | NULL | 0 | - |
+| `origin` | TEXT | NOT NULL | 0 | - |
 | `parent_id` | TEXT | NULL | 0 | - |
 | `permission` | TEXT | NULL | 0 | - |
 | `project_id` | TEXT | NOT NULL | 0 | - |
@@ -2402,6 +2499,24 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `idx_session_launch_idempotency` | v87 |
 | `idx_session_launch_project` | v87 |
 | `idx_session_launch_stage` | v87 |
+
+### `session_pin`
+
+- Owner: `crates/codegg-core/src/session/store.rs`
+- Introduced: v106
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `pin_order` | INTEGER | NOT NULL | 0 | - |
+| `pinned_at` | INTEGER | NOT NULL | 0 | - |
+| `session_id` | TEXT | NULL | 1 | - |
+
+- Indexes:
+
+| Index | Introduced |
+| --- | --- |
+| `idx_session_pin_order` | v106 |
 
 ### `session_project_binding`
 
@@ -2620,7 +2735,11 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
 | Column | Type | Nullable | Primary key | Notes |
 | --- | --- | --- | --- | --- |
+| `blocker` | TEXT | NULL | 0 | - |
 | `content` | TEXT | NOT NULL | 0 | - |
+| `id` | TEXT | NULL | 0 | - |
+| `plan_digest` | TEXT | NULL | 0 | - |
+| `plan_ref_json` | TEXT | NULL | 0 | - |
 | `position` | INTEGER | NOT NULL | 2 | - |
 | `priority` | TEXT | NOT NULL | 0 | - |
 | `session_id` | TEXT | NOT NULL | 1 | - |
@@ -2632,6 +2751,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
 | Index | Introduced |
 | --- | --- |
+| `idx_todo_session_id` | v97 |
 | `todo_session_idx` | v1 |
 
 ### `tool_program`
@@ -2746,6 +2866,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `accepted_at_ms` | INTEGER | NOT NULL | 0 | - |
 | `principal_id` | TEXT | NOT NULL | 0 | - |
 | `request_sha256` | TEXT | NOT NULL | 0 | - |
+| `retry_payload_json` | TEXT | NULL | 0 | - |
 | `session_id` | TEXT | NOT NULL | 0 | - |
 | `status` | TEXT | NOT NULL | 0 | - |
 | `submission_id` | TEXT | NULL | 1 | - |
@@ -2870,6 +2991,35 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `updated_at_ms` | INTEGER | NOT NULL | 0 | - |
 
 - Indexes: none
+
+### `user_snippets`
+
+- Owner: `crates/codegg-core/src/snippets/mod.rs`
+- Introduced: v101
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `command` | TEXT | NOT NULL | 0 | - |
+| `created_at` | INTEGER | NOT NULL | 0 | - |
+| `deleted` | INTEGER | NOT NULL | 0 | - |
+| `description` | TEXT | NOT NULL | 0 | - |
+| `device_id` | TEXT | NOT NULL | 0 | - |
+| `favorite` | INTEGER | NOT NULL | 0 | - |
+| `folders` | TEXT | NOT NULL | 0 | - |
+| `id` | TEXT | NULL | 1 | - |
+| `origin_library` | TEXT | NOT NULL | 0 | - |
+| `output` | TEXT | NOT NULL | 0 | - |
+| `request_id` | TEXT | NULL | 0 | - |
+| `revision` | INTEGER | NOT NULL | 0 | - |
+| `tag` | TEXT | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
+
+- Indexes:
+
+| Index | Introduced |
+| --- | --- |
+| `user_snippets_request_id_unique` | v101 |
 
 ### `work_item`
 
@@ -3100,7 +3250,9 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | --- | --- | --- | --- | --- |
 | `canonical_root` | TEXT | NOT NULL | 0 | - |
 | `display_name` | TEXT | NOT NULL | 0 | - |
+| `host_ref` | TEXT | NOT NULL | 0 | - |
 | `id` | TEXT | NULL | 1 | - |
+| `target_kind` | TEXT | NOT NULL | 0 | - |
 | `time_archived` | INTEGER | NULL | 0 | - |
 | `time_created` | INTEGER | NOT NULL | 0 | - |
 | `time_last_opened` | INTEGER | NOT NULL | 0 | - |
@@ -3110,6 +3262,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | Index | Introduced |
 | --- | --- |
 | `idx_workspace_archived` | v22 |
+| `idx_workspace_target_root_unique` | v96 |
 
 ### `workspace_project_binding`
 
@@ -3152,8 +3305,10 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `created_at` | INTEGER | NOT NULL | 0 | - |
 | `group_id` | TEXT | NOT NULL | 0 | - |
 | `idempotency_key` | TEXT | NOT NULL | 0 | - |
+| `instruction_ref_json` | TEXT | NULL | 0 | - |
 | `lease_expires_at` | INTEGER | NULL | 0 | - |
 | `lease_generation` | INTEGER | NOT NULL | 0 | - |
+| `note` | TEXT | NULL | 0 | - |
 | `owner_id` | TEXT | NOT NULL | 0 | - |
 | `owner_kind` | TEXT | NOT NULL | 0 | - |
 | `project_id` | TEXT | NOT NULL | 0 | - |
@@ -3237,6 +3392,23 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | --- | --- |
 | `idx_worktree_active_lease` | v39 |
 | `idx_worktree_lease_owner` | v39 |
+
+### `worktree_preference`
+
+- Owner: `crates/codegg-core/src/storage/worktree_preference.rs`
+- Introduced: v100
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `key` | TEXT | NOT NULL | 3 | - |
+| `project_id` | TEXT | NOT NULL | 1 | - |
+| `revision` | INTEGER | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
+| `value` | TEXT | NOT NULL | 0 | - |
+| `worktree_id` | TEXT | NOT NULL | 2 | - |
+
+- Indexes: none
 
 ### `worktree_read_only_lease`
 

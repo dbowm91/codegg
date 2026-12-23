@@ -38,7 +38,7 @@ use crate::{ClientError, ClientEvent, LocalSocketClient};
 ///
 /// This mirrors the renderer projection contract (`connecting |
 /// subscribing | attached | resyncing | disconnected | unavailable`):
-/// `Connecting`/`Subscribing` cover the two M004 handshake phases,
+/// `Connecting`/`Subscribing` cover the two handshake phases,
 /// `Attached` means live delivery is converging on the current
 /// subscription, `Resyncing` means live application is paused while an
 /// authoritative resume/resync converges, `Disconnected` means the
@@ -130,7 +130,7 @@ struct DriverCore {
 enum DriverCommand {
     /// Read one bounded artifact excerpt.
     ArtifactRead(ArtifactReadCommand),
-    /// Read the configured remote nodes' host telemetry (Eggwork M002).
+    /// Read the configured remote nodes' host telemetry.
     NodeTelemetry {
         /// The `[eggwork.nodes]` table key to read, or every node.
         node_id: Option<String>,
@@ -549,7 +549,7 @@ impl SessionProjectionDriver {
         };
         core.publish(DriverState::Connecting);
         // Install the loss-aware receiver BEFORE sending the subscribe
-        // request so no committed live event can predate it (§2.3).
+        // request so no committed live event can predate it.
         let events = core.client.subscribe_events();
         core.negotiate().await?;
         core.publish(DriverState::Subscribing);
@@ -606,7 +606,7 @@ impl SessionProjectionDriver {
         };
         core.publish(DriverState::Connecting);
         // Install the loss-aware receiver BEFORE sending the resume
-        // request so no committed live event can predate it (§2.3).
+        // request so no committed live event can predate it.
         let events = core.client.subscribe_events();
         core.negotiate().await?;
         core.publish(DriverState::Resyncing);
@@ -664,7 +664,6 @@ impl SessionProjectionDriver {
     }
 
     /// Read the host telemetry of the configured remote Eggwork nodes
-    /// (Eggwork M002).
     ///
     /// A read-only operator request: it observes remote hosts and never
     /// creates, mutates or releases a job. `node_id` selects one

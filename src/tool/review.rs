@@ -281,6 +281,10 @@ fn render_structured_diff(diff: &DiffResultPayload) -> String {
 
 #[async_trait]
 impl Tool for ReviewTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "review"
     }
@@ -314,7 +318,7 @@ impl Tool for ReviewTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: LLM synthesis review is deferred; discover via `tool_search`.
+    /// LLM synthesis review is deferred; discover via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }

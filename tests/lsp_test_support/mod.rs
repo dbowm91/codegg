@@ -1,4 +1,4 @@
-//! Consolidated the fake LSP server harness integration test family (M004).
+//! Consolidated the fake LSP server harness integration test family.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
 //! therefore its own Cargo test executable — 4 executables for 4 files.

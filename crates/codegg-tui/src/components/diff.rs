@@ -34,7 +34,7 @@ pub struct DiffHunk {
 }
 
 /// Cloning a hunk is a **whole-patch copy**, which is the cost the change
-/// review paid on every frame before M003.
+/// review paid on every frame before the borrowed path existed.
 ///
 /// The impl is written out rather than derived so the counter is attached to
 /// the operation itself: a render path that reintroduces
@@ -81,6 +81,7 @@ pub struct DiffViewer {
     pub scroll: CenteredScroll,
     pub mode: DiffMode,
     pub title: String,
+    pub truncated: bool,
 }
 
 impl DiffViewer {
@@ -93,6 +94,34 @@ impl DiffViewer {
             scroll: CenteredScroll::new(),
             mode: DiffMode::Inline,
             title: title.to_string(),
+            truncated: false,
+        }
+    }
+
+    /// Build a read-only viewer from hunks that were already parsed.
+    pub fn from_hunks(title: Box<str>, hunks: Vec<DiffHunk>) -> Self {
+        Self {
+            old_content: String::new(),
+            new_content: String::new(),
+            hunks,
+            scroll: CenteredScroll::new(),
+            mode: DiffMode::Inline,
+            title: title.to_string(),
+            truncated: false,
+        }
+    }
+
+    /// Build a read-only viewer from one unified patch.
+    pub fn from_patch(title: Box<str>, patch: &str) -> Self {
+        let parsed = crate::unified_diff::parse_patch(&title, patch);
+        Self {
+            old_content: String::new(),
+            new_content: String::new(),
+            hunks: parsed.hunks,
+            scroll: CenteredScroll::new(),
+            mode: DiffMode::Inline,
+            title: title.to_string(),
+            truncated: parsed.truncated.is_some(),
         }
     }
 
@@ -179,12 +208,7 @@ impl DiffViewer {
 
     /// Draw the viewer into `area`.
     ///
-    /// `theme` is a parameter rather than a field this box refreshes when it is
-    /// opened. `DiffViewer` used to cache an `Arc<Theme>` that was set once by
-    /// its owner, so a `patch` view opened before a theme change kept drawing the old
-    /// palette while the rest of the UI followed the new one. The owner already
-    /// holds the live theme at every call site, so reading it is strictly less
-    /// state — there is no path on which the value can be stale.
+    /// Render with the current theme from the owner; the viewer stores no theme state.
     pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
         let chunks = Layout::vertical([
             Constraint::Length(3),
@@ -233,42 +257,7 @@ impl DiffViewer {
             area.height.saturating_sub(2),
         ));
 
-        let visible_lines = inner.height as usize;
-
-        for (y, line) in lines_from(&self.hunks, self.scroll.get())
-            .take(visible_lines)
-            .enumerate()
-        {
-            let fg_color = match line.tag {
-                ChangeTag::Delete => theme.error,
-                ChangeTag::Insert => theme.success,
-                ChangeTag::Equal => theme.foreground,
-            };
-
-            let old_num = line
-                .line_number_old
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-            let new_num = line
-                .line_number_new
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-
-            let prefix = match line.tag {
-                ChangeTag::Delete => "-",
-                ChangeTag::Insert => "+",
-                ChangeTag::Equal => " ",
-            };
-
-            let content = format!("{}{} │ {}", old_num, new_num, line.content);
-            let full_line = format!("{}{}", prefix, &content[1..]);
-
-            let styled_line =
-                Line::from(vec![Span::styled(full_line, Style::default().fg(fg_color))]);
-
-            let line_area = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
-            frame.render_widget(styled_line, line_area);
-        }
+        self.render_content_in(&self.hunks, inner, frame.buffer_mut(), theme);
     }
 
     fn render_footer(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
@@ -294,7 +283,10 @@ impl DiffViewer {
     }
 
     pub fn scroll_to_bottom(&mut self) {
-        let total = self.total_lines();
+        let total = match self.mode {
+            DiffMode::Inline => self.total_lines(),
+            DiffMode::SideBySide => paired_row_count(&self.hunks),
+        };
         self.scroll.set(total.saturating_sub(1));
     }
 }
@@ -314,7 +306,7 @@ impl DiffViewer {
 
     /// Draw `hunks` into `area` for **this viewer's** mode, scroll and title.
     ///
-    /// The borrowed path, added by M003 so the change review stops cloning its
+    /// The borrowed path exists so the change review stops cloning its
     /// parsed patch: the review state already owns the hunks, and a
     /// `Vec<DiffHunk>` built here would copy up to
     /// `MAX_REVIEW_PATCH_BYTES` on every frame. Scrolling, the side-by-side
@@ -377,43 +369,268 @@ impl DiffViewer {
             return;
         }
 
-        let visible_lines = content_height as usize;
+        let content_area = Rect::new(inner.x, inner.y + 1, inner.width, content_height);
+        self.render_content_in(hunks, content_area, buf, theme);
+    }
 
-        for (y, line) in lines_from(hunks, self.scroll.get())
-            .take(visible_lines)
-            .enumerate()
-        {
-            let fg_color = match line.tag {
-                ChangeTag::Delete => theme.error,
-                ChangeTag::Insert => theme.success,
-                ChangeTag::Equal => theme.foreground,
-            };
-
-            let old_num = line
-                .line_number_old
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-            let new_num = line
-                .line_number_new
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-
-            let prefix = match line.tag {
-                ChangeTag::Delete => "-",
-                ChangeTag::Insert => "+",
-                ChangeTag::Equal => " ",
-            };
-
-            let content = format!("{}{} │ {}", old_num, new_num, line.content);
-            let full_line = format!("{}{}", prefix, &content[1..]);
-
-            let styled_line =
-                Line::from(vec![Span::styled(full_line, Style::default().fg(fg_color))]);
-
-            let line_area = Rect::new(inner.x, inner.y + 1 + y as u16, inner.width, 1);
-            styled_line.render(line_area, buf);
+    /// Paint the hunk rows only, in the current mode, into `area`.
+    pub fn render_content_in(
+        &self,
+        hunks: &[DiffHunk],
+        area: Rect,
+        buf: &mut ratatui::prelude::Buffer,
+        theme: &Theme,
+    ) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        match self.mode {
+            DiffMode::Inline => {
+                let visible = area.height as usize;
+                for (y, line) in lines_from(hunks, self.scroll.get())
+                    .take(visible)
+                    .enumerate()
+                {
+                    let fg_color = match line.tag {
+                        ChangeTag::Delete => theme.error,
+                        ChangeTag::Insert => theme.success,
+                        ChangeTag::Equal => theme.foreground,
+                    };
+                    let old_num = line
+                        .line_number_old
+                        .map(|n| format!("{:4}", n))
+                        .unwrap_or_else(|| "    ".to_string());
+                    let new_num = line
+                        .line_number_new
+                        .map(|n| format!("{:4}", n))
+                        .unwrap_or_else(|| "    ".to_string());
+                    let prefix = match line.tag {
+                        ChangeTag::Delete => "-",
+                        ChangeTag::Insert => "+",
+                        ChangeTag::Equal => " ",
+                    };
+                    let content = format!("{}{} │ {}", old_num, new_num, line.content);
+                    let full_line = format!("{}{}", prefix, &content[1..]);
+                    let styled_line =
+                        Line::from(vec![Span::styled(full_line, Style::default().fg(fg_color))]);
+                    styled_line.render(Rect::new(area.x, area.y + y as u16, area.width, 1), buf);
+                }
+            }
+            DiffMode::SideBySide => {
+                if area.width < 8 {
+                    return;
+                }
+                let left_width = area.width.saturating_sub(1) / 2;
+                let sep_x = area.x + left_width;
+                let right_x = sep_x + 1;
+                let right_width = area.width.saturating_sub(left_width + 1);
+                let offset = self.scroll.get();
+                let visible = area.height as usize;
+                let mut row = 0usize;
+                let mut painted = 0usize;
+                visit_paired_rows(hunks, |old, new| {
+                    if row >= offset {
+                        let y = area.y + painted as u16;
+                        if let Some(line) = old {
+                            paint_side_line(
+                                line,
+                                true,
+                                Rect::new(area.x, y, left_width, 1),
+                                buf,
+                                theme,
+                            );
+                        }
+                        Line::from(Span::styled("│", Style::default().fg(theme.border)))
+                            .render(Rect::new(sep_x, y, 1, 1), buf);
+                        if let Some(line) = new {
+                            paint_side_line(
+                                line,
+                                false,
+                                Rect::new(right_x, y, right_width, 1),
+                                buf,
+                                theme,
+                            );
+                        }
+                        painted += 1;
+                    }
+                    row += 1;
+                    painted < visible
+                });
+            }
         }
     }
+}
+
+fn paint_side_line(
+    line: &DiffLine,
+    old_side: bool,
+    area: Rect,
+    buf: &mut ratatui::prelude::Buffer,
+    theme: &Theme,
+) {
+    let (number, marker, color) = if old_side {
+        (
+            line.line_number_old,
+            if line.tag == ChangeTag::Delete {
+                "-"
+            } else {
+                " "
+            },
+            if line.tag == ChangeTag::Delete {
+                theme.error
+            } else {
+                theme.foreground
+            },
+        )
+    } else {
+        (
+            line.line_number_new,
+            if line.tag == ChangeTag::Insert {
+                "+"
+            } else {
+                " "
+            },
+            if line.tag == ChangeTag::Insert {
+                theme.success
+            } else {
+                theme.foreground
+            },
+        )
+    };
+    let number = number
+        .map(|n| format!("{:4}", n))
+        .unwrap_or_else(|| "    ".to_string());
+    let text = format!("{} {} │ {}", marker, number, line.content);
+    let styled = Line::from(vec![Span::styled(text, Style::default().fg(color))]);
+    styled.render(area, buf);
+}
+
+fn visit_paired_rows<'a>(
+    hunks: &'a [DiffHunk],
+    mut visit: impl FnMut(Option<&'a DiffLine>, Option<&'a DiffLine>) -> bool,
+) {
+    for hunk in hunks {
+        let lines = &hunk.lines;
+        let mut index = 0usize;
+        while index < lines.len() {
+            match lines[index].tag {
+                ChangeTag::Equal => {
+                    if !visit(Some(&lines[index]), Some(&lines[index])) {
+                        return;
+                    }
+                    index += 1;
+                }
+                ChangeTag::Delete => {
+                    let start = index;
+                    while index < lines.len() && lines[index].tag == ChangeTag::Delete {
+                        index += 1;
+                    }
+                    let deletes = &lines[start..index];
+                    let insert_start = index;
+                    while index < lines.len() && lines[index].tag == ChangeTag::Insert {
+                        index += 1;
+                    }
+                    let inserts = &lines[insert_start..index];
+                    let count = deletes.len().max(inserts.len());
+                    for row in 0..count {
+                        if !visit(deletes.get(row), inserts.get(row)) {
+                            return;
+                        }
+                    }
+                }
+                ChangeTag::Insert => {
+                    let start = index;
+                    while index < lines.len() && lines[index].tag == ChangeTag::Insert {
+                        index += 1;
+                    }
+                    for line in &lines[start..index] {
+                        if !visit(None, Some(line)) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn paired_row_count(hunks: &[DiffHunk]) -> usize {
+    let mut count = 0usize;
+    visit_paired_rows(hunks, |_, _| {
+        count += 1;
+        true
+    });
+    count
+}
+
+/// Draw the read-only baseline pane beside the editable document.
+///
+/// `first_line` is the editor's resolved viewport top, so both panes scroll
+/// together. The baseline text is owned by `DiffViewState`; the editable pane
+/// never reads it.
+pub fn render_baseline_pane(
+    frame: &mut Frame,
+    area: Rect,
+    path: &str,
+    baseline: &str,
+    changed: &[codegg::protocol::git::GitLineRangeDto],
+    first_line: usize,
+    truncated: bool,
+    no_changes: bool,
+    theme: &Theme,
+) {
+    if area.width < 4 || area.height < 3 {
+        return;
+    }
+    let title = if truncated {
+        format!(" Baseline · {path} · truncated ")
+    } else if no_changes {
+        format!(" Baseline · {path} · no changes ")
+    } else {
+        format!(" Baseline · {path} (read-only) ")
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.border))
+        .style(Style::default().bg(theme.background))
+        .title(title);
+    let inner = block.inner(area);
+    block.render(area, frame.buffer_mut());
+    if inner.width == 0 || inner.height < 2 {
+        return;
+    }
+    let content_height = inner.height.saturating_sub(1);
+    let mut lines = baseline.lines().skip(first_line);
+    for y in 0..content_height {
+        let Some(text) = lines.next() else {
+            break;
+        };
+        let number = first_line + y as usize + 1;
+        let number_u32 = u32::try_from(number).unwrap_or(u32::MAX);
+        let removed = changed
+            .iter()
+            .any(|range| number_u32 >= range.start && number_u32 <= range.end);
+        let marker = if removed { "-" } else { " " };
+        let style = Style::default().fg(if removed {
+            theme.error
+        } else {
+            theme.foreground
+        });
+        let row = format!("{} {:4} │ {}", marker, number, text);
+        Line::from(vec![Span::styled(row, style)]).render(
+            Rect::new(inner.x, inner.y + y, inner.width, 1),
+            frame.buffer_mut(),
+        );
+    }
+    let hint_row = inner.y.saturating_add(inner.height).saturating_sub(1);
+    Line::from(vec![Span::styled(
+        " baseline is read-only — edit the right pane ",
+        Style::default().fg(theme.muted),
+    )])
+    .render(
+        Rect::new(inner.x, hint_row, inner.width, 1),
+        frame.buffer_mut(),
+    );
 }
 
 #[cfg(test)]
@@ -475,7 +692,7 @@ mod tests {
     /// The borrowed path draws byte-identically to the owned one, in both
     /// modes and at every scroll offset the review can reach.
     ///
-    /// This is the property M003 must not trade away: the review stopped
+    /// This is the property the borrowed path must not trade away: the review
     /// copying its patch, not stopped rendering it.
     #[test]
     fn the_borrowed_render_draws_what_the_owned_one_draws() {
@@ -525,8 +742,7 @@ mod tests {
         );
     }
 
-    /// The counter is produced by the copy itself, so a reintroduced
-    /// whole-patch clone cannot go unmeasured.
+    /// Every cloned hunk increments this counter, including a whole-patch clone.
     #[test]
     fn copying_a_hunk_moves_the_review_copy_counter() {
         let viewer = viewer();
@@ -538,5 +754,138 @@ mod tests {
             copy.len() as u64,
             "one count per copied hunk"
         );
+    }
+
+    #[test]
+    fn side_by_side_paints_old_on_the_left_and_new_on_the_right() {
+        let theme = Theme::dark();
+        let patch = "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n";
+        let mut viewer = DiffViewer::from_patch("demo.rs".into(), patch);
+        viewer.mode = DiffMode::SideBySide;
+        let buffer = draw(|buffer| {
+            viewer.render_content_in(&viewer.hunks, area(), buffer, &theme);
+        });
+        let row = |y: u16| -> String {
+            buffer
+                .content()
+                .iter()
+                .skip((y as usize) * (area().width as usize))
+                .take(area().width as usize)
+                .map(|cell| cell.symbol())
+                .collect()
+        };
+        let first = row(0);
+        let second = row(1);
+        assert!(
+            first.contains("one"),
+            "first row is equal context: {first:?}"
+        );
+        assert!(
+            second.contains('│'),
+            "the two panes have a separator: {second:?}"
+        );
+        let old_at = second.find("two").expect("old text is painted");
+        let new_at = second.find("TWO").expect("new text is painted");
+        assert!(old_at < new_at, "old text stays left of new: {second:?}");
+        assert!(
+            second[old_at + 3..new_at].contains('│'),
+            "a pane separator stays between old and new: {second:?}"
+        );
+    }
+
+    #[test]
+    fn from_patch_builds_real_hunks_with_their_own_line_numbers() {
+        let patch = "@@ -1,2 +1,3 @@\n one\n-two\n+TWO\n+THREE\n@@ -10,2 +11,2 @@\n ten\n-eleven\n+ELEVEN\n";
+        let viewer = DiffViewer::from_patch("demo.rs".into(), patch);
+        assert_eq!(viewer.hunks.len(), 2, "both parsed hunks are kept");
+        assert_eq!(viewer.hunks[0].old_start, 1);
+        assert_eq!(viewer.hunks[1].new_start, 11);
+        let insert = viewer.hunks[1]
+            .lines
+            .iter()
+            .find(|line| line.tag == ChangeTag::Insert)
+            .expect("insert in the second hunk");
+        assert_eq!(insert.line_number_new, Some(12));
+        assert_eq!(insert.line_number_old, None);
+    }
+
+    #[test]
+    fn the_baseline_pane_marks_removed_lines_and_says_it_is_read_only() {
+        use codegg::protocol::git::GitLineRangeDto;
+        let theme = Theme::dark();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(50, 7)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                render_baseline_pane(
+                    frame,
+                    frame.area(),
+                    "src/lib.rs",
+                    "one\ntwo\nthree\n",
+                    &[GitLineRangeDto { start: 2, end: 2 }],
+                    0,
+                    false,
+                    false,
+                    &theme,
+                );
+            })
+            .expect("draw");
+        let rows: Vec<String> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(50)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        let all = rows.join("\n");
+        assert!(rows[0].contains("Baseline"), "titled pane: {all:?}");
+        assert!(rows[0].contains("src/lib.rs"));
+        assert!(rows[0].contains("read-only"));
+        assert!(
+            rows[1].contains("     1 │ one"),
+            "line 1 is unmarked: {all:?}"
+        );
+        assert!(
+            rows[2].contains("-    2 │ two"),
+            "line 2 is a removed baseline line: {all:?}"
+        );
+        assert!(rows[3].contains("     3 │ three"));
+        assert!(all.contains("baseline is read-only"));
+    }
+
+    #[test]
+    fn the_baseline_title_states_truncation_and_no_changes() {
+        use codegg::protocol::git::GitLineRangeDto;
+        let theme = Theme::dark();
+        let rows_for = |truncated: bool, no_changes: bool| -> String {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(50, 5)).expect("term");
+            terminal
+                .draw(|frame| {
+                    render_baseline_pane(
+                        frame,
+                        frame.area(),
+                        "src/lib.rs",
+                        "one\n",
+                        &[GitLineRangeDto { start: 1, end: 1 }],
+                        0,
+                        truncated,
+                        no_changes,
+                        &theme,
+                    );
+                })
+                .expect("draw");
+            let first: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .take(50)
+                .map(|cell| cell.symbol())
+                .collect();
+            first
+        };
+        assert!(rows_for(true, false).contains("truncated"));
+        assert!(rows_for(false, true).contains("no changes"));
     }
 }

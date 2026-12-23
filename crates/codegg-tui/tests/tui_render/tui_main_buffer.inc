@@ -1,29 +1,4 @@
-//! Main-buffer usability regressions: click-to-expand, the row above the
-//! composer, and the subagent buffer.
-//!
-//! These cover three defects that all made the LLM buffer hard to read or
-//! hard to drive:
-//!
-//! 1. **Click-to-expand was unreachable.** Text selection was given priority
-//!    over click-to-focus inside the message viewport, and its `Down` arm
-//!    returned unconditionally. `on_click`'s viewport arm — the only thing
-//!    that expands reasoning or tool output — therefore became dead code for
-//!    left clicks. Click and drag now share the press and are told apart on
-//!    release: same cell is a click, different cells are a selection.
-//! 2. **A working turn showed no throbber.** The main buffer had no status
-//!    row of its own between the transcript and the composer; the header
-//!    badge was the only indicator, and it names nothing about which subagents
-//!    are in flight.
-//! 3. **Subagents were a bare count.** `[...3]` in the header states how many
-//!    delegated runs exist and nothing about who they are. The tasks overlay
-//!    (`Ctrl+T`) lists them, and the subagent tab opens a buffer that `Esc`
-//!    closes.
-//!
-//! The working strip that used to sit between the transcript and the composer
-//! is **gone**: it reserved a row that read `idle` most of the time, and the
-//! task state it carried now lives in the tasks overlay. What is left above
-//! the composer is the one *situational* row — a latched failure, an armed
-//! exit — and that is what these tests read.
+//! Main-buffer contracts for disclosure clicks, composer layout, task status, and subagent tabs.
 
 use codegg::session::message::ToolStatus;
 use codegg_tui::app::state::subagents::SubagentRow;
@@ -63,28 +38,16 @@ fn buffer_text(buf: &Buffer) -> String {
         .join("\n")
 }
 
-/// Text of the row directly above the composer.
+/// Text of the footer row, where the always-visible status notices live.
 ///
-/// The main buffer's one situational surface: the latched turn failure and
-/// the exit confirmations live there, and a panel's keymap is advertised
-/// there too. The live toast column is a 60x10 overlay pinned to the top
-/// right, so `buffer_text` cannot distinguish "the row says this" from "a
-/// toast that happens to be on screen right now says this". Reading the row
-/// itself is the only way to assert on the record rather than the
-/// notification.
-///
-/// The row directly **above** the input box.
-///
-/// The prompt chunk is carved in this order: the hint line, then the todo
-/// strip, then the tasks overlay, and the input box gets what is left. With no
-/// todos and no overlay open — the default in these tests — the row above the
-/// input box is the hint line.
-fn hint_row_text(app: &App, buf: &Buffer) -> String {
-    let prompt = app.frame_plan.prompt;
-    if prompt.y == 0 {
-        return String::new();
-    }
-    let y = prompt.y - 1;
+/// The composer hint row was removed (ADR-0100): latched turn failures,
+/// pending shell asks, armed exits and resize mode are footer notices and
+/// menu entries now. A toast has its own strip, so reading the footer row
+/// itself keeps a toast from satisfying the fact's assertion.
+fn footer_text(buf: &Buffer) -> String {
+    // The frame reserves its bottom-border row below the pane, and
+    // `finish_render` paints that edge last, so the footer is the row above it.
+    let y = buf.area.height.saturating_sub(2);
     (0..buf.area.width)
         .map(|x| buf[(x, y)].symbol())
         .collect::<String>()
@@ -127,6 +90,7 @@ fn app_with_collapsible_tool_output() -> App {
         output: "42 passed; 0 failed".into(),
         status: ToolStatus::Completed,
         duration_ms: Some(1200),
+        started_at: None,
         exit_code: Some(0),
         output_lines: Some(1),
         expanded: false,
@@ -139,16 +103,13 @@ fn app_with_collapsible_tool_output() -> App {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn clicking_a_message_in_the_viewport_expands_its_tool_output() {
+fn clicking_a_collapsed_tool_call_row_in_the_viewport_expands_its_output() {
     let mut app = app_with_collapsible_tool_output();
     let buffer = render_to_buffer(&mut app, 120, 40);
     let area = app.frame_plan.viewport;
 
-    // Click the row that actually renders the assistant text, so this tests
-    // hit-testing against real rendered geometry rather than a guess.
-    let y = row_containing(&buffer, buffer_area(&buffer), "running the suite")
-        .expect("the assistant text should be on screen");
-
+    let y = row_containing(&buffer, buffer_area(&buffer), "bash")
+        .expect("the collapsed tool-call header should be on screen");
     assert!(
         !tool_output_expanded(&app),
         "fixture should start collapsed"
@@ -156,7 +117,7 @@ fn clicking_a_message_in_the_viewport_expands_its_tool_output() {
     click(&mut app, area.x + 2, y);
     assert!(
         tool_output_expanded(&app),
-        "a click on a message must reach the expand handler"
+        "clicking the row owned by the tool call must expand it"
     );
 }
 
@@ -214,42 +175,213 @@ fn a_click_cancels_rather_than_copying_one_character() {
 
 #[test]
 fn the_main_buffer_reserves_no_status_row() {
-    // The working strip is gone. Its status row read `idle` for most of the
-    // buffer's life and spent a row of vertical space to say it; the task
-    // state it carried now lives in the `Ctrl+T` tasks overlay, and the row
-    // above the composer is the buffer's one *situational* surface.
+    // The working strip and the hint row are gone. The task state now lives
+    // in the `Ctrl+T` tasks overlay, and nothing is reserved between the
+    // transcript and the input box.
     let mut app = test_app();
     app.session_state.session_status = SessionStatus::Working;
     let buffer = render_to_buffer(&mut app, 100, 30);
-    let row = hint_row_text(&app, &buffer);
+    let text = buffer_text(&buffer);
 
     assert!(
-        !row.contains("idle"),
-        "the buffer must not carry an idle indicator any more:\n{row}"
+        !text.contains("idle"),
+        "the buffer must not carry an idle indicator any more:\n{text}"
     );
     assert!(
-        !row.contains("awaiting"),
-        "the wait for delegated work is the overlay's business, not a row here:\n{row}"
+        !text.contains("awaiting your approval"),
+        "the wait for delegated work is the overlay's business, not a row here:\n{text}"
     );
-    // The row above the composer is the hint line, and it is the *only*
-    // thing between the transcript and the input.
+    // With no hint row or status row reserved, the input box starts directly
+    // below the transcript.
     let prompt = app.frame_plan.prompt;
     let viewport = app.frame_plan.viewport;
-    assert!(
-        prompt.y > viewport.y + viewport.height,
-        "the prompt chunk must start below the transcript: {prompt:?} {viewport:?}"
+    assert_eq!(
+        prompt.y,
+        viewport.y + viewport.height,
+        "the prompt chunk must start directly below the transcript: {prompt:?} {viewport:?}"
     );
 }
 
+/// No composer hint row is reserved or painted in either mode on the main
+/// routes (ADR-0100): the input starts directly below the transcript and the
+/// old hint text never appears.
+#[test]
+fn no_composer_hint_row_is_reserved_or_painted_in_any_mode_or_route() {
+    for route in [
+        codegg_tui::route::Route::Home,
+        codegg_tui::route::Route::Session("session-no-hint".into()),
+        codegg_tui::route::Route::Workspace,
+        codegg_tui::route::Route::Editor,
+    ] {
+        for mode in [
+            codegg_tui::input::InputMode::Normal,
+            codegg_tui::input::InputMode::Insert,
+        ] {
+            let mut app = test_app();
+            app.ui_state.routes.navigate_to(route.clone());
+            app.ui_state.input_mode = mode;
+            app.session_state.session_status = SessionStatus::Working;
+            let buffer = render_to_buffer(&mut app, 100, 30);
+            let text = buffer_text(&buffer);
+            assert!(
+                !text.contains("space help"),
+                "a space-help hint must not paint on {route:?} in {mode:?}: {text}"
+            );
+            assert!(
+                !text.contains("Esc normal"),
+                "an Esc-normal hint must not paint on {route:?} in {mode:?}: {text}"
+            );
+            let prompt = app.frame_plan.prompt;
+            let viewport = app.frame_plan.viewport;
+            assert_eq!(
+                prompt.y,
+                viewport.y + viewport.height,
+                "no row may be reserved between transcript and input on {route:?} in {mode:?}: {prompt:?} {viewport:?}"
+            );
+        }
+    }
+}
+
+/// The footer carries safety facts and clears notices with their state, so
+/// no safety fact depends on the menu being open.
+#[test]
+fn the_footer_carries_the_safety_facts_the_hint_row_used_to_hold() {
+    use codegg::protocol::core::{ProjectAgentTrustState, UserPromptQueueEntryDto};
+    use codegg_tui::chat_browser::{input_hints, ChatComposeSeed};
+
+    fn session_app() -> App {
+        let mut app = test_app();
+        app.ui_state
+            .routes
+            .navigate_to(codegg_tui::route::Route::Session("s1".into()));
+        app.ui_state.input_mode = codegg_tui::input::InputMode::Normal;
+        app
+    }
+
+    let mut app = session_app();
+    app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("press q again to quit"),
+        "the armed exit must stay visible in the footer: {footer:?}"
+    );
+
+    let mut app = session_app();
+    app.panel_host.set_resizing(true);
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("RESIZE LLM"),
+        "resize mode must stay visible: {footer:?}"
+    );
+    assert!(
+        footer.contains("Esc/Enter exit"),
+        "resize mode must name how to leave: {footer:?}"
+    );
+    app.panel_host.set_resizing(false);
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        !footer.contains("RESIZE LLM"),
+        "clearing resize mode must clear its footer notice: {footer:?}"
+    );
+
+    let mut app = session_app();
+    app.session_state
+        .user_prompt_queue
+        .push(UserPromptQueueEntryDto {
+            id: "queued-1".into(),
+            ordinal: 0,
+            text: "next".into(),
+            text_bytes: 4,
+            status: "queued".into(),
+            created_at_ms: 0,
+            expires_at_ms: 0,
+            run_at_ms: None,
+        });
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("1 queued"),
+        "a queued prompt must stay visible: {footer:?}"
+    );
+    app.session_state.user_prompt_queue.clear();
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        !footer.contains("1 queued"),
+        "clearing the queue must clear its footer notice: {footer:?}"
+    );
+
+    let mut app = session_app();
+    app.dialog_state.project_agent_trust_state = Some(ProjectAgentTrustState::Denied);
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("agents blocked in this project"),
+        "blocked agents must stay visible: {footer:?}"
+    );
+    app.dialog_state.project_agent_trust_state = None;
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        !footer.contains("agents blocked"),
+        "clearing trust state must clear its footer notice: {footer:?}"
+    );
+
+    let mut app = session_app();
+    app.prompt_state.pending_shell_ask = Some(7);
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("Enter ask about shell run 7") && footer.contains("Esc cancel"),
+        "a pending shell ask must stay visible: {footer:?}"
+    );
+
+    let mut app = session_app();
+    app.session_state.session_status = SessionStatus::Working;
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("stop agent"),
+        "a working turn must name its stop control: {footer:?}"
+    );
+    app.session_state.session_status = SessionStatus::Idle;
+    app.session_state.stopped_turn = true;
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("start agent"),
+        "a stopped turn must name its start control: {footer:?}"
+    );
+
+    let mut app = session_app();
+    let seed = ChatComposeSeed {
+        reply_to: Some("m1".into()),
+        ..Default::default()
+    };
+    let expected = input_hints(&seed).render(0);
+    assert!(!expected.is_empty(), "the reply seed must produce a hint");
+    app.prompt_state.chat_seed = Some(seed);
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains(expected.as_str()),
+        "an armed chat seed must stay visible: {footer:?} expected {expected:?}"
+    );
+
+    let mut app = session_app();
+    app.session_state.last_error = Some("model stream ended unexpectedly".to_string());
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("model stream ended unexpectedly"),
+        "a latched failure must stay visible: {footer:?}"
+    );
+}
 #[test]
 fn the_composer_does_not_move_between_session_states() {
-    // The strip's height used to be subtracted from the transcript viewport, so
-    // a strip that appeared and disappeared moved everything the user was
-    // reading — it was gated on "there is something to say", and it said
-    // something on every submit and again on every completion.
-    //
-    // There is no reserved row now, so the invariant is the stronger and
-    // simpler one: nothing about the turn state changes the geometry.
     let mut prompt_tops = Vec::new();
     let mut viewport_heights = Vec::new();
     for status in [
@@ -277,25 +409,19 @@ fn the_composer_does_not_move_between_session_states() {
 
 #[test]
 fn an_idle_buffer_says_nothing_about_the_turn_state() {
-    // The row above the composer is *situational*: it says what the user must
-    // know now, and an idle session has nothing to say. It used to read
-    // `idle`, which is a state the user can see perfectly well elsewhere.
+    // The row above the composer shows actionable failure or exit state; idle reserves no row.
     let mut app = test_app();
     app.session_state.session_status = SessionStatus::Idle;
     let buffer = render_to_buffer(&mut app, 100, 30);
-    let row = hint_row_text(&app, &buffer);
+    let footer = footer_text(&buffer);
 
     assert!(
-        !row.contains("idle"),
-        "the buffer must not carry an idle indicator any more:\n{row}"
+        !footer.contains("working"),
+        "an idle session must never claim to be working:\n{footer}"
     );
     assert!(
-        !row.contains("working"),
-        "an idle session must never claim to be working:\n{row}"
-    );
-    assert!(
-        !row.contains("stop"),
-        "an idle session must not advertise a stop key it cannot honour:\n{row}"
+        !footer.contains("stop agent"),
+        "an idle session must not advertise a stop key it cannot honour:\n{footer}"
     );
 }
 
@@ -321,13 +447,13 @@ fn a_failed_turn_keeps_saying_why_until_the_agent_resumes() {
 
     // The reason must be readable from the main buffer alone. A toast is the
     // notification; this is the record, and it is the only surface that survives
-    // long enough to be read after the fact. Read from the row above the
-    // composer so a toast that happens to be on screen cannot satisfy this.
-    let buffer = render_to_buffer(&mut app, 100, 30);
-    let row = hint_row_text(&app, &buffer);
+    // long enough to be read after the fact. Read from the footer row so a
+    // toast that happens to be on screen cannot satisfy this.
+    let buffer = render_to_buffer(&mut app, 240, 30);
+    let footer = footer_text(&buffer);
     assert!(
-        row.contains("529 overloaded"),
-        "the failure reason must stay on screen:\n{row}"
+        footer.contains("529 overloaded"),
+        "the failure reason must stay on screen:\n{footer}"
     );
     assert_eq!(
         app.session_state.last_error.as_deref(),
@@ -344,8 +470,8 @@ fn a_failed_turn_keeps_saying_why_until_the_agent_resumes() {
         app.session_state.last_error, None,
         "a resumed agent must stop reporting the previous failure"
     );
-    let buffer = render_to_buffer(&mut app, 100, 30);
-    let resumed = hint_row_text(&app, &buffer);
+    let buffer = render_to_buffer(&mut app, 240, 30);
+    let resumed = footer_text(&buffer);
     assert!(
         !resumed.contains("529 overloaded"),
         "a resumed agent must not keep reporting the previous failure:\n{resumed}"
@@ -363,13 +489,16 @@ fn an_error_outranks_a_running_phase_so_the_reason_is_never_buried() {
     app.session_state.session_status = SessionStatus::Working;
     app.report_turn_error("Agent error: provider error: 429 rate_limit");
 
-    let buffer = render_to_buffer(&mut app, 100, 30);
-    let row = hint_row_text(&app, &buffer);
-    assert!(row.contains("429 rate_limit"), "reason must show:\n{row}");
+    let buffer = render_to_buffer(&mut app, 240, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("429 rate_limit"),
+        "reason must show:\n{footer}"
+    );
     // A spinner beside a failure would claim work is still progressing.
     assert!(
-        !row.contains('⠋') && !row.contains('⠙') && !row.contains('⠹'),
-        "a latched failure must not animate as though work continues:\n{row}"
+        !footer.contains('⠋') && !footer.contains('⠙') && !footer.contains('⠹'),
+        "a latched failure must not animate as though work continues:\n{footer}"
     );
 }
 
@@ -440,8 +569,7 @@ fn a_pending_permission_names_the_tool_the_user_is_being_asked_about() {
     );
 }
 
-/// The task state the working strip used to draw lives in the `Ctrl+T` tasks
-/// overlay: todos, then the active subagents, then the live jobs.
+/// `Ctrl+T` shows todos, active subagents, and live jobs.
 #[test]
 fn active_subagents_are_listed_in_the_tasks_overlay() {
     let mut app = test_app();
@@ -538,12 +666,7 @@ fn a_long_fan_out_is_bounded_by_the_overlay_with_an_honest_count() {
     );
 }
 
-/// Regression: a main agent blocked on delegated work must be visible as such.
-///
-/// The main agent fans out and then goes silent while it waits for a subagent
-/// or a job. The wait is derived from the projection and listed by the tasks
-/// overlay, so it cannot be dropped on the floor by an unwired handler — and
-/// the main buffer does not claim to be idle while it happens.
+/// A main agent waiting on delegated work appears in the tasks overlay, not as idle.
 #[test]
 fn a_main_agent_waiting_on_subagents_is_listed_by_the_overlay() {
     let mut app = test_app();
@@ -714,14 +837,7 @@ fn seed_projection_with_subagents(app: &mut App, rows: &[SubagentRow]) {
     controller.install_subscription(subscription_id, descriptor, snapshot);
 }
 
-/// Regression: a live job must reach the status row through the projection.
-///
-/// Every other test here sets `ui_state.subagents` directly, which is exactly
-/// how the original tests passed while the real daemon-attached TUI showed
-/// `idle`: nothing in production ever put rows there. The daemon-attached
-/// frontend subscribes per session and never switches a project tab, so
-/// `active_tab_id` is `None` — and `active_snapshot` used to bail out on
-/// exactly that, reporting "no snapshot" for a session with a job running.
+/// A live job in the session projection reaches the tasks overlay without an active project tab.
 #[test]
 fn a_live_job_in_the_projection_reaches_the_tasks_overlay() {
     let mut app = test_app();
@@ -748,12 +864,7 @@ fn a_live_job_in_the_projection_reaches_the_tasks_overlay() {
     );
 }
 
-/// Regression: the projection must reach the tasks overlay without the
-/// sidebar.
-///
-/// `ui_state.subagents` was previously written only from the session-panel
-/// render path, so a layout that does not draw the panel left the count at
-/// zero. The overlay must not depend on some other widget being visible.
+/// Projection-backed task status does not depend on the sidebar being rendered.
 #[test]
 fn the_tasks_overlay_counts_live_work_without_the_sidebar() {
     let mut app = test_app();
@@ -775,8 +886,7 @@ fn the_tasks_overlay_counts_live_work_without_the_sidebar() {
 // 3. Subagent buffer
 // ---------------------------------------------------------------------------
 
-/// The task state the working strip used to draw lives in the `Ctrl+T` tasks
-/// overlay, and the overlay is where a subagent's buffer is opened from.
+/// The tasks overlay opens a selected subagent's buffer.
 #[test]
 fn the_tasks_overlay_opens_a_subagent_buffer_and_esc_returns_to_main() {
     let mut app = test_app();
@@ -825,6 +935,55 @@ fn the_tasks_overlay_opens_a_subagent_buffer_and_esc_returns_to_main() {
     assert!(
         app.ui_state.subagents.active_tab().is_none(),
         "Esc must return to the main buffer"
+    );
+    assert!(
+        app.ui_state.subagents.has_tab("7") && app.ui_state.subagents.tabs.len() == 1,
+        "Esc must leave the subagent tab open, not close it"
+    );
+    assert_eq!(
+        app.ui_state.subagents.rows.len(),
+        1,
+        "Esc must leave the underlying run untouched"
+    );
+
+    // A second Esc (the Esc-plus-arm path) still must not close the tab.
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(
+        app.ui_state.subagents.active_tab().is_none()
+            && app.ui_state.subagents.has_tab("7")
+            && app.ui_state.subagents.tabs.len() == 1,
+        "repeated Esc must never close the subagent tab"
+    );
+
+    // The tab stays reselectable, and only Shift+X removes it.
+    app.ui_state.input_mode = InputMode::Normal;
+    app.on_key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::SHIFT));
+    assert_eq!(
+        app.ui_state
+            .subagents
+            .active_tab()
+            .map(|tab| tab.tab_id.as_str().to_string()),
+        Some("7".to_string()),
+        "Shift+P reselects the tab that Esc left open"
+    );
+    app.on_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT));
+    assert!(
+        app.ui_state.subagents.active_tab().is_none(),
+        "Shift+X closes the active subagent tab"
+    );
+    assert!(
+        !app.ui_state.subagents.has_tab("7") && app.ui_state.subagents.tabs.is_empty(),
+        "Shift+X is the one key that removes the subagent tab"
+    );
+    assert_eq!(
+        app.ui_state.subagents.rows.len(),
+        1,
+        "closing the tab must not clear the run's row"
+    );
+    assert_eq!(
+        app.ui_state.subagents.running_count(),
+        1,
+        "closing the tab must not stop the run"
     );
 }
 
@@ -909,14 +1068,7 @@ fn a_silent_turn_with_no_tool_still_trips_the_watchdog() {
 // 6. Scrolling a long transcript
 // ---------------------------------------------------------------------------
 
-/// A session whose transcript is much taller than the viewport, ending in a
-/// marker row that can only be on screen if scrolling reached the real end.
-///
-/// Every message carries a tool result whose lines are long enough to wrap.
-/// That combination is what used to break: the scroll range was computed from
-/// a row *estimate* that disagreed with the rows actually drawn, and because
-/// the disagreement was per message it accumulated down the buffer — so the
-/// tail drifted further and further out of reach the longer the transcript got.
+/// Long wrapped tool output must not push the transcript tail beyond its scroll range.
 fn app_with_long_wrapping_transcript() -> App {
     let mut app = test_app();
     app.ui_state
@@ -941,6 +1093,7 @@ fn app_with_long_wrapping_transcript() -> App {
             output: long_output,
             status: ToolStatus::Completed,
             duration_ms: Some(10),
+            started_at: None,
             exit_code: Some(0),
             output_lines: Some(6),
             expanded: false,
@@ -1100,6 +1253,41 @@ fn the_stop_confirmation_is_visible_between_the_two_presses() {
     assert!(
         text.contains("again to stop agent"),
         "the armed state must say which press completes it. Rendered:\n{text}"
+    );
+    assert!(
+        app.messages_state.toasts.is_empty(),
+        "the armed stop hint is rendered above the composer, not duplicated as a toast"
+    );
+}
+
+#[test]
+fn a_pending_shell_ask_arms_the_composer_badge_placeholder_and_hint() {
+    let mut app = test_app();
+    app.prompt_state.pending_shell_ask = Some(7);
+
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let text = buffer_text(&buffer);
+    let footer = footer_text(&buffer);
+
+    assert!(
+        text.contains("ASK #7"),
+        "the composer must name the shell run the next submission answers. Rendered:\n{text}"
+    );
+    assert!(
+        text.contains("Ask about shell run 7"),
+        "the empty composer must say what the next submission asks. Rendered:\n{text}"
+    );
+    assert!(
+        footer.contains("Enter ask about shell run 7"),
+        "the footer must state what Enter does: {footer:?}"
+    );
+    assert!(
+        footer.contains("Esc cancel"),
+        "the notice must name the cancel key: {footer:?}"
+    );
+    assert!(
+        app.messages_state.toasts.is_empty(),
+        "the composer affordance carries the armed ask without a toast"
     );
 }
 
@@ -1304,13 +1492,7 @@ fn a_collapsed_tasks_overlay_reserves_nothing() {
     );
 }
 
-/// Regression: an expanded-but-empty overlay must still claim a row.
-///
-/// The renderer has a "Nothing pending" line for exactly this state, but it
-/// could never paint: `tasks_strip_height` returned 0, so no rows were carved,
-/// so `frame_plan.tasks` was `None`, so `render_tasks_strip` returned before reaching
-/// it. `Shift+T` was therefore a silently dead key on an idle session — which is
-/// the first thing a user tries when they go looking for the feature.
+/// An expanded empty task overlay reserves a row for "Nothing pending".
 #[test]
 fn an_expanded_but_empty_tasks_overlay_confirms_the_key_worked() {
     let mut app = test_app();
@@ -1344,14 +1526,8 @@ fn an_expanded_but_empty_tasks_overlay_confirms_the_key_worked() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Subagent tabs
+// Subagent tabs
 // ---------------------------------------------------------------------------
-//
-// Opening a subagent used to be a single slot: one `Option`, no way to keep two
-// runs side by side, no way to see how many were open. The tab set fixes both,
-// and the tests below pin the parts that are easy to get subtly wrong: the
-// cycle wrap, the capacity refusal, the "subject left the snapshot" terminal
-// state, and the one-row bar's width arithmetic.
 
 fn subagent(task_id: &str, name: &str, status: &str) -> SubagentRow {
     SubagentRow {
@@ -1379,7 +1555,7 @@ fn described_subagent(task_id: &str, name: &str, status: &str) -> SubagentRow {
     }
 }
 
-/// C005: the subagent tab is the one surface that carries Task **and** Agent.
+/// The subagent tab is the one surface that carries Task **and** Agent.
 ///
 /// That is what lets the one-line rows spend their single slot on the
 /// descriptor without losing the task, so the trade only holds while the tab
@@ -1958,7 +2134,7 @@ fn the_overlay_cursor_never_rests_on_a_row_that_was_truncated_away() {
     }
 }
 
-// ── C007: addressing the composer to a running subagent ─────────────
+// ── Addressing the composer to a running subagent ───────────────────
 
 /// Arm one row, the way `/subagent-send <task id>` does.
 fn armed_to(app: &mut App, task_id: &str) -> bool {
@@ -2088,19 +2264,8 @@ fn the_off_form_clears_the_addressee() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Tab surface ownership
+// Tab surface ownership: one opaque viewport per active surface.
 // ---------------------------------------------------------------------------
-//
-// The subagent view used to be drawn *over* the transcript rather than
-// *instead of* it: the transcript was painted first, and the subagent's own
-// text was then painted on top of it, so a reader looking at a subagent saw
-// the main conversation showing through the subagent's view and in the
-// viewport's last column. The tab strip row was painted foreground-only over
-// a row carved out of the viewport, which made it the one surface in the TUI
-// with no background at all.
-//
-// These tests pin the ownership: one surface, one rect, and no transparent
-// cell anywhere in the main buffer.
 
 /// Short tokens the transcript prints, spread across its one line.
 ///
@@ -2125,7 +2290,7 @@ fn transcript_marker() -> String {
 /// for "the tab body is on screen".
 const TAB_ONLY_TEXT: &str = "Map the auth flow";
 
-/// A space-free token, used to push the tab's own text to the rect's edge.
+/// A space-free token pushes the tab's own text to the rect's edge.
 ///
 /// It has to be space-free: a word wrapper breaks at spaces, and a description
 /// made of ordinary words would leave the last column empty however long the
@@ -2236,20 +2401,14 @@ fn with_no_tab_open_the_transcript_still_renders() {
     );
 }
 
-/// The viewport rect is filled to its edge.
-///
-/// The paragraph used to be one column narrower than the rect, and the rect
-/// had no background of its own, so the last column showed whatever was behind
-/// it — the transcript's scrollbar. A description with no spaces in it cannot
-/// be word-wrapped short of the edge: it lands on one line, and the buffer
-/// clips it at the rect's right border, so the subagent's own text reaches
-/// the final column.
+/// The viewport paragraph fills the final column and paints its own
+/// background, rather than exposing the transcript scrollbar.
 #[test]
 fn the_subagent_view_fills_the_viewport_to_its_last_column() {
     let mut app = app_with_transcript_marker();
     let rows = vec![SubagentRow {
         transcript: None,
-        description: EDGE_FILLER.repeat(40),
+        description: EDGE_FILLER.repeat(10),
         ..tabbed_subagent()
     }];
     seed_projection_with_subagents(&mut app, &rows);
@@ -2266,6 +2425,14 @@ fn the_subagent_view_fills_the_viewport_to_its_last_column() {
     assert!(
         column.chars().any(|c| EDGE_FILLER.contains(c)),
         "the subagent's own text never reaches the last column of the viewport: {column:?}"
+    );
+    assert_eq!(
+        app.ui_state
+            .subagents
+            .active_tab()
+            .and_then(|tab| tab.scroll_max),
+        Some(0),
+        "short content has no scroll extent and paints no scrollbar gutter"
     );
 }
 

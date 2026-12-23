@@ -1,17 +1,6 @@
 //! Restart coordination for LSP clients.
-//!
-//! **Cancellation is intent, not completion.** `cancel_restart_ownership`
-//! signals intent through the lease's cancellation token but does NOT remove
-//! the ownership entry. The entry stays installed until the in-flight owner
-//! explicitly releases the lease, and that release **first removes the entry
-//! and then broadcasts** [`RestartCompletion::Finished`]. That
-//! remove-before-signal ordering is the single synchronization boundary: a
-//! waiter that observes `Finished` is guaranteed the slot is free, so a new
-//! acquisition may proceed immediately.
-//!
-//! The coordinator never reconstructs a hard-coded `src/lib.rs` path: it
-//! uses the persisted [`LspClientDescriptor`] and the currently open
-//! document registry to pick a seed file.
+//! Cancellation is intent, not completion: remove the owner entry before sending `Finished`.
+//! Recreate clients from persisted descriptors and currently open documents.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -35,9 +24,7 @@ use crate::service::ReadinessResult;
 #[cfg(test)]
 use crate::runtime::LspProcessRuntime;
 
-/// Service lifecycle phase. Mirrors the private enum in
-/// `service.rs` so the coordinator can reason about cancellation
-/// without depending on private types.
+/// Lifecycle phase exposed to restart coordination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServicePhase {
     Running,
@@ -47,107 +34,38 @@ pub enum ServicePhase {
 
 // ── Restart ownership: per-key serialization ────────────────────────
 
-/// Lifecycle signal broadcast by an owner when its restart
-/// coordinator has finished executing.
-///
-/// Distinguishes *cancellation* (the lease token was fired by a
-/// caller that wanted the in-flight work to abort) from
-/// *completion* (the coordinator exited — successfully, with an
-/// error, or by observing the cancellation and unwinding). The
-/// supervisor and manual supersession code paths use the
-/// completion channel to wait for an existing owner before
-/// granting a new lease, so a delayed in-flight coordinator
-/// cannot be silently overwritten by a fresher owner.
-///
-/// `Finished` is emitted **only after** the owner-ID-matched
-/// control entry has been removed from the per-key map. The
-/// remove-before-signal ordering makes `Finished` the single
-/// synchronization boundary: any waiter that observes the
-/// transition is guaranteed the slot is free and may
-/// immediately re-acquire.
+/// Restart completion state; `Finished` is sent only after the owner entry is removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestartCompletion {
-    /// Owner is still running. Initial value of the
-    /// completion channel when the lease is created.
+    /// Owner is still running.
     Running,
-    /// Owner has exited AND the slot has been released. The
-    /// supervisor / manual supersession path uses this signal
-    /// to know it is safe to grant a new lease — no additional
-    /// slot-free verification is required.
+    /// Owner exited and released its slot.
     Finished,
 }
 
-/// Per-key restart ownership token.
-///
-/// One owner at a time per key. Owners must cancel their token
-/// (or drop the lease) when finished. Concurrent acquisitions
-/// from the same key resolve deterministically — the first
-/// caller wins and others observe `AlreadyInProgress`.
-///
-/// Cancellation is **intent**, not completion. A caller that
-/// cancels the token observes the cancellation through the
-/// shared [`RestartTaskControl::completion`] receiver — when it
-/// transitions to [`RestartCompletion::Finished`], the owner is
-/// guaranteed to have unwound **and the slot to be free**
-/// (the entry has been removed before the broadcast, so the
-/// single transition is the only synchronization boundary a
-/// waiter needs).
+/// Per-key restart owner. Cancellation does not release the slot; `Finished` does.
 #[derive(Debug, Clone)]
 pub struct RestartTaskControl {
-    /// Monotonic owner id. Used by [`RestartLease`] to ensure
-    /// cleanup only removes its own entry.
+    /// Monotonic owner id for cleanup matching.
     pub owner_id: u64,
-    /// Trigger type recorded for diagnostics.
+    /// Restart trigger recorded for diagnostics.
     pub trigger: RestartTrigger,
-    /// Cancellation token shared with the coordinator. Cancelling
-    /// the lease wakes the in-progress restart so it can abort
-    /// cleanly (e.g. when a manual restart supersedes an
-    /// automatic one).
+    /// Cancellation signal shared with the coordinator.
     pub token: CancellationToken,
-    /// Watch receiver exposed by the owning coordinator. The
-    /// supervisor and manual supersession paths clone this
-    /// receiver to wait for the owner's actual completion before
-    /// granting a new lease — cancellation of the token is not
-    /// sufficient, because a cancelled coordinator may still be
-    /// unwinding (reaping a published replacement, terminating
-    /// an unpublished replacement, etc).
+    /// Completion receiver; cancellation alone does not release the slot.
     pub completion: tokio::sync::watch::Receiver<RestartCompletion>,
 }
 
-/// Outcome of an attempt to acquire per-key restart ownership.
+/// Result of acquiring per-key restart ownership.
 #[derive(Debug)]
 pub enum RestartLeaseAcquisition {
-    /// Ownership was granted. The lease must be released (via
-    /// `release` or `Drop`) when the owner is finished.
+    /// Ownership was granted; release the lease when the owner finishes.
     Acquired(RestartLease),
-    /// Another restart for the same key is already in progress.
-    /// The existing owner remains the only coordinator for the
-    /// key. The semantics depend on the trigger type:
-    /// - `Automatic`: the existing restart counts as this one.
-    ///   Callers should treat the request as already handled.
-    /// - `Manual`: a manual restart that loses the race to
-    ///   another manual call is rejected so callers can
-    ///   distinguish "in progress" from "done".
+    /// Another owner holds the slot; automatic triggers coalesce and manual triggers report the collision.
     AlreadyInProgress { existing_trigger: RestartTrigger },
 }
 
-/// RAII guard for restart ownership. The `Drop` impl is a
-/// safety fallback that releases the lease via a spawned async
-/// task; production ownership paths MUST call
-/// [`RestartLease::release`] and `.await` it to obtain a
-/// deterministic completion point.
-///
-/// The lease also owns the completion-channel sender used to
-/// signal that the owning coordinator has fully exited. The
-/// sender is moved out of the lease on `release` / `Drop` and
-/// sends [`RestartCompletion::Finished`] **only after** the
-/// owner-ID-matched control entry has been removed from the
-/// per-key map. This remove-before-signal ordering is the
-/// single synchronization boundary: any waiter that observes
-/// `Finished` is guaranteed the slot is free.
-///
-/// Cancellation of the lease token does **not** send `Finished`
-/// — see [`RestartTaskControl`] for the rationale.
+/// RAII guard for per-key restart ownership. Await `release` for deterministic completion; `Drop` is a safety fallback.
 pub struct RestartLease {
     key: String,
     owner_id: u64,
@@ -180,55 +98,9 @@ impl RestartLease {
         self.try_lock_control().map(|c| c.token)
     }
 
-    /// Explicitly release the lease. Idempotent. Returns true if
-    /// the lease was released by this call.
-    ///
-    /// ## Release-ordering invariant (Pass 11, final closure)
-    ///
-    /// On release the lease **first** removes the owner-ID-matched
-    /// control entry from the per-key map and **only then** sends
-    /// [`RestartCompletion::Finished`] on the completion channel.
-    /// This ordering is the synchronization boundary: any waiter
-    /// that observes `Finished` is guaranteed that the slot has
-    /// already been released and a new acquisition may proceed
-    /// immediately. Lock contention cannot produce a false
-    /// `InitializationCancelled` result after a successful owner
-    /// completion.
-    ///
-    /// Waiters use the completion signal as the single source of
-    /// truth — there is no separate `verify_slot_free` post-check
-    /// (the slot is provably free because the removal happened
-    /// *before* the broadcast).
-    ///
-    /// ## Async cancellation safety (Pass 12, final cleanup)
-    ///
-    /// `release` is cancellation-safe across task abort and
-    /// future drop. The `released` flag is committed **only
-    /// after** the async ownership-map lock is acquired and
-    /// while we still hold the lock. While the future is
-    /// suspended on the lock await, `released` is `false` so the
-    /// `Drop` fallback remains armed. Once the lock is acquired
-    /// the entire critical section — flag commit, slot removal,
-    /// lock release, completion broadcast — runs synchronously
-    /// without any further await points. Cancelling the future
-    /// after lock acquisition cannot interrupt the critical
-    /// section; either the whole sequence completes or, if the
-    /// future is dropped *between* the lock await and the flag
-    /// commit, the `Drop` fallback runs with `released == false`
-    /// and removes the slot under a fresh lock acquisition.
-    /// Either way the slot is removed and a `Finished` signal
-    /// is delivered (or, if removal was skipped because the
-    /// entry is absent or owned by a newer owner, the broadcast
-    /// is suppressed and the waiter observes channel closure
-    /// as an invariant failure).
-    ///
-    /// Production ownership paths MUST call this (and `.await`
-    /// it) instead of relying on `Drop`. `Drop` is a safety
-    /// fallback that spawns an async cleanup task preserving the
-    /// same remove-before-signal ordering; it exists only for
-    /// panic / early-return safety, and for the
-    /// abort-while-blocked-on-lock cancellation scenario
-    /// documented above.
+    /// Explicitly release the lease; returns true when this call removes its matching owner entry.
+    /// Removes the owner entry before sending `Finished`. If waiting for the lock is cancelled, `Drop` remains armed.
+    /// Production callers must await this method for deterministic completion.
     pub async fn release(mut self) -> bool {
         self.release_async().await
     }
@@ -241,23 +113,11 @@ impl RestartLease {
         let key = self.key.clone();
         let owner_id = self.owner_id;
 
-        // Remove the owner-ID-matched control entry from the
-        // per-key map. The flag commit and the removal happen
-        // *inside* the lock block so a future cancelled while
-        // waiting on the lock still sees `released == false`
-        // and triggers the `Drop` safety fallback. There are no
-        // further await points after the flag commit below, so
-        // a cancellation that fires after lock acquisition
-        // cannot interrupt the critical section.
+        // Commit release under the lock; no await follows the flag change.
         let removed = {
             let mut map = self.restart_tasks.lock().await;
 
-            // Commit the release-state flag inside the lock
-            // block. From this point onward the critical
-            // section is synchronous — no awaits — so once
-            // `released` is `true` the slot removal and
-            // completion broadcast cannot be interrupted by
-            // task abort or future drop.
+            // No await follows this flag commit, so removal cannot be interrupted.
             self.released = true;
 
             match map.get(&key) {
@@ -269,20 +129,13 @@ impl RestartLease {
             }
         };
 
-        // Only after the slot is provably free do we broadcast
-        // `Finished`. If removal was skipped (entry absent or
-        // owned by a newer owner) we deliberately do NOT send
-        // `Finished`: doing so would lie about the slot state
-        // and could let a new acquisition race an in-flight
-        // coordinator.
+        // Notify waiters only after removing the matching owner entry.
         if removed {
             if let Some(tx) = self.completion_tx.take() {
                 let _ = tx.send(RestartCompletion::Finished);
             }
         } else {
-            // Drop the sender without sending. The detached
-            // receiver held by any waiter will see channel
-            // closure and treat it as an invariant failure.
+            // A closed channel indicates the slot was not safely released.
             let _ = self.completion_tx.take();
         }
 
@@ -299,42 +152,11 @@ impl RestartLease {
 
 impl Drop for RestartLease {
     fn drop(&mut self) {
-        // Safety fallback. Production ownership paths MUST
-        // `await` `release` directly; `Drop` exists to
-        // guarantee the slot is not leaked when the caller
-        // forgets the explicit release, AND — critically —
-        // when the explicit `release` future is cancelled or
-        // its task is aborted while suspended on the
-        // ownership-map lock. The async release path commits
-        // `released = true` only after lock acquisition, so
-        // the cancellation-while-blocked scenario leaves
-        // `released == false` and routes cleanup here.
-        //
-        // Concrete triggers that fall through to this Drop:
-        //
-        // 1. Caller forgot to `await` `release` (panic /
-        //    early-return safety).
-        // 2. The `release` future is dropped at any await
-        //    point — typically the map-lock acquisition —
-        //    before `released` is committed. The future's
-        //    local state is gone but `self` is intact with
-        //    `released == false`.
-        // 3. The spawned release task is aborted (via
-        //    `JoinHandle::abort`) while blocked on the
-        //    ownership-map lock.
-        //
-        // We must not move `self` out of `&mut self`, so the
-        // fallback clones the fields it needs and lets the
-        // original `self` continue to drop naturally. The
-        // spawned cleanup task runs the same remove-before-
-        // signal ordering so waiters observe `Finished` only
-        // after the slot is provably free.
+        // Drop is a fallback for forgotten release or cancellation while waiting for the ownership lock.
         if self.released {
             return;
         }
-        // Mark `self.released` so a hypothetical subsequent
-        // call to `release_async` (impossible because we
-        // already moved self) does not re-enter.
+
         self.released = true;
         let key = self.key.clone();
         let owner_id = self.owner_id;
@@ -356,9 +178,7 @@ impl Drop for RestartLease {
                     let _ = tx.send(RestartCompletion::Finished);
                 }
             }
-            // If removal was skipped, dropping the sender lets
-            // any waiter observe channel closure (an
-            // invariant-failure signal in the new semantics).
+            // A closed channel indicates the owner entry was not removed.
         });
     }
 }
@@ -367,13 +187,7 @@ impl Drop for RestartLease {
 /// code owns one of these in `LspService`.
 pub type RestartTaskMap = Arc<Mutex<HashMap<String, RestartTaskControl>>>;
 
-/// Persisted per-client descriptor that fully describes how to
-/// (re)create the client.
-///
-/// Populated on first publish from the server definition, the user
-/// config rule, the resolved launch spec, and the compatibility
-/// profile. Read by the restart coordinator to seed a new client
-/// without re-detecting language or project root.
+/// Persisted inputs for recreating a client without re-detecting its language or project root.
 #[derive(Debug, Clone)]
 pub struct LspClientDescriptor {
     /// The client key (`"{root}:{server_id}"`).
@@ -395,35 +209,13 @@ pub struct LspClientDescriptor {
     pub readiness_policy: LspReadinessPolicy,
     /// Restart policy for the server.
     pub restart_policy: LspRestartPolicy,
-    /// Seed file path. On first publish this is the file used to
-    /// bootstrap the client. The coordinator overwrites this with
-    /// the first currently open document for the key (if any)
-    /// before calling `reinit_fn`.
+    /// Bootstrap file; the coordinator prefers the first currently open document before reinitialization.
     pub seed_file: Option<PathBuf>,
 }
 
 impl LspClientDescriptor {
-    /// Build a descriptor from the resolved launch spec, server id,
-    /// root, and user-provided config. Resolves the compatibility
-    /// profile via `compatibility::profile_for_server` and applies
-    /// the priority order:
-    ///
-    /// 1. Explicit user config (`user_initialization`,
-    ///    `user_workspace_configuration`) wins over profile defaults.
-    /// 2. Profile default (`profile.initialization_options`,
-    ///    `profile.workspace_configuration`) wins over server
-    ///    definition defaults.
-    /// 3. Server definition default (the empty value when no
-    ///    profile is registered).
-    ///
-    /// For readiness and restart policies the profile default is
-    /// used. Use [`Self::from_resolved`] when the caller has
-    /// already validated a user `[lsp.<server>.restart]` TOML
-    /// override and wants to thread the resolved
-    /// [`LspRestartPolicy`] through verbatim (Pass 8 — the
-    /// production path in `LspService::publish_client` validates
-    /// the override via `LspRestartPolicyConfig::try_to_domain`
-    /// and uses `from_resolved`).
+    /// Build a descriptor using user overrides, profile defaults, then server defaults.
+    /// Use `from_resolved` to preserve a validated user restart policy.
     pub fn from_profile(
         key: String,
         server_id: impl Into<String>,
@@ -469,7 +261,7 @@ impl LspClientDescriptor {
         }
     }
 
-    /// Pass 8 — Build a descriptor with explicit, fully-resolved
+    /// Build a descriptor with explicit, fully-resolved
     /// `readiness_policy` and `restart_policy`. Use this when
     /// the caller has already validated user overrides via
     /// [`crate::config::LspRestartPolicyConfig::try_to_domain`]
@@ -613,25 +405,7 @@ pub async fn acquire_restart_ownership(
     })
 }
 
-/// Cancel any active restart ownership for `key`. Used by
-/// shutdown to ensure in-flight coordinators see the
-/// cancellation token before they publish.
-///
-/// Pass 1 (Phase 3 final closure) — Cancellation is **intent**,
-/// not completion. The ownership entry remains installed in
-/// `restart_tasks` until the in-flight owner explicitly
-/// releases the lease (which removes the entry and broadcasts
-/// [`RestartCompletion::Finished`]). Removing the entry here
-/// would expose a window in which the in-flight coordinator is
-/// still unwinding while a new caller has already acquired the
-/// slot; that violates the invariant that the slot is
-/// exclusive until owner completion.
-///
-/// Returns a [`RestartOwnerWaiter`] that resolves when the
-/// in-flight owner (if any) signals
-/// [`RestartCompletion::Finished`]. Callers SHOULD await the
-/// waiter under a bounded timeout so a hung coordinator cannot
-/// stall shutdown or manual supersession.
+/// Cancel the active owner without releasing its slot; return a waiter for bounded completion.
 pub async fn cancel_restart_ownership(
     restart_tasks: &RestartTaskMap,
     key: &str,
@@ -648,44 +422,11 @@ pub async fn cancel_restart_ownership(
     })
 }
 
-/// Waiter for an in-flight restart owner's completion signal.
-/// Constructed by [`cancel_restart_ownership`]. Drop the waiter
-/// to detach; `wait` is the only blocking operation.
-///
-/// ## Pass 11 (Phase 3 final closure) — Completion signal is the
-/// single synchronization boundary.
-///
-/// `Finished` is broadcast **only after** the owner-ID-matched
-/// control entry has been removed from the per-key map, so the
-/// completion transition is sufficient proof that the slot is
-/// free. `wait` therefore uses the watch channel as the single
-/// source of truth — there is no separate slot-free post-check.
-///
-/// Outcomes:
-/// - [`RestartCompletion::Finished`] observed → return `Ok(())`.
-/// - Watch sender dropped without `Finished` → return
-///   `Err(LspError::InitializationCancelled)`. This is an
-///   invariant failure (the lease was dropped without an
-///   explicit release, or the owner panicked mid-flight) and
-///   the caller MUST NOT grant a new lease because the
-///   in-flight owner may still be unwinding.
-/// - `timeout` elapsed → return
-///   `Err(LspError::InitializationCancelled)` for the same
-///   reason.
-///
-/// `owner_id` is retained for diagnostics — both error variants
-/// returned from [`Self::wait`] include the id so the caller can
-/// correlate the failure with the in-flight owner.
+/// Wait handle for a cancelled restart owner. `Finished` proves the slot is free; a closed channel or timeout does not.
 pub struct RestartOwnerWaiter {
-    /// Owner id of the in-flight owner at the moment the
-    /// cancellation was signalled. Surfaced in waiter error
-    /// messages so callers can correlate the failure with the
-    /// specific in-flight coordinator.
+    /// Owner id included in waiter errors.
     owner_id: u64,
-    /// Watch receiver cloned from the in-flight control entry.
-    /// When this transitions to [`RestartCompletion::Finished`]
-    /// the slot is provably free (Pass 11 remove-before-signal
-    /// ordering) and the caller may re-acquire immediately.
+    /// Completion receiver; `Finished` means the slot is free.
     completion: tokio::sync::watch::Receiver<RestartCompletion>,
 }
 
@@ -708,28 +449,7 @@ impl RestartOwnerWaiter {
         *self.completion.borrow() == RestartCompletion::Finished
     }
 
-    /// Wait for the in-flight owner to signal
-    /// [`RestartCompletion::Finished`], bounded by `timeout`.
-    ///
-    /// ## Pass 11 (Phase 3 final closure) — completion signal is
-    /// the single synchronization boundary
-    ///
-    /// `wait` returns `Ok(())` as soon as `Finished` is observed.
-    /// Because `Finished` is broadcast only after the slot has
-    /// been removed, no additional slot-free verification is
-    /// required and lock scheduling cannot produce a false
-    /// `InitializationCancelled` after a successful owner
-    /// completion.
-    ///
-    /// Channel closure without `Finished` is treated as an
-    /// invariant failure (the lease was dropped without an
-    /// explicit release, or the owner panicked mid-flight) and
-    /// the caller receives
-    /// `Err(LspError::InitializationCancelled)`. The caller
-    /// MUST NOT grant a new lease in that case. Both error
-    /// variants embed the in-flight owner's `owner_id` so the
-    /// caller can correlate the failure with the original
-    /// coordinator.
+    /// Wait up to `timeout` for `Finished`; a closed channel or timeout leaves slot availability unproven.
     pub async fn wait(self, timeout: std::time::Duration) -> Result<(), crate::error::LspError> {
         let RestartOwnerWaiter {
             owner_id,
@@ -766,28 +486,7 @@ impl RestartOwnerWaiter {
     }
 }
 
-/// The surface a service must expose to drive the restart
-/// coordinator.
-///
-/// Implementations are responsible for the underlying lock
-/// discipline and per-state side effects. The coordinator only
-/// reads/writes the fields it needs and never holds service-internal
-/// locks across `await` points.
-///
-/// `OperationalServerState` is intentionally hidden behind this
-/// trait: the coordinator only needs the public
-/// [`LspOperationalState`] transitions and a small accessor for
-/// `restart_attempts`.
-///
-/// `async fn` in trait is fine here: the trait is consumed only
-/// by the production `LspService` and the test mock in this
-/// crate, both of which already require `Send`. The implicit
-/// `Send` bound matches the `reinit_fn` `BoxFuture` signature.
-/// Type alias for the runtime map shape the coordinator
-/// expects. The production `LspService` uses
-/// `Arc<Mutex<HashMap<String, RuntimeEntry>>>`; the mock uses
-/// the same shape. The coordinator only ever calls
-/// `terminate_unpublished_runtime` (Pass 4) with this map.
+/// Service operations required by the restart coordinator.
 pub(crate) type SharedRuntimeMap = Arc<Mutex<HashMap<String, crate::service::RuntimeEntry>>>;
 
 #[allow(async_fn_in_trait)]
@@ -801,7 +500,7 @@ pub trait RestartShared {
     /// Return a reference to the open-document registry.
     fn document_registry(&self) -> &Arc<OpenDocumentRegistry>;
 
-    /// Return a reference to the runtime map. Pass 4 — Used
+    /// Return the runtime map used for cancellation cleanup.
     /// by the coordinator's post-spawn cancellation cleanup
     /// to terminate and reap an unpublished replacement
     /// runtime.
@@ -821,7 +520,7 @@ pub trait RestartShared {
     /// from the coordinator's perspective). The
     /// `restart_client_coordinator` calls this exactly once per
     /// restart attempt and threads the result through the
-    /// reinit closure so generation is owned by a single
+    /// reinitialization callback so generation has a single
     /// decision point.
     async fn next_generation_for_key(&self, key: &str) -> u64;
 
@@ -895,81 +594,11 @@ pub trait RestartShared {
     async fn wait_for_readiness(&self, key: &str, policy: &LspReadinessPolicy) -> ReadinessResult;
 }
 
-/// Run the restart coordinator. See the module docs for the
-/// full algorithm.
-///
-/// ## Pass 11 — Attempt reservation
-///
-/// The coordinator now reserves each restart attempt through
-/// [`RestartShared::reserve_restart_attempt`], which atomically
-/// checks the budget and increments the counter under one lock.
-/// The caller no longer pre-increments `restart_attempts`; the
-/// helper enforces "exactly N replacement launches for N
-/// configured attempts". An exhausted reservation is rejected
-/// with [`LspError::LaunchFailed`] before any spawn occurs.
-///
-/// ## Cancellation
-///
-/// The optional `lease_token` is checked at every cancellation
-/// boundary (before backoff, during backoff sleep chunks,
-/// before spawn, immediately after spawn, before publication,
-/// before document replay, before readiness). When the token
-/// fires, the coordinator aborts with
-/// [`LspError::InitializationCancelled`].
-///
-/// ## Generation safety
-///
-/// On entry the coordinator captures `expected_generation` from
-/// the shared `RestartShared` impl; if a newer generation is
-/// observed at any boundary the coordinator aborts with
-/// [`LspError::ServerRestarted`] so a concurrent restart cannot
-/// stomp a fresher publication.
-///
-/// ## Readiness
-///
-/// After a successful reinit, replay, and diagnostic install,
-/// the coordinator executes the descriptor's
-/// [`LspReadinessPolicy`] via the shared service. Only after
-/// the policy resolves (Ready, Degraded, or client missing)
-/// does the coordinator transition to `Ready` or `Degraded`
-/// and set `last_healthy_at`.
-///
-/// ## Diagnostics provenance
-///
-/// The coordinator installs retained diagnostics on the new
-/// client BEFORE the first `publishDiagnostics` from the new
-/// server overwrites them. The retained entries keep their
-/// original `server_generation` and `post_restart` metadata;
-/// the freshness classifier derives `Stale` from the
-/// `server_generation != current_client_generation` comparison,
-/// not from destructive metadata rewrite. The coordinator does
-/// NOT call `mark_diagnostics_stale_for_key` (Pass 9 — the
-/// rewrite would destroy provenance).
-///
-/// Structured replacement handle returned by the reinit
-/// closure. Pass 4 — The previous closure returned a bare
-/// `Arc<LspClient>`; if the coordinator was cancelled
-/// between spawn and publication it could not terminate the
-/// replacement process because it had no handle to the
-/// runtime. `UnpublishedReplacement` carries the freshly-built
-/// client, the generation the closure was asked to publish, and
-/// a `runtime_installed` flag so the coordinator's cleanup
-/// paths can decide whether to call the runtime-termination
-/// helper or simply remove the unpublished client.
-///
-/// See `architecture/lsp.md` for the full contract.
+/// Replacement client and generation used for cancellation cleanup.
 pub struct UnpublishedReplacement {
-    /// The newly-built client (not yet published to the live
-    /// clients map from the coordinator's perspective). The
-    /// reinit closure is free to insert it into the live map
-    /// optimistically; the coordinator treats that as a
-    /// published replacement and only uses this value to
-    /// identify the exact replacement on cancellation.
+    /// Replacement client to identify and clean up on cancellation.
     pub client: Arc<LspClient>,
-    /// The replacement generation the closure published. The
-    /// coordinator uses this as a generation-scoped cleanup
-    /// key so cancellation never removes a *newer* client's
-    /// entry from the live map.
+    /// Generation key for cancellation cleanup.
     pub generation: u64,
 }
 
@@ -982,40 +611,8 @@ impl std::fmt::Debug for UnpublishedReplacement {
     }
 }
 
-/// The coordinator owns replacement generation selection.
-/// `next_generation_for_key` is called exactly once per restart
-/// attempt and the result is threaded through the reinit closure
-/// so generation is owned by a single decision point. The
-/// reinit closure MUST NOT calculate generation independently.
-///
-/// Pass 4 — The reinit closure returns
-/// [`UnpublishedReplacement`] instead of a bare `Arc<LspClient>`.
-/// The structured value carries the exact replacement
-/// generation so the coordinator's post-spawn cancellation
-/// paths can:
-/// 1. Terminate the unpublished replacement runtime (Pass 4
-///    invariant: no cancelled replacement survives untracked).
-/// 2. Remove the unpublished client from the clients map
-///    only when its bound generation matches (Pass 4
-///    invariant: cancellation does not remove a newer client).
-///
-/// Pass 6 — Result of a restart attempt. The coordinator
-/// distinguishes a fully healthy replacement from a *live*
-/// degraded replacement so callers can log degraded outcomes
-/// distinctly and not report "restart failed" when the
-/// client is actually operational.
-///
-/// Semantics:
-/// - `Ready` — replacement is published, marked operational,
-///   and reached its readiness policy. `last_healthy_at` is
-///   updated.
-/// - `Degraded { reason }` — replacement is published and
-///   marked operational, but the readiness policy timed out.
-///   The live client remains usable; `last_healthy_at` is
-///   NOT updated (a degraded restart does not earn a fresh
-///   restart budget). The consumed restart attempt remains
-///   consumed; a later process exit continues from the
-///   existing budget.
+/// Replacement generation is selected once by the coordinator.
+/// A restart returns `Ready` or a live `Degraded` client; degraded readiness does not reset the restart budget.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestartOutcome {
     Ready,
@@ -1071,23 +668,16 @@ where
         descriptor.seed_file = Some(descriptor.root.clone());
     }
 
-    // Pass 6 — Transfer and Classify Diagnostics Across
-    // Restart. The caller passes the snapshot via
-    // `retained_diagnostics_input`. When None (e.g. an
-    // automatic restart where the caller has not yet taken
-    // the snapshot), capture it here from the live client map.
-    // The snapshot is captured BEFORE the reinit so it is
-    // taken from the not-yet-removed old client.
+    // Snapshot retained diagnostics before reinit, using the live client when
+    // the caller did not supply one.
     let retained_diagnostics: HashMap<String, DiagnosticCacheEntry> =
         match retained_diagnostics_input {
             Some(map) => map,
             None => shared.snapshot_diagnostics_for_restart(key).await,
         };
 
-    // Pass 11 — Exact attempt budget. Each spawn reserves one
-    // attempt through `reserve_restart_attempt`. The check +
-    // increment happen under one lock so a rapid sequence of
-    // reservations cannot exceed `max_attempts`.
+    // Reserve each attempt atomically so concurrent reservations cannot exceed
+    // `max_attempts`.
     let mut effective_attempt: u32;
     loop {
         // ── Cancellation: lease token (manual supersession,
@@ -1169,11 +759,11 @@ where
 
         // Compute the replacement generation BEFORE invoking the
         // reinit. The coordinator is the single decision point for
-        // generation; the reinit closure receives the value and
+        // generation; the callback receives the value and
         // does not calculate it.
         let new_generation = shared.next_generation_for_key(key).await;
 
-        // Try the reinit. The closure returns a structured
+        // Invoke the callback, which returns a structured
         // `UnpublishedReplacement` so the coordinator can
         // terminate and reap the replacement deterministically
         // on cancellation between spawn and publication.
@@ -1185,17 +775,8 @@ where
                 // ── Cancellation: re-check after spawn.
                 if let Some(token) = lease_token.as_ref() {
                     if token.is_cancelled() {
-                        // Pass 4 — Cancelled after spawn but
-                        // before publication. The replacement
-                        // runtime is now installed in the
-                        // runtime_map (Pass 4 contract). The
-                        // coordinator MUST terminate it and
-                        // ensure the unpublished client is
-                        // removed from the clients map. The
-                        // client may already have been inserted
-                        // optimistically by the closure body;
-                        // we remove it only if its bound
-                        // generation still matches.
+                        // Before publication, cancellation must remove the client and terminate
+                        // its runtime, guarded by the replacement generation.
                         warn!(
                             key,
                             generation = replacement_generation,
@@ -1231,7 +812,7 @@ where
                 }
 
                 // Publish: store the new client in the live map
-                // (the closure may have done this optimistically;
+                // (the callback may have published this already;
                 // re-inserting with the same `Arc` is a no-op for
                 // the map entry and harmless).
                 {
@@ -1239,34 +820,16 @@ where
                     clients.insert(key.to_string(), client.clone());
                 }
 
-                // Pass 9 — Install the retained diagnostics
-                // (captured from the old client BEFORE the
-                // reinit) on the new client. The
-                // `install_retained_diagnostics` method
-                // preserves the OLD `server_generation` and
-                // `post_restart` flags; only a new
-                // `publishDiagnostics` from the new server
-                // overwrites them. The freshness classifier
-                // returns `Stale` because the retained entry's
-                // `server_generation` differs from
-                // `new_generation` (Pass 9 — freshness is
-                // derived, not encoded by destructive
-                // rewrite).
+                // Retained diagnostics keep their original generation and provenance; the
+                // freshness classifier derives `Stale` from the generation mismatch.
                 if !retained_diagnostics.is_empty() {
                     client
                         .install_retained_diagnostics("restart", retained_diagnostics.clone())
                         .await;
                 }
 
-                // ── Publication boundary (Pass 3, Phase 3 final
-                //    closure). Once the replacement client is
-                //    installed in the live clients map and
-                //    retained diagnostics are installed, the
-                //    replacement is VISIBLE to other readers.
-                //    Removing a visible replacement can disrupt
-                //    concurrent readers, so the coordinator MUST
-                //    NOT abort after this point on a lease-token
-                //    cancellation.
+                // Publication boundary: once the client and retained diagnostics are visible,
+                // cancellation must not remove the replacement from concurrent readers.
                 if let Some(token) = lease_token.as_ref() {
                     if token.is_cancelled() {
                         debug!(
@@ -1291,11 +854,7 @@ where
                     return Err(replay_err);
                 }
 
-                // Pass 4 — Apply readiness policy. The replacement
-                // must reach the configured readiness condition
-                // before being marked Ready. Cold start and restart
-                // share the same readiness helper so behavior is
-                // consistent across the two paths.
+                // Mark the replacement Ready only after it reaches the configured condition.
                 let readiness = shared
                     .wait_for_readiness(key, &descriptor.readiness_policy)
                     .await;
@@ -1325,13 +884,8 @@ where
                         {
                             warn!(key, error = %e, "failed to transition to Degraded");
                         }
-                        // Pass 6 — Degraded is a live outcome. The
-                        // consumed restart attempt remains
-                        // consumed (the reservation already
-                        // incremented the counter). The client
-                        // stays published. Do NOT set
-                        // last_healthy_at — a degraded restart
-                        // does not earn a fresh restart budget.
+                        // Degraded is live: keep the client and consumed attempt, but do not
+                        // reset `last_healthy_at` or grant a fresh restart budget.
                         info!(
                             server = %descriptor.server_id,
                             root = %descriptor.root.display(),
@@ -1372,10 +926,6 @@ where
                     error = %e,
                     "restart attempt failed; will retry"
                 );
-                // Pass 11 — attempt already consumed; the
-                // reservation helper incremented the counter.
-                // The loop continues until `reserve_restart_attempt`
-                // rejects an exhausted budget.
                 if effective_attempt >= max_attempts {
                     break;
                 }
@@ -1462,12 +1012,8 @@ async fn cancellable_sleep<S: RestartShared>(
 ///
 /// ## Failure policy
 ///
-/// Pass 5 (Phase 12) requires that replay failures do NOT silently
-/// leave the new client in `Ready`. If any document fails to
-/// replay, the function returns the first such error after
-/// transitioning the operational state to `Degraded { reason }`
-/// and the coordinator surfaces the error to its caller (which
-/// will not transition to `Ready`).
+/// A replay failure returns the first error after transitioning to
+/// `Degraded`; the client is never marked `Ready`.
 ///
 /// Note: we intentionally do not include any ownership restoration
 /// for failed replays — the URI is left in whatever state the
@@ -1544,18 +1090,11 @@ async fn replay_documents<S: RestartShared>(
     Ok(())
 }
 
-// ── Pass 4 — Post-spawn cancellation cleanup helpers ───────────────
+// ── Post-spawn cancellation cleanup helpers ────────────────────────
 
-/// Pass 4 — Remove `key` from the live clients map only if the
-/// currently-stored client has the same bound generation as
-/// `expected_generation`. Used by the coordinator's
-/// post-spawn cancellation path to ensure a cancelled
-/// replacement is not removed if a *newer* replacement has
-/// already taken its place.
-///
-/// Returns the removed client on success, `None` when the
-/// map is empty, has a different key, or holds a
-/// client bound to a different generation.
+/// Remove `key` only when the stored client has `expected_generation`, so
+/// cancellation cleanup cannot remove a newer replacement. Returns the removed
+/// client, or `None` when the key or generation does not match.
 pub async fn remove_unpublished_client_if_generation(
     clients: &Arc<RwLock<HashMap<String, Arc<LspClient>>>>,
     key: &str,
@@ -1570,12 +1109,8 @@ pub async fn remove_unpublished_client_if_generation(
     map.remove(key)
 }
 
-/// Pass 4 — Terminate the runtime for `key` only if its
-/// stored generation matches `expected_generation`. Used by
-/// the coordinator's post-spawn cancellation path. Returns
-/// the recorded `RuntimeEntry` on success, `None` when the
-/// stored generation differs (so a newer runtime is never
-/// disturbed by a stale cancel).
+/// Terminate the runtime for `key` only when its stored generation matches
+/// `expected_generation`, so cancellation cannot disturb a newer runtime.
 async fn terminate_unpublished_runtime(
     runtime_map: &SharedRuntimeMap,
     key: &str,
@@ -1597,7 +1132,7 @@ async fn terminate_unpublished_runtime(
     // Best-effort: set graceful intent, wait briefly, then
     // request force kill. We do not hold a client handle
     // here because the client was constructed by the
-    // (now-cancelled) reinit closure; the coordinator
+    // reinitialization callback; the coordinator
     // already removed the client via
     // `remove_unpublished_client_if_generation`. Without a
     // client handle we cannot send the LSP `shutdown`
@@ -1760,6 +1295,24 @@ mod tests {
         assert_eq!(backoff_delay(0, &policy), Duration::ZERO);
     }
 
+    #[test]
+    fn backoff_delay_follows_the_policy_rather_than_constants() {
+        let slow = LspRestartPolicy {
+            initial_backoff: Duration::from_millis(200),
+            max_backoff: Duration::from_secs(1),
+            ..LspRestartPolicy::default()
+        };
+        let fast = LspRestartPolicy {
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(40),
+            ..LspRestartPolicy::default()
+        };
+        assert_eq!(backoff_delay(3, &slow), Duration::from_millis(800));
+        assert_eq!(backoff_delay(3, &fast), Duration::from_millis(20));
+        assert_eq!(backoff_delay(4, &slow), Duration::from_secs(1));
+        assert_eq!(backoff_delay(4, &fast), Duration::from_millis(40));
+    }
+
     // ── Mock shared + tests ─────────────────────────────────────
 
     #[derive(Clone)]
@@ -1775,19 +1328,12 @@ mod tests {
         /// `mark_diagnostics_stale_for_key` for assertion in
         /// tests. `None` until the method is called.
         marked_stale: Arc<StdMutex<Option<(String, u64)>>>,
-        /// Pass 4 — runtime map mirror for the post-spawn
-        /// cancellation cleanup path.
+        /// Runtime map mirror for post-spawn cancellation cleanup.
         runtime_map: SharedRuntimeMap,
-        /// Pass 4 — restart-task map mirror so tests can
-        /// observe and cancel the active lease token. In
-        /// production this lives on `LspService` directly
-        /// (`restart_tasks: RestartTaskMap`).
+        /// Restart-task map mirror so tests can observe and cancel the lease token.
         #[allow(dead_code)]
         restart_task_map: RestartTaskMap,
-        /// Pass 6 — Optional override for `wait_for_readiness`.
-        /// When `Some`, the mock returns this value instead of
-        /// the default `Ready`. Pass 6 tests use this to drive
-        /// a `Degraded` outcome.
+        /// Optional readiness override for tests that exercise `Degraded` outcomes.
         forced_readiness: Arc<StdMutex<Option<ReadinessResult>>>,
     }
 
@@ -1947,14 +1493,8 @@ mod tests {
                 Box::pin(async move {
                     let n = count.fetch_add(1, AOrdering::SeqCst) + 1;
                     if successes_at.contains(&n) {
-                        // Pass 3 — Single Generation Owner. The
-                        // reinit closure publishes the
-                        // coordinator-supplied generation. In
-                        // the production service this is done
-                        // via `set_generation` and the spawned
-                        // process monitor; for the unit test
-                        // the generation_map is updated
-                        // directly.
+                        // Publish the coordinator-supplied generation, matching the production
+                        // service's `set_generation` path.
                         shared
                             .set_generation("test:rust-analyzer", generation)
                             .await;
@@ -2088,7 +1628,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn coordinator_rejects_stale_generation() {
-        // The reinit closure needs to mutate the shared state
+        // The callback body needs to mutate the shared state
         // mid-loop to bump the generation. MockShared has
         // interior mutability via its own locks, so a plain
         // `Arc<MockShared>` is enough.
@@ -2196,7 +1736,7 @@ mod tests {
         assert!(matches!(result, Err(LspError::LaunchFailed(_))));
     }
 
-    // ── Pass 5 tests: document replay version policy + stale diagnostics ──
+    // ── Document replay version and diagnostic freshness tests ────────
 
     /// Replay must use the snapshot's `version` field verbatim, not
     /// reset to `1`. The coordinator calls `client.open_file(uri,
@@ -2310,15 +1850,8 @@ mod tests {
         assert_eq!(owners.get(&uri.to_string()).unwrap(), "test:rust-analyzer");
     }
 
-    /// Pass 9 — Retained diagnostic provenance. The coordinator
-    /// installs retained diagnostics with their ORIGINAL
-    /// `server_generation` and `post_restart` metadata. The
-    /// freshness classifier derives `Stale` from the generation
-    /// mismatch (`entry.server_generation !=
-    /// current_client_generation`), not from a destructive
-    /// rewrite. This test asserts the coordinator does NOT call
-    /// `mark_diagnostics_stale_for_key` after a successful
-    /// restart.
+    /// Retained diagnostics keep their original generation and `post_restart` metadata;
+    /// freshness derives `Stale` from the generation mismatch.
     #[tokio::test(flavor = "current_thread")]
     async fn coordinator_preserves_retained_diagnostic_metadata() {
         let shared = MockShared::new();
@@ -2329,11 +1862,7 @@ mod tests {
             .open("test:rust-analyzer", uri.clone(), "rust", 1, "fn m() {}")
             .await;
 
-        // The coordinator will increment the generation from 0
-        // (initial) to 1 on success. After Pass 9 the
-        // coordinator does NOT call
-        // `mark_diagnostics_stale_for_key`, so the recorded
-        // stale-marker must remain `None`.
+        // Generation 1 is published without calling `mark_diagnostics_stale_for_key`.
         let descriptor = dummy_descriptor("test:rust-analyzer");
         let result = restart_client_coordinator(
             &shared,
@@ -2357,7 +1886,7 @@ mod tests {
         assert_eq!(shared.generation_for_key("test:rust-analyzer").await, 1);
     }
 
-    // ── Pass 1 — Per-key restart ownership serialization ─────────
+    // ── Per-key restart ownership serialization ─────────────────
 
     /// First acquisition wins; second sees `AlreadyInProgress`.
     #[tokio::test(flavor = "current_thread")]
@@ -2467,10 +1996,10 @@ mod tests {
         );
     }
 
-    /// Pass 3 — exact attempt budget. With `max_attempts = 3`,
+    /// Exact attempt budget: with `max_attempts = 3`,
     /// the coordinator MUST spawn exactly 3 reinit calls before
     /// returning `LaunchFailed`. The mock increments a counter
-    /// each time the reinit closure is invoked.
+    /// each time the reinitialization callback is invoked.
     #[tokio::test(flavor = "current_thread")]
     async fn max_three_allows_exactly_three_replacement_spawns() {
         let shared = MockShared::new();
@@ -2505,7 +2034,7 @@ mod tests {
         );
     }
 
-    /// Pass 3 — pre-seeded counter at the budget MUST reject the
+    /// A pre-seeded counter at the budget must reject the
     /// next reservation before any spawn.
     #[tokio::test(flavor = "current_thread")]
     async fn attempt_at_budget_is_rejected_before_spawn() {
@@ -2545,7 +2074,7 @@ mod tests {
         );
     }
 
-    /// Pass 3 — failed initialization counts as one replacement
+    /// Failed initialization counts as one replacement
     /// launch. With `max_attempts = 2`, the reinit fails twice
     /// (counter == 2) and the coordinator returns LaunchFailed.
     #[tokio::test(flavor = "current_thread")]
@@ -2583,7 +2112,7 @@ mod tests {
         assert_eq!(shared.restart_attempts("test:rust-analyzer").await, 2);
     }
 
-    // ── Pass 1 — Owner completion signaling ─────────────────────────
+    // ── Owner completion signaling ────────────────────────────────
 
     /// Cancellation does NOT remove ownership. A second
     /// acquisition while the first is still installed must see
@@ -2707,10 +2236,10 @@ mod tests {
         );
     }
 
-    // ── Pass 4 — Post-spawn cancellation cleanup ─────────────────────
+    // ── Post-spawn cancellation cleanup ────────────────────────────
 
     /// When the lease token is cancelled between the reinit
-    /// closure's publication and the coordinator's
+    /// callback's publication and the coordinator's
     /// post-spawn cancellation check, the cleanup must remove
     /// the unpublished client from the live clients map and
     /// return `InitializationCancelled("...after spawn")`.
@@ -2724,9 +2253,9 @@ mod tests {
 
         let lease_token = CancellationToken::new();
 
-        // Reinit closure: build a real client stub,
+        // Reinitialization callback: build a real client stub,
         // publish it, then cancel the lease token. When the
-        // closure returns Ok, the coordinator's post-spawn
+        // callback returns Ok, the coordinator's post-spawn
         // check sees the cancelled token and runs cleanup.
         let shared_for_reinit = shared.clone();
         let token_for_reinit = lease_token.clone();
@@ -2751,7 +2280,7 @@ mod tests {
                     let mut map = shared.clients.write().await;
                     map.insert("test:rust-analyzer".to_string(), client.clone());
                 }
-                // Cancel the lease from inside the closure so
+                // Cancel the lease from inside the callback so
                 // the coordinator's post-spawn check fires.
                 token.cancel();
                 Ok(UnpublishedReplacement {
@@ -2784,7 +2313,7 @@ mod tests {
             other => panic!("expected post-spawn cancellation, got {other:?}"),
         }
 
-        // Pass 4 — The clients map must NOT contain the
+        // The clients map must NOT contain the
         // unpublished replacement.
         let clients_after = shared.clients.read().await;
         assert!(
@@ -2794,11 +2323,11 @@ mod tests {
     }
 
     /// When a *newer* client has been installed in the live
-    /// clients map between the reinit closure's publication
+    /// clients map between the reinitialization callback's publication
     /// and the coordinator's cancellation check, the
     /// generation-scoped cleanup must NOT remove the newer
     /// client. We simulate by directly mutating the shared
-    /// state from inside the reinit closure to advance the
+    /// state from inside the callback body to advance the
     /// generation to a higher value than what the coordinator
     /// handed out, then verify the newer client survives the
     /// cancellation.
@@ -2806,7 +2335,7 @@ mod tests {
     /// This test exercises the
     /// `remove_unpublished_client_if_generation` generation
     /// guard directly because the production path cannot
-    /// easily race a replacement between the closure return
+    /// easily race a replacement between the callback return
     /// and the cancellation check without a process runtime.
     #[tokio::test(flavor = "current_thread")]
     async fn remove_unpublished_client_does_not_touch_newer_client() {
@@ -2880,9 +2409,9 @@ mod tests {
         );
     }
 
-    // ── Pass 6 — Degraded restart is a live outcome ──────────────
+    // ── Degraded restart is a live outcome ───────────────────────
 
-    /// Pass 6 — When the readiness policy returns
+    /// When the readiness policy returns
     /// `ReadinessResult::Degraded`, the coordinator MUST return
     /// `Ok(RestartOutcome::Degraded { .. })` rather than
     /// `Err(LaunchFailed(_))`. We drive the coordinator
@@ -2910,7 +2439,7 @@ mod tests {
                 elapsed: Duration::from_millis(50),
             });
 
-        // Reinit closure: build a client stub and publish.
+        // Reinitialization callback: build a client stub and publish.
         let shared_for_reinit = shared.clone();
         let reinit = move |_desc: &LspClientDescriptor, gen: u64| {
             let shared = shared_for_reinit.clone();
@@ -2955,7 +2484,7 @@ mod tests {
         }
     }
 
-    /// Pass 6 — A degraded restart MUST NOT reset the restart
+    /// A degraded restart must not reset the restart
     /// budget counter. The coordinator already incremented
     /// `restart_attempts` via the reservation helper; the
     /// readiness-timeout branch must not roll it back.
@@ -3014,7 +2543,7 @@ mod tests {
         );
     }
 
-    /// Pass 6 — A degraded restart MUST leave the live client
+    /// A degraded restart must leave the live client
     /// published and observable in the live-clients map. A
     /// later process exit continues from the existing budget.
     #[tokio::test(flavor = "current_thread")]
@@ -3082,9 +2611,9 @@ mod tests {
         );
     }
 
-    // ── Pass 8 — User restart policy override reaches descriptor ──
+    // ── User restart policy reaches descriptor ───────────────────
 
-    /// Pass 8 — `LspClientDescriptor::from_resolved` accepts an
+    /// `LspClientDescriptor::from_resolved` accepts an
     /// explicit restart policy and stores it verbatim on the
     /// descriptor. The production path in `LspService` validates
     /// the user `[lsp.<server>.restart]` TOML override via
@@ -3139,7 +2668,7 @@ mod tests {
         );
     }
 
-    /// Pass 8 — `LspRestartPolicyConfig::try_to_domain`
+    /// `LspRestartPolicyConfig::try_to_domain`
     /// validates a real user override (mode + max_attempts +
     /// backoff windows). The full thread is:
     /// `LspRule.restart -> LspRestartPolicyConfig ->
@@ -3189,14 +2718,14 @@ mod tests {
         assert_eq!(descriptor.restart_policy.max_attempts, 5);
     }
 
-    // ── Pass 9 — Final race tests ────────────────────────────────
+    // ── Restart race tests ───────────────────────────────────────
 
     /// If an in-flight automatic owner is cancelled and does NOT
     /// signal completion within `MANUAL_SUPERSESSION_OWNER_TIMEOUT`
     /// (3s), the manual restart path must abort with a typed busy
     /// error and the live client MUST remain in the clients map
     /// untouched. We hold the in-flight owner past the timeout
-    /// using a long-running reinit closure and assert both:
+    /// using a long-running reinitialization callback and assert both:
     /// 1. `cancel_restart_ownership` returns a waiter that
     ///    ultimately times out (we model the bounded wait
     ///    directly with a short timeout).
@@ -3262,8 +2791,8 @@ mod tests {
         let _ = first_lease.release().await;
     }
 
-    /// Pass 9 — `cancel_after_spawn_reaps_replacement`. When the
-    /// lease token is cancelled BETWEEN the reinit closure's
+    /// `cancel_after_spawn_reaps_replacement`: when the
+    /// lease token is cancelled BETWEEN the reinitialization callback's
     /// publication and the coordinator's post-spawn cancellation
     /// check, the cleanup path must remove the unpublished
     /// client from the live-clients map and return
@@ -3303,7 +2832,7 @@ mod tests {
                     let mut map = shared.clients.write().await;
                     map.insert("test:rust-analyzer".to_string(), client.clone());
                 }
-                // Cancel the lease token from inside the closure
+                // Cancel the lease token from inside the callback
                 // — the post-spawn cancellation check fires on
                 // the next coordinator iteration.
                 token.cancel();
@@ -3344,7 +2873,7 @@ mod tests {
         );
     }
 
-    /// Pass 9 — `rejected_runtime_install_reaps_loser`. When the
+    /// `rejected_runtime_install_reaps_loser`: when the
     /// runtime install returns `Rejected` (same or newer
     /// generation already installed), the loser runtime must be
     /// terminated immediately so it cannot leak. We exercise
@@ -3375,7 +2904,7 @@ mod tests {
         }
 
         // Second install with the same generation: must be
-        // Rejected (Pass 3 — same-generation install is
+        // Rejected same-generation install is
         // rejected).
         let result = install_runtime_for_test_v2(
             &runtime_map,
@@ -3516,7 +3045,7 @@ mod tests {
         );
     }
 
-    /// Pass 9 — `degraded_restart_is_live_outcome`. Integration
+    /// `degraded_restart_is_live_outcome`: integration
     /// analogue of the lib-level
     /// `degraded_restart_returns_live_outcome` test. The
     /// coordinator's restart_client_coordinator MUST return
@@ -3590,7 +3119,7 @@ mod tests {
         );
     }
 
-    // ── Pass 1 — Cancel-vs-completion slot integrity ───────────────
+    // ── Cancel-vs-completion slot integrity ──────────────────────
 
     /// Cancel does NOT release the slot. A second acquisition
     /// after `cancel_restart_ownership` returns must see
@@ -3629,13 +3158,12 @@ mod tests {
     /// has been published (installed in the live clients map),
     /// the coordinator MUST NOT abort. It must continue to a
     /// coherent `Ready` or `Degraded` outcome. This is the
-    /// cancellation policy selected in Pass 3: publication is
+    /// cancellation policy: publication is
     /// the irreversible visibility boundary; removing a visible
     /// replacement would disrupt concurrent readers.
     ///
-    /// Test mechanics: the reinit closure does NOT publish and
-    /// does NOT cancel; the coordinator runs its own publish
-    /// step at the production boundary. A separate task cancels
+    /// The callback neither publishes nor cancels; the coordinator
+    /// publishes at the production boundary. A separate task cancels
     /// the token AFTER a short delay so the cancellation
     /// observably fires *after* the coordinator has published
     /// (which races with the readiness wait). The forced
@@ -3652,8 +3180,8 @@ mod tests {
 
         let lease_token = CancellationToken::new();
 
-        // The reinit closure does NOT publish and does NOT
-        // cancel; the coordinator runs its own publish step.
+        // The callback neither publishes nor cancels; the coordinator
+        // publishes at its own boundary.
         let shared_for_reinit = shared.clone();
         let reinit = move |_desc: &LspClientDescriptor, gen: u64| {
             let shared = shared_for_reinit.clone();
@@ -3680,7 +3208,7 @@ mod tests {
         };
 
         // Hold the readiness check open long enough for a
-        // separate task to cancel the token. The Pass 3 policy
+        // separate task to cancel the token. The publication policy
         // ensures the coordinator does NOT abort on
         // post-publication cancellation, so the result must
         // be `Ready` (or `Degraded` if readiness times out).
@@ -3709,7 +3237,7 @@ mod tests {
 
         let _ = cancel_task.await;
 
-        // Pass 3 policy — Must return Ready (not aborted by
+        // Must return Ready (not aborted by
         // post-publication cancellation).
         match result {
             Ok(RestartOutcome::Ready) => {}
@@ -3738,8 +3266,8 @@ mod tests {
     /// consumed attempt is not refunded by post-publication
     /// cancellation).
     ///
-    /// Test mechanics: the reinit closure does NOT publish and
-    /// does NOT cancel. A separate task cancels the lease
+    /// The callback neither publishes nor cancels. A separate task
+    /// cancels the lease
     /// token AFTER the coordinator has published (cancellation
     /// observably fires *after* the publication boundary). The
     /// forced readiness mock returns `Ready` so the coordinator
@@ -3754,7 +3282,7 @@ mod tests {
 
         let lease_token = CancellationToken::new();
 
-        // Reinit closure: build a stub and return it without
+        // The callback builds a stub and returns it without
         // publishing (the coordinator publishes at its own
         // boundary) and without cancelling.
         let shared_for_reinit = shared.clone();
@@ -3845,18 +3373,7 @@ mod tests {
         );
     }
 
-    /// Strong assertion locking down the pre-publication
-    /// cancellation policy (Pass 4 invariant): when the lease
-    /// token is cancelled BEFORE the replacement has been
-    /// installed in the live clients map, the coordinator MUST
-    /// reap the unpublished replacement. The result is
-    /// `InitializationCancelled("...after spawn")` and the
-    /// clients map must NOT contain the unpublished client.
-    ///
-    /// This is the regression guard for the reaping invariant
-    /// that the post-publication policy (Pass 3) preserves:
-    /// cancellation between reinit return and coordinator
-    /// publication must NOT leak the unpublished client.
+    /// Cancellation before publication must reap the replacement and leave it out of the live clients map.
     #[tokio::test(flavor = "current_thread")]
     async fn cancellation_before_publication_still_reaps_replacement() {
         let shared = MockShared::new();
@@ -3867,10 +3384,10 @@ mod tests {
 
         let lease_token = CancellationToken::new();
 
-        // Reinit closure: build a stub, publish it (so the
+        // The callback builds and publishes a stub so the
         // reaping branch can verify the entry is removed),
         // then cancel the lease token. The cancellation
-        // observably fires AFTER the closure has returned its
+        // observably fires AFTER the callback returns its
         // UnpublishedReplacement, but BEFORE the coordinator's
         // publication step has committed the new client to the
         // live map. The coordinator's pre-publish
@@ -3892,7 +3409,7 @@ mod tests {
                 let client = Arc::new(stub);
                 client.bind_server_generation(gen).await;
                 shared.set_generation("test:rust-analyzer", gen).await;
-                // Publish to the clients map (the closure
+                // Publish to the clients map (the callback
                 // owns publication in some test paths; here we
                 // publish to ensure the reaping branch has a
                 // concrete target to remove).
@@ -3901,7 +3418,7 @@ mod tests {
                     map.insert("test:rust-analyzer".to_string(), client.clone());
                 }
                 // Cancel the lease token from inside the
-                // closure so the coordinator's pre-publication
+                // callback so the coordinator's pre-publication
                 // cancellation check fires.
                 token.cancel();
                 Ok(UnpublishedReplacement {
@@ -3924,7 +3441,7 @@ mod tests {
 
         // Pre-publication cancellation returns
         // `InitializationCancelled("...after spawn")` (the
-        // post-spawn branch fires because the closure has
+        // post-spawn branch fires after the callback has
         // already returned when the cancellation is observed).
         match result {
             Err(LspError::InitializationCancelled(msg)) => {
@@ -3939,9 +3456,9 @@ mod tests {
         }
 
         // The clients map must NOT contain the unpublished
-        // replacement — the reaping invariant from Pass 4 is
+        // replacement — the generation-scoped cleanup invariant is
         // preserved by the pre-publication cancellation
-        // policy in Pass 3.
+        // publication policy.
         let after = shared.clients.read().await;
         assert!(
             !after.contains_key("test:rust-analyzer"),
@@ -4002,10 +3519,10 @@ mod tests {
         );
     }
 
-    /// A sender closure without an explicit `Finished` is
+    /// A dropped completion sender without an explicit `Finished` is
     /// treated as an invariant failure: the wait returns
     /// `InitializationCancelled` even though the completion
-    /// receiver observed channel closure. We simulate this by
+    /// receiver observes the dropped sender. We simulate this by
     /// dropping the lease without calling `release` — the
     /// sender side is dropped, but the entry may or may not
     /// have been removed depending on the lock contention.
@@ -4034,7 +3551,7 @@ mod tests {
         // on Drop, so we simulate the failure differently by
         // panicking inside the lease's send). Easier: the
         // Drop impl already sends Finished, so we cannot
-        // produce a sender-closure-without-Finished path with
+        // produce a dropped-sender-without-Finished path with
         // a real `RestartLease`. Instead we test the timeout
         // path which has the same effect: the waiter must NOT
         // return Ok if the slot is not actually free.
@@ -4053,7 +3570,7 @@ mod tests {
         drop(_hold);
     }
 
-    // ── Pass 2 — Manual supersession ownership invariants ────────────
+    // ── Manual supersession ownership invariants ──────────────────
 
     /// Strong ownership invariant assertion: while a waiter is
     /// still pending for a cancelled owner, the ownership entry
@@ -4195,9 +3712,9 @@ mod tests {
         let _ = third_lease.release().await;
     }
 
-    // ── Pass 2 — Waiter timeout/close behaviour ──────────────────────
+    // ── Waiter timeout and close behaviour ────────────────────────
 
-    /// Pass 2 — `closed_completion_after_release_observes_finished`.
+    /// A waiter created before release observes `Finished` after the owner releases.
     /// Once the original owner releases (sending `Finished` and
     /// removing its own entry), a waiter constructed BEFORE the
     /// release MUST observe `Finished` and the
@@ -4245,8 +3762,7 @@ mod tests {
         assert!(is_free, "slot must be free after release");
     }
 
-    // ── Pass 11 (Phase 3 final closure) — Adversarial release-ordering
-    //    tests ──────────────────────────────────────────────────────
+    // ── Adversarial release-ordering tests ─────────────────────────
 
     /// The release handshake guarantees that the owner-ID-matched
     /// map entry is removed *before* `Finished` is broadcast. We
@@ -4479,10 +3995,7 @@ mod tests {
         // remain at `Running`.
         let _ = older_lease.release().await;
 
-        // The newer owner's receiver must still observe
-        // `Running`. The older lease sent nothing on the newer
-        // channel (its sender was tied to the older completion
-        // channel that the map entry no longer references).
+        // The older lease must not modify the newer owner's completion channel.
         let snapshot = newer_tx.borrow().clone();
         assert_eq!(
             snapshot,
@@ -4565,7 +4078,7 @@ mod tests {
         drop(_hold);
     }
 
-    // ── Pass 12 (Phase 3 final cleanup) — Async release cancellation safety
+    // ── Async release cancellation safety ─────────────────────────
 
     /// Test mechanics:
     /// 1. Acquire lease A (entry installed).

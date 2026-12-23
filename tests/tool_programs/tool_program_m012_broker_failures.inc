@@ -1,6 +1,6 @@
-//! M012 broker failure semantics tests.
+//! Broker failure semantics tests.
 //!
-//! Covers closure criteria C-05 and C-06:
+//! Verifies broker failure semantics:
 //! - C-05: Denied, failed, cancelled, timed-out, and schema-invalid nested calls
 //!   cannot become successful CompletedCall records.
 //! - C-06: Only successful Broker terminal status increments completed-call counters.
@@ -18,6 +18,7 @@ fn make_broker_result(status: ToolTerminalStatus, display: &str) -> BrokerResult
             terminal_status: status,
             truncated: false,
         },
+        attachments: Vec::new(),
         contract: codegg::tool::contract::ToolContract {
             name: "test".into(),
             caller_policy: codegg::tool::contract::ToolCallerPolicy::DirectOnly,

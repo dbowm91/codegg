@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-//! The shared blackboard fixture for the M008 comparison suites.
+//! The shared blackboard fixture for the comparison suites.
 
 use std::path::Path;
 use std::process::Command;
@@ -204,12 +204,12 @@ impl Blackboard {
             target: ClaimTarget::Path(target.to_owned()),
             idempotency_key: key.to_owned(),
             lease_expires_at: Some(chrono::Utc::now().timestamp_millis() + 60_000),
+            note: None,
+            instruction: None,
         }
     }
 
-    /// The count of rows in a blackboard table, used to measure the durable
-    /// writes a configuration performs and to prove that the no-blackboard
-    /// path writes nothing.
+    /// Counts blackboard rows to verify durable writes and no-blackboard paths.
     pub async fn row_count(&self, table: &str) -> i64 {
         let query = format!("SELECT COUNT(*) FROM {table}");
         sqlx::query_scalar(&query)

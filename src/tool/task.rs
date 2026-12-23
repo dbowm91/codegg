@@ -301,8 +301,7 @@ impl TaskStore {
         }
     }
 
-    /// Set the task as interrupted with a custom message.
-    /// This preserves the Interrupted status (unlike set_failed which sets Failed).
+    /// Set the task as interrupted with a custom message, preserving the Interrupted status.
     pub async fn set_interrupted(&self, id: u64, msg: String) {
         let db_update = {
             let mut tasks = self.tasks.lock().await;
@@ -321,8 +320,7 @@ impl TaskStore {
         }
     }
 
-    /// Set the task as failed, but only if it's not already Interrupted.
-    /// Returns true if the status was changed.
+    /// Set the task as failed only if not already Interrupted; returns whether the status changed.
     pub async fn set_failed_if_not_interrupted(&self, id: u64, error: String) -> bool {
         let db_update = {
             let mut tasks = self.tasks.lock().await;
@@ -382,16 +380,55 @@ impl Default for TaskStore {
     }
 }
 
+fn claim_lease_deadline(input: &serde_json::Value, now_ms: i64) -> Result<i64, ToolError> {
+    let lease_seconds = match input.get("lease_seconds") {
+        None => 3600,
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| (1..=86_400).contains(seconds))
+            .ok_or_else(|| {
+                ToolError::Execution("lease_seconds must be an integer from 1 to 86400".into())
+            })?,
+    };
+    Ok(now_ms.saturating_add(lease_seconds as i64 * 1000))
+}
+
+fn retain_mine_only_workstream_claims(
+    board: &mut codegg_protocol::projection::AgentWorkstreamSnapshot,
+    actor: &codegg_core::workstream_claim::ClaimActor,
+) -> std::collections::HashSet<String> {
+    let (owner_kind, owner_id) = match actor {
+        codegg_core::workstream_claim::ClaimActor::Principal(id) => ("principal", id.as_str()),
+        codegg_core::workstream_claim::ClaimActor::Run(id) => ("run", id.as_str()),
+    };
+    board
+        .claims
+        .retain(|claim| claim.owner_kind == owner_kind && claim.owner_id == owner_id);
+    let visible_claim_ids = board
+        .claims
+        .iter()
+        .map(|claim| claim.claim_id.clone())
+        .collect::<std::collections::HashSet<_>>();
+    board
+        .dependencies
+        .retain(|dependency| visible_claim_ids.contains(&dependency.claim_id));
+    board.unavailable_claim_ids.clear();
+    visible_claim_ids
+}
+
 #[derive(Clone)]
 pub struct TaskTool {
     store: Arc<Mutex<TaskStore>>,
     spawner: Option<SubAgentSpawner>,
+    spawnable_agents: Vec<String>,
     parent_session_id: Option<String>,
     denied_tools: Vec<String>,
     depth: usize,
     parent_model: Option<String>,
     submission: Option<Arc<crate::scheduler::JobSubmissionService>>,
     workspace_root: Option<std::path::PathBuf>,
+    /// Remote execution binding inherited by delegated children; never carries a local root or placement.
+    remote_execution: Option<Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
     default_working_directory: Option<std::path::PathBuf>,
     workspace_locks: Option<Arc<codegg_core::workspace_services::WorkspaceLockTable>>,
     parent_allowed_paths: Vec<String>,
@@ -409,37 +446,67 @@ pub struct TaskTool {
     max_wall_clock_secs: Option<u64>,
     convergence_store: Option<Arc<dyn ConvergenceStore>>,
     orchestration_config: crate::config::schema::OrchestrationConfig,
-    /// M005 corrective C009: the parent's checkout writer fence.
-    ///
-    /// A nested subagent must write under the same fence its parent writes
-    /// under. The containment-only fallback the worker used to substitute
-    /// can never take the writer permit, so a nested child that inherited
-    /// the parent's *managed* checkout under that fallback wrote into the
-    /// shared checkout while a group sibling held the permit. The fence
-    /// travels with the dispatch instead.
+    /// The parent's checkout writer fence, inherited by nested subagents so they write
+    /// under the same authority; a containment-only fallback cannot take the writer permit.
     writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
-    /// The durable job-terminal notifier (ADR-0031).
-    ///
-    /// `None` in a standalone harness: the delegated spawn then skips the
-    /// subscription (logged) instead of failing. With a handle, the durable
-    /// notice row is the authoritative channel for the child's terminal
-    /// state — the in-band push is only a fast path.
+    /// The durable job-terminal notifier (ADR-0031). `None` in a standalone harness skips
+    /// the subscription; with a handle the notice row is authoritative and the push a fast path.
     job_notifications: Option<Arc<crate::scheduler::job_notifications::JobNotificationService>>,
-    /// The durable delegated-run transcript (ADR-0051, C002).
-    ///
-    /// A continuation seeds its child from the transcript **as it was
-    /// recorded**: the rows are read back from this store, never rebuilt from
-    /// a live in-memory channel, and their redaction is re-verified before
-    /// they may be seeded.
+    /// The durable delegated-run transcript a continuation seeds from: rows are read
+    /// back from this store, never rebuilt from a live channel, with redaction re-verified.
     transcript_store: Option<Arc<dyn codegg_core::agent_run_transcript::AgentRunTranscriptStore>>,
 }
 
-/// Explicit owner of orchestration operations. A root turn owns its direct
-/// fan-out; a durable run owns only its direct descendants.
+/// Explicit owner of orchestration operations: a root turn owns its fan-out; a durable run only its descendants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentOrchestrationOwner {
     Turn { session_id: String, turn_id: String },
     Run { run_id: AgentRunId },
+}
+
+fn resolve_allowed_path_entry(
+    workspace_root: Option<&std::path::Path>,
+    entry: &str,
+) -> Result<String, String> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() || trimmed == "." {
+        return Err(
+            "allowed_paths entries must name a directory (use an absolute path or a workspace-relative path, not '.' or '')"
+                .to_string(),
+        );
+    }
+    let path = std::path::Path::new(trimmed);
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        let Some(root) = workspace_root else {
+            return Err("relative allowed_paths require a task workspace root".to_string());
+        };
+        root.join(path)
+    };
+    let normalized = normalize_lexical_path(&candidate);
+    if let Some(root) = workspace_root {
+        let root_normalized = normalize_lexical_path(root);
+        if !normalized.starts_with(&root_normalized) {
+            return Err("child allowed_paths exceed the workspace root".to_string());
+        }
+    }
+    Ok(normalized.to_string_lossy().into_owned())
+}
+
+fn normalize_lexical_path(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut normalized = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
 }
 
 fn next_durable_depth(parent_depth: Option<u32>, max_depth: u32) -> Result<u32, String> {
@@ -462,9 +529,7 @@ fn mailbox_state_str(state: &codegg_core::agent_run_control::MailboxState) -> &'
     }
 }
 
-/// Seconds since `since_ms` (a millisecond wall-clock timestamp), or
-/// `None` when the clock is unreadable. Progress ages are observational:
-/// a missing clock degrades the field to null rather than failing `get`.
+/// Seconds since `since_ms`, or `None` when the clock is unreadable (degrades to null, never fails `get`).
 fn age_secs(since_ms: i64) -> Option<u64> {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -475,11 +540,7 @@ fn age_secs(since_ms: i64) -> Option<u64> {
         .map(|age_ms| (age_ms / 1000) as u64)
 }
 
-/// Q5/S1/S2/R7: normalize a pasted run/task ref.
-///
-/// Trims whitespace, strips every `agent-run-result:` prefix, then the caller
-/// parses. Keeps `IdentityParseError` for the remainder: a stripped value
-/// that still fails to parse returns the underlying parse error unchanged.
+/// Normalize a pasted run/task ref: trim, strip `agent-run-result:` prefixes, leave parse errors intact.
 fn normalize_id_ref(raw: &str) -> String {
     let mut value = raw.trim().to_string();
     while let Some(rest) = value.strip_prefix("agent-run-result:") {
@@ -488,24 +549,18 @@ fn normalize_id_ref(raw: &str) -> String {
     value
 }
 
-/// Q5: whole-float-tolerant timeout coercion for `timeout_ms`.
-///
-/// Coerces finite whole floats (1000.0 -> 1000) via the shared tolerant
-/// parser; rejects fractions, negatives, NaN, and non-numbers. Default
-/// 1000, clamped to 1..=30000 as before.
+/// Whole-float-tolerant `timeout_ms` coercion: finite whole floats accepted, fractions/negatives/NaN
+/// rejected; default 1000, clamped to 1..=30000.
 fn coerce_timeout_ms(value: Option<&serde_json::Value>) -> Option<u64> {
     let v = value?;
     crate::tool::util::json_usize(v).map(|n| n as u64)
 }
 
-/// Bounds for the parent-visible transcript tail in `task action=get`:
-/// the last few rows, hard-capped in characters.
+/// Bounds for the parent-visible transcript tail in `task action=get`.
 const TRANSCRIPT_TAIL_LINES: usize = 20;
 const TRANSCRIPT_TAIL_CHARS: usize = 2000;
 
-/// Extract the tool name from a captured `ToolCall` transcript row body
-/// (`tool_call_id=... tool=<name> arguments=...`), as captured in
-/// `worker.rs`. Unknown shapes read as `unknown`, never fail `get`.
+/// Tool name from a captured `ToolCall` transcript row; unknown shapes read as `unknown`, never fail `get`.
 fn transcript_tool_name(body: &str) -> String {
     body.split_whitespace()
         .find_map(|token| token.strip_prefix("tool="))
@@ -530,12 +585,7 @@ fn format_control_outcome(outcome: ControlOutcome) -> String {
                 message.sequence,
                 mailbox_state_str(&message.state),
             );
-            // D7: a cancel the store already shows as cancelling/cancelled
-            // (or flagged cancellation_requested) leads with acknowledgement
-            // — the live-handoff detail is secondary. "Queued for later" is
-            // reserved for a control with no live loop attached. The service
-            // may already lead with the same acknowledgement; strip it so
-            // the lead appears exactly once.
+            // A cancel the store already shows as cancelling/cancelled leads with acknowledgement, once.
             let cancel_acknowledged = message.kind == AgentRunControlKind::Cancel
                 && (reason.contains("cancelling")
                     || reason.contains("cancelled")
@@ -675,6 +725,111 @@ impl TaskTool {
         ))
     }
 
+    async fn execute_mine_only_workstream_board(
+        &self,
+        groups: &AgentRunGroupService,
+        claims: &codegg_core::workstream_claim::WorkstreamClaimStore,
+        actor: &codegg_core::workstream_claim::ClaimActor,
+    ) -> Result<String, ToolError> {
+        let owner = self.orchestration_owner.as_ref().ok_or_else(|| {
+            ToolError::Execution("workstream actions require a bound group actor".into())
+        })?;
+        let expected_owner = match owner {
+            AgentOrchestrationOwner::Run { run_id } => AgentRunGroupOwner::Run {
+                run_id: run_id.clone(),
+            },
+            AgentOrchestrationOwner::Turn {
+                session_id,
+                turn_id,
+            } => AgentRunGroupOwner::Turn {
+                session_id: session_id.clone(),
+                turn_id: turn_id.clone(),
+            },
+        };
+        let mut group_records = match owner {
+            AgentOrchestrationOwner::Run { run_id } => groups
+                .groups_for_run(run_id)
+                .await
+                .map_err(|error| ToolError::Execution(error.to_string()))?,
+            AgentOrchestrationOwner::Turn {
+                session_id,
+                turn_id,
+            } => {
+                let run_store = self.agent_runs.as_ref().ok_or_else(|| {
+                    ToolError::Execution("durable agent runs are unavailable".into())
+                })?;
+                let runs = run_store
+                    .list_by_session(session_id)
+                    .await
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                let mut records = Vec::new();
+                for run in runs {
+                    records.extend(
+                        groups
+                            .groups_for_run(&run.run_id)
+                            .await
+                            .map_err(|error| ToolError::Execution(error.to_string()))?
+                            .into_iter()
+                            .filter(|group| {
+                                matches!(
+                                    &group.owner,
+                                    AgentRunGroupOwner::Turn {
+                                        session_id: group_session,
+                                        turn_id: group_turn,
+                                    } if group_session == session_id && group_turn == turn_id
+                                )
+                            }),
+                    );
+                }
+                records
+            }
+        };
+        group_records.retain(|group| group.owner == expected_owner);
+        group_records.sort_by(|left, right| left.group_id.as_str().cmp(right.group_id.as_str()));
+        group_records.dedup_by(|left, right| left.group_id == right.group_id);
+
+        let mut projected_claims = Vec::new();
+        let mut projected_dependencies = Vec::new();
+        for group in group_records {
+            let (project_id, workspace_id) = self.workstream_scope(&group.group_id).await?;
+            let group_claims = claims
+                .list_group(&group.group_id, &project_id, &workspace_id, actor)
+                .await
+                .map_err(|error| ToolError::Execution(error.to_string()))?;
+            let mut visible_claim_ids = std::collections::HashSet::new();
+            for claim in group_claims {
+                if &claim.owner == actor {
+                    visible_claim_ids.insert(claim.claim_id.to_string());
+                    projected_claims.push(
+                        claim
+                            .to_projection()
+                            .map_err(|error| ToolError::Execution(error.to_string()))?,
+                    );
+                }
+            }
+            if !visible_claim_ids.is_empty() {
+                let dependencies = claims
+                    .list_dependencies(&group.group_id, &project_id, &workspace_id, actor)
+                    .await
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                projected_dependencies.extend(
+                    dependencies
+                        .into_iter()
+                        .filter(|dependency| {
+                            visible_claim_ids.contains(dependency.claim_id.as_str())
+                        })
+                        .map(|dependency| dependency.to_projection()),
+                );
+            }
+        }
+        serde_json::to_string(&json!({
+            "mine_only": true,
+            "claims": projected_claims,
+            "dependencies": projected_dependencies
+        }))
+        .map_err(|error| ToolError::Execution(error.to_string()))
+    }
+
     async fn execute_workstream_action(
         &self,
         input: &serde_json::Value,
@@ -707,11 +862,26 @@ impl TaskTool {
         };
         let actor = self.workstream_actor(ctx)?;
         let action = input["action"].as_str().unwrap_or_default();
-        let group_id =
-            AgentRunGroupId::parse(input["group_id"].as_str().ok_or_else(|| {
-                ToolError::Execution("workstream action requires group_id".into())
-            })?)
-            .map_err(|error| ToolError::Execution(format!("invalid group_id: {error}")))?;
+        let mine_only = input["mine_only"].as_bool().unwrap_or(false);
+        let group_id = match input.get("group_id") {
+            None | Some(serde_json::Value::Null) if action == "board" && mine_only => {
+                return self
+                    .execute_mine_only_workstream_board(groups.as_ref(), claims.as_ref(), &actor)
+                    .await;
+            }
+            None | Some(serde_json::Value::Null) => {
+                return Err(ToolError::Execution(
+                    "workstream action requires group_id".into(),
+                ));
+            }
+            Some(value) => {
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| ToolError::Execution("group_id must be a string".into()))?;
+                AgentRunGroupId::parse(raw)
+                    .map_err(|error| ToolError::Execution(format!("invalid group_id: {error}")))?
+            }
+        };
 
         match action {
             "board" => {
@@ -779,10 +949,19 @@ impl TaskTool {
                             .unwrap_or_default(),
                     ));
                 snapshot.agent_runs.extend(summaries);
-                let board = claims
+                let mut board = claims
                     .project_group(&snapshot, &group_id, &actor)
                     .await
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
+                let visible_claim_ids = if input["mine_only"].as_bool().unwrap_or(false) {
+                    retain_mine_only_workstream_claims(&mut board, &actor)
+                } else {
+                    board
+                        .claims
+                        .iter()
+                        .map(|claim| claim.claim_id.clone())
+                        .collect()
+                };
                 let (project_id, workspace_id) = self.workstream_scope(&group_id).await?;
                 let events = claims
                     .list_events(&group_id, &project_id, &workspace_id, &actor)
@@ -790,7 +969,10 @@ impl TaskTool {
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
                 let handoff_requests = events
                     .iter()
-                    .filter(|event| event.action == "handoff_requested")
+                    .filter(|event| {
+                        event.action == "handoff_requested"
+                            && visible_claim_ids.contains(event.claim_id.as_str())
+                    })
                     .rev()
                     .take(16)
                     .map(|event| {
@@ -862,19 +1044,63 @@ impl TaskTool {
                             "claim requires a bounded claim_idempotency_key".into(),
                         )
                     })?;
+                let lease_expires_at = Some(claim_lease_deadline(
+                    input,
+                    chrono::Utc::now().timestamp_millis(),
+                )?);
+                let note = match input.get("note") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .ok_or_else(|| ToolError::Execution("note must be a string".into()))?
+                            .to_owned(),
+                    ),
+                };
+                let instruction =
+                    match input.get("instruction") {
+                        None | Some(serde_json::Value::Null) => None,
+                        Some(value) => Some(
+                            serde_json::from_value::<
+                                codegg_core::workstream_claim::ClaimInstructionRef,
+                            >(value.clone())
+                            .map_err(|error| {
+                                ToolError::Execution(format!(
+                                    "invalid instruction reference: {error}"
+                                ))
+                            })?,
+                        ),
+                    };
+                let prerequisites = match input.get("prerequisites") {
+                    None => Vec::new(),
+                    Some(value) => serde_json::from_value::<
+                        Vec<codegg_core::workstream_claim::ClaimPrerequisite>,
+                    >(value.clone())
+                    .map_err(|error| {
+                        ToolError::Execution(format!("invalid claim prerequisites: {error}"))
+                    })?,
+                };
                 let claim_actor = actor.clone();
-                let claim = claims
-                    .claim(codegg_core::workstream_claim::NewWorkstreamClaim {
-                        project_id,
-                        workspace_id,
-                        group_id,
-                        actor,
-                        target,
-                        idempotency_key: idempotency_key.into(),
-                        lease_expires_at: None,
-                    })
-                    .await
-                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                let claim_input = codegg_core::workstream_claim::NewWorkstreamClaim {
+                    project_id,
+                    workspace_id,
+                    group_id,
+                    actor,
+                    target,
+                    idempotency_key: idempotency_key.into(),
+                    lease_expires_at,
+                    note,
+                    instruction,
+                };
+                let claim_result = if prerequisites.is_empty() {
+                    claims.claim(claim_input).await
+                } else {
+                    claims
+                        .claim_with_prerequisites(claim_input, prerequisites)
+                        .await
+                };
+                let claim =
+                    claim_result.map_err(|error| ToolError::Execution(error.to_string()))?;
                 let group = groups
                     .status(&group_actor, claim.group_id.clone())
                     .await
@@ -926,6 +1152,62 @@ impl TaskTool {
                     .to_projection()
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
                 self.publish_workstream_claim_update(&group, projection.clone(), "released");
+                serde_json::to_string(&projection)
+                    .map_err(|error| ToolError::Execution(error.to_string()))
+            }
+            action @ ("complete_claim" | "block_claim" | "unblock_claim") => {
+                let claim_id =
+                    WorkstreamClaimId::parse(input["claim_id"].as_str().unwrap_or_default())
+                        .map_err(|error| {
+                            ToolError::Execution(format!("invalid claim_id: {error}"))
+                        })?;
+                let expected_version = input["expected_version"].as_u64().ok_or_else(|| {
+                    ToolError::Execution(format!("{action} requires expected_version"))
+                })?;
+                let expected_lease_generation =
+                    input["expected_lease_generation"].as_u64().ok_or_else(|| {
+                        ToolError::Execution(format!("{action} requires expected_lease_generation"))
+                    })?;
+                let transition = match action {
+                    "complete_claim" => codegg_core::workstream_claim::ClaimTransition::Complete,
+                    "block_claim" => codegg_core::workstream_claim::ClaimTransition::Block,
+                    _ => codegg_core::workstream_claim::ClaimTransition::Unblock,
+                };
+                let note = match input.get("note") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .ok_or_else(|| ToolError::Execution("note must be a string".into()))?
+                            .to_owned(),
+                    ),
+                };
+                let claim_actor = actor.clone();
+                let claim = claims
+                    .transition_with_note(
+                        codegg_core::workstream_claim::ClaimCas {
+                            claim_id,
+                            actor,
+                            expected_version,
+                            expected_lease_generation,
+                            transition,
+                            new_owner: None,
+                            lease_expires_at: None,
+                        },
+                        note,
+                    )
+                    .await
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                let group = groups
+                    .status(&group_actor, claim.group_id.clone())
+                    .await
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                self.publish_workstream_board_projection(&group, &claim_actor)
+                    .await;
+                let projection = claim
+                    .to_projection()
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                self.publish_workstream_claim_update(&group, projection.clone(), action);
                 serde_json::to_string(&projection)
                     .map_err(|error| ToolError::Execution(error.to_string()))
             }
@@ -1156,12 +1438,14 @@ impl TaskTool {
         Self {
             store,
             spawner,
+            spawnable_agents: Vec::new(),
             parent_session_id,
             denied_tools,
             depth: 0,
             parent_model: None,
             submission: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_locks: None,
             parent_allowed_paths: Vec::new(),
@@ -1176,9 +1460,7 @@ impl TaskTool {
             workspace_id: None,
             orchestration_owner: None,
             max_depth: 3,
-            max_wall_clock_secs: Some(
-                crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS,
-            ),
+            max_wall_clock_secs: None,
             convergence_store: None,
             orchestration_config: Default::default(),
             writer_fence: None,
@@ -1195,12 +1477,14 @@ impl TaskTool {
         Self {
             store: pool.task_store(),
             spawner: Some(pool.spawner()),
+            spawnable_agents: pool.spawnable_agent_names(),
             parent_session_id,
             denied_tools,
             depth: 0,
             parent_model: None,
             submission: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_locks: None,
             parent_allowed_paths: Vec::new(),
@@ -1215,15 +1499,20 @@ impl TaskTool {
             workspace_id: None,
             orchestration_owner: None,
             max_depth: 3,
-            max_wall_clock_secs: Some(
-                crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS,
-            ),
+            max_wall_clock_secs: None,
             convergence_store: None,
             orchestration_config: Default::default(),
             writer_fence: None,
             job_notifications: None,
             transcript_store: None,
         }
+    }
+
+    pub fn with_spawnable_agents(mut self, mut agents: Vec<String>) -> Self {
+        agents.sort();
+        agents.dedup();
+        self.spawnable_agents = agents;
+        self
     }
 
     pub fn with_parent_model(mut self, model: Option<String>) -> Self {
@@ -1256,12 +1545,7 @@ impl TaskTool {
         self
     }
 
-    /// Attach the durable job-terminal notifier (ADR-0031).
-    ///
-    /// With a handle, a delegated spawn subscribes for its own terminal
-    /// notice, so the orchestrator hears about the child even when its turn
-    /// has ended. `None` leaves the delegated spawn on the in-band push only
-    /// (the standalone-harness case).
+    /// Attach the durable job-terminal notifier (ADR-0031); `None` leaves the in-band push only.
     pub fn with_job_notifications(
         mut self,
         service: Option<Arc<crate::scheduler::job_notifications::JobNotificationService>>,
@@ -1275,7 +1559,6 @@ impl TaskTool {
         self
     }
 
-    /// The durable delegated-run transcript a continuation seeds from.
     pub fn with_transcript_store(
         mut self,
         store: Option<Arc<dyn codegg_core::agent_run_transcript::AgentRunTranscriptStore>>,
@@ -1314,11 +1597,7 @@ impl TaskTool {
     }
 
     pub fn with_max_wall_clock_secs(mut self, max_wall_clock_secs: u64) -> Self {
-        self.max_wall_clock_secs = Some(if max_wall_clock_secs > 0 {
-            max_wall_clock_secs
-        } else {
-            crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS
-        });
+        self.max_wall_clock_secs = Some(max_wall_clock_secs);
         self
     }
 
@@ -1342,6 +1621,15 @@ impl TaskTool {
 
     pub fn with_default_working_directory(mut self, directory: Option<std::path::PathBuf>) -> Self {
         self.default_working_directory = directory;
+        self
+    }
+
+    /// Carry the parent turn's remote execution binding into delegated children (never local fallback).
+    pub fn with_remote_execution(
+        mut self,
+        remote_execution: Option<Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
+    ) -> Self {
+        self.remote_execution = remote_execution;
         self
     }
 
@@ -1435,10 +1723,22 @@ impl TaskTool {
         self
     }
 
-    /// Restrict descendant path requests to the scope inherited by this task.
+    /// Restrict descendant path requests to the inherited scope.
     pub fn with_parent_allowed_paths(mut self, paths: Vec<String>) -> Self {
         self.parent_allowed_paths = paths;
         self
+    }
+
+    fn resolve_child_path(&self, entry: &str) -> Result<String, ToolError> {
+        resolve_allowed_path_entry(self.workspace_root.as_deref(), entry)
+            .map_err(ToolError::Execution)
+    }
+
+    fn resolve_allowed_paths(&self, requested: Vec<String>) -> Result<Vec<String>, ToolError> {
+        requested
+            .iter()
+            .map(|entry| self.resolve_child_path(entry))
+            .collect()
     }
 
     pub fn with_workspace_root(mut self, root: Option<std::path::PathBuf>) -> Self {
@@ -1454,12 +1754,8 @@ impl TaskTool {
         self
     }
 
-    /// M005 corrective C009: bind the parent's checkout writer fence.
-    ///
-    /// The nested dispatch inherits the parent's fence, so the child writes
-    /// under the same authority the parent writes under. The fence the
-    /// execution context carries wins over this one; this is the fallback
-    /// for a tool that was constructed with an explicit fence.
+    /// Bind the parent's checkout writer fence for nested dispatch; the execution context's
+    /// fence wins over this fallback.
     pub fn with_writer_fence(
         mut self,
         fence: Option<crate::tool::writer_fence::SharedWriterFence>,
@@ -1468,10 +1764,8 @@ impl TaskTool {
         self
     }
 
-    /// The fence a nested dispatch inherits from its parent.
-    ///
-    /// The execution context's fence is authoritative — it is the loop's
-    /// own fence, resolved for the checkout this run actually holds.
+    /// The fence a nested dispatch inherits from its parent; the execution context's fence
+    /// is authoritative for the checkout this run holds.
     fn inherited_writer_fence(
         &self,
         ctx: Option<&ToolExecutionContext>,
@@ -1480,35 +1774,16 @@ impl TaskTool {
             .or_else(|| self.writer_fence.clone())
     }
 
-    /// Render a durable `task action=get` answer.
-    ///
-    /// The `result_ref` pointer is kept so an existing reader still finds
-    /// it, and the child's recorded outcome is returned under a clearly
-    /// named field so its bound is observable. A run with no recorded
-    /// result says so plainly: an empty string would read like "the child
-    /// produced nothing".
-    ///
-    /// Ordering is deliberate (F6): the recorded result (with its status
-    /// and byte size) comes first in both the text and the JSON, the
-    /// `result_ref` pointer second for compatibility, and the transcript
-    /// tail last. The tail skips `Internal`-role rows and the ordinal-0
-    /// model message (the child's system prompt) behind the existing caps,
-    /// and says so via `transcript_excluded_system_prompt`.
-    ///
-    /// Parent-visible progress fields are additive: `live_attached` (a live
-    /// run loop is currently attached), `cancellation_requested`, the
-    /// scheduler job's state and age (queue-vs-executing) plus its heartbeat
-    /// age, the last child tool call with its age, a transcript-derived turn
-    /// count, and a bounded transcript tail. Every progress source degrades
-    /// to a null/absent marker when it is unavailable — a missing transcript
-    /// store or job row never fails `get`.
+    /// Render a durable `task action=get` answer: recorded result first, then `result_ref` for
+    /// compatibility, then the bounded transcript tail. Each value has one carrier; the tail
+    /// skips `Internal` rows and the system/terminal model messages (marked, never silent), and
+    /// every progress source degrades to a null/absent marker.
     async fn format_durable_task_get(
         &self,
         task: &codegg_core::agent_run::AgentTaskRecord,
         run: &codegg_core::agent_run::AgentRunRecord,
         recorded: Option<codegg_core::run_result::AgentRunResult>,
     ) -> String {
-        // Recorded result first: what succeeded, the payload, and its bound.
         let (state, note, body, recorded_status) = match recorded {
             Some(result) if !result.summary.trim().is_empty() => (
                 "recorded",
@@ -1531,9 +1806,10 @@ impl TaskTool {
         };
         let recorded_bytes = body.as_deref().map(str::len).unwrap_or(0);
         let result_ref = run.result_ref.clone().unwrap_or_default();
+        // The payload is owned by `recorded_result`; do not inline it again.
         let mut text = match &body {
-            Some(payload) => format!(
-                "Recorded result ({})\n{payload}\nRecorded bytes: {recorded_bytes} (limit {})",
+            Some(_) => format!(
+                "Recorded result ({}): {recorded_bytes} bytes (limit {}), see recorded_result",
                 recorded_status.as_deref().unwrap_or("unknown"),
                 codegg_core::run_result::MAX_RESULT_SUMMARY_BYTES,
             ),
@@ -1556,18 +1832,13 @@ impl TaskTool {
         ));
         text = append_run_failure(text, run);
         text = append_terminal_recovery_guidance(text, run, true);
-        // Parent-visible liveness: whether a live run loop is attached right
-        // now. A non-terminal run with no live loop is queued or between
-        // attempts, not executing. Absent without a control service.
+        // Parent-visible liveness: whether a live run loop is attached right now; absent without a control.
         let live_attached = match &self.run_control {
             Some(control) => control.is_live(&run.run_id).await,
             None => false,
         };
         let cancellation_requested = run.cancellation_requested;
-        // Queue-vs-executing age from the scheduler job row, when the run
-        // names one and the submission boundary is available, plus the job
-        // heartbeat age (the attempt heartbeat the scheduler records).
-        // Unavailable reads degrade to nulls rather than failing `get`.
+        // Queue-vs-executing and heartbeat ages from the scheduler job/attempt rows; unavailable degrades to null.
         let mut job_state: Option<String> = None;
         let mut job_age_secs: Option<u64> = None;
         let mut job_cancel_requested = false;
@@ -1577,9 +1848,7 @@ impl TaskTool {
                 job_state = Some(job.state.as_str().to_string());
                 job_age_secs = age_secs(job.created_at.timestamp_millis());
                 job_cancel_requested = job.cancel_requested_at.is_some();
-                // Heartbeat age from the attempt rows (`JobStore::
-                // record_heartbeat`): the newest heartbeat across the job's
-                // attempts. Unavailable reads degrade to null.
+                // Newest heartbeat across the job's attempts; unavailable reads degrade to null.
                 if let Ok(attempts) = submission.scheduler().store().list_attempts(&job_id).await {
                     let newest = attempts
                         .iter()
@@ -1596,20 +1865,19 @@ impl TaskTool {
             .map(|attempt| attempt.as_str().to_string());
         let run_age_secs = age_secs(run.created_at);
         let run_started_age_secs = run.started_at.and_then(age_secs);
-        // Bounded transcript tail: the last rows, hard-capped in
-        // characters. `absent` is typed — a run recorded before transcripts
-        // existed reads as "no transcript recorded", not as an empty one.
-        // `Internal`-role rows and the ordinal-0 model message (the child's
-        // system prompt, ~60% of a naive tail) are filtered behind the same
-        // caps; the exclusion is marked, never silent.
+        // Bounded transcript tail: last rows, hard-capped. `absent` is typed (no transcript recorded,
+        // not empty); `Internal` rows and the ordinal-0 system prompt are filtered, marked, never silent.
         let mut transcript_state = "unavailable";
         let mut transcript_tail = String::new();
         let mut transcript_tail_truncated = false;
         let mut transcript_total_entries: Option<i64> = None;
         let mut transcript_excluded_system_prompt = false;
+        let mut transcript_tail_excluded_terminal_answer = false;
         let mut last_child_tool_call: Option<String> = None;
         let mut last_child_tool_call_age_secs: Option<u64> = None;
         let mut turn_count: Option<u64> = None;
+        let mut newest_visible_at: Option<i64> = None;
+        let mut newest_model_at: Option<i64> = None;
         if let Some(store) = self.transcript_store.clone() {
             match store.read(&run.run_id, 0, 1).await {
                 Ok(codegg_core::agent_run_transcript::AgentRunTranscriptRead::Present(page)) => {
@@ -1617,9 +1885,7 @@ impl TaskTool {
                     if page.total_entries == 0 {
                         transcript_state = "empty";
                     } else {
-                        // One bounded window holds the tail, the last tool
-                        // call, and the turn count together: the newest
-                        // rows, capped at the store's own read bound.
+                        // One bounded window holds the tail, last tool call, and turn count.
                         let window = page.total_entries.min(
                             codegg_core::agent_run_transcript::MAX_TRANSCRIPT_READ_LIMIT as i64,
                         );
@@ -1644,11 +1910,22 @@ impl TaskTool {
                                         continue;
                                     }
                                     visible.push(entry);
+                                    newest_visible_at = Some(
+                                        newest_visible_at.map_or(entry.created_at, |current| {
+                                            current.max(entry.created_at)
+                                        }),
+                                    );
+                                    if entry.kind
+                                        == codegg_core::agent_run_transcript::TranscriptKind::ModelMessage
+                                    {
+                                        newest_model_at = Some(newest_model_at.map_or(
+                                            entry.created_at,
+                                            |current| current.max(entry.created_at),
+                                        ));
+                                    }
                                 }
                                 transcript_excluded_system_prompt = excluded > 0;
-                                // Turn count derives from the visible
-                                // orchestrator model messages; liveness is
-                                // the newest tool call in the window.
+                                // Turn count from visible orchestrator model messages; liveness is the newest tool call.
                                 turn_count = Some(
                                     visible
                                         .iter()
@@ -1673,7 +1950,19 @@ impl TaskTool {
                                     > TRANSCRIPT_TAIL_LINES as i64
                                     || tail.has_more;
                                 let start = visible.len().saturating_sub(TRANSCRIPT_TAIL_LINES);
-                                let joined = visible[start..]
+                                let mut tail_rows = visible[start..].to_vec();
+                                // The recorded payload owns the answer; drop the terminal message and mark the drop.
+                                if body.is_some() {
+                                    if let Some(last) = tail_rows.last() {
+                                        if last.kind
+                                            == codegg_core::agent_run_transcript::TranscriptKind::ModelMessage
+                                        {
+                                            tail_rows.pop();
+                                            transcript_tail_excluded_terminal_answer = true;
+                                        }
+                                    }
+                                }
+                                let joined = tail_rows
                                     .iter()
                                     .map(|entry| {
                                         format!(
@@ -1738,9 +2027,35 @@ impl TaskTool {
             Some(age) => text.push_str(&format!("\nHeartbeat: {age}s ago")),
             None => text.push_str("\nHeartbeat: unknown"),
         }
+        let last_model_activity_age_secs = newest_model_at.and_then(age_secs);
+        let no_progress_seconds = newest_visible_at
+            .and_then(age_secs)
+            .or(run_started_age_secs);
+        let child_started = live_attached
+            || transcript_state == "present"
+            || last_child_tool_call.is_some()
+            || run.started_at.is_some();
+        let stall_warning = no_progress_warning(
+            run.status.is_terminal(),
+            live_attached,
+            no_progress_seconds,
+            transcript_state,
+        );
+        text.push_str(&format!("\nChild started: {child_started}"));
+        match last_model_activity_age_secs {
+            Some(age) => text.push_str(&format!("\nLast model activity: {age}s ago")),
+            None => text.push_str("\nLast model activity: none"),
+        }
+        if let Some(age) = no_progress_seconds {
+            text.push_str(&format!("\nNo progress: {age}s"));
+        }
+        if let Some(warning) = &stall_warning {
+            text.push_str(&format!("\n{warning}"));
+        }
         if !transcript_tail.is_empty() {
+            // `transcript_tail` owns the tail; point the prose at the field.
             text.push_str(&format!(
-                "\nRecent transcript (system prompt excluded: {transcript_excluded_system_prompt}):\n{transcript_tail}"
+                "\nRecent transcript: see transcript_tail (system prompt excluded: {transcript_excluded_system_prompt}; terminal answer excluded: {transcript_tail_excluded_terminal_answer})"
             ));
         }
         serde_json::json!({
@@ -1761,6 +2076,9 @@ impl TaskTool {
             "job_age_secs": job_age_secs,
             "job_cancel_requested": job_cancel_requested,
             "heartbeat_age_secs": heartbeat_age_secs,
+            "child_started": child_started,
+            "last_model_activity_age_secs": last_model_activity_age_secs,
+            "no_progress_seconds": no_progress_seconds,
             "last_child_tool_call": last_child_tool_call,
             "last_child_tool_call_age_secs": last_child_tool_call_age_secs,
             "turn_count": turn_count,
@@ -1772,15 +2090,12 @@ impl TaskTool {
             "transcript_tail_truncated": transcript_tail_truncated,
             "transcript_total_entries": transcript_total_entries,
             "transcript_excluded_system_prompt": transcript_excluded_system_prompt,
+            "transcript_tail_excluded_terminal_answer": transcript_tail_excluded_terminal_answer,
         })
         .to_string()
     }
 
-    /// The same snapshot `get` returns, reused when `wait` times out (D6):
-    /// a timeout carries the recorded result, liveness and transcript tail
-    /// instead of a bare timeout line. `None` when the durable stores are
-    /// unavailable, in which case the caller falls back to the control
-    /// outcome.
+    /// Same snapshot `get` returns for a `wait` timeout; `None` when durable stores are unavailable.
     async fn durable_get_snapshot(
         &self,
         run: &codegg_core::agent_run::AgentRunRecord,
@@ -1791,20 +2106,9 @@ impl TaskTool {
         Some(self.format_durable_task_get(&task, run, recorded).await)
     }
 
-    /// Subscribe the delegated job for its own durable terminal notice.
-    ///
-    /// The durable notice row is the authoritative channel: the in-band push
-    /// (`RunControlService::record_terminal`) reaches a live parent turn only
-    /// while its channel accepts, and reaches nobody once the turn has ended.
-    /// The subscription is created with the same invocation key the submit
-    /// used, so a retried spawn is idempotent and a crash between submit and
-    /// subscribe is healed by that retry.
-    ///
-    /// A subscription failure never fails the delegated work: it is logged at
-    /// `warn` and the orchestrator falls back to the in-band push. A
-    /// *conflicting owner* on the same invocation key is the one exception —
-    /// it fails the spawn rather than silently re-targeting the notice at
-    /// another session.
+    /// Subscribe the delegated job for its own durable terminal notice (ADR-0031). Uses the same
+    /// invocation key as submit, so retries are idempotent; a subscription failure is logged
+    /// and falls back to the in-band push, while a conflicting owner fails the spawn.
     async fn subscribe_delegated_notice(
         &self,
         job_id: &codegg_core::jobs::JobId,
@@ -1822,10 +2126,7 @@ impl TaskTool {
             );
             return Ok(());
         };
-        // The job's owning session is the parent's: the durable terminal
-        // notice is refused when the subscription owner and the job owner
-        // differ, so this must be the same identity the job was submitted
-        // with. A missing parent session is a skip, not a fabrication.
+        // The job's owning session must match the parent session, or the notice is refused; missing is a skip.
         let Some(session_id) = self
             .parent_session_id
             .as_deref()
@@ -1907,6 +2208,10 @@ impl Default for TaskTool {
 
 #[async_trait]
 impl Tool for TaskTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "task"
     }
@@ -1918,26 +2223,42 @@ impl Tool for TaskTool {
     fn description(&self) -> &str {
         concat!(
             "Never batch a wait with other work: a mixed batch rejects it, so it must be re-issued on its own. A solo wait holds no batch execution slot but is bounded by timeout_ms (clamped to 30s). ",
+            "Workstream claims are the delegated assignment surface: claim defaults to a one-hour lease (maximum 24 hours), supports bounded prerequisites, a 512-character note and an opaque instruction reference, and complete_claim/block_claim/unblock_claim require the current version and lease generation. The note is a short status, never instruction text. For action=board, mine_only:true returns the calling actor's claims and may omit group_id; otherwise board requires group_id. ",
             "For background shell jobs use job. Spawn a subagent to handle a task independently. Use spawn_many for a bounded group of independent children, then wait_group/status_group/cancel_group. ",
-            "For nonterminal runs, prefer wait or push notifications over polling status/get. A terminal run will not advance under more status/wait calls: retrieve its result once with get. Terminal status/wait/get results repeat this next-step guidance; if a terminal durable child failed with a recognized transient class and the work is still wanted, use the single permitted action=continue. ",
+            "For nonterminal runs, prefer wait or push notifications over polling status/get. A terminal run will not advance under more status/wait calls: retrieve its result once with get. Terminal status/wait/get results repeat this next-step guidance; if a terminal durable child failed with a recognized continuable class and the work is still wanted, use the single permitted action=continue. ",
             "Spawn returns both Task and Run ids (durable path: `Task: <task_id> Run: <run_id>`); status/wait use run_id and get uses task_id, with aliases accepted on the durable path. Example: spawn -> `Task: agt-abc Run: agr-def` -> wait {\"run_id\": \"agr-def\"} -> get {\"task_id\": \"agt-abc\"} returns recorded_result (bounded to 4096 bytes, see recorded_result_* fields) plus a transcript tail of the last 20 lines / 2000 chars. ",
-            "On the durable delegated path (a daemon-scheduled subagent), completion is pushed as a durable terminal notice at the next turn boundary; the legacy in-process path has no such push. Mutating durable runs receive a managed isolated worktree before model execution; read-only runs inherit the parent workspace. Child completion never merges automatically: inspect the structured result and request explicit typed integration. ",
-            "Continue only a failed durable child with a recognized transient class (provider rate limit or transient upstream error, deadline or budget exhaustion, or tool permission refusal). It starts one new attempt of the same run, seeded with the recorded transcript, under the same tools, paths, sandbox, worktree and model. Only the spawning parent may continue it, at most once per terminal failure, and continuation cannot widen authority. Authentication failure, cancellation, and unclassified failure cannot be continued."
+            "On both the daemon-scheduled and legacy in-process paths, completion is persisted as a durable terminal notice and pushed at the next turn boundary; a parent failure, /retry, or follow-up does not lose it. Mutating durable runs receive a managed isolated worktree before model execution; read-only runs inherit the parent workspace. Child completion never merges automatically: inspect the structured result and request explicit typed integration. ",
+            "Children run without a wall-clock timeout by default. Set wall_clock_timeout_secs only for an explicit per-spawn deadline (minimum 1200 seconds); omitting it never inherits a short parent default or run budget. ",
+            "Continue/restart only a failed durable child with a recognized continuable class (provider timeout/deadline, rate limit or transient upstream error, budget exhaustion, or tool permission refusal). It starts one new attempt of the same run, seeded with the recorded transcript, under the same tools, paths, sandbox, worktree and model. Only the spawning parent may continue it, at most once per terminal failure, and continuation cannot widen authority. Authentication failure, cancellation, and unclassified failure cannot be continued. /retry never restarts a child; only the parent's explicit action=continue does."
         )
     }
 
     fn parameters(&self) -> serde_json::Value {
+        let spawnable_agents = self.spawnable_agents.clone();
         let advisor_enabled = !(std::env::var_os("CODEGG_HARNESS_DISABLE_PLACEMENT_ADVISOR")
             .is_some()
             && std::env::var_os("CODEGG_HARNESS_MAX_PROVIDER_ALLOWANCE_USD").is_some());
         let placement_description = placement_schema_description(advisor_enabled);
+        // Omit an unconfigured roster's enum constraint rather than emit an unsatisfiable `"enum": []`.
+        let agent_property = if spawnable_agents.is_empty() {
+            json!({
+                "type": "string",
+                "description": "Agent to use (default: general, action=spawn)"
+            })
+        } else {
+            json!({
+                "type": "string",
+                "enum": spawnable_agents,
+                "description": "Agent to use (default: general, action=spawn)"
+            })
+        };
         json!({
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "description": "Action: create/revoke parent-owned shared scratch, spawn children, converge, manage groups/runs, or manage workstream claims. status/wait/message/interrupt/cancel address an AgentRunId through run_id (a durable task_id string is accepted as an alias and resolved to its run); continue starts one new attempt of a failed durable child through run_id; get retrieves a task through task_id (durable AgentTaskId string or legacy numeric ID; a run_id is accepted as an alias and resolved to its task). Group actions use group_id.",
-                    "enum": ["scratch_create", "scratch_revoke", "spawn", "converge", "convergence_status", "convergence_decide", "convergence_cancel", "spawn_many", "create_group", "status", "get", "message", "interrupt", "wait", "cancel", "continue", "status_group", "wait_group", "cancel_group", "board", "claim", "release_claim", "request_handoff"]
+                    "description": "Action: create/revoke parent-owned shared scratch, spawn children, converge, manage groups/runs, or manage workstream claims. status/wait/message/interrupt/cancel address an AgentRunId through run_id (a durable task_id string is accepted as an alias and resolved to its run); continue starts one new attempt of a failed durable child through run_id; get retrieves a task through task_id (durable AgentTaskId string or legacy numeric ID; a run_id is accepted as an alias and resolved to its task). Group actions use group_id. A workstream board requires group_id unless mine_only:true, which searches all groups owned by the current run or turn.",
+                    "enum": ["scratch_create", "scratch_revoke", "spawn", "converge", "convergence_status", "convergence_decide", "convergence_cancel", "spawn_many", "create_group", "status", "get", "message", "interrupt", "wait", "cancel", "continue", "status_group", "wait_group", "cancel_group", "board", "claim", "release_claim", "complete_claim", "block_claim", "unblock_claim", "request_handoff"]
                 },
                 "scratch_alias": { "type": "string", "maxLength": 32, "description": "Bounded env-safe name for a parent-owned shared scratch resource (action=scratch_create)" },
                 "scratch_id": { "type": "string", "description": "Opaque ScratchId, never a path (action=scratch_revoke or spawn shared_scratch)" },
@@ -1974,10 +2295,7 @@ impl Tool for TaskTool {
                     "type": "string",
                     "description": "Detailed prompt for the subagent (action=spawn)"
                 },
-                "agent": {
-                    "type": "string",
-                    "description": "Agent to use (default: general, action=spawn)"
-                },
+                "agent": agent_property,
                 "model": {
                     "type": "string",
                     "description": "Optional model override for the child"
@@ -1986,6 +2304,11 @@ impl Tool for TaskTool {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "List of directories the subagent is allowed to access (action=spawn). Mutating durable runs are narrowed to their managed worktree."
+                },
+                "wall_clock_timeout_secs": {
+                    "type": "integer",
+                    "minimum": 1200,
+                    "description": "Opt-in wall-clock timeout for this child attempt in seconds (minimum 1200). Omit for no timeout; an explicit value is never clamped to the parent budget."
                 },
                 "task_id": {
                     "anyOf": [
@@ -2024,7 +2347,7 @@ impl Tool for TaskTool {
                 },
                 "group_id": {
                     "type": "string",
-                    "description": "Required by status_group, wait_group, and cancel_group; durable AgentRunGroupId."
+                    "description": "Required by status_group, wait_group, cancel_group, and workstream actions except action=board with mine_only:true; durable AgentRunGroupId."
                 },
                 "placement": {
                     "type": "string",
@@ -2046,13 +2369,40 @@ impl Tool for TaskTool {
                 },
                 "claim_id": {
                     "type": "string",
-                    "description": "Durable WorkstreamClaimId (action=release_claim or request_handoff)"
+                    "description": "Durable WorkstreamClaimId (action=release_claim, complete_claim, block_claim, unblock_claim, or request_handoff)"
                 },
                 "expected_version": { "type": "integer", "minimum": 1 },
                 "expected_lease_generation": { "type": "integer", "minimum": 1 },
                 "target_kind": { "type": "string", "enum": ["task", "path", "interface"] },
                 "target": { "type": "string", "maxLength": 256 },
-                "claim_idempotency_key": { "type": "string", "maxLength": 128 }
+                "claim_idempotency_key": { "type": "string", "maxLength": 128 },
+                "lease_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 3600, "description": "Claim lease duration in seconds (action=claim; default 3600, maximum 86400)" },
+                "note": { "type": "string", "maxLength": 512, "description": "Bounded status note (claim or complete_claim/block_claim/unblock_claim); not instruction text" },
+                "prerequisites": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "description": "Optional claim or run prerequisites (action=claim); claim prerequisites must name claims in this group",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["claim", "run"] },
+                            "id": { "type": "string", "maxLength": 128 }
+                        },
+                        "required": ["kind", "id"],
+                        "additionalProperties": false
+                    }
+                },
+                "instruction": {
+                    "type": "object",
+                    "description": "Opaque document path and anchor (action=claim); the tool stores this reference but does not resolve it",
+                    "properties": {
+                        "document_path": { "type": "string", "maxLength": 256 },
+                        "anchor": { "type": "string", "maxLength": 128 }
+                    },
+                    "required": ["document_path", "anchor"],
+                    "additionalProperties": false
+                },
+                "mine_only": { "type": "boolean", "description": "For action=board, return only claims owned by the calling actor; group_id may be omitted to search all groups owned by the current run or turn" }
             },
             "required": ["action"]
         })
@@ -2081,12 +2431,8 @@ impl Tool for TaskTool {
 }
 
 impl TaskTool {
-    /// Continue a delegated run that failed with a continuable failure.
-    ///
-    /// The flow is the plan's, in order, and every step is decided before any
-    /// provider entry: resolve, authorize, classify, claim, read back, seed
-    /// and dispatch. A refusal at any step is a typed reason, and the run's
-    /// one continuation is not consumed by a refusal.
+    /// Continue a delegated run that failed with a continuable failure: decide every step
+    /// before any provider entry; a refusal is typed and does not consume the one continuation.
     async fn continue_delegated_run(
         &self,
         input: &serde_json::Value,
@@ -2127,16 +2473,14 @@ impl TaskTool {
             turn_id: self.parent_turn_id.clone(),
         };
 
-        // 1-5. Resolve, authorize, classify. Every denial case is decided
-        // here, before any provider entry.
+        // 1-5. Resolve, authorize, classify; every denial is decided before any provider entry.
         let grant = match control.authorize_continuation(&actor, &run_id).await {
             Ok(grant) => grant,
             Err(refusal) => return Ok(format_continuation_refusal(&run_id, &refusal)),
         };
         let attempt_store = agent_runs.attempt_store().await;
 
-        // 6. Claim. The compare-and-swap decides exactly one winner: a
-        // duplicate request is refused, never replayed.
+        // 6. Claim: compare-and-swap decides one winner; a duplicate is refused, never replayed.
         let claim = NewContinuationClaim {
             run_id: run_id.clone(),
             attempt_ordinal: grant.attempt_ordinal,
@@ -2178,7 +2522,6 @@ impl TaskTool {
         };
 
         // 7. Read back the recorded transcript and re-verify its redaction.
-        // The seeded context is exactly what the store holds.
         let read = match transcript_store
             .read(&run_id, 0, MAX_TRANSCRIPT_READ_LIMIT)
             .await
@@ -2213,8 +2556,7 @@ impl TaskTool {
         let seeded_context = build_seeded_context(&page);
         let digest = transcript_digest(&page.entries);
 
-        // 8. The ceiling: the attempt's own payload, carried through
-        // unchanged. A continuation may narrow it; it may never widen it.
+        // 8. The ceiling: the attempt's own payload, unchanged; continuation may narrow, never widen.
         let Some(ceiling_json) = grant.ceiling_json.clone() else {
             release().await;
             return Ok(format_continuation_refusal(
@@ -2256,8 +2598,7 @@ impl TaskTool {
             }
         }
 
-        // The continuation's own delegation key: a new attempt of the same
-        // run, not a second submission of the first attempt.
+        // The continuation's own delegation key: a new attempt, not a second submission.
         let continuation_key = format!(
             "{}#continue#{}",
             delegation_key_of(&payload)?,
@@ -2266,8 +2607,7 @@ impl TaskTool {
         let payload = continuation_payload(payload, continuation_key.clone())
             .ok_or_else(|| ToolError::Execution("the attempt's ceiling is unreadable".into()))?;
 
-        // The attempt's record. It is written before the dispatch so the
-        // attempt's own provenance is durable before the attempt can run.
+        // Write the attempt record before dispatch so its provenance is durable first.
         let attempt = NewAgentRunAttempt {
             run_id: run_id.clone(),
             attempt_ordinal: grant.attempt_ordinal,
@@ -2319,10 +2659,7 @@ impl TaskTool {
                         codegg_core::jobs::JobKind::Subagent,
                     ),
                     timeout: None,
-                    // A continuation is an explicitly authorized new attempt of
-                    // the same run, not the scheduler retrying a `no_retry`
-                    // job. The delegated job's retry policy and idempotency
-                    // class are unchanged by it.
+                    // A continuation is a new attempt of the same run; the job's retry policy and idempotency class are unchanged.
                     retry_policy: codegg_core::jobs::RetryPolicy::no_retry(),
                     idempotency: codegg_core::jobs::IdempotencyClass::NonIdempotent,
                     not_before: None,
@@ -2354,10 +2691,8 @@ impl TaskTool {
         let _ = agent_runs
             .attach_job(&run_id, submitted.job_id.clone())
             .await;
-        // The continuation's outcome arrives on the **same** durable notice
-        // channel the first attempt's outcome arrived on: the dispatched job
-        // subscribes for its own terminal notice, keyed by the continuation's
-        // own invocation key. No second channel is created.
+        // The continuation's outcome arrives on the same durable notice channel, keyed by its own
+        // invocation key; no second channel is created.
         self.subscribe_delegated_notice(
             &submitted.job_id,
             &continuation_key,
@@ -2374,7 +2709,6 @@ impl TaskTool {
     }
 }
 
-/// The delegation key a delegated run's payload carries.
 fn delegation_key_of(payload: &codegg_core::jobs::JobPayload) -> Result<String, ToolError> {
     match payload {
         codegg_core::jobs::JobPayload::SubagentRun { delegation_key, .. } => {
@@ -2386,8 +2720,14 @@ fn delegation_key_of(payload: &codegg_core::jobs::JobPayload) -> Result<String, 
     }
 }
 
-/// The payload a continuation runs under: the attempt's own payload, with
-/// only the delegation key changed.
+fn parent_approval_mode_from_context(
+    ctx: Option<&ToolExecutionContext>,
+) -> Option<codegg_core::approval::ApprovalMode> {
+    ctx.and_then(|context| context.execution_authorization.as_ref())
+        .map(|authorization| authorization.snapshot.approval_mode())
+}
+
+/// The payload a continuation runs under: the attempt's own payload with only the delegation key changed.
 fn continuation_payload(
     payload: codegg_core::jobs::JobPayload,
     delegation_key: String,
@@ -2403,10 +2743,11 @@ fn continuation_payload(
             max_tool_calls,
             task_id,
             run_id,
+            delegation_key: _,
             base_commit,
             placement,
             default_working_directory,
-            ..
+            parent_approval_mode,
         } => Some(codegg_core::jobs::JobPayload::SubagentRun {
             prompt,
             agent,
@@ -2421,12 +2762,12 @@ fn continuation_payload(
             base_commit,
             placement,
             default_working_directory,
+            parent_approval_mode,
         }),
         _ => None,
     }
 }
 
-/// A continuation's refusal: the run, and the typed reason.
 fn format_continuation_refusal(
     run_id: &AgentRunId,
     refusal: &codegg_core::agent_run_attempt::ContinuationRefusal,
@@ -2437,7 +2778,6 @@ fn format_continuation_refusal(
     )
 }
 
-/// A continuation's acceptance: the run, the attempt, and what was seeded.
 fn format_continuation_accepted(
     run_id: &AgentRunId,
     attempt_ordinal: i64,
@@ -2523,7 +2863,13 @@ impl TaskTool {
 
         if matches!(
             action,
-            "board" | "claim" | "release_claim" | "request_handoff"
+            "board"
+                | "claim"
+                | "release_claim"
+                | "complete_claim"
+                | "block_claim"
+                | "unblock_claim"
+                | "request_handoff"
         ) {
             return self.execute_workstream_action(&input, ctx).await;
         }
@@ -2587,12 +2933,8 @@ impl TaskTool {
                 ),
             };
             if matches!(action, "spawn_many" | "create_group") {
-                // M005 corrective C006: the group's identity is settled
-                // **before** any child is spawned, because a child placed on
-                // the shared checkout names that group in its own durable
-                // payload, and the payload is written before the job is
-                // submitted. The group record itself is created once the
-                // children have their durable run handles.
+                // Settle the group's identity before spawning any child: a shared child's durable payload
+                // names the group before submission, while the group record is created after children have run handles.
                 let group_id = input["group_id"]
                     .as_str()
                     .map(AgentRunGroupId::parse)
@@ -2618,22 +2960,9 @@ impl TaskTool {
                             ToolError::Execution("each spawn_many request must be an object".into())
                         })?;
                         object.insert("action".into(), serde_json::Value::String("spawn".into()));
-                        // M005 corrective C006: a child's placement is the
-                        // request's own placement, falling back to the
-                        // group's placement. A shared child is bound to the
-                        // group that this call is about to create, so the
-                        // group identity travels with the child.
-                        //
-                        // M005 corrective C007: the effective placement must
-                        // reach the child **object**, not only the
-                        // `group_id` decision. It used to be computed here
-                        // and then discarded, so the nested spawn re-read
-                        // `input["placement"]`, found the key absent, and
-                        // parsed `Auto` — the documented group-level form
-                        // was inert. The value written back is the
-                        // **parsed** form, so the child carries the same
-                        // canonical string the parser accepts and the shared
-                        // tool narrowing is applied.
+                        // A child's placement is the request's own, falling back to the group's; a shared child
+                        // binds the group identity. Write back the **parsed** form so the nested spawn carries the
+                        // canonical value and the shared tool narrowing is applied.
                         let effective_placement = object
                             .get("placement")
                             .and_then(|value| value.as_str())
@@ -2648,10 +2977,7 @@ impl TaskTool {
                         ) {
                             Ok(placement) => placement,
                             Err(error) => {
-                                // C007 §6.4: an unhonourable placement is
-                                // reported as a rejected child, never as an
-                                // accepted one, and never leaves the group
-                                // half-created.
+                                // An unhonourable placement is a rejected child, never an accepted one or half-created group.
                                 rejected.push(format!("child {index}: {error}"));
                                 continue;
                             }
@@ -2767,7 +3093,9 @@ impl TaskTool {
                     .await
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
                 self.publish_group_projection(&summary);
-                let mut output = format_group_summary(&summary, !rejected.is_empty(), &rejected);
+                let progress = group_member_progress(self, &summary).await;
+                let mut output =
+                    format_group_summary(&summary, !rejected.is_empty(), &rejected, &progress);
                 if !placement_reasons.is_empty() {
                     output.push_str("\nPlacement rationale:\n");
                     output.push_str(&placement_reasons.join("\n"));
@@ -2798,8 +3126,7 @@ impl TaskTool {
             };
             return match result {
                 Ok(summary) => {
-                    // Unified with `RunControl::wait`: a timeout is the
-                    // current summary with `timed_out: true`, not an error.
+                    // Unified with `RunControl::wait`: a timeout is the current summary with `timed_out: true`.
                     let timed_out = summary.timed_out;
                     if let Ok(claim_actor) = self.workstream_actor(ctx) {
                         self.publish_workstream_board_projection(&summary, &claim_actor)
@@ -2807,11 +3134,10 @@ impl TaskTool {
                     } else {
                         self.publish_group_projection(&summary);
                     }
-                    Ok(format_group_summary(&summary, timed_out, &[]))
+                    let progress = group_member_progress(self, &summary).await;
+                    Ok(format_group_summary(&summary, timed_out, &[], &progress))
                 }
-                // Legacy path: `wait` used to return `WaitTimedOut(summary)`.
-                // No production caller constructs it anymore, but the shape
-                // is handled so an older summary still renders as timed out.
+                // Legacy `WaitTimedOut` summary shape still renders as timed out.
                 Err(codegg_core::agent_run_group::AgentRunGroupError::WaitTimedOut(summary)) => {
                     if let Ok(claim_actor) = self.workstream_actor(ctx) {
                         self.publish_workstream_board_projection(&summary, &claim_actor)
@@ -2819,7 +3145,8 @@ impl TaskTool {
                     } else {
                         self.publish_group_projection(&summary);
                     }
-                    Ok(format_group_summary(&summary, true, &[]))
+                    let progress = group_member_progress(self, &summary).await;
+                    Ok(format_group_summary(&summary, true, &[], &progress))
                 }
                 Err(error) => Err(ToolError::Execution(error.to_string())),
             };
@@ -2896,10 +3223,7 @@ impl TaskTool {
                 }
             }
             .map_err(|e| ToolError::Execution(e.to_string()))?;
-            // D6: a `wait` timeout returns the same snapshot `get` would —
-            // recorded result, liveness, transcript tail — instead of a bare
-            // timeout line. A parent deciding cancel-vs-keep needs the
-            // evidence, and the timeout is when it most needs it.
+            // A `wait` timeout returns the same snapshot `get` would: recorded result, liveness, tail.
             if action == "wait" {
                 if let ControlOutcome::Wait {
                     run,
@@ -2919,24 +3243,14 @@ impl TaskTool {
         }
 
         if action == "get" {
-            // Alias: a run_id (or pasted `agent-run-result:<run>` ref, which
-            // `normalize_id_ref` strips) is resolved to its task so callers
-            // holding only the wait/status Run id can fetch the recorded
-            // result. A pasted ref in `task_id` is also accepted as a run
-            // alias so the `Result ref: agent-run-result:<run>` line the
-            // tool emits pastes back into either field and the loop closes.
-            //
-            // Both id kinds share one lexical contract, so a bare run UUID
-            // also parses as a task id. A `task_id` that names no task must
-            // therefore fall through to the run lookup below instead of
-            // returning "not found" here.
+            // A run_id (or pasted `agent-run-result:<run>` ref) resolves to its task; a pasted ref in
+            // `task_id` is also accepted as a run alias. Since a bare run UUID parses as a task id, a
+            // `task_id` that names no task must fall through to the run lookup instead of "not found".
             let resolved_task_id = if let Some(raw_task) = input["task_id"].as_str() {
                 let had_prefix = raw_task.trim().starts_with("agent-run-result:");
                 let normalized = normalize_id_ref(raw_task);
                 if had_prefix {
-                    // Pasted `Result: agent-run-result:<run>` — resolve as a
-                    // run first so the alias holds even though the UUID also
-                    // parses as a task id.
+                    // Pasted `Result: agent-run-result:<run>` — resolve as a run first.
                     if let Ok(run_id) = AgentRunId::parse(&normalized) {
                         let agent_runs = self.agent_runs.clone().ok_or_else(|| {
                             ToolError::Execution("missing 'task_id' parameter".to_string())
@@ -2950,13 +3264,11 @@ impl TaskTool {
                             })?;
                         Some(run.task_id.to_string())
                     } else {
-                        // Leave the normalized value for the parse below so
-                        // the remainder keeps its `IdentityParseError`.
+                        // Leave the normalized value for the parse below to preserve `IdentityParseError`.
                         Some(normalized)
                     }
                 } else if AgentTaskId::parse(&normalized).is_ok() {
-                    // Defer to the task fetch below, which falls back to a
-                    // run lookup when no task bears this id.
+                    // Defer to the task fetch below, which falls back to a run lookup.
                     Some(normalized)
                 } else if let Ok(run_id) = AgentRunId::parse(&normalized) {
                     let agent_runs = self.agent_runs.clone().ok_or_else(|| {
@@ -2969,8 +3281,7 @@ impl TaskTool {
                         .ok_or_else(|| ToolError::Execution(format!("Run {run_id} not found")))?;
                     Some(run.task_id.to_string())
                 } else {
-                    // Leave the normalized value for the parse below so the
-                    // remainder keeps its `IdentityParseError`.
+                    // Leave the normalized value for the parse below so `IdentityParseError` is preserved.
                     Some(normalized)
                 }
             } else if let Some(raw_run) = input["run_id"].as_str() {
@@ -3007,11 +3318,8 @@ impl TaskTool {
                     .await
                     .map_err(|e| ToolError::Execution(e.to_string()))?;
                 let Some(task) = task else {
-                    // No task bears this id, but both id kinds share one
-                    // lexical contract: a bare run UUID also parses as a task
-                    // id. Fall back to the run lookup so `get(task_id=<run>)`
-                    // resolves as documented instead of reporting "not found"
-                    // for an id the caller legitimately holds.
+                    // No task bears this id, but a bare run UUID also parses as a task id: fall back
+                    // to the run lookup rather than reporting "not found".
                     if let Ok(run_id) = AgentRunId::parse(&normalize_id_ref(raw_id)) {
                         if let Ok(Some(run)) = agent_runs.get_run(&run_id).await {
                             let aliased = agent_runs
@@ -3060,10 +3368,7 @@ impl TaskTool {
                     .map_err(|e| ToolError::Execution(e.to_string()))?;
                 return Ok(match run {
                     Some(run) => {
-                        // The recorded result is the child's own durable
-                        // outcome, read from the run-result store and bounded
-                        // by that store's own bound. A pointer alone leaves
-                        // the orchestrator guessing what the child produced.
+                        // The recorded result is the child's durable outcome, bounded by the run-result store.
                         let recorded = agent_runs
                             .get_result(&run.run_id)
                             .await
@@ -3093,21 +3398,41 @@ impl TaskTool {
                 .ok_or_else(|| ToolError::Execution("missing 'prompt' parameter".to_string()))?
                 .to_string();
 
-            let agent = input["agent"].as_str().unwrap_or("general").to_string();
+            let agent = input["agent"]
+                .as_str()
+                .unwrap_or(crate::agent::names::GENERAL)
+                .to_string();
+            // An unconfigured roster cannot answer "who is spawnable"; both constructors supply the pool's set.
+            if !self.spawnable_agents.is_empty()
+                && !self.spawnable_agents.iter().any(|name| name == &agent)
+            {
+                return Err(ToolError::Permission(format!(
+                    "agent '{agent}' is not declared as spawnable"
+                )));
+            }
             let child_model = input["model"]
                 .as_str()
                 .map(ToOwned::to_owned)
                 .or_else(|| self.parent_model.clone());
+            let spawn_wall_clock_secs = match input.get("wall_clock_timeout_secs") {
+                None | Some(serde_json::Value::Null) => self.max_wall_clock_secs,
+                Some(value) => Some(value.as_u64().ok_or_else(|| {
+                    ToolError::Execution(
+                        "'wall_clock_timeout_secs' must be a positive integer".to_string(),
+                    )
+                })?),
+            };
+            if let Some(seconds) = spawn_wall_clock_secs {
+                let floor = crate::config::schema::MIN_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS;
+                if seconds < floor {
+                    return Err(ToolError::Execution(format!(
+                        "subagent wall-clock timeout must be at least {floor} seconds (or omit it for no timeout)"
+                    )));
+                }
+            }
 
-            // M005 corrective C006: the placement decides how this child is
-            // bound to a checkout.
-            //
-            // A shared placement is refused outright on a platform with no
-            // native containment evidence, and it **narrows the child's
-            // effective tool profile**: every process-capable tool is denied
-            // for the child before it runs, which is the profile-level half
-            // of the C005 process deny contract. The other half — the
-            // admission authority — still refuses the launch at execution.
+            // Placement decides checkout binding: a shared placement is refused without native
+            // containment evidence and narrows the child's tools by denying every process-capable tool.
             let placement = parse_run_placement(
                 input["placement"].as_str(),
                 input["group_id"].as_str(),
@@ -3119,7 +3444,7 @@ impl TaskTool {
                 self.denied_tools.clone()
             };
 
-            let allowed_paths: Vec<String> = input["allowed_paths"]
+            let raw_allowed_paths: Vec<String> = input["allowed_paths"]
                 .as_array()
                 .map(|a| {
                     a.iter()
@@ -3127,14 +3452,15 @@ impl TaskTool {
                         .collect()
                 })
                 .unwrap_or_default();
-
+            let allowed_paths = self.resolve_allowed_paths(raw_allowed_paths)?;
             let allowed_paths = if self.parent_allowed_paths.is_empty() {
                 allowed_paths
             } else if allowed_paths.is_empty() {
                 self.parent_allowed_paths.clone()
             } else {
+                let parent_scope = self.resolve_allowed_paths(self.parent_allowed_paths.clone())?;
                 if allowed_paths.iter().any(|requested| {
-                    !self.parent_allowed_paths.iter().any(|parent| {
+                    !parent_scope.iter().any(|parent| {
                         requested == parent || requested.starts_with(&format!("{parent}/"))
                     })
                 }) {
@@ -3150,6 +3476,15 @@ impl TaskTool {
                     "shared scratch grants require durable AgentRun ownership".into(),
                 ));
             }
+            let parent_approval_mode = parent_approval_mode_from_context(ctx);
+
+            if self.remote_execution.is_some()
+                && (self.submission.is_some() || self.workspace_root.is_some())
+            {
+                return Err(ToolError::Execution(
+                    "remote delegated execution must not carry a local scheduler placement or workspace root".into(),
+                ));
+            }
 
             if let (Some(submission), Some(workspace_root)) =
                 (self.submission.clone(), self.workspace_root.clone())
@@ -3158,8 +3493,7 @@ impl TaskTool {
                     .workspace_id_for_root(&workspace_root)
                     .await
                     .map_err(|e| ToolError::Execution(e.to_string()))?;
-                // The subscription's workspace: the parent's, resolved once
-                // for both the first submit and a retry after a restart.
+                // The subscription's workspace: the parent's, resolved once for submit and restart retry.
                 let notification_workspace_id = workspace_id.clone();
                 let durable = if let Some(agent_runs) = self.agent_runs.clone() {
                     let delegation_key = delegation_key(&call_identity);
@@ -3232,7 +3566,7 @@ impl TaskTool {
                                 authority_digest,
                                 budget: AgentRunBudget {
                                     max_depth: Some(self.max_depth),
-                                    max_wall_clock_secs: self.max_wall_clock_secs,
+                                    max_wall_clock_secs: spawn_wall_clock_secs,
                                     ..Default::default()
                                 },
                                 shared_scratch: shared_scratch.clone(),
@@ -3256,12 +3590,8 @@ impl TaskTool {
                         }
                     }
                     if created.run.job_id.is_some() || created.run.status.is_terminal() {
-                        // A retry after a restart: the job is already
-                        // submitted, so the subscription the interrupted
-                        // attempt may never have created is completed here.
-                        // The invocation key is the one the submit used, so
-                        // an existing subscription is reused rather than
-                        // duplicated.
+                        // A retry after restart completes the subscription the interrupted attempt may not have
+                        // created, reusing the submit invocation key.
                         if let Some(existing_job_id) = created.run.job_id.clone() {
                             self.subscribe_delegated_notice(
                                 &existing_job_id,
@@ -3350,6 +3680,7 @@ impl TaskTool {
                                         })
                                         .filter(|path| !path.as_os_str().is_empty())
                                         .map(|path| path.to_string_lossy().into_owned()),
+                                    parent_approval_mode,
                                 }
                             } else {
                                 codegg_core::jobs::JobPayload::Subagent {
@@ -3364,6 +3695,7 @@ impl TaskTool {
                                         allowed_paths.clone()
                                     },
                                     max_tool_calls: None,
+                                    parent_approval_mode,
                                 }
                             },
                             resource_request: codegg_core::jobs::ResourceRequest::for_kind(
@@ -3408,9 +3740,7 @@ impl TaskTool {
                 let durable_ids = durable
                     .as_ref()
                     .map(|(task_id, run_id, _)| (task_id.clone(), run_id.clone()));
-                // Durable subscription before reporting acceptance. A retried
-                // spawn reuses the same invocation key, so it re-subscribes
-                // the same job instead of creating a second notice.
+                // Subscribe durably before reporting acceptance; a retried spawn reuses the invocation key.
                 if let Some((_, _, delegation_key)) = durable.as_ref() {
                     self.subscribe_delegated_notice(
                         &submitted.job_id,
@@ -3441,7 +3771,10 @@ impl TaskTool {
                         task_id,
                         description,
                         input["prompt"].as_str().unwrap_or_default().to_string(),
-                        input["agent"].as_str().unwrap_or("general").to_string(),
+                        input["agent"]
+                            .as_str()
+                            .unwrap_or(crate::agent::names::GENERAL)
+                            .to_string(),
                         self.parent_session_id.clone(),
                         input["allowed_paths"]
                             .as_array()
@@ -3454,20 +3787,17 @@ impl TaskTool {
                         Vec::new(),
                     )
                     .await;
+                let _ = (task_id, &submitted);
                 if let Some((durable_task_id, durable_run_id)) = durable_ids {
                     return Ok(format!(
-                        "Task queued\nTask: {}\nRun: {}\nStatus: queued\nPlacement rationale: {}\nCompatibility task: #{}\nScheduler job: {}",
+                        "Task queued\nTask: {}\nRun: {}\nStatus: queued\nPlacement rationale: {}",
                         durable_task_id,
                         durable_run_id,
                         placement_rationale(&placement),
-                        task_id,
-                        submitted.job_id
                     ));
                 }
                 return Ok(format!(
-                    "Task #{} queued as scheduler job {}\nPlacement rationale: {}",
-                    task_id,
-                    submitted.job_id,
+                    "Task queued\nPlacement rationale: {}",
                     placement_rationale(&placement)
                 ));
             }
@@ -3493,10 +3823,7 @@ impl TaskTool {
                 .await;
 
             if let Some(ref spawner) = self.spawner {
-                // M005: parent sandbox ceiling comes from the captured batch
-                // snapshot threaded through ToolExecutionContext. Approval
-                // mode never mutates it; unknown/missing defaults to
-                // WorkspaceWrite (never FullHost).
+                // Sandbox ceiling from the captured batch snapshot; unknown/missing defaults to WorkspaceWrite, never FullHost.
                 let parent_sandbox = ctx
                     .and_then(|c| c.sandbox_profile.as_deref())
                     .and_then(codegg_core::approval::SandboxProfile::parse)
@@ -3515,46 +3842,92 @@ impl TaskTool {
                     allowed_paths,
                     depth: self.depth + 1,
                     max_tool_calls: None,
-                    max_wall_clock_secs: self.max_wall_clock_secs,
+                    max_wall_clock_secs: spawn_wall_clock_secs,
                     parent_model: child_model,
-                    workspace_root: self.workspace_root.clone(),
-                    default_working_directory: self
-                        .default_working_directory
-                        .as_ref()
-                        .and_then(|path| {
-                            self.workspace_root
-                                .as_ref()
-                                .and_then(|root| path.strip_prefix(root).ok())
-                        })
-                        .filter(|path| !path.as_os_str().is_empty())
-                        .map(std::path::Path::to_path_buf),
+                    workspace_root: if self.remote_execution.is_some() {
+                        None
+                    } else {
+                        self.workspace_root.clone()
+                    },
+                    default_working_directory: if self.remote_execution.is_some() {
+                        None
+                    } else {
+                        self.default_working_directory
+                            .as_ref()
+                            .and_then(|path| {
+                                self.workspace_root
+                                    .as_ref()
+                                    .and_then(|root| path.strip_prefix(root).ok())
+                            })
+                            .filter(|path| !path.as_os_str().is_empty())
+                            .map(std::path::Path::to_path_buf)
+                    },
+                    remote_execution: self.remote_execution.clone(),
                     workspace_id: self.workspace_id.clone(),
                     workspace_locks: self.workspace_locks.clone(),
                     parent_sandbox_profile: Some(parent_sandbox),
-                    // Inherit parent by default; worker narrows for
-                    // read-only/shared paths and enforces the ceiling.
+                    parent_approval_mode,
+                    // Inherit parent by default; the worker narrows for read-only/shared paths and enforces the ceiling.
                     sandbox_profile: None,
-                    // M005 corrective C005: a nested subagent inherits the
-                    // parent's process admission policy, so it can never be
-                    // handed a wider profile than its parent.
-                    process_admission: ctx.and_then(|c| c.process_admission.clone()),
-                    // M005 corrective C009: forward the parent's checkout
-                    // writer fence. The nested child inherits the parent's
-                    // workspace root, which for a delegated run IS the
-                    // managed checkout; dropping the fence here left the
-                    // child writing into the shared checkout without
-                    // taking the writer permit, overlapping the group
-                    // sibling that holds it.
-                    writer_fence: self.inherited_writer_fence(ctx),
-                    // M005 corrective C009: the nested child runs on behalf of
-                    // the same actor as this execution, so it carries the
-                    // same trusted attribution. The nested child has no turn
-                    // of its own to resolve an actor from.
+                    // A nested subagent inherits the parent's process admission policy, never a wider one.
+                    process_admission: if self.remote_execution.is_some() {
+                        None
+                    } else {
+                        ctx.and_then(|c| c.process_admission.clone())
+                    },
+                    // Forward the parent's checkout writer fence: the nested child inherits the parent's
+                    // workspace root (the managed checkout) and must write under the same permit.
+                    writer_fence: if self.remote_execution.is_some() {
+                        None
+                    } else {
+                        self.inherited_writer_fence(ctx)
+                    },
+                    // The nested child carries the same trusted actor attribution; it has no turn to resolve one.
                     execution_audit: ctx.and_then(|c| c.execution_audit().cloned()),
                 };
-                spawner.send_async(req).await.map_err(|e| {
-                    ToolError::Execution(format!("failed to queue subagent: {}", e))
-                })?;
+                if let (Some(notifications), Some(parent_session)) = (
+                    self.job_notifications.clone(),
+                    self.parent_session_id.clone(),
+                ) {
+                    let notice_job_id = codegg_core::jobs::JobId::new_unchecked(format!(
+                        "legacy-subagent-{}",
+                        uuid::Uuid::new_v4()
+                    ));
+                    let turn_id = self
+                        .parent_turn_id
+                        .as_deref()
+                        .filter(|turn_id| !turn_id.is_empty());
+                    notifications
+                        .subscribe(
+                            &notice_job_id,
+                            crate::scheduler::job_notifications::DELEGATED_JOB_KIND,
+                            &parent_session,
+                            turn_id,
+                            &format!("legacy-subagent:invoke:{}", notice_job_id.as_str()),
+                        )
+                        .await
+                        .map_err(|e| {
+                            ToolError::Execution(format!(
+                                "failed to subscribe legacy subagent notice: {e}"
+                            ))
+                        })?;
+                    spawner
+                        .send_async_with_notice(
+                            req,
+                            notifications,
+                            notice_job_id,
+                            parent_session,
+                            self.parent_turn_id.clone(),
+                        )
+                        .await
+                        .map_err(|e| {
+                            ToolError::Execution(format!("failed to queue subagent: {}", e))
+                        })?;
+                } else {
+                    spawner.send_async(req).await.map_err(|e| {
+                        ToolError::Execution(format!("failed to queue subagent: {}", e))
+                    })?;
+                }
 
                 self.store
                     .lock()
@@ -3591,6 +3964,24 @@ impl TaskTool {
     }
 }
 
+fn no_progress_warning(
+    terminal: bool,
+    live_attached: bool,
+    no_progress_seconds: Option<u64>,
+    transcript_state: &str,
+) -> Option<String> {
+    if terminal || live_attached {
+        return None;
+    }
+    let age = no_progress_seconds?;
+    if age < 60 {
+        return None;
+    }
+    Some(format!(
+        "No progress warning: no visible child activity or live loop for {age}s; the child may be stalled or not started (transcript_state={transcript_state})"
+    ))
+}
+
 #[cfg(test)]
 mod identity_tests {
     use super::next_durable_depth;
@@ -3615,22 +4006,8 @@ fn parse_join_policy(value: &str) -> Result<RunJoinPolicy, ToolError> {
     }
 }
 
-/// Parse the M005 C006 placement request.
-///
-/// The shared profile is opt-in and platform-gated. A platform with no
-/// native containment evidence refuses it here, before any child runs, and
-/// says why: the refusal names the missing evidence rather than degrading
-/// to a profile that was never qualified.
-/// The placement a child request runs with.
-///
-/// M005 corrective C007 §6.1. The effective placement is the **child's own**
-/// when it has one, and the **group's** otherwise, and it is returned in the
-/// **parsed** form — so the caller writes back a canonical value, the shared
-/// narrowing is applied, and the nested spawn reads exactly what the parser
-/// accepts.
-///
-/// A placement that cannot be honoured is an **error**, not a silent `Auto`:
-/// the caller reports it as a rejected child, never an accepted one.
+/// Parse the child's placement or the group's, in the parsed/canonical form. A shared
+/// profile without native containment evidence is an error, never a silent `Auto`.
 fn effective_child_placement(
     effective_placement: Option<&str>,
     group_id: &str,
@@ -3718,10 +4095,125 @@ fn explicit_placement_requires_durable_scheduler(
     !matches!(placement, codegg_core::run_placement::RunPlacement::Auto)
 }
 
+#[derive(Default)]
+struct GroupMemberProgress {
+    turn_count: Option<u64>,
+    last_child_tool_call_age_secs: Option<u64>,
+    no_progress_seconds: Option<u64>,
+    stall_warning: Option<String>,
+}
+
+/// Bounded per-member progress, using the same transcript windows and stall threshold as `task get`.
+async fn group_member_progress(
+    tool: &TaskTool,
+    summary: &AgentRunGroupSummary,
+) -> Vec<GroupMemberProgress> {
+    let mut progress = Vec::with_capacity(summary.members.len());
+    for member in &summary.members {
+        progress.push(member_progress_snapshot(tool, member).await);
+    }
+    progress
+}
+
+async fn member_progress_snapshot(
+    tool: &TaskTool,
+    member: &codegg_core::agent_run_group::AgentRunGroupMemberSummary,
+) -> GroupMemberProgress {
+    let live_attached = match &tool.run_control {
+        Some(control) => control.is_live(&member.run_id).await,
+        None => false,
+    };
+    let mut turn_count: Option<u64> = None;
+    let mut last_child_tool_call_age_secs: Option<u64> = None;
+    let mut newest_visible_at: Option<i64> = None;
+    let mut transcript_state = "unavailable";
+    if let Some(store) = tool.transcript_store.clone() {
+        match store.read(&member.run_id, 0, 1).await {
+            Ok(codegg_core::agent_run_transcript::AgentRunTranscriptRead::Present(page)) => {
+                if page.total_entries == 0 {
+                    transcript_state = "empty";
+                } else {
+                    let window = page
+                        .total_entries
+                        .min(codegg_core::agent_run_transcript::MAX_TRANSCRIPT_READ_LIMIT as i64);
+                    let from = page.total_entries.saturating_sub(window);
+                    match store.read(&member.run_id, from, window as usize).await {
+                        Ok(codegg_core::agent_run_transcript::AgentRunTranscriptRead::Present(
+                            tail,
+                        )) => {
+                            transcript_state = "present";
+                            let mut visible_turns = 0u64;
+                            for entry in &tail.entries {
+                                let is_system_prompt = entry.role
+                                    == codegg_core::agent_run_transcript::TranscriptRole::Internal
+                                    || (entry.ordinal == 0
+                                        && entry.kind
+                                            == codegg_core::agent_run_transcript::TranscriptKind::ModelMessage);
+                                if is_system_prompt {
+                                    continue;
+                                }
+                                newest_visible_at =
+                                    Some(newest_visible_at.map_or(entry.created_at, |current| {
+                                        current.max(entry.created_at)
+                                    }));
+                                if entry.kind
+                                    == codegg_core::agent_run_transcript::TranscriptKind::ModelMessage
+                                {
+                                    visible_turns += 1;
+                                }
+                            }
+                            turn_count = Some(visible_turns);
+                            for entry in tail.entries.iter().rev() {
+                                if entry.kind
+                                    == codegg_core::agent_run_transcript::TranscriptKind::ToolCall
+                                {
+                                    last_child_tool_call_age_secs = age_secs(entry.created_at);
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(codegg_core::agent_run_transcript::AgentRunTranscriptRead::Absent) => {
+                            transcript_state = "absent";
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            Ok(codegg_core::agent_run_transcript::AgentRunTranscriptRead::Absent) => {
+                transcript_state = "absent";
+            }
+            Err(_) => {}
+        }
+    }
+    let run_started_age_secs = match &tool.agent_runs {
+        Some(store) => match store.get_run(&member.run_id).await {
+            Ok(Some(run)) => run.started_at.and_then(age_secs),
+            _ => None,
+        },
+        None => None,
+    };
+    let no_progress_seconds = newest_visible_at
+        .and_then(age_secs)
+        .or(run_started_age_secs);
+    let stall_warning = no_progress_warning(
+        member.status.is_terminal(),
+        live_attached,
+        no_progress_seconds,
+        transcript_state,
+    );
+    GroupMemberProgress {
+        turn_count,
+        last_child_tool_call_age_secs,
+        no_progress_seconds,
+        stall_warning,
+    }
+}
+
 fn format_group_summary(
     summary: &AgentRunGroupSummary,
     timed_out: bool,
     rejected: &[String],
+    progress: &[GroupMemberProgress],
 ) -> String {
     let mut lines = vec![
         format!("Group: {}", summary.group.group_id),
@@ -3741,9 +4233,22 @@ fn format_group_summary(
     if let Some(winner) = &summary.group.winner_run_id {
         lines.push(format!("Winner: {winner}"));
     }
-    for member in &summary.members {
+    for (index, member) in summary.members.iter().enumerate() {
+        let member_progress = progress.get(index);
+        let turn_count = member_progress
+            .and_then(|value| value.turn_count)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        let last_tool_age = member_progress
+            .and_then(|value| value.last_child_tool_call_age_secs)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        let no_progress = member_progress
+            .and_then(|value| value.no_progress_seconds)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
         lines.push(format!(
-            "- {}: {}{}",
+            "- {}: {}{}, turn_count={turn_count}, last_child_tool_call_age_secs={last_tool_age}, no_progress_seconds={no_progress}",
             member.run_id,
             member.status.as_str(),
             member
@@ -3752,6 +4257,9 @@ fn format_group_summary(
                 .map(|value| format!(", result {value}"))
                 .unwrap_or_default()
         ));
+        if let Some(warning) = member_progress.and_then(|value| value.stall_warning.as_deref()) {
+            lines.push(format!("  {warning}"));
+        }
     }
     if !rejected.is_empty() {
         lines.push(format!("Rejected children: {}", rejected.len()));
@@ -3900,18 +4408,9 @@ fn authority_digest(denied_tools: &[String], allowed_paths: &[String]) -> String
 mod tests {
     use super::*;
 
-    /// M005 corrective C009: the nested dispatch inherits the parent's fence.
-    ///
-    /// The containment-only fence the worker used to substitute can never take
-    /// the writer permit, so a nested child that inherited the parent's
-    /// *managed* checkout under that fallback wrote into the shared checkout
-    /// while a group sibling held the permit. The fence travels with the
-    /// dispatch instead.
-    ///
-    /// The wiring — that the `SubAgentRequest` really carries this value —
-    /// is owned by the static guard
-    /// `scripts/check_writer_fence_completeness.py`; this test owns the
-    /// resolution.
+    /// The nested dispatch inherits the parent's fence: a containment-only fallback cannot
+    /// take the writer permit. The wiring is owned by `scripts/check_writer_fence_completeness.py`;
+    /// this test owns the resolution.
     #[test]
     fn the_nested_dispatch_inherits_the_parents_writer_fence() {
         let fence: crate::tool::writer_fence::SharedWriterFence =
@@ -3939,12 +4438,8 @@ mod tests {
         );
     }
 
-    /// M005 corrective C007 §6.1: the group-level placement must reach the
-    /// child.
-    ///
-    /// It used to be computed and then discarded, so the nested spawn re-read
-    /// `input["placement"]`, found the key absent, and parsed `Auto` — the
-    /// documented group-level form was inert.
+    /// The group-level placement reaches the child: the value is written back in the
+    /// parsed form the nested spawn reads.
     #[test]
     fn the_group_level_placement_reaches_the_child() {
         let group_id = AgentRunGroupId::new();
@@ -3969,8 +4464,7 @@ mod tests {
             "the child's own placement is not overridden by the group's",
         );
 
-        // A placement that cannot be honoured is an error, never a silent
-        // `Auto`.
+        // A placement that cannot be honoured is an error, never a silent `Auto`.
         let error =
             effective_child_placement(Some("not_a_placement"), group_id.to_string().as_str(), None)
                 .expect_err("an unknown placement must be refused");
@@ -4033,14 +4527,8 @@ mod tests {
         ));
     }
 
-    /// M005 corrective C007 §6.1: the shared placement the group asked for
-    /// reaches the child as the **parsed** form, carrying the group's
-    /// identity.
-    ///
-    /// The shared profile is unavailable on a platform without native
-    /// containment evidence, so this asserts the *rule* — the child's own
-    /// placement wins, and an absent placement falls back to the group's —
-    /// and the shared form is asserted where the platform supports it.
+    /// A group's shared placement reaches the child as the parsed form; the child's own
+    /// placement wins, and an absent one falls back to the group's.
     #[test]
     fn the_shared_placement_carries_the_groups_identity() {
         let group_id = AgentRunGroupId::new();
@@ -4060,10 +4548,7 @@ mod tests {
                 );
             }
             Err(error) => {
-                // The shared profile is unavailable on a platform without
-                // native containment evidence. The refusal is still the
-                // contract: an unhonourable placement is an error, not a
-                // silent `Auto`.
+                // Shared profile is unavailable without native containment evidence; refusal is still the contract.
                 assert!(
                     matches!(error, ToolError::Execution(_)),
                     "the refusal must be typed, got {error:?}",
@@ -4100,6 +4585,314 @@ mod tests {
     }
 
     #[test]
+    fn continuation_payload_preserves_parent_approval_mode() {
+        use codegg_core::approval::ApprovalMode;
+        let payload = codegg_core::jobs::JobPayload::SubagentRun {
+            prompt: "p".into(),
+            agent: "worker".into(),
+            model: None,
+            parent_id: None,
+            denied_tools: vec![],
+            allowed_paths: vec![],
+            max_tool_calls: None,
+            task_id: codegg_core::identity::AgentTaskId::new(),
+            run_id: codegg_core::identity::AgentRunId::new(),
+            delegation_key: "original".into(),
+            base_commit: None,
+            placement: Default::default(),
+            default_working_directory: None,
+            parent_approval_mode: Some(ApprovalMode::Yolo),
+        };
+        let continued = continuation_payload(payload, "continued".into())
+            .expect("a delegated run payload is continuable");
+        match continued {
+            codegg_core::jobs::JobPayload::SubagentRun {
+                delegation_key,
+                parent_approval_mode,
+                ..
+            } => {
+                assert_eq!(delegation_key, "continued");
+                assert_eq!(parent_approval_mode, Some(ApprovalMode::Yolo));
+            }
+            _ => panic!("continuation must preserve the SubagentRun variant"),
+        }
+    }
+
+    #[test]
+    fn parent_approval_mode_comes_only_from_accepted_authorization() {
+        use codegg_core::approval::{ApprovalMode, ExecutionPolicySnapshot, SandboxProfile};
+        let mut context =
+            crate::tool::ToolExecutionContext::with_backend(crate::tool::ToolBackendKind::Native);
+        assert_eq!(parent_approval_mode_from_context(None), None);
+        assert_eq!(parent_approval_mode_from_context(Some(&context)), None);
+        context.execution_authorization =
+            Some(crate::tool::authorization::ExecutionAuthorizationContext {
+                snapshot: ExecutionPolicySnapshot::capture(
+                    ApprovalMode::Yolo,
+                    SandboxProfile::WorkspaceWrite,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+                receipt: crate::permission::PermissionDecisionReceipt::allowed("test", None),
+                command_preflight: None,
+                scratch_scope: None,
+            });
+        assert_eq!(
+            parent_approval_mode_from_context(Some(&context)),
+            Some(ApprovalMode::Yolo)
+        );
+    }
+
+    #[test]
+    fn mine_only_workstream_board_filters_claims_and_their_edges() {
+        use codegg_core::workstream_claim::ClaimActor;
+        use codegg_protocol::projection::{
+            AgentRunGroupSummaryProjection, AgentWorkstreamSnapshot, WorkstreamClaimProjection,
+            WorkstreamDependencyProjection,
+        };
+
+        let actor = ClaimActor::Run(AgentRunId::new());
+        let actor_id = match &actor {
+            ClaimActor::Run(id) => id.to_string(),
+            ClaimActor::Principal(_) => unreachable!(),
+        };
+        let other_id = AgentRunId::new().to_string();
+        let claim = |claim_id: &str, owner_id: &str| WorkstreamClaimProjection {
+            claim_id: claim_id.into(),
+            project_id: "project-a".into(),
+            workspace_id: "workspace-a".into(),
+            group_id: "group-a".into(),
+            kind: "path".into(),
+            target: format!("src/{claim_id}.rs"),
+            state: "claimed".into(),
+            owner_kind: "run".into(),
+            owner_id: owner_id.into(),
+            version: 1,
+            lease_generation: 1,
+            lease_expires_at: None,
+            note: None,
+            instruction: None,
+            updated_at: 1,
+        };
+        let mut board = AgentWorkstreamSnapshot {
+            project_id: "project-a".into(),
+            workspace_id: "workspace-a".into(),
+            source_session_id: "session-a".into(),
+            revision: 1,
+            group: AgentRunGroupSummaryProjection::default(),
+            members: vec![],
+            claims: vec![claim("mine", &actor_id), claim("other", &other_id)],
+            dependencies: vec![
+                WorkstreamDependencyProjection {
+                    claim_id: "mine".into(),
+                    prerequisite_kind: "claim".into(),
+                    prerequisite_id: "prereq-a".into(),
+                    created_at: 1,
+                },
+                WorkstreamDependencyProjection {
+                    claim_id: "other".into(),
+                    prerequisite_kind: "claim".into(),
+                    prerequisite_id: "prereq-b".into(),
+                    created_at: 1,
+                },
+            ],
+            unavailable_claim_ids: vec!["unavailable".into()],
+            unavailable_member_run_ids: vec![],
+            truncated: false,
+            claims_truncated: false,
+        };
+
+        let visible = retain_mine_only_workstream_claims(&mut board, &actor);
+        assert_eq!(visible, ["mine".to_owned()].into_iter().collect());
+        assert_eq!(
+            board
+                .claims
+                .iter()
+                .map(|item| item.claim_id.as_str())
+                .collect::<Vec<_>>(),
+            ["mine"]
+        );
+        assert_eq!(board.dependencies.len(), 1);
+        assert_eq!(board.dependencies[0].claim_id, "mine");
+        assert!(board.unavailable_claim_ids.is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn unscoped_mine_only_board_lists_callers_claims() {
+        async fn add_running_run(
+            runs: &dyn codegg_core::agent_run::AgentRunStore,
+            project_id: &ProjectId,
+            workspace_id: &WorkspaceId,
+            parent: Option<(&AgentRunId, &AgentTaskId)>,
+            key: &str,
+        ) -> (AgentTaskId, AgentRunId) {
+            let task_id = AgentTaskId::new();
+            let run_id = AgentRunId::new();
+            runs.create_or_get(
+                NewAgentTask {
+                    task_id: task_id.clone(),
+                    parent_task_id: parent.map(|(_, task)| task.clone()),
+                    originating_session_id: "mine-only-session".into(),
+                    originating_turn_id: None,
+                    project_id: project_id.clone(),
+                    repository_id: None,
+                    workspace_id: workspace_id.clone(),
+                    requested_agent: "worker".into(),
+                    delegation_key: key.into(),
+                    request_fingerprint: key.into(),
+                    description: key.into(),
+                },
+                NewAgentRun {
+                    run_id: run_id.clone(),
+                    parent_run_id: parent.map(|(run, _)| run.clone()),
+                    depth: if parent.is_some() { 2 } else { 1 },
+                    workspace_id: workspace_id.clone(),
+                    agent_name: "worker".into(),
+                    agent_digest: None,
+                    provider: "test".into(),
+                    model: "test".into(),
+                    authority_digest: "test".into(),
+                    budget: AgentRunBudget::default(),
+                    shared_scratch: Vec::new(),
+                },
+            )
+            .await
+            .expect("create the durable test run");
+            runs.transition_task(&task_id, codegg_core::agent_run::AgentTaskStatus::Queued)
+                .await
+                .expect("queue the durable test task");
+            for status in [
+                codegg_core::agent_run::AgentRunStatus::Queued,
+                codegg_core::agent_run::AgentRunStatus::Preparing,
+                codegg_core::agent_run::AgentRunStatus::Running,
+            ] {
+                runs.transition(&run_id, status)
+                    .await
+                    .expect("advance the durable test run");
+            }
+            (task_id, run_id)
+        }
+
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory workstream database");
+        codegg_core::session::schema::migrate(&pool)
+            .await
+            .expect("migrate workstream database");
+        let runs: Arc<dyn codegg_core::agent_run::AgentRunStore> = Arc::new(
+            codegg_core::agent_run::SqliteAgentRunStore::new(pool.clone()),
+        );
+        let project_id = ProjectId::new();
+        let workspace_id = WorkspaceId::new();
+        let (owner_task_id, owner_run_id) =
+            add_running_run(runs.as_ref(), &project_id, &workspace_id, None, "owner").await;
+        let (_, member_run_id) = add_running_run(
+            runs.as_ref(),
+            &project_id,
+            &workspace_id,
+            Some((&owner_run_id, &owner_task_id)),
+            "member",
+        )
+        .await;
+        let groups = AgentRunGroupService::with_pool(runs.clone(), pool.clone());
+        let group_id = AgentRunGroupId::new();
+        groups
+            .create(NewAgentRunGroup {
+                group_id: group_id.clone(),
+                root_run_id: owner_run_id.clone(),
+                owner_run_id: owner_run_id.clone(),
+                owner: AgentRunGroupOwner::Run {
+                    run_id: owner_run_id.clone(),
+                },
+                member_run_ids: vec![member_run_id.clone()],
+                join_policy: RunJoinPolicy::All,
+                cancel_remaining_on_satisfaction: false,
+                idempotency_key: "mine-only-group".into(),
+            })
+            .await
+            .expect("create the owner's group");
+        let claims = codegg_core::workstream_claim::WorkstreamClaimStore::new(pool.clone());
+        let own_claim = claims
+            .claim(codegg_core::workstream_claim::NewWorkstreamClaim {
+                project_id: project_id.clone(),
+                workspace_id: workspace_id.clone(),
+                group_id: group_id.clone(),
+                actor: codegg_core::workstream_claim::ClaimActor::Run(owner_run_id.clone()),
+                target: codegg_core::workstream_claim::ClaimTarget::Path("src/owned.rs".into()),
+                idempotency_key: "mine-only-owned".into(),
+                lease_expires_at: None,
+                note: None,
+                instruction: None,
+            })
+            .await
+            .expect("create the caller's claim");
+        let peer_claim = claims
+            .claim(codegg_core::workstream_claim::NewWorkstreamClaim {
+                project_id,
+                workspace_id,
+                group_id,
+                actor: codegg_core::workstream_claim::ClaimActor::Run(member_run_id),
+                target: codegg_core::workstream_claim::ClaimTarget::Path("src/peer.rs".into()),
+                idempotency_key: "mine-only-peer".into(),
+                lease_expires_at: None,
+                note: None,
+                instruction: None,
+            })
+            .await
+            .expect("create the peer's claim");
+        let tool = TaskTool::default()
+            .with_agent_run_store(runs)
+            .with_run_group_service(Some(groups))
+            .with_workstream_claim_store(Some(claims))
+            .with_run_owner(owner_run_id);
+        let schema = tool.parameters();
+        let group_id_description = schema["properties"]["group_id"]["description"]
+            .as_str()
+            .expect("group_id description");
+        assert!(group_id_description.contains("action=board with mine_only:true"));
+
+        let output = tool
+            .execute(serde_json::json!({"action": "board", "mine_only": true}))
+            .await
+            .expect("mine_only board without group_id");
+        let board: serde_json::Value = serde_json::from_str(&output).expect("board JSON");
+        let claim_ids = board["claims"]
+            .as_array()
+            .expect("claims list")
+            .iter()
+            .map(|claim| claim["claim_id"].as_str().expect("claim id").to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(board["mine_only"], true);
+        assert_eq!(claim_ids, [own_claim.claim_id.to_string()]);
+        assert!(!claim_ids.contains(&peer_claim.claim_id.to_string()));
+    }
+
+    #[test]
+    fn claim_lease_defaults_to_one_hour_and_enforces_the_24_hour_ceiling() {
+        assert_eq!(
+            claim_lease_deadline(&serde_json::json!({}), 1_000).unwrap(),
+            3_601_000
+        );
+        assert_eq!(
+            claim_lease_deadline(&serde_json::json!({"lease_seconds": 86400}), 1_000).unwrap(),
+            86_401_000
+        );
+        for value in [
+            serde_json::json!({"lease_seconds": 0}),
+            serde_json::json!({"lease_seconds": 86401}),
+            serde_json::json!({"lease_seconds": -1}),
+            serde_json::json!({"lease_seconds": 1.5}),
+        ] {
+            assert!(claim_lease_deadline(&value, 1_000).is_err());
+        }
+    }
+
+    #[test]
     fn task_tool_exposes_bounded_coordination_actions_without_handoff_control() {
         let parameters = TaskTool::default().parameters();
         let actions = parameters["properties"]["action"]["enum"]
@@ -4108,10 +4901,54 @@ mod tests {
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect::<Vec<_>>();
-        for action in ["board", "claim", "release_claim", "request_handoff"] {
-            assert!(actions.contains(&action));
-        }
-        assert!(!actions.contains(&"handoff"));
+        assert_eq!(
+            actions,
+            vec![
+                "scratch_create",
+                "scratch_revoke",
+                "spawn",
+                "converge",
+                "convergence_status",
+                "convergence_decide",
+                "convergence_cancel",
+                "spawn_many",
+                "create_group",
+                "status",
+                "get",
+                "message",
+                "interrupt",
+                "wait",
+                "cancel",
+                "continue",
+                "status_group",
+                "wait_group",
+                "cancel_group",
+                "board",
+                "claim",
+                "release_claim",
+                "complete_claim",
+                "block_claim",
+                "unblock_claim",
+                "request_handoff",
+            ]
+        );
+        assert_eq!(parameters["properties"]["lease_seconds"]["default"], 3600);
+        assert_eq!(parameters["properties"]["lease_seconds"]["maximum"], 86400);
+        assert_eq!(parameters["properties"]["note"]["maxLength"], 512);
+        assert_eq!(parameters["properties"]["prerequisites"]["maxItems"], 32);
+        assert_eq!(
+            parameters["properties"]["prerequisites"]["items"]["properties"]["kind"]["enum"],
+            serde_json::json!(["claim", "run"])
+        );
+        assert!(parameters["properties"]["mine_only"].is_object());
+        assert_eq!(
+            parameters["properties"]["wall_clock_timeout_secs"]["minimum"],
+            1200
+        );
+        assert_eq!(
+            parameters["properties"]["wall_clock_timeout_secs"]["type"],
+            "integer"
+        );
     }
 
     #[test]
@@ -4133,6 +4970,83 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("status (get alias)"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn non_spawnable_agent_is_refused_before_task_or_run_creation() {
+        use codegg_core::agent_run::InMemoryAgentRunStore;
+
+        let runs: Arc<dyn AgentRunStore> = Arc::new(InMemoryAgentRunStore::new());
+        let tool = TaskTool::new(
+            Arc::new(Mutex::new(TaskStore::new())),
+            None,
+            Some("roster-refusal".into()),
+            Vec::new(),
+        )
+        .with_agent_run_store(runs.clone())
+        .with_spawnable_agents(vec!["general".into(), "research".into()]);
+
+        let schema = tool.parameters();
+        assert_eq!(
+            schema["properties"]["agent"]["enum"],
+            serde_json::json!(["general", "research"]),
+            "the model schema exposes exactly the configured spawnable set"
+        );
+
+        let error = tool
+            .execute(serde_json::json!({
+                "action": "spawn",
+                "agent": "plan",
+                "description": "must be refused",
+                "prompt": "do not create a run"
+            }))
+            .await
+            .expect_err("a selectable-only agent is not spawnable");
+        assert!(
+            matches!(error, ToolError::Permission(_)),
+            "roster refusal is typed as a permission error, got {error:?}"
+        );
+        assert!(
+            tool.store.lock().await.tasks.lock().await.is_empty(),
+            "the refusal precedes task-row creation"
+        );
+        assert!(
+            runs.list_by_session("roster-refusal")
+                .await
+                .expect("query durable runs")
+                .is_empty(),
+            "the refusal precedes durable AgentRun creation"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_unconfigured_roster_advertises_nothing_and_refuses_nothing() {
+        let tool = TaskTool::new(
+            Arc::new(Mutex::new(TaskStore::new())),
+            None,
+            Some("roster-unconfigured".into()),
+            Vec::new(),
+        );
+
+        let schema = tool.parameters();
+        assert!(
+            schema["properties"]["agent"].get("enum").is_none(),
+            "an unconfigured roster must not emit an empty enum: {}",
+            schema["properties"]["agent"]
+        );
+
+        let result = tool
+            .execute(serde_json::json!({
+                "action": "spawn",
+                "agent": "general",
+                "description": "no spawner is attached",
+                "prompt": "do not execute"
+            }))
+            .await;
+        assert!(
+            result.is_ok(),
+            "an unconfigured roster must not refuse the spawn: {result:?}"
+        );
     }
 
     #[test]
@@ -4199,8 +5113,6 @@ mod tests {
         );
     }
 
-    // ── C001: the delegated run's durable terminal notice ──────────────────
-
     use crate::scheduler::job_notifications::{JobCompletionDisposition, JobNotificationService};
     use codegg_core::jobs::JobId;
     use codegg_core::workspace::WorkspaceId;
@@ -4224,8 +5136,7 @@ mod tests {
         context
     }
 
-    /// The subscription must carry the owner the plan names, so the notice
-    /// lands in the parent's session and no one else's.
+    /// The subscription carries the owner the plan names, so the notice lands in the parent's session.
     #[tokio::test(flavor = "current_thread")]
     async fn the_delegated_subscription_records_the_agreed_owner() {
         let service = Arc::new(JobNotificationService::new());
@@ -4263,8 +5174,7 @@ mod tests {
         assert_eq!(subscription.workspace_id.as_deref(), Some("ws-c001"));
     }
 
-    /// No host-originated parent session means no owner to notify. The
-    /// subscription is skipped, not fabricated, and the spawn still succeeds.
+    /// No host-originated parent session means no owner to notify; the subscription is skipped, spawn still succeeds.
     #[tokio::test(flavor = "current_thread")]
     async fn a_delegated_spawn_without_a_parent_session_skips_the_subscription() {
         let service = Arc::new(JobNotificationService::new());
@@ -4286,8 +5196,7 @@ mod tests {
         );
     }
 
-    /// Another owner already holds the job: the spawn fails rather than
-    /// silently re-targeting the notice at a session that did not ask.
+    /// Another owner holds the job: spawn fails rather than re-targeting the notice.
     #[tokio::test(flavor = "current_thread")]
     async fn a_conflicting_owner_fails_the_delegated_spawn() {
         let service = Arc::new(JobNotificationService::new());
@@ -4313,9 +5222,7 @@ mod tests {
         );
     }
 
-    /// A notification store that cannot answer must not take the delegated
-    /// work down with it: the failure is logged at `warn` and the spawn
-    /// proceeds on the in-band push.
+    /// A notification-store failure is logged at `warn`; the spawn proceeds on the in-band push.
     #[test]
     fn a_failed_subscription_does_not_fail_the_delegated_spawn() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -4375,7 +5282,6 @@ mod tests {
         );
     }
 
-    /// Captures the daemon's own account of what it did.
     #[derive(Clone, Default)]
     struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -4403,8 +5309,6 @@ mod tests {
             self.clone()
         }
     }
-
-    // ── F6/D6/D7: get ordering, liveness, wait snapshot, cancel wording ──
 
     fn pending_cancel_message() -> codegg_core::agent_run_control::AgentRunMailboxMessage {
         codegg_core::agent_run_control::AgentRunMailboxMessage {
@@ -4501,6 +5405,8 @@ mod tests {
         assert!(
             description.contains("A terminal run will not advance under more status/wait calls")
         );
+        assert!(description.contains("run without a wall-clock timeout by default"));
+        assert!(description.contains("/retry never restarts a child"));
     }
 
     #[test]
@@ -4574,8 +5480,7 @@ mod tests {
                 .await
                 .expect("advance run");
         }
-        // Ordinal 0: the child's internal system prompt. It must never
-        // dominate the parent-visible tail.
+        // Ordinal 0 is the child's system prompt; it must never dominate the visible tail.
         transcript
             .append(
                 &created.run.run_id,
@@ -4625,6 +5530,7 @@ mod tests {
             run_id: created.run.run_id.clone(),
             status: AgentRunResultStatus::Succeeded,
             summary: "PROBE_OK".to_string(),
+            peer_fenced_response_aborted: false,
             worktree_id: None,
             base_commit: None,
             result_commit: None,
@@ -4670,17 +5576,38 @@ mod tests {
             text.starts_with("Recorded result (succeeded)"),
             "recorded result leads the text, got: {text}"
         );
+        // The payload and tail each have their own field; the prose points at them.
         assert!(
-            text.find("PROBE_OK").expect("payload") < text.find("Result ref:").expect("ref"),
-            "payload precedes the result_ref pointer, got: {text}"
+            !text.contains("PROBE_OK"),
+            "the prose must not repeat the recorded payload, got: {text}"
         );
         assert!(
-            !text.contains("SYSTEM PROMPT BODY"),
-            "the system prompt must not leak into the tail, got: {text}"
+            !output.contains("SYSTEM PROMPT BODY"),
+            "the system prompt must not leak into the tail, got: {output}"
         );
         assert!(
-            text.contains("final answer PROBE_OK"),
-            "the tail keeps orchestrator rows, got: {text}"
+            parsed["transcript_tail"]
+                .as_str()
+                .expect("transcript tail")
+                .contains("the parent prompt"),
+            "the tail keeps orchestrator rows, got: {output}"
+        );
+        assert!(
+            !parsed["transcript_tail"]
+                .as_str()
+                .expect("transcript tail")
+                .contains("PROBE_OK"),
+            "the recorded payload owns the answer, so the tail does not repeat it, got: {output}"
+        );
+        assert_eq!(
+            output.matches("PROBE_OK").count(),
+            1,
+            "the answer is carried once, got: {output}"
+        );
+        assert_eq!(
+            parsed["transcript_tail_excluded_terminal_answer"],
+            serde_json::Value::Bool(true),
+            "the exclusion is marked, got: {output}"
         );
         let first_key = parsed
             .as_object()
@@ -4717,8 +5644,25 @@ mod tests {
             Some(2),
             "turn count derives from orchestrator model messages, got: {output}"
         );
+        assert_eq!(
+            parsed["child_started"],
+            serde_json::Value::Bool(true),
+            "a run with a transcript has started, got: {output}"
+        );
+        assert!(
+            parsed["last_model_activity_age_secs"].is_u64(),
+            "last model activity age is reported, got: {output}"
+        );
+        assert!(
+            parsed["no_progress_seconds"].is_u64(),
+            "no-progress age is reported, got: {output}"
+        );
+        assert!(
+            !text.contains("No progress warning"),
+            "a terminal snapshot does not warn, got: {text}"
+        );
 
-        // D6: the wait-timeout snapshot is this same answer.
+        // The wait-timeout snapshot is this same answer.
         let snapshot = tool
             .durable_get_snapshot(&run)
             .await
@@ -4730,6 +5674,18 @@ mod tests {
     }
 
     #[test]
+    fn relative_allowed_paths_resolve_against_workspace_root() {
+        let root = std::path::Path::new("/tmp/task-workspace");
+        assert_eq!(
+            resolve_allowed_path_entry(Some(root), "src").expect("relative path resolves"),
+            "/tmp/task-workspace/src"
+        );
+        assert!(resolve_allowed_path_entry(Some(root), ".").is_err());
+        assert!(resolve_allowed_path_entry(Some(root), "../outside").is_err());
+        assert!(resolve_allowed_path_entry(None, "src").is_err());
+    }
+
+    #[test]
     fn normalize_id_ref_strips_every_pasted_prefix() {
         // `Result: agent-run-result:<id>` must paste directly into `get`.
         assert_eq!(normalize_id_ref("  agent-run-result:abc-123  "), "abc-123");
@@ -4738,5 +5694,80 @@ mod tests {
             "abc-123"
         );
         assert_eq!(normalize_id_ref("abc-123"), "abc-123");
+    }
+
+    #[test]
+    fn snapshot_stall_warning_reports_no_progress() {
+        let warning = super::no_progress_warning(false, false, Some(120), "absent")
+            .expect("a stalled run warns");
+        assert!(warning.contains("No progress warning"), "{warning}");
+        assert!(warning.contains("120s"), "{warning}");
+        assert!(warning.contains("transcript_state=absent"), "{warning}");
+        assert!(super::no_progress_warning(false, false, Some(30), "absent").is_none());
+        assert!(super::no_progress_warning(true, false, Some(120), "absent").is_none());
+        assert!(super::no_progress_warning(false, true, Some(120), "present").is_none());
+    }
+
+    #[test]
+    fn group_summary_reports_per_member_progress_and_stall_warning() {
+        use codegg_core::agent_run::AgentRunStatus;
+        use codegg_core::agent_run_group::{
+            AgentRunGroupMemberSummary, AgentRunGroupOwner, AgentRunGroupRecord,
+            AgentRunGroupSummary, RunGroupStatus, RunJoinPolicy,
+        };
+        use codegg_core::identity::AgentRunGroupId;
+        let run_id = AgentRunId::new();
+        let summary = AgentRunGroupSummary {
+            group: AgentRunGroupRecord {
+                group_id: AgentRunGroupId::new(),
+                root_run_id: run_id.clone(),
+                owner_run_id: run_id.clone(),
+                owner: AgentRunGroupOwner::Turn {
+                    session_id: "session".to_string(),
+                    turn_id: "turn".to_string(),
+                },
+                member_run_ids: vec![run_id.clone()],
+                join_policy: RunJoinPolicy::All,
+                cancel_remaining_on_satisfaction: false,
+                status: RunGroupStatus::Running,
+                created_at: 0,
+                completed_at: None,
+                winner_run_id: None,
+                idempotency_key: "group-key".to_string(),
+            },
+            members: vec![AgentRunGroupMemberSummary {
+                ordinal: 0,
+                run_id: run_id.clone(),
+                status: AgentRunStatus::Running,
+                result_ref: None,
+                failure_class: None,
+                failure_message: None,
+            }],
+            successful: 0,
+            failed: 0,
+            active: 1,
+            timed_out: true,
+        };
+        let progress = vec![super::GroupMemberProgress {
+            turn_count: Some(2),
+            last_child_tool_call_age_secs: Some(7),
+            no_progress_seconds: Some(120),
+            stall_warning: super::no_progress_warning(false, false, Some(120), "present"),
+        }];
+        let output = super::format_group_summary(&summary, true, &[], &progress);
+        assert!(output.contains("turn_count=2"), "{output}");
+        assert!(
+            output.contains("last_child_tool_call_age_secs=7"),
+            "{output}"
+        );
+        assert!(output.contains("no_progress_seconds=120"), "{output}");
+        assert!(output.contains("No progress warning"), "{output}");
+        let idle = vec![super::GroupMemberProgress::default()];
+        let idle_output = super::format_group_summary(&summary, false, &[], &idle);
+        assert!(idle_output.contains("turn_count=unknown"), "{idle_output}");
+        assert!(
+            !idle_output.contains("No progress warning"),
+            "{idle_output}"
+        );
     }
 }

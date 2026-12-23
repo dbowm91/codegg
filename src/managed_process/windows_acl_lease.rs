@@ -242,7 +242,7 @@ pub(crate) fn dacl_snapshot(path: &Path) -> io::Result<Vec<u8>> {
     get_dacl(path)
 }
 
-/// Bounded native evidence for the C013 fixture. This is compiled only in the
+/// Bounded native evidence for the fixture. This is compiled only in the
 /// test harness and never participates in service admission or ACL recovery.
 #[cfg(test)]
 pub(crate) fn forensic_tree_snapshots(path: &Path, limit: usize) -> io::Result<Vec<String>> {

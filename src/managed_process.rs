@@ -1,17 +1,16 @@
-//! Canonical execution service for scheduler-owned argv processes.
-//!
-//! This module deliberately accepts argv rather than an implicit shell command.
-//! The one explicit exception is the Windows `cmd.exe /C` route, whose raw
-//! command-line grammar is carried in a typed request field. It is the common
-//! boundary for non-interactive managed processes: the environment is rebuilt
-//! from an allowlist, output is drained without unbounded growth, and
-//! cancellation/timeout cleanup targets the whole process session on Unix.
+//! Scheduler-owned argv execution with a sanitized environment, bounded output, and process cleanup.
 
+#[cfg(unix)]
+use nix::sys::signal::{killpg, Signal};
+#[cfg(unix)]
+use nix::unistd::Pid;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -51,16 +50,11 @@ use crate::security::sandbox::{
     MAX_SANDBOX_STATUS_BYTES,
 };
 
-/// Default maximum number of bytes retained per output stream.
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
 const TERMINATION_GRACE: Duration = Duration::from_millis(250);
 
-/// The environment policy applied before a managed process is spawned.
-///
-/// The default clears the parent environment and restores only the reviewed
-/// common-process allowlist from `codegg-git`. Callers may add explicitly
-/// required variables, but command-bearing variables remain denied.
+/// Clears inherited variables except reviewed names; command-bearing variables stay denied.
 #[derive(Debug, Clone)]
 pub struct EnvironmentPolicy {
     inherited: BTreeSet<OsString>,
@@ -75,7 +69,6 @@ impl Default for EnvironmentPolicy {
 }
 
 impl EnvironmentPolicy {
-    /// Construct the default sanitized environment policy.
     pub fn sanitized() -> Self {
         let inherited: BTreeSet<OsString> = codegg_git::ALLOWED_ENV_VARS
             .iter()
@@ -102,10 +95,7 @@ impl EnvironmentPolicy {
         }
     }
 
-    /// Construct a policy that inherits the current environment while still
-    /// removing variables known to alter command execution or credential
-    /// lookup. This is used only for explicitly human-originated commands
-    /// whose shell semantics require the user's environment.
+    /// Inherit user variables only for human-originated commands; strip command and credential overrides.
     pub fn inherited() -> Self {
         let denied = codegg_git::ALWAYS_STRIPPED_ENV_VARS
             .iter()
@@ -118,20 +108,17 @@ impl EnvironmentPolicy {
         }
     }
 
-    /// Add a variable to the inherited allowlist.
     pub fn allow_inherited_var(mut self, name: impl Into<OsString>) -> Self {
         self.inherited.insert(name.into());
         self
     }
 
-    /// Deny a variable even if it is in the inherited allowlist.
     pub fn deny_var(mut self, name: impl Into<OsString>) -> Self {
         self.denied.insert(name.into());
         self
     }
 
-    /// Set an explicit variable for the child. Denied variables cannot be
-    /// reintroduced through this method.
+    /// Set an explicit child variable unless the policy denies it.
     pub fn with_var(mut self, name: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         let name = name.into();
         if !self.denied.contains(&name) {
@@ -162,8 +149,7 @@ impl EnvironmentPolicy {
                 entries.insert(name.clone(), value.clone());
             }
         }
-        // Keep managed jobs noninteractive and deterministic. These are
-        // applied after caller variables so the service owns these invariants.
+        // Apply service-owned noninteractive values after caller variables.
         for (name, value) in [
             ("CI", "1"),
             ("NO_COLOR", "1"),
@@ -232,12 +218,7 @@ impl EnvironmentPolicy {
             .collect()
     }
 
-    /// The interactive sandbox target's environment.
-    ///
-    /// Only the Linux sandboxed interactive child reads this back; on every
-    /// other target it is not compiled, so the macOS build carries no dead
-    /// method. The plain [`Self::sandbox_entries`] variant stays
-    /// cross-platform because the managed (non-interactive) launch uses it.
+    /// Linux sandboxed-interactive environment; the managed launch uses the cross-platform variant.
     #[cfg(target_os = "linux")]
     pub(crate) fn sandbox_interactive_entries(
         &self,
@@ -300,30 +281,25 @@ fn install_sandbox_file_utility_path(
     Ok(())
 }
 
-/// Overflow behavior for a bounded output stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverflowPolicy {
-    /// Keep draining the pipe, retaining only the configured head/tail.
     ContinueDrain,
-    /// Terminate the owned process tree as soon as either stream exceeds its cap.
+
     Terminate,
 }
 
-/// Which output stream exceeded its configured limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputStream {
     Stdout,
     Stderr,
 }
 
-/// A bounded output chunk emitted by the streaming adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedProcessOutputChunk {
     pub stream: OutputStream,
     pub bytes: Vec<u8>,
 }
 
-/// Bounded capture settings for stdout and stderr.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputPolicy {
     pub stdout_limit: usize,
@@ -360,7 +336,6 @@ impl Default for OutputPolicy {
     }
 }
 
-/// Head/tail output capture that never retains more than the configured cap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundedOutput {
     pub head: Vec<u8>,
@@ -414,8 +389,7 @@ impl BoundedOutput {
         self.head.len().saturating_add(self.tail.len())
     }
 
-    /// Return the retained bytes in display order. When truncated, the
-    /// omitted middle is intentionally not reconstructed.
+    /// Return retained bytes in display order; omitted middle bytes are not reconstructed.
     pub fn as_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.retained_bytes());
         bytes.extend_from_slice(&self.head);
@@ -428,18 +402,15 @@ impl BoundedOutput {
     }
 }
 
-/// Job and attempt identity made available to the child for audit and
-/// diagnostics. Secret material must not be placed in this type.
+/// Non-secret job identity exposed to the child for audit and diagnostics.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProcessProvenance {
     pub job_id: String,
     pub attempt_id: String,
-    /// Host-authenticated model session, when this process belongs to an
-    /// interactive or delegated model execution. Never populated from argv.
+    /// Host-authenticated session ID; never taken from argv.
     pub session_id: Option<String>,
 }
 
-/// Stdin behavior for a finite managed process.
 #[derive(Debug, Clone, Default)]
 pub enum StdinPolicy {
     #[default]
@@ -447,8 +418,7 @@ pub enum StdinPolicy {
     Bytes(Vec<u8>),
 }
 
-/// Sandbox request passed to the canonical executor. The helper specification
-/// and status channel are deliberately local process plumbing.
+/// Sandbox launch request for the canonical executor.
 #[derive(Debug, Clone, Default)]
 pub enum SandboxRequest {
     #[default]
@@ -501,14 +471,12 @@ impl ProcessProvenance {
     }
 }
 
-/// Request to run one managed process. `argv` is passed directly to the child;
-/// `raw_command` is reserved for Windows `cmd.exe /C` shell text.
+/// Managed process request; `raw_command` is only for explicit Windows `cmd.exe /C`.
 #[derive(Debug, Clone)]
 pub struct ManagedProcessRequest {
     pub executable: OsString,
     pub argv: Vec<OsString>,
-    /// An uninterpreted Windows `cmd.exe /C` command appended after argv.
-    /// This is shell text and must only be set for an explicitly selected cmd shell.
+    /// Raw command text, valid only for an explicitly selected Windows `cmd.exe` shell.
     pub raw_command: Option<OsString>,
     pub cwd: PathBuf,
     pub environment_policy: EnvironmentPolicy,
@@ -518,28 +486,15 @@ pub struct ManagedProcessRequest {
     pub output_policy: OutputPolicy,
     pub sandbox: SandboxRequest,
     pub provenance: ProcessProvenance,
-    /// Accepted authorization provenance for the invocation, when the
-    /// process is launched from an agent tool call. This remains local
-    /// plumbing and is not projected into child environment variables.
+    /// Accepted authorization provenance; never projected into child environment variables.
     pub execution_authorization: Option<crate::tool::authorization::ExecutionAuthorizationContext>,
-    /// M005 C005: the process admission policy for the launching execution.
-    ///
-    /// The policy is resolved by the daemon from durable records and names
-    /// the **execution's** checkout scope, never the request's working
-    /// directory. `None` means the launch is not under the restricted
-    /// shared-checkout profile.
+    /// Daemon-resolved admission policy scoped to the execution's checkout, never request `cwd`.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
-    /// M005 C005: the capability this launch would create.
-    ///
-    /// Recorded in the refusal so a denial names what was refused. Defaults
-    /// to a plain command.
+    /// Capability to create, included in any refusal.
     pub process_kind: codegg_core::process_admission::ProcessKind,
-    /// Accepted profile ceiling when a scheduler payload cannot retain the
-    /// ephemeral permission receipt. The broker validates the receipt before
-    /// submission; the process owner still enforces constrained containment.
+    /// Broker-validated profile ceiling retained when the durable payload cannot carry its receipt.
     pub required_sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// Scheduler-carried network intent when the permission receipt cannot
-    /// remain in the durable job payload.
+    /// Scheduler-carried network intent when the permission receipt is not durable.
     pub required_network_intent: codegg_core::approval::NetworkIntent,
 }
 
@@ -575,8 +530,7 @@ impl ManagedProcessRequest {
         self
     }
 
-    /// Append raw command text to a Windows cmd invocation without applying
-    /// Windows argv quoting to shell syntax.
+    /// Append Windows shell syntax without argv quoting.
     pub fn with_raw_command(mut self, command: impl Into<OsString>) -> Self {
         self.raw_command = Some(command.into());
         self
@@ -598,16 +552,10 @@ pub enum TerminationReason {
     OutputLimitExceeded { stream: OutputStream },
 }
 
-/// Sandbox result observed by the canonical process service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SandboxExecutionOutcome {
     Disabled,
-    /// OS containment is in force. `backend` names the mechanism that
-    /// applied it and `abi` is that backend's reported version (`None` for
-    /// mechanisms without one). `network` is the **obtained** network
-    /// boundary for this launch — the fact, never the request.
-    /// `guarantees`/`limits` carry the obtained facts so an audit record
-    /// never reads stronger than reality.
+    /// Obtained containment facts, including backend, ABI, network boundary, guarantees, and limits.
     Enforced {
         backend: crate::security::sandbox::BackendId,
         abi: Option<u32>,
@@ -615,9 +563,7 @@ pub enum SandboxExecutionOutcome {
         guarantees: Vec<String>,
         limits: Vec<String>,
     },
-    /// A debug-only native AppContainer exercise. This proves process identity
-    /// and Job ownership for tests, but deliberately carries no filesystem
-    /// enforcement claim and is unavailable in release builds.
+    /// Debug-only AppContainer test path; carries no filesystem-enforcement claim.
     #[cfg(all(windows, feature = "windows-sandbox-test-support"))]
     TestOnlyAppContainer {
         token_verified: bool,
@@ -643,8 +589,7 @@ impl SandboxExecutionOutcome {
     }
 }
 
-/// Diagnostics from process-tree cleanup. Errors are retained on the result
-/// so a target exit is never confused with cleanup failure.
+/// Process-tree cleanup diagnostics, separate from target exit.
 #[derive(Debug, Clone, Default)]
 pub struct CleanupDiagnostics {
     pub process_group_established: bool,
@@ -684,11 +629,7 @@ pub enum ManagedProcessError {
     OutputReaderTask(String),
     #[error("managed process sandbox failed: {0}")]
     SandboxFailed(String),
-    /// M005 C005: the restricted shared-checkout profile refused this
-    /// launch before the process existed.
-    ///
-    /// The message carries the capability that was refused and the
-    /// recovery path. It never carries the command, the argv or a path.
+    /// Restricted shared-checkout refusal; message omits command, argv, and paths.
     #[error("process launch refused: {0}")]
     ProcessDenied(String),
 }
@@ -710,8 +651,7 @@ impl ManagedProcessService {
         run(request).await
     }
 
-    /// Execute a managed process from a synchronous adapter while retaining
-    /// the same async lifecycle implementation and safety guarantees.
+    /// Execute through the shared async lifecycle from a synchronous adapter.
     pub fn run_blocking(
         request: ManagedProcessRequest,
     ) -> Result<ManagedProcessResult, ManagedProcessError> {
@@ -733,9 +673,96 @@ impl ManagedProcessService {
             })?
     }
 
-    /// Execute a managed process while forwarding bounded stdout/stderr
-    /// chunks to a caller-owned channel. The final result remains authoritative
-    /// for exit, timeout, cancellation, truncation, and cleanup state.
+    pub(crate) async fn spawn_persistent(
+        request: ManagedProcessRequest,
+    ) -> Result<ManagedProcessChild, ManagedProcessError> {
+        if request.process_kind != codegg_core::process_admission::ProcessKind::ManagedProcess {
+            return Err(ManagedProcessError::ProcessDenied(
+                "persistent sessions require ProcessKind::ManagedProcess".into(),
+            ));
+        }
+        if request.cancellation.is_cancelled() {
+            return Err(ManagedProcessError::CancelledBeforeSpawn);
+        }
+        if let Some(policy) = request.process_admission.as_ref() {
+            crate::tool::process_admission::admit_process(Some(policy), request.process_kind)
+                .await
+                .map_err(|error| ManagedProcessError::ProcessDenied(error.to_string()))?;
+        }
+        let required_profile = request.required_sandbox_profile.or_else(|| {
+            request
+                .execution_authorization
+                .as_ref()
+                .map(|authorization| authorization.snapshot.sandbox_profile())
+        });
+        if required_profile.is_some_and(|profile| profile.requires_filesystem_containment()) {
+            return Err(ManagedProcessError::SandboxFailed(
+                "persistent managed children require a qualified filesystem sandbox".into(),
+            ));
+        }
+        let network_intent = request
+            .execution_authorization
+            .as_ref()
+            .map(|authorization| authorization.snapshot.network_intent())
+            .unwrap_or(request.required_network_intent);
+        if network_intent == codegg_core::approval::NetworkIntent::OfflineRequired {
+            return Err(ManagedProcessError::SandboxFailed(
+                "persistent managed children cannot enforce OfflineRequired".into(),
+            ));
+        }
+        if !matches!(request.sandbox, SandboxRequest::Disabled) {
+            return Err(ManagedProcessError::SandboxFailed(
+                "persistent managed children do not support this sandbox request".into(),
+            ));
+        }
+        if request.executable.is_empty()
+            || request.executable.to_string_lossy().contains('\0')
+            || request
+                .argv
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains('\0'))
+            || request.raw_command.is_some()
+        {
+            return Err(ManagedProcessError::InvalidArgument(
+                "persistent child requires NUL-free structured argv".into(),
+            ));
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = request;
+            return Err(ManagedProcessError::SandboxFailed(
+                "persistent managed child process-tree ownership is unavailable on this platform"
+                    .into(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            let mut command = Command::new(&request.executable);
+            command
+                .args(&request.argv)
+                .current_dir(&request.cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            request.environment_policy.apply(&mut command);
+            request.provenance.apply(&mut command);
+            command.as_std_mut().process_group(0);
+            let mut child = command.spawn().map_err(ManagedProcessError::Spawn)?;
+            let Some(id) = child.id() else {
+                let _ = child.start_kill();
+                return Err(ManagedProcessError::Spawn(io::Error::other(
+                    "persistent child has no process identifier",
+                )));
+            };
+            Ok(ManagedProcessChild {
+                child,
+                process_group: Some(id as i32),
+            })
+        }
+    }
+
+    /// Forward bounded output chunks; the final result remains authoritative for lifecycle state.
     pub async fn run_streaming(
         request: ManagedProcessRequest,
         output_tx: mpsc::Sender<ManagedProcessOutputChunk>,
@@ -744,17 +771,61 @@ impl ManagedProcessService {
     }
 }
 
-/// A live Bubblewrap child whose target was released only after the helper's
-/// private setup status and acknowledgment exchange completed.
+pub(crate) struct ManagedProcessChild {
+    child: Child,
+    process_group: Option<i32>,
+}
+
+impl ManagedProcessChild {
+    pub(crate) fn id(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    pub(crate) async fn terminate(&mut self) -> Result<(), ManagedProcessError> {
+        #[cfg(unix)]
+        if let Some(group) = self.process_group {
+            let _ = killpg(Pid::from_raw(group), Signal::SIGTERM);
+        }
+        let exited = tokio::time::timeout(TERMINATION_GRACE, self.child.wait()).await;
+        match exited {
+            Ok(result) => {
+                result.map_err(ManagedProcessError::Wait)?;
+            }
+            Err(_) => {
+                #[cfg(unix)]
+                if let Some(group) = self.process_group {
+                    let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+                }
+                let _ = self.child.start_kill();
+                self.child.wait().await.map_err(ManagedProcessError::Wait)?;
+            }
+        }
+        #[cfg(unix)]
+        if let Some(group) = self.process_group {
+            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ManagedProcessChild {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(group) = self.process_group {
+            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+        }
+        let _ = self.child.start_kill();
+    }
+}
+
+/// Bubblewrap child released after the helper status/acknowledgment exchange.
 #[cfg(target_os = "linux")]
 pub(crate) struct LiveSandboxChild {
     pub child: Child,
     pub status_task: tokio::task::JoinHandle<Result<(), String>>,
 }
 
-/// Standard-stream wiring for an M004 interactive child. The PTY owner uses
-/// `terminal`; protocol owners such as LSP use `pipes` and never acquire a
-/// controlling terminal.
+/// Interactive stdio: terminal for PTY owners, pipes for protocol children.
 #[cfg(target_os = "linux")]
 pub(crate) struct SandboxInteractiveIo {
     stdin: std::process::Stdio,
@@ -788,9 +859,7 @@ impl SandboxInteractiveIo {
     }
 }
 
-/// Spawn a long-lived interactive child through the canonical helper owner.
-/// This is Linux/M004-only and always requires the full process-isolation
-/// composition; callers cannot request a degraded launch through this API.
+/// Spawn a Linux interactive child with full process isolation; no degraded mode is exposed.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 pub(crate) async fn spawn_sandboxed_interactive_child(
@@ -855,9 +924,7 @@ pub(crate) async fn spawn_sandboxed_interactive_child(
                 return Err(io::Error::last_os_error());
             }
             if attach_controlling_terminal {
-                // The PTY slave is fd 0 in the helper. Keep it as this
-                // session's controlling terminal across helper and Bubblewrap
-                // execs. Duplex protocol children such as LSP use pipes.
+                // Preserve the PTY slave as controlling terminal; protocol children use pipes.
                 if libc::ioctl(0, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
                     return Err(io::Error::last_os_error());
                 }
@@ -921,9 +988,7 @@ async fn run_inner(
     #[cfg(test)] helper_override: Option<&Path>,
     #[cfg(not(test))] _helper_override: Option<&Path>,
 ) -> Result<ManagedProcessResult, ManagedProcessError> {
-    // The request is mutated only by the Linux OfflineRequired tightening
-    // below, so the `mut` binding is Linux-only. Split rather than suppress,
-    // so the non-Linux build carries no dead mutability.
+    // Linux-only OfflineRequired tightening needs the mutable request.
     #[cfg(target_os = "linux")]
     let mut request = request;
     #[cfg(not(target_os = "linux"))]
@@ -1042,19 +1107,7 @@ async fn run_inner(
         return Err(ManagedProcessError::CancelledBeforeSpawn);
     }
 
-    // M005 C005: the restricted shared-checkout profile refuses a process
-    // launch before the process exists.
-    //
-    // The check sits here, *above* `prepare_launch_argv`, on purpose: below
-    // that point the executable may have been rewritten to the sandbox
-    // helper, and a gate there would be reading the wrong command. Above it
-    // the real executable, the cwd, the sandbox profile and the provenance
-    // are all still in scope.
-    //
-    // The decision is made about the **execution's** scope, which the
-    // policy carries, and never about `cwd`: a model that points a process
-    // at `/tmp` does not thereby leave the reserved checkout, because the
-    // program's write set is unconstrained either way.
+    // Refuse restricted shared-checkout launches before argv is rewritten; scope comes from the execution, never `cwd`.
     // c005-denial: managed-process-gate
     if let Some(policy) = process_admission.as_ref() {
         crate::tool::process_admission::admit_process(Some(policy), process_kind)
@@ -1062,9 +1115,7 @@ async fn run_inner(
             .map_err(|error| ManagedProcessError::ProcessDenied(error.to_string()))?;
     }
 
-    // Session identity is stamped by the model tool execution context. The
-    // child environment is rebuilt, then these trusted values are applied by
-    // the canonical process owner so ambient TMP overrides cannot win.
+    // Stamp trusted session identity after rebuilding the child environment.
     let scratch_scope = execution_authorization
         .as_ref()
         .and_then(|authorization| authorization.scratch_scope.as_ref());
@@ -1095,10 +1146,7 @@ async fn run_inner(
         }
     }
 
-    // Every constrained launch receives a collision-resistant 0700 staging
-    // directory that remains owned by this future until the process tree is
-    // reaped. Model sessions additionally receive their durable private root
-    // above; both roots are explicit in the Required launch spec.
+    // Keep a collision-resistant 0700 staging root alive until the process tree is reaped.
     let mut sandbox_scratch = None;
     let mut sandbox = sandbox;
     if let SandboxRequest::Required(spec) = &mut sandbox {
@@ -1188,11 +1236,7 @@ async fn run_inner(
     configure_process_session(&mut command);
     #[cfg(unix)]
     if let Some(writer) = status_writer.as_ref() {
-        // `prepare_launch_argv` creates the status pipe only for a
-        // `SandboxRequest::Required` launch, so reaching this block *is* the
-        // contained path. Every tier closes the descriptors it does not hand
-        // the helper: the descriptor table is part of the containment
-        // boundary whether or not the launch asked for process isolation.
+        // Required launches close every descriptor not granted to the helper.
         configure_status_fds(
             &mut command,
             writer.as_raw_fd(),
@@ -1214,11 +1258,7 @@ async fn run_inner(
         .expect("Windows launches always own a Job Object")
         .assign_and_resume(&child)
     {
-        // The target's primary thread is still suspended on setup failure.
-        // Close the Job first (which kills an assigned tree), then request a
-        // direct kill as well in case assignment itself failed. Child has
-        // kill_on_drop enabled, so dropping its owned process handle remains
-        // a final cleanup path if Windows reports a transient kill failure.
+        // On setup failure, close the Job, kill the suspended child, and retain kill-on-drop as fallback.
         drop(process_job.take());
         let _ = child.start_kill();
         drop(child);
@@ -1286,9 +1326,7 @@ async fn run_inner(
         process_job.as_ref(),
     )
     .await?;
-    // A root process may exit while descendants remain. Closing this
-    // kill-on-close Job before joining pipes terminates them and releases
-    // inherited writers.
+    // Close the kill-on-close Job before joining pipes to terminate descendants.
     #[cfg(windows)]
     drop(process_job.take());
     let stdout = join_output(stdout_task).await?;
@@ -1359,9 +1397,7 @@ async fn run_windows_test_restricted_inner(
 ) -> Result<ManagedProcessResult, ManagedProcessError> {
     use std::os::windows::ffi::OsStrExt;
 
-    // The AppContainer cannot reach runner-user TEMP without changing the
-    // user's profile ACLs. C014 uses this reserved test-only path to request
-    // a fresh projection under the package profile's own local TEMP instead.
+    // Test-only projection uses package-local TEMP, not runner-user ACLs.
     let profile_temp_projection = Path::new(r"C:\__codegg_test_profile_temp__");
 
     let ManagedProcessRequest {
@@ -1377,9 +1413,7 @@ async fn run_windows_test_restricted_inner(
         sandbox,
         provenance,
         execution_authorization: _execution_authorization,
-        // M005 corrective C005: the restricted profile's own fields. This
-        // launcher is the test-only AppContainer path, so it has no
-        // admission authority of its own and never reads them.
+        // Test-only AppContainer launch has no admission authority.
         process_admission: _process_admission,
         process_kind: _process_kind,
         required_sandbox_profile: _required_sandbox_profile,
@@ -1614,8 +1648,8 @@ async fn run_windows_test_restricted_inner(
     }
     let launch_cwd = if cwd == profile_temp_projection {
         // Keep the shell's startup directory on the already-readable OS
-        // runtime. C014 addresses the granted projection by its explicit
-        // path; C016 separately qualifies a staged projection as cwd.
+        // runtime. The launch addresses the granted projection by its
+        // explicit path; it separately qualifies a staged projection as cwd.
         std::env::var_os("SystemRoot")
             .map(PathBuf::from)
             .expect("SystemRoot is set")
@@ -2040,8 +2074,7 @@ fn configure_status_fds(
 ) {
     unsafe {
         command.pre_exec(move || {
-            // Duplicate to temporary descriptors first so source fds 3 or 4
-            // cannot be clobbered by the fixed descriptor assignment.
+            // Duplicate first so source fds cannot be clobbered by fixed assignments.
             let status_copy = libc::fcntl(source_status_fd, libc::F_DUPFD_CLOEXEC, 10);
             if status_copy < 0 {
                 return Err(io::Error::last_os_error());
@@ -2082,9 +2115,7 @@ fn configure_status_fds(
             {
                 return Err(io::Error::last_os_error());
             }
-            // Both channel descriptors now sit on their fixed numbers with
-            // close-on-exec cleared, so the closure below cannot remove them
-            // and the helper receives them by construction.
+            // Preserve both fixed channel descriptors across exec.
             if close_unapproved_fds {
                 close_unapproved_fds_in_child()?;
             }
@@ -2093,12 +2124,7 @@ fn configure_status_fds(
     }
 }
 
-/// Close every descriptor this launch does not hand to the helper.
-///
-/// Runs between `fork` and `exec`, so it stays async-signal-safe: it calls
-/// `close_range`/`close`, allocates nothing, takes no lock, and never logs.
-/// Failure aborts the spawn rather than continuing with a descriptor the
-/// containment did not approve.
+/// Async-signal-safe pre-exec close of ungranted descriptors; failure aborts spawn.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn close_unapproved_fds_in_child() -> io::Result<()> {
@@ -2111,15 +2137,7 @@ fn close_unapproved_fds_in_child() -> io::Result<()> {
     Ok(())
 }
 
-/// Close every descriptor this launch does not hand to the helper.
-///
-/// Darwin has neither `close_range(2)` nor `closefrom(3)`, so this is a scan
-/// of the descriptor table bounded by the process's own `RLIMIT_NOFILE`.
-/// `getdtablesize` is a `getrlimit` wrapper and `close` is a syscall; neither
-/// allocates, takes a lock, or logs, so the `pre_exec` contract holds. The
-/// scan starts at 4 because stdio is already set up on 0..=2 and the status
-/// descriptor is already on its fixed number; the acknowledgment descriptor
-/// is skipped explicitly so a mount-view launch keeps it.
+/// Darwin pre-exec descriptor scan is RLIMIT-bounded and async-signal-safe; it preserves the fixed acknowledgment fd.
 #[cfg(all(unix, not(target_os = "linux")))]
 #[allow(unsafe_code)]
 fn close_unapproved_fds_in_child() -> io::Result<()> {
@@ -2153,8 +2171,7 @@ async fn read_status(mut reader: tokio::fs::File) -> Result<Vec<u8>, io::Error> 
     Ok(bytes)
 }
 
-/// One complete line of a mount-view status stream. The stream has two writers
-/// in sequence: the trusted helper, then Bubblewrap.
+/// One line from the helper/Bubblewrap status stream.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MountViewStatusLine {
@@ -2185,11 +2202,7 @@ fn classify_mount_view_status_line(line: &[u8]) -> Result<MountViewStatusLine, S
     })
 }
 
-/// Parse one complete line as a helper-authored scope record.
-///
-/// `Ok(None)` means the line is not one. A key with an unusable value is an
-/// error rather than a line to skip: silently dropping the ABI is the discard
-/// this record exists to end.
+/// Parse a helper scope record; malformed values refuse rather than silently dropping ABI evidence.
 #[cfg(any(target_os = "linux", test))]
 fn parse_helper_status_record(line: &[u8]) -> Result<Option<u32>, String> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
@@ -2209,12 +2222,7 @@ fn parse_helper_status_record(line: &[u8]) -> Result<Option<u32>, String> {
         .ok_or_else(|| "the helper's process-scope ABI record carries no usable ABI".to_string())
 }
 
-/// Split the trusted helper's records off the front of a status stream.
-///
-/// They are a prefix, and the remainder is exactly Bubblewrap's stream —
-/// including the framed setup error the helper writes when its `exec` fails.
-/// Stripping them keeps one decoder for one producer and keeps that failure
-/// reason readable.
+/// Split the helper prefix from Bubblewrap output, preserving its framed setup errors.
 #[cfg(any(target_os = "linux", test))]
 fn split_helper_status(bytes: &[u8]) -> Result<(Option<u32>, &[u8]), String> {
     let mut rest = bytes;
@@ -2240,9 +2248,7 @@ async fn read_bubblewrap_status_with_ack(
     let mut bytes = Vec::new();
     let mut line_start = 0;
     let mut receipt = false;
-    // Bubblewrap blocks the target on `--block-fd` until this acknowledgment,
-    // and the helper's record comes first. Refusing a line instead of reading
-    // it would leave Bubblewrap blocked forever: a hang, not a refusal.
+    // Read and acknowledge the helper record or Bubblewrap remains blocked.
     while bytes.len() < MAX_SANDBOX_STATUS_BYTES {
         let mut byte = [0_u8; 1];
         if reader.read(&mut byte).await? == 0 {
@@ -2263,8 +2269,7 @@ async fn read_bubblewrap_status_with_ack(
             MountViewStatusLine::Foreign => break,
         }
     }
-    // A stream that filled the bound before a receipt keeps its unacknowledged
-    // state: the target stays blocked and the caller refuses the truncation.
+    // Truncation before receipt leaves the target blocked and is refused.
     if !receipt && bytes.len() >= MAX_SANDBOX_STATUS_BYTES {
         drop(ack_writer);
         return Ok(bytes);
@@ -2342,7 +2347,7 @@ async fn await_bubblewrap_ready(
             }
         }
     }
-    // Only Bubblewrap's own records are handed to the terminal decode.
+
     let receipt = bytes[line_start..].to_vec();
     let observed = decode_bubblewrap_json_status(&receipt)
         .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
@@ -2415,8 +2420,7 @@ where
         let was_truncated = output.is_truncated();
         output.append(&buffer[..read], cap);
         if !was_truncated && output.is_truncated() && overflow_policy == OverflowPolicy::Terminate {
-            // Cap enforcement does not depend on this send; termination is
-            // driven by the truncated flag. Log drops for observability.
+            // Termination follows the truncation flag, not delivery of this notice.
             if overflow_tx.try_send(stream).is_err() {
                 tracing::debug!("output-cap overflow notice dropped (no receiver)");
             }
@@ -2427,15 +2431,7 @@ where
 async fn join_output(
     task: tokio::task::JoinHandle<Result<BoundedOutput, io::Error>>,
 ) -> Result<BoundedOutput, ManagedProcessError> {
-    // The child has already exited, so its pipes are at EOF and this join
-    // completes immediately — unless a surviving descendant inherited the
-    // write end and is still holding it open. That is reachable: the group
-    // kill covers processes that stayed in the session, but a descendant that
-    // called `setsid` escapes it and can keep the pipe open indefinitely.
-    // An unbounded join there hangs the caller forever, which surfaced as a
-    // tool stuck on "waiting for command/tool output..." with no error at all.
-    // Bound the join and abort the reader instead; whatever the reader already
-    // pushed onto the bounded output channel has been delivered to the consumer.
+    // Bound pipe joins because a setsid descendant may retain a writer.
     match tokio::time::timeout(TERMINATION_GRACE, task).await {
         Ok(Ok(Ok(output))) => Ok(output),
         Ok(Ok(Err(error))) => Err(ManagedProcessError::ReadOutput(error)),
@@ -2467,14 +2463,7 @@ async fn wait_for_child(
         status = child.wait() => {
             status
                 .map(|status| {
-                    // The reader truncates on its first chunk and queues the
-                    // overflow notice, so an overflow and the child's exit
-                    // routinely become ready in the same poll. `select!` picks
-                    // randomly when that happens, and the loser branch is
-                    // dropped, so `terminate_on_overflow` could report the
-                    // exit instead of the overflow that policy says to act on.
-                    // Drain the notice here so the queued signal always wins
-                    // over the coincident exit.
+                    // Drain simultaneous overflow notices so Terminate wins.
                     let overflow = match overflow_policy {
                         OverflowPolicy::Terminate => overflow_rx.try_recv().ok(),
                         OverflowPolicy::ContinueDrain => None,
@@ -2525,9 +2514,7 @@ async fn wait_for_child(
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn configure_process_session(command: &mut Command) {
-    // A new session makes the child the process-group leader. This lets
-    // timeout and cancellation cleanup reach descendants without signaling
-    // unrelated scheduler or daemon processes.
+    // A dedicated session scopes timeout/cancellation signals to this process tree.
     unsafe {
         command.pre_exec(|| {
             setsid().map_err(|error| io::Error::other(format!("setsid failed: {error}")))?;
@@ -2561,9 +2548,7 @@ async fn terminate_child(child: &mut Child) -> io::Result<(ExitStatus, CleanupDi
         signal_process_group(pid, libc::SIGTERM, &mut cleanup);
         let waited = tokio::time::timeout(TERMINATION_GRACE, child.wait()).await;
         if let Ok(status) = waited {
-            // The direct child can exit while descendants keep the session
-            // alive. Always complete the grace interval and issue the forced
-            // group signal before returning from cancellation/timeout.
+            // Signal the group after grace even if the direct child has exited.
             sleep(TERMINATION_GRACE).await;
             signal_process_group(pid, libc::SIGKILL, &mut cleanup);
             return status.map(|status| (status, cleanup));
@@ -2581,11 +2566,7 @@ fn signal_process_group(pid: u32, signal: libc::c_int, cleanup: &mut CleanupDiag
     let pid = pid as libc::pid_t;
     let group = unsafe { libc::getpgid(pid) };
     if group == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-        // The session leader may already have exited while its descendants
-        // keep the process group alive. The group was established by the
-        // successful setsid pre-exec hook, so the retained PGID remains a
-        // safe cleanup target; do not mistake a missing leader for a missing
-        // process group.
+        // Retain the setsid-established PGID: descendants may outlive the leader.
         let result = unsafe { libc::kill(-pid, signal) };
         if result == 0 {
             if signal == libc::SIGTERM {
@@ -2677,7 +2658,7 @@ fn interpret_sandbox_status_for_termination(
         crate::security::sandbox::linux_launch::observe_legacy_outcome(&request, &decoded)
             .map_err(ManagedProcessError::SandboxFailed)?;
     }
-    // The helper's report must name the backend this route admits.
+
     #[cfg(target_os = "macos")]
     crate::security::sandbox::verify_reported_backend(
         crate::security::sandbox::LEGACY_HELPER_BACKEND,
@@ -2693,15 +2674,12 @@ fn interpret_sandbox_status_for_termination(
         } => Ok(SandboxExecutionOutcome::Enforced {
             backend,
             abi,
-            // The legacy Landlock route scopes the filesystem and nothing
-            // else, so its network boundary is truthfully unrestricted.
+            // Legacy Landlock scopes files only; network remains unrestricted.
             network: codegg_core::approval::NetworkEnforcement::Unrestricted,
             guarantees,
             limits,
         }),
-        // A helper that reports Unavailable under a `Required` request is a
-        // genuine containment loss between decision and launch: stay
-        // fail-closed rather than falling through to the degraded path.
+        // Required containment loss is fail-closed; never take the degraded path.
         SandboxLaunchOutcome::Unavailable { reason } => Err(ManagedProcessError::SandboxFailed(
             format!("sandbox unavailable: {reason}"),
         )),
@@ -2821,25 +2799,13 @@ fn mount_view_enforcement(
     }
 }
 
-/// The network boundary a Bubblewrap launch **obtained**.
+/// The network boundary established by a Bubblewrap launch.
 ///
-/// `child_pid` is the sandbox child Bubblewrap reported in its status
-/// stream. Bubblewrap emits that record only after its namespace and mount
-/// setup has completed and the child has been forked, so reaching this
-/// function with a live child pid means the setup *happened* — a requested
-/// namespace that could not be created aborts the launch before the child
-/// exists, and the status stream then carries no child pid at all.
-///
-/// The observed receipt and the requested dimension are therefore jointly the
-/// obtained fact: the receipt proves the setup completed, and `spec` says
-/// which namespaces that setup was asked to create. Neither alone is enough:
-/// the request alone would be a hope, and the receipt alone would not say
-/// which dimensions were created.
-///
-/// The claim is deliberately narrow. It is about the network namespace the
-/// child was placed in. It says nothing about transports that do not use the
-/// network, and M004's seccomp filter denies the child from creating or
-/// joining a namespace of its own, so the child cannot widen it.
+/// A live child pid in the status stream proves namespace and mount setup completed;
+/// failed setup produces no child pid. The receipt and `spec` together identify the
+/// obtained namespace: the receipt alone omits its dimensions, and `spec` alone is
+/// only a request. The reported boundary covers the child's network namespace; seccomp
+/// prevents the child from creating or joining another namespace.
 #[cfg(any(target_os = "linux", test))]
 fn obtained_network_enforcement(
     spec: &SandboxLaunchSpec,
@@ -2858,14 +2824,7 @@ fn obtained_network_enforcement(
     }
 }
 
-/// What Bubblewrap's status stream was observed to report.
-///
-/// Bubblewrap writes a `child-pid` record once its namespace and mount setup
-/// has completed and the sandbox child has been forked, and an `exit-code`
-/// record when that child has finished. The presence of the child record is
-/// therefore the **observation** that the setup completed: a requested
-/// namespace that could not be created aborts the launch before the child
-/// exists, and the status stream then carries no `child-pid`.
+/// Bubblewrap's `child-pid` record proves setup completed; `exit-code` reports child termination.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BubblewrapObservedStatus {
@@ -3157,8 +3116,7 @@ mod tests {
     }
 
     /// The process-isolation descriptor must name the ABI the helper reported.
-    /// 11 is neither the 6 this route used to state as a baseline nor this
-    /// host's ABI, so it cannot pass on the platform's default value.
+    /// ABI 11 distinguishes the helper-reported value from the host default.
     #[test]
     fn the_mount_view_descriptor_names_the_abi_the_helper_reported() {
         let outcome = mount_view_enforcement(&spec_with(false, true), 4242, Some(11), Vec::new());
@@ -3312,7 +3270,7 @@ mod tests {
     }
 
     /// Build an authorization context whose snapshot carries the requested
-    /// profile and network intent. The M005 owner reads the intent from this
+    /// profile and network intent. The owner reads the intent from this
     /// snapshot, so the profile and the intent have to travel together.
     fn authorization(
         profile: codegg_core::approval::SandboxProfile,
@@ -4813,23 +4771,8 @@ mod tests {
         cancel_request.sandbox = SandboxRequest::Required(cancel_spec);
         cancel_request.cancellation = cancellation.clone();
         let task = tokio::spawn(ManagedProcessService::run(cancel_request));
-        // Wait until the child proves it is running before cancelling it.
-        //
-        // A fixed sleep is not a synchronisation point. The launch's sandbox
-        // setup and spawn are not bounded, and this test runs concurrently
-        // with the other `protected_mount_` regressions, so a cancellation
-        // issued on a wall-clock deadline can land *inside* the launch
-        // sequence. The launch then fails with a launch error instead of
-        // reaping a cancelled child, and this test fails at the reaping
-        // assertion without ever exercising the cancellation path it
-        // exists to prove.
-        //
-        // Observing the child's own start marker makes the precondition
-        // explicit instead of hopeful, and it strengthens what the
-        // assertions mean: the marker proves the child really was running
-        // when the cancellation landed, so the reaped result proves the
-        // cancellation stopped a live child rather than merely that nothing
-        // was started.
+        // Wait for the child's start marker: setup is unbounded, so a fixed sleep could
+        // cancel the launch instead. The marker proves this test cancels a running child.
         wait_for_marker(&cancel_started_marker, Duration::from_secs(60)).await;
         cancellation.cancel();
         let cancelled = task
@@ -5451,13 +5394,8 @@ mod tests {
         );
     }
 
-    /// The closure runs on every tier, so it must leave the two channel
-    /// descriptors on their fixed numbers and close everything else.
-    ///
-    /// The child only *observes* the descriptors: a closure that took the
-    /// status or acknowledgment number would break every contained launch,
-    /// and one that kept the caller's file table would hand the target a
-    /// descriptor the policy never approved.
+    /// This pre-exec callback preserves the status and acknowledgment descriptors at
+    /// their fixed numbers while closing every other unapproved descriptor.
     #[cfg(unix)]
     #[allow(unsafe_code)]
     #[tokio::test(flavor = "current_thread")]

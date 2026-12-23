@@ -1,16 +1,18 @@
 {
-  // Full annotated example of a CodeGG configuration file.
+  // Annotated starting point for common CodeGG configuration options; not exhaustive.
   //
   // Every block below parses against the current schema and is checked by
   // `codegg validate --config codegg.example.jsonc`. Several keys are
   // untagged enums whose accepted shapes are easy to get wrong, so the
-  // exact types are noted inline.
+  // exact types are noted inline; see architecture/config.md for the full schema.
   //
   // Discovery order (crates/codegg-config/src/paths.rs):
   //   CODEGG_TUI_CONFIG -> system -> global -> project (upward walk).
   // Unknown keys are ignored rather than rejected, so a typo is silent.
   "$schema": "https://opencode.ai/schema/config.json",
   "version": "1",
+  // Accepted and validated, but INERT: tracing uses `-v` flags and
+  // `RUST_LOG`, not this field.
   "log_level": "info",
 
   // Command risk classifiers are advisory by default. Omit
@@ -49,7 +51,8 @@
   "small_model": "anthropic/claude-haiku-4-20250514",
 
   "username": "your-username",
-  // Session sharing: one of "manual", "auto", "disabled".
+  // Session sharing values: "manual", "auto" or "disabled".
+  // Accepted and validated, but INERT: no production code path reads it.
   "share": "disabled",
 
   // Accepted for backward compatibility but INERT: no production code path
@@ -68,6 +71,47 @@
     "cors_origins": ["https://opencode.ai"],
     "tool_timeout_seconds": 120,
     "max_parallel_tools": 5
+  },
+
+  // Browser review defaults. The managed Chrome URL and digest are deliberately
+  // not configurable here; installation remains fail-closed until the pin is reviewed.
+  "browser": {
+    "egress": "public",
+    "headless": "new",
+    "idle_timeout_secs": 300,
+    "viewport": "1280x800",
+    "review": {
+      "viewports": ["desktop", "mobile"],
+      "overflow_tolerance_px": 1.0,
+      "max_viewports": 4,
+      "max_offenders": 20,
+      "console_sample_limit": 5
+    }
+  },
+
+  // Optional run-level caps for one orchestrator run. Every field defaults to
+  // unset, so omitting it places no cap on that axis; there are no default
+  // turn, tool-call, token, or wall-clock limits.
+  "execution": {
+    "max_turns": 100,
+    "max_tool_calls": 400,
+    "max_tokens": 1000000,
+    "wall_clock_timeout_secs": 7200
+  },
+
+  // Optional subagent bounds. wall_clock_timeout_secs is opt-in and, when set,
+  // must be at least 1200 seconds. Omitting it leaves children with no
+  // wall-clock timeout; a per-spawn value is never clamped to the parent.
+  "subagent": {
+    "enabled": true,
+    "max_concurrent": 4,
+    "max_depth": 3,
+    "allowed_agents": ["general", "explore"],
+    "denied_agents": ["build"],
+    "max_direct_children": 4,
+    "max_active_descendants": 8,
+    "max_total_child_tool_calls": 200,
+    "wall_clock_timeout_secs": 3600
   },
 
   "model_profile": {
@@ -120,10 +164,22 @@
     "anthropic": {
       "auth": { "type": "api_key", "env": "ANTHROPIC_API_KEY" },
       "base_url": "https://api.anthropic.com",
-      // `timeout` is an untagged enum: integer MILLISECONDS, or a boolean.
-      // A duration string such as "60s" is rejected and invalidates the file.
+      // `timeout` is an untagged enum: integer MILLISECONDS (one
+      // inactivity bound used for setup, first event and inter-event idle),
+      // a boolean (true disables inactivity bounds; false uses defaults), or
+      // an object with optional `setup_ms`, `first_event_ms`, `idle_ms` and
+      // `retry_attempts`. Defaults: 1800000 / 1800000 / 1800000 ms, 3 attempts
+      // (max 8). No shape is a total request deadline. A duration string such
+      // as "60s" is rejected and invalidates the file.
       "timeout": 60000,
-      "whitelist": ["claude-sonnet-4-20250514", "claude-opus-4-20250514"]
+      "whitelist": ["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
+      // Per-model media overrides: true means supported, false unsupported;
+      // an omitted axis leaves the reviewed catalog/discovery result in effect.
+      "models": {
+        "claude-sonnet-4-20250514": {
+          "capabilities": { "image": true }
+        }
+      }
     },
     "openai": {
       "auth": { "type": "api_key", "env": "OPENAI_API_KEY" },
@@ -159,6 +215,44 @@
     },
     "xai": {
       "auth": { "type": "api_key", "env": "XAI_API_KEY" }
+    }
+  },
+
+  // File-declared connections are read from the global config for durable
+  // materialization. This api_key env reference resolves when the variable is
+  // set; prefer env references or the credential store, never a literal key.
+  // A literal project-layer auth.value warns because it lives in the checkout.
+  // OAuth providers (xai_oauth and chatgpt_oauth) have no declaration here:
+  // run /connect and finish sign-in in the browser or device page. Their
+  // access and refresh tokens stay encrypted in the credential store.
+  "connections": {
+    "work-anthropic": {
+      "provider_kind": "anthropic",
+      "endpoint": "https://api.anthropic.com",
+      "tls_policy": "required",
+      "scope": { "kind": "personal", "owner": "local-user" },
+      "auth": { "type": "api_key", "env": "ANTHROPIC_API_KEY" },
+      "enabled": true
+    },
+    // A local OpenAI-compatible server needs no credential: auth none
+    // materializes the connection without storing a secret. The file still
+    // declares the endpoint explicitly; /connect fills the loopback default
+    // for ollama and lm_studio when the endpoint field is left blank.
+    "local-ollama": {
+      "provider_kind": "ollama",
+      "endpoint": "http://127.0.0.1:11434/v1",
+      "scope": { "kind": "personal", "owner": "local-user" },
+      "auth": { "type": "none" },
+      "enabled": true
+    },
+    // A custom OpenAI-compatible endpoint requires an endpoint and accepts an
+    // optional credential; use auth none for a gateway that checks none.
+    "local-gateway": {
+      "provider_kind": "custom",
+      "endpoint": "http://127.0.0.1:8080/v1",
+      "scope": { "kind": "personal", "owner": "local-user" },
+      "auth": { "type": "none" },
+      "enabled": true
     }
   },
 
@@ -315,7 +409,8 @@
   },
 
   // Formatters are keyed DIRECTLY by file extension - there is no `rules`
-  // wrapper.
+  // wrapper. Accepted but INERT: the shape parses and validates, but no
+  // production code path reads this block or runs a configured formatter.
   "formatter": {
     "rs": {
       "command": ["rustfmt", "$FILE"],
@@ -332,7 +427,9 @@
   // rust-analyzer, gopls, pyright, typescript-language-server, clangd, ...
   // Each active rule requires `command` as an ARRAY of strings; the executable
   // and its flags both belong in that array, and there is no `args` field.
-  // Run `codegg doctor lsp` to see which servers are active in your setup.
+  // File types and language IDs belong in the separate languages.toml file,
+  // not on an LSP rule; formatter extension settings remain above.
+  // Run `codegg doctor lsp` to inspect the effective language catalog too.
   "lsp": {
     "rust-analyzer": {
       "command": ["rust-analyzer"]
@@ -348,7 +445,9 @@
   },
 
   // WASM plugin manifests, as paths. Each entry is a string (or a
-  // [path, options] pair), NOT an object.
+  // [path, options] pair), NOT an object. Accepted but INERT: entries here
+  // are not loaded; install plugins from local directories with
+  // `/plugin-install` (docs/PLUGINS.md).
   "plugin": [
     "./plugins/custom.wasm"
   ],
@@ -374,10 +473,15 @@
   // ActionKey enum (send, newline, cancel, clear_session, new_session,
   // toggle_sidebar, switch_agent, select_model, navigate_up, ...).
   // An unparseable key or an unknown action is silently ignored.
+  // Session-agent selection uses the declared `selectable` axis. Agent entries may
+  // independently declare `selectable`, `subagent`, and `default`; legacy `mode`
+  // values project onto the first two when explicit axes are absent.
+  // Example agent override: `"agent": {"custom": {
+  //   "selectable": true, "subagent": false, "default": false}}`.
   "keybinds": {
     "ctrl+enter": "send",
     "ctrl+l": "clear_session",
-    "ctrl+p": "switch_agent"
+    "ctrl+a": "switch_agent"
   },
 
   // Saved side-panel hotkeys: digit -> panel type. Assign these in the TUI
@@ -403,6 +507,27 @@
   //
   // An unrecognised value falls back to "right" rather than failing startup.
   "panel_placement": "right",
+
+  "session_panel": {
+    "sections": ["vitals", "session", "todos"]
+  },
+
+  // Optional /repos panel new-session defaults. Every key is optional and an
+  // unrecognised value falls back safely (worktree -> "new", branch -> "main").
+  "repos": {
+    "new_session_worktree": "new",
+    "new_session_branch": "main",
+    "default_repository": "my-repo"
+  },
+
+  // Cross-session attention notifications. While you are attached to one
+  // session, an agent question, stop, failure or subagent stop in another
+  // session renders a toast naming its class and origin project/session
+  // without switching the active session. Defaults to true when omitted;
+  // set to false to suppress these toasts. Read at render time.
+  "notifications": {
+    "cross_session": true
+  },
 
   "instructions": [
     "Always write tests before committing code",

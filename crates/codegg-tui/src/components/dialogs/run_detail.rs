@@ -60,10 +60,7 @@ pub struct RunDetailDialog {
 }
 
 impl RunDetailDialog {
-    /// Takes no theme: `render` receives the live one from the `Component` seam
-    /// and every helper below resolves against that. The dialog used to cache an
-    /// `Arc<Theme>` set once at open, so the whole run-detail view — seven tabs —
-    /// painted one theme's colours regardless of which was active.
+    /// Rendering uses the live theme from the `Component` seam.
     pub fn new(detail: RunDetailView) -> Self {
         Self {
             detail,
@@ -191,7 +188,7 @@ impl RunDetailDialog {
                 Span::raw(inv.cwd.display().to_string()),
             ]),
             Line::from(vec![
-                Span::styled("Workspace: ", Style::default().fg(theme.muted)),
+                Span::styled("Project root: ", Style::default().fg(theme.muted)),
                 Span::raw(inv.workspace_root.display().to_string()),
             ]),
             Line::from(vec![
@@ -539,6 +536,9 @@ impl RunDetailDialog {
 }
 
 impl Component for RunDetailDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => Some(TuiMsg::CloseDialog),
@@ -580,6 +580,7 @@ impl Component for RunDetailDialog {
             }
             KeyCode::Char('r') if self.detail.cell.can_rerun => Some(TuiMsg::RunRerun {
                 run_id: self.detail.cell.run_id.to_string(),
+                workspace_id: None,
             }),
             KeyCode::Char('p') if self.detail.cell.can_promote => Some(TuiMsg::RunPromote {
                 run_id: self.detail.cell.run_id.to_string(),

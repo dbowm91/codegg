@@ -33,6 +33,7 @@ impl MockProvider {
                 id: "mock/model".to_string(),
                 name: "Mock Model".to_string(),
                 provider: "mock".to_string(),
+                reasoning_capability: None,
                 context_window: 4096,
                 max_output_tokens: Some(2048),
                 supports_tools: true,

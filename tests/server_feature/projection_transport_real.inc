@@ -585,7 +585,7 @@ async fn drain_tui_messages(client: &mut Client) {
     {}
 }
 
-// ===== Helpers for Work Packages B–E =====
+// ===== Transport lifecycle helpers =====
 
 async fn spawn_server_with_seam_and_probe(
     projection_lifecycle_seam: ProjectionLifecycleSeam,
@@ -762,7 +762,7 @@ async fn wait_for_probe_baseline(probe: &ConnectionTaskProbe) {
     .expect("connection tasks must converge without the barrier being released");
 }
 
-// ===== Helpers for Work Packages A, B, C, E (M010 transport instrumentation) =====
+// ===== Connection observer and rollback helpers ===============================
 
 /// Spawn server with the production `ConnectionTaskProbe` AND the
 /// `ProjectionTransportTestConfig` so tests can: pause the writer, cancel
@@ -917,7 +917,7 @@ async fn assert_real_transport_rollback_complete(
     .await;
 }
 
-/// Extended M011 complete rollback/non-interference harness. Asserts:
+/// Extended complete rollback/non-interference harness. Asserts:
 /// 1. daemon subscription count returned to baseline;
 /// 2. connection-local task probes are each exactly one completion;
 /// 3. handler-completed (cleanup_calls) is at least one;
@@ -928,9 +928,8 @@ async fn assert_real_transport_rollback_complete(
 /// 8. unrelated client B (when supplied) remains connected and receives its
 ///    unique projection event after a fresh publication.
 ///
-/// The extended helper is invoked by every M011 closure-relevant failure
-/// fixture. Existing M010 callers may continue to use the short form
-/// `assert_real_transport_rollback_complete`.
+/// Every rollback failure fixture invokes the extended helper. Existing
+/// callers may use the short form `assert_real_transport_rollback_complete`.
 #[allow(clippy::too_many_arguments)]
 async fn assert_real_transport_rollback_complete_extended(
     daemon: &CoreDaemon,
@@ -1190,6 +1189,318 @@ async fn real_core_projection_delivery_is_ordered_and_connection_owned() {
 
     projection_event(&daemon, "project-b", "session-b", "turn-b").await;
     assert_eq!(next_core_projection_event(&mut client_b).await, Some(sub_b));
+
+    let unsubscribe = send_core_request(
+        &mut client_a,
+        "unsubscribe-a",
+        CoreRequest::ProjectionUnsubscribe {
+            subscription_id: sub_a.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        unsubscribe,
+        CoreResponse::ProjectionUnsubscribed { subscription_id } if subscription_id == sub_a
+    ));
+    wait_projection_subscription_count(&daemon, 1).await;
+    projection_event(
+        &daemon,
+        "project-a",
+        "session-a",
+        "turn-after-direct-unsubscribe",
+    )
+    .await;
+    assert!(
+        timeout(
+            Duration::from_millis(250),
+            next_core_projection_event(&mut client_a)
+        )
+        .await
+        .is_err(),
+        "a stopped direct subscription must not forward later projection events"
+    );
+
+    for cycle in 0..40 {
+        let subscribe_id = format!("subscribe-cleanup-{cycle}");
+        let subscription = core_subscribe(&mut client_a, &subscribe_id, "project-a").await;
+        let unsubscribe_id = format!("unsubscribe-cleanup-{cycle}");
+        let response = send_core_request(
+            &mut client_a,
+            &unsubscribe_id,
+            CoreRequest::ProjectionUnsubscribe {
+                subscription_id: subscription.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            response,
+            CoreResponse::ProjectionUnsubscribed { subscription_id } if subscription_id == subscription
+        ));
+        wait_projection_subscription_count(&daemon, 1).await;
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_core_observe_command_hands_off_live_projection_and_cleans_up() {
+    let workspace_root = tempfile::tempdir().expect("workspace directory");
+    let (address, daemon, probe, server) =
+        spawn_server_with_seam_and_probe(ProjectionLifecycleSeam::default()).await;
+    let mut client = connect(address, "/core").await;
+    core_projection_handshake(&mut client, "observe-handoff").await;
+
+    let workspace = match send_core_request(
+        &mut client,
+        "observe-workspace-register",
+        CoreRequest::WorkspaceRegister {
+            root: workspace_root.path().to_string_lossy().into_owned(),
+        },
+    )
+    .await
+    {
+        CoreResponse::WorkspaceSnapshot { workspace } => workspace,
+        other => panic!("workspace registration failed: {other:?}"),
+    };
+    let project = match send_core_request(
+        &mut client,
+        "observe-project-register",
+        CoreRequest::ProjectRegister {
+            request: codegg::protocol::dto::ProjectRegisterRequestDto {
+                workspace_id: workspace.workspace_id.clone(),
+                display_name: "observe handoff test".into(),
+                description: None,
+                tags: Vec::new(),
+                repository_id: None,
+                source: "tui-launch".into(),
+            },
+        },
+    )
+    .await
+    {
+        CoreResponse::ProjectRegistered { project } => project,
+        other => panic!("project registration failed: {other:?}"),
+    };
+
+    let root = workspace_root.path().to_string_lossy().into_owned();
+    let attached_session = match send_core_request(
+        &mut client,
+        "observe-attached-session",
+        CoreRequest::SessionCreate {
+            directory: root.clone(),
+            title: Some("attached".into()),
+            project_id: Some(project.project_id.clone()),
+            workspace_id: Some(workspace.workspace_id.clone()),
+            origin: codegg::protocol::core::SessionOrigin::Explicit,
+        },
+    )
+    .await
+    {
+        CoreResponse::Session { session } => session,
+        other => panic!("attached session creation failed: {other:?}"),
+    };
+    let observed_session = match send_core_request(
+        &mut client,
+        "observe-target-session",
+        CoreRequest::SessionCreate {
+            directory: root,
+            title: Some("observed".into()),
+            project_id: Some(project.project_id.clone()),
+            workspace_id: Some(workspace.workspace_id.clone()),
+            origin: codegg::protocol::core::SessionOrigin::Explicit,
+        },
+    )
+    .await
+    {
+        CoreResponse::Session { session } => session,
+        other => panic!("observed session creation failed: {other:?}"),
+    };
+
+    let result = match send_core_request(
+        &mut client,
+        "observe-command",
+        CoreRequest::CommandExecute {
+            request: codegg::protocol::core::CommandExecuteRequestDto {
+                scope: codegg::protocol::core::CommandCatalogScopeDto {
+                    project_id: project.project_id.clone(),
+                    workspace_id: workspace.workspace_id.clone(),
+                    session_id: Some(attached_session.id.clone()),
+                },
+                command_id: "observe".into(),
+                form: String::new(),
+                argument: observed_session.id.clone(),
+                catalog_version: codegg_core::command_catalog::catalog_version(),
+            },
+        },
+    )
+    .await
+    {
+        CoreResponse::CommandExecute { result } => result,
+        other => panic!("observe command failed: {other:?}"),
+    };
+    assert_eq!(
+        result.status,
+        codegg::protocol::core::CommandOutcomeStatusDto::Completed,
+        "observe should complete before the live receiver is exercised: {:?}",
+        result.lines
+    );
+    let nested = serde_json::from_value::<CoreResponse>(
+        result.response.expect("observe returns its subscription"),
+    )
+    .expect("nested projection response");
+    let (subscription_id, stream_id) = match nested {
+        CoreResponse::ProjectionSubscribed {
+            subscription_id,
+            descriptor,
+            ..
+        } => (subscription_id, descriptor.stream_id),
+        other => panic!("observe must return ProjectionSubscribed, got {other:?}"),
+    };
+    wait_projection_subscription_count(&daemon, 1).await;
+
+    projection_event(
+        &daemon,
+        &project.project_id,
+        &observed_session.id,
+        "turn-observe-live",
+    )
+    .await;
+    let (live_subscription, live_stream, live_envelope) = timeout(
+        Duration::from_secs(2),
+        next_core_projection_envelope(&mut client),
+    )
+    .await
+    .expect("observe live event timeout")
+    .expect("observe live event");
+    assert_eq!(live_subscription, subscription_id);
+    assert_eq!(live_stream, stream_id);
+    assert!(matches!(
+        &live_envelope.payload,
+        codegg::protocol::projection::event::ProjectionEvent::TurnStarted { turn }
+            if turn.turn_id == "turn-observe-live"
+    ));
+
+    let mut active_subscription_id = subscription_id;
+    for cycle in 0..40 {
+        let stop_result = match send_core_request(
+            &mut client,
+            &format!("stop-observing-{cycle}"),
+            CoreRequest::CommandExecute {
+                request: codegg::protocol::core::CommandExecuteRequestDto {
+                    scope: codegg::protocol::core::CommandCatalogScopeDto {
+                        project_id: project.project_id.clone(),
+                        workspace_id: workspace.workspace_id.clone(),
+                        session_id: Some(attached_session.id.clone()),
+                    },
+                    command_id: "stop_observing".into(),
+                    form: String::new(),
+                    argument: active_subscription_id.as_str().to_owned(),
+                    catalog_version: codegg_core::command_catalog::catalog_version(),
+                },
+            },
+        )
+        .await
+        {
+            CoreResponse::CommandExecute { result } => result,
+            other => panic!("stop_observing command failed: {other:?}"),
+        };
+        assert_eq!(
+            stop_result.status,
+            codegg::protocol::core::CommandOutcomeStatusDto::Completed,
+            "stop_observing should complete for cycle {cycle}: {:?}",
+            stop_result.lines
+        );
+        let stopped = serde_json::from_value::<CoreResponse>(
+            stop_result
+                .response
+                .expect("stop_observing returns its acknowledgement"),
+        )
+        .expect("nested unsubscribe acknowledgement");
+        assert!(matches!(
+            stopped,
+            CoreResponse::ProjectionUnsubscribed { subscription_id }
+                if subscription_id == active_subscription_id
+        ));
+        wait_projection_subscription_count(&daemon, 0).await;
+
+        if cycle == 0 {
+            projection_event(
+                &daemon,
+                &project.project_id,
+                &observed_session.id,
+                "turn-after-stop-observing",
+            )
+            .await;
+            assert!(
+                timeout(
+                    Duration::from_millis(250),
+                    next_core_projection_envelope(&mut client)
+                )
+                .await
+                .is_err(),
+                "stop_observing must stop forwarding subsequent projection events"
+            );
+        }
+
+        if cycle < 39 {
+            let observe_result = match send_core_request(
+                &mut client,
+                &format!("observe-again-{cycle}"),
+                CoreRequest::CommandExecute {
+                    request: codegg::protocol::core::CommandExecuteRequestDto {
+                        scope: codegg::protocol::core::CommandCatalogScopeDto {
+                            project_id: project.project_id.clone(),
+                            workspace_id: workspace.workspace_id.clone(),
+                            session_id: Some(attached_session.id.clone()),
+                        },
+                        command_id: "observe".into(),
+                        form: String::new(),
+                        argument: observed_session.id.clone(),
+                        catalog_version: codegg_core::command_catalog::catalog_version(),
+                    },
+                },
+            )
+            .await
+            {
+                CoreResponse::CommandExecute { result } => result,
+                other => panic!("repeated observe command failed: {other:?}"),
+            };
+            assert_eq!(
+                observe_result.status,
+                codegg::protocol::core::CommandOutcomeStatusDto::Completed,
+                "observe should complete for cycle {cycle}: {:?}",
+                observe_result.lines
+            );
+            let observed = serde_json::from_value::<CoreResponse>(
+                observe_result
+                    .response
+                    .expect("observe returns its subscription"),
+            )
+            .expect("nested projection response");
+            active_subscription_id = match observed {
+                CoreResponse::ProjectionSubscribed {
+                    subscription_id, ..
+                } => subscription_id,
+                other => panic!("repeated observe must subscribe, got {other:?}"),
+            };
+            wait_projection_subscription_count(&daemon, 1).await;
+        }
+    }
+
+    client.close(None).await.expect("close observe client");
+    wait_projection_subscription_count(&daemon, 0).await;
+    timeout(Duration::from_millis(1500), async {
+        while probe.connection_cancel_count() == 0
+            || probe.send_count() == 0
+            || probe.receive_count() == 0
+            || probe.raw_event_count() == 0
+            || probe.cleanup_count() == 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("core connection tasks should complete after unsubscribe cycles");
+    probe.assert_all_at_baseline();
     server.abort();
 }
 
@@ -1614,7 +1925,7 @@ async fn real_core_staged_failure_matrix_rolls_back_every_material_class_impl() 
 }
 
 // ========================================================================
-// Work Package B — WebSocket task-lifecycle matrix
+// WebSocket task lifecycle tests
 // ========================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1719,7 +2030,7 @@ async fn real_core_two_client_continuity() {
     server.abort();
 }
 
-// TUI mirrors for Work Package B
+// TUI task lifecycle tests
 
 #[test]
 fn real_tui_peer_close_terminates_all_tasks() {
@@ -1873,7 +2184,7 @@ async fn real_tui_two_client_continuity_impl() {
 }
 
 // ========================================================================
-// Work Package G — Cancellation-wins and paused-setup cancellation
+// Cancellation during staged setup
 // ========================================================================
 
 /// Proves connection cancellation wins a pending staged setup operation.
@@ -2295,7 +2606,7 @@ async fn real_tui_pending_snapshot_disconnect_convergence_50_cycles_impl() {
 }
 
 // ========================================================================
-// Work Package C — Queue saturation
+// Critical-send queue saturation
 // ========================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2396,7 +2707,7 @@ async fn real_core_queue_saturation_fires_actual_timeout() {
 }
 
 // ========================================================================
-// Work Package D — Complete rollback assertions (reuse helper above)
+// Complete rollback assertions
 // ========================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2490,16 +2801,7 @@ async fn real_tui_rollback_invariants_on_writer_closed_impl() {
     );
 
     wait_projection_subscription_count(&daemon, 0).await;
-    // Wait for connection tasks to complete — the send task may still be
-    // draining after the subscription count returns to zero.
-    //
-    // The wait must cover **every** counter `assert_all_at_baseline` checks.
-    // It previously waited for the send, receive, and raw-event completions
-    // but not for the request-handler completion, while `assert_all_at_baseline`
-    // asserts that the request handler completed exactly once as soon as the
-    // TUI task set exists. The flag is set when the task set is *constructed*,
-    // not when the handler finishes, so the assertion raced the handler and
-    // failed roughly half the time on an otherwise idle host.
+    // Wait for every counter checked by `assert_all_at_baseline`; subscription removal can precede request-handler completion.
     timeout(Duration::from_millis(500), async {
         while probe.send_count() == 0
             || probe.receive_count() == 0
@@ -2515,9 +2817,7 @@ async fn real_tui_rollback_invariants_on_writer_closed_impl() {
     server.abort();
 }
 
-// ========================================================================
-// Work Package E — Interrupted replay durability
-// ========================================================================
+// Interrupted replay durability
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_core_disconnect_during_replay_cleanup_and_retry() {
@@ -2870,7 +3170,7 @@ async fn real_core_fresh_connection_identity_on_reconnect() {
 }
 
 // ========================================================================
-// Work Package H — Replay mid-delivery interruption
+// Replay interrupted during delivery
 // ========================================================================
 
 /// Disconnect during replay response delivery (not after completion).
@@ -3313,6 +3613,27 @@ async fn real_tui_foreign_projection_operations_fail_closed_impl() {
             .expect("foreign status result")
         {
             assert_eq!(message, "projection_subscription_not_owned");
+            break;
+        }
+    }
+
+    send_json(
+        &mut client_a,
+        &TuiMessage::ProjectionArtifactListRequest {
+            request_id: "owned-tui-list".to_string(),
+            project_id: "project-tui-foreign".to_string(),
+        },
+    )
+    .await;
+    loop {
+        if let TuiMessage::ProjectionArtifactListResult {
+            request_id, error, ..
+        } = recv_json(&mut client_a)
+            .await
+            .expect("owned artifact list result")
+        {
+            assert_eq!(request_id, "owned-tui-list");
+            assert!(error.is_none(), "owned artifact list denied: {error:?}");
             break;
         }
     }
@@ -3885,20 +4206,9 @@ async fn real_tui_projection_primary_suppresses_raw_session_events() {
     server.abort();
 }
 
-// ========================================================================
-// Milestone 010 — Mechanism-faithful transport instrumentation tests
-//
-// These tests use the production-grade `ProjectionTransportTestConfig`
-// helpers (writer gate, raw-source cancellation, lifecycle observer,
-// connection-local outbound sender) added by Milestone 010. Each test
-// exercises a real branch in the production transport stack rather than
-// relying on seam-faked boundaries.
-// ========================================================================
+// Production transport instrumentation tests use real writer gates, cancellation, observers, and outbound queues.
 
-/// Work Package A/B (M010): deterministic proof that the production
-/// outbound queue can be saturated by an external filler and that the
-/// staging path returns `CriticalSendFailure::Timeout` for the second
-/// staged subscription when capacity is 1 and the writer is paused.
+/// The production queue times out a second staged subscription when a filler occupies its only slot.
 ///
 /// Mechanics:
 ///   1. Capacity 1 outbound channel; writer pauses before draining.
@@ -4067,10 +4377,7 @@ async fn real_core_queue_saturation_observer_records_timeout() {
     server.abort();
 }
 
-/// Work Package C (M010): the six-case task-owner first-exit / panic
-/// classification matrix. Each variant constructs a synthetic task set,
-/// runs `first_exit_classification_for_test`, and asserts that the
-/// returned `ConnectionTaskKind` matches the panicking task.
+/// The six-case task-owner matrix reports the panicking task's `ConnectionTaskKind`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_core_connection_task_owner_first_exit_classifies_panic_per_kind() {
     use codegg::server::ws::ConnectionTaskKind;
@@ -4093,8 +4400,7 @@ async fn real_core_connection_task_owner_first_exit_classifies_panic_per_kind() 
     }
 }
 
-/// Work Package A (M010): the connection-local outbound mpsc queue is
-/// capacity-bounded. When the writer drains slowly (paused at the gate)
+/// The connection-local outbound queue is capacity-bounded. When the writer drains slowly
 /// and the test pushes messages through the production sender clone, the
 /// last push observes the channel-full boundary via `try_send`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4145,11 +4451,7 @@ async fn real_core_outbound_queue_capacity_is_one_when_configured() {
     server.abort();
 }
 
-/// Work Package D (M010): raw-source-first exit. Subscribe normally,
-/// release the writer gate so the snapshot is delivered, then trigger the
-/// raw-source cancellation token before the peer-close path can fire. The
-/// task set must classify the first exit as `RawEvent` because the raw
-/// task was the one that exited.
+/// Raw-source cancellation before peer close must classify `RawEvent` as the first exit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_core_raw_source_first_exit_via_cancellation_token() {
     use codegg::server::ws::ConnectionTaskKind;
@@ -4215,10 +4517,7 @@ async fn real_core_raw_source_first_exit_via_cancellation_token() {
     server.abort();
 }
 
-/// Work Package E (M010): TUI pending-delivery interruption via writer
-/// barrier. Pause the writer so the snapshot response is held in the
-/// queue, then drop the client. The snapshot must not be silently
-/// delivered after cancellation.
+/// A writer barrier holds the TUI snapshot until client drop; cancellation must prevent delivery.
 #[test]
 fn real_tui_pending_snapshot_interruption_via_writer_barrier() {
     tokio::runtime::Builder::new_multi_thread()
@@ -4291,10 +4590,7 @@ async fn real_tui_pending_snapshot_interruption_via_writer_barrier_impl() {
     .await;
     server.abort();
 }
-/// Work Package E (M010): TUI pending-replay interruption via writer
-/// barrier. Subscribe, drop, then resume on a fresh connection — the
-/// resume must replay history even though the first attempt was
-/// interrupted mid-delivery.
+/// After interrupted TUI delivery, a fresh connection must replay the pending history.
 #[test]
 fn real_tui_pending_replay_interruption_then_retry() {
     tokio::runtime::Builder::new_multi_thread()
@@ -4470,8 +4766,7 @@ async fn real_tui_pending_replay_interruption_then_retry_impl() {
 }
 
 // ========================================================================
-// Session Projections Milestone 011 — Evidence Correctness / Mechanism
-// Verification closure fixtures.
+// Evidence-correctness mechanism fixtures.
 // ========================================================================
 
 /// Build the helper that produces a fresh per-connection probe and returns
@@ -4518,13 +4813,7 @@ fn spawn_server_with_per_connection_probe(
     })
 }
 
-/// Work Package B (M011): the `/core` full-queue timeout fixture must
-/// establish precondition (queue fullness observed via `TrySendError::Full`)
-/// BEFORE the target lifecycle request begins its production critical
-/// send, then assert an operation-correlated observation with
-/// `queue_full_before_send = true`, `enqueue_completed = false`, and
-/// `final_result = Timeout`. The fixture uses the per-connection probe so
-/// counter readings are not shared with other connections.
+/// The `/core` timeout fixture observes a full queue before the lifecycle send, then checks the correlated timeout record with per-connection counters.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_core_full_queue_operation_correlated_timeout() {
     let mut config = codegg::server::ws::ProjectionTransportTestConfig {
@@ -4729,7 +5018,7 @@ async fn real_core_full_queue_operation_correlated_timeout() {
     server.abort();
 }
 
-/// Work Package C (M011): the symmetric `/tui` full-queue timeout fixture.
+/// The `/tui` full-queue timeout fixture checks the same rollback path.
 #[test]
 fn real_tui_full_queue_operation_correlated_timeout() {
     tokio::runtime::Builder::new_multi_thread()
@@ -4908,9 +5197,7 @@ async fn real_tui_full_queue_operation_correlated_timeout_impl() {
     server.abort();
 }
 
-/// Work Package D (M011): faithful six-case task-owner first-exit matrix
-/// using the production cancel/abort/await path. Six cases total:
-/// clean exit for Send / Receive / RawEvent, plus panic for each kind.
+/// Production task-owner first-exit matrix: clean exit and panic for Send, Receive, and RawEvent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_connection_task_set_six_case_production_teardown_matrix() {
     use codegg::server::ws::{ConnectionTaskKind, ConnectionTaskProbe};
@@ -5081,9 +5368,7 @@ async fn real_connection_task_set_six_case_production_teardown_matrix() {
     }
 }
 
-/// Unit-level guard for Work Package G: prove that `join_after_first_exit`
-/// awaits every sibling and consumes every handle. Completion is established
-/// by drop guards and exact probe counts, not by elapsed sleep duration.
+/// `join_after_first_exit` awaits every sibling and consumes each handle, verified by drop guards and probe counts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn join_after_first_exit_waits_for_sibling_joins_not_just_abort() {
     use codegg::server::ws::{ConnectionTaskKind, ConnectionTaskProbe};
@@ -5125,11 +5410,7 @@ async fn join_after_first_exit_waits_for_sibling_joins_not_just_abort() {
     assert!(set.all_handles_consumed_for_test());
 }
 
-/// Work Package E (M011): `/tui` real raw-source-first exit via the
-/// connection-local cancellation token while the peer remains healthy.
-/// Distinct from the peer-close coverage of the existing
-/// `real_tui_raw_source_first_exit` (which closes the client and asserts
-/// peer-close teardown — a different mechanism).
+/// The TUI raw-source task exits via its connection-local cancellation token while the peer remains healthy.
 #[test]
 fn real_tui_raw_source_first_exit_via_cancellation_token() {
     tokio::runtime::Builder::new_multi_thread()
@@ -5244,11 +5525,7 @@ async fn real_tui_raw_source_first_exit_via_cancellation_token_impl() {
     server.abort();
 }
 
-/// Work Package G (M011): apply the complete rollback/non-interference
-/// harness to two independent connection failures so unrelated client B
-/// remains live through unrelated client's failure. The two-client
-/// continuity assertion is the new M011 invariant; existing M010 helpers
-/// have only checked daemon subscription count.
+/// Two independent connection failures must leave unrelated client B live; rollback checks cover more than subscription count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_core_rollback_harness_asserts_unrelated_client_continuity() {
     // This fixture builds its own router rather than using spawn_server,

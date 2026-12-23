@@ -1,6 +1,6 @@
-//! M013 durable descendant lineage schema and round-trip tests.
+//! Durable descendant lineage schema and round-trip tests.
 //!
-//! Covers closure criteria related to F04 / D1-D5:
+//! Verifies durable descendant lineage and round-trip behavior:
 //! - D1: Migration adds parent_job_id, parent_attempt_id, parent_call_id columns and indexes.
 //! - D2: Store round trip retains all lineage fields.
 //! - D3: Canonical call identity comes from interpreter's durable call ID.

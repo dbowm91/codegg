@@ -68,19 +68,16 @@ pub async fn list_workspaces(
     State(state): State<ServerState>,
     Query(scope): Query<ScopeQuery>,
 ) -> Result<Json<WorkspaceListResponse>, AxumAppError> {
-    let project_id = if scope.project_id.is_some() {
-        require_explicit_project(&scope)
+    let project = if scope.project_id.is_some() {
+        require_explicit_project(&state.pool, &scope)
+            .await
             .map_err(|_| authz::denial_not_found())?
-            .to_string()
     } else {
         resolve_context(&state.pool, &scope, None)
             .await
             .map_err(|_| authz::denial_not_found())?
             .project_id
-            .to_string()
     };
-    let project = codegg_core::identity::ProjectId::parse(&project_id)
-        .map_err(|_| authz::denial_not_found())?;
     authz::authorize_project(
         &state.pool,
         &principal,
@@ -95,11 +92,19 @@ pub async fn list_workspaces(
         .map_err(|e| context_error("project_context_unavailable", e.to_string()))?;
     let workspaces = summaries
         .into_iter()
-        .map(|workspace| WorkspaceInfo {
-            id: workspace.workspace_id.to_string(),
-            name: workspace.display_name,
-            is_worktree: crate::worktree::is_git_file(&workspace.canonical_root.join(".git")),
-            path: workspace.canonical_root.to_string_lossy().into_owned(),
+        .map(|workspace| {
+            let is_local = workspace.target.is_local();
+            WorkspaceInfo {
+                id: workspace.workspace_id.to_string(),
+                name: workspace.display_name,
+                is_worktree: is_local
+                    && crate::worktree::is_git_file(&workspace.canonical_root.join(".git")),
+                path: if is_local {
+                    workspace.canonical_root.to_string_lossy().into_owned()
+                } else {
+                    String::new()
+                },
+            }
         })
         .collect();
     Ok(Json(WorkspaceListResponse { workspaces }))
@@ -129,12 +134,12 @@ pub async fn create_workspace(
         "workspace_register",
     )
     .await?;
-    // M005 corrective C004: creating a directory inside a checkout is a
+    // Creating a directory inside a checkout is a
     // checkout write. Refuse it while the checkout is reserved by a live
     // agent-run group, before the directory is created.
     //
-    // M005 corrective C008: a missing daemon is a **refusal**, not a skip.
-    // C004 mediated this route only when a daemon was present, so a server
+    // A missing daemon is a **refusal**, not a skip.
+    // Mediated this route only when a daemon was present, so a server
     // without one created the directory ungated — the exact failure the
     // gate exists to prevent. The route now requires the mediation
     // authority: without it the write is refused with the same conflict

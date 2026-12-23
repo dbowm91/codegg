@@ -1,4 +1,4 @@
-//! M001 — explicit target job and schedule boundary.
+//! Explicit target job and schedule boundary.
 //!
 //! Boundary proof for the plan: a client may name a configured Eggwork
 //! node for a job or a schedule, and the daemon admits that target only
@@ -620,6 +620,7 @@ async fn session_for_project(
             title: Some("target boundary".to_owned()),
             project_id: Some(project_id.to_owned()),
             workspace_id: Some(workspace_id.to_owned()),
+            origin: codegg::protocol::core::SessionOrigin::Explicit,
         },
     )
     .await

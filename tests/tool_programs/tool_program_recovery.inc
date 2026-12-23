@@ -1,4 +1,4 @@
-//! Integration tests for Tool Program recovery (M005).
+//! Integration tests for Tool Program recovery.
 //!
 //! Tests that programs can be restarted from checkpoints, that
 //! completed calls are replayed and not repeated, and that

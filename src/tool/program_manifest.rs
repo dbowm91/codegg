@@ -143,6 +143,9 @@ mod tests {
 
     #[async_trait]
     impl Tool for MockReadOnlyTool {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             &self.name
         }
@@ -176,6 +179,9 @@ mod tests {
 
     #[async_trait]
     impl Tool for MockDirectOnlyTool {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             "direct_only"
         }
@@ -201,6 +207,9 @@ mod tests {
 
     #[async_trait]
     impl Tool for MockNoSchemaTool {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             "no_schema"
         }

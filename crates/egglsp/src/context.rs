@@ -531,7 +531,7 @@ impl std::fmt::Display for AgentContextSource {
 ///
 /// # Canonical context packet
 ///
-/// `LspContextPacket` is the **canonical Phase 5 agent/review context
+/// `LspContextPacket` is the **canonical agent/review context
 /// packet** — the internal model that the agent prompt path,
 /// `render_lsp_context_for_agent`, the `PreviewArtifactRegistry`,
 /// `SecurityEvidenceSummary`, and `LspTuiSummary` all consume.
@@ -555,9 +555,9 @@ impl std::fmt::Display for AgentContextSource {
 /// `ServiceLspEvidenceProvider` defined in
 /// `crates/egglsp/src/evidence_adapter.rs`.
 ///
-/// # Drift guardrails (Pass 4)
+/// # Canonical model
 ///
-/// `LspContextPacket` is the **single canonical Phase 5 context
+/// `LspContextPacket` is the **single canonical context
 /// model** for agent and review workflows. Future contributors
 /// must NOT introduce additional packet shapes parallel to
 /// `LspContextPacket`; instead, add new fields to

@@ -44,9 +44,17 @@ Exit code 0 on success, 1 on failure.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import rust_test_scan  # noqa: E402  (path is set above)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -72,38 +80,244 @@ def code_lines(rel: str) -> list[tuple[int, str]]:
     return out
 
 
-def in_test_module(path: Path, lineno: int) -> bool:
-    """Heuristic: True if `lineno` falls inside a `#[cfg(test)] mod tests`
-    block (same approach as `check_git_forbidden_patterns`)."""
+_TEST_SPAN_CACHE: dict[Path, tuple[str, list[tuple[int, int]]]] = {}
+
+
+def _source_and_spans(path: Path) -> tuple[str, list[tuple[int, int]]]:
+    cached = _TEST_SPAN_CACHE.get(path)
+    if cached is not None:
+        return cached
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        text = path.read_text(encoding="utf-8")
     except (FileNotFoundError, IsADirectoryError):
+        result: tuple[str, list[tuple[int, int]]] = ("", [])
+    else:
+        result = (text, rust_test_scan.cfg_test_module_spans(text))
+    _TEST_SPAN_CACHE[path] = result
+    return result
+
+
+def in_test_module(path: Path, lineno: int) -> bool:
+    """True if `lineno` falls inside a `#[cfg(test)]`-gated module.
+
+    The scanner decides where the module ends, never a brace counter over
+    raw text. A counter cannot see a brace spelled inside a string literal
+    and it has no notion of a lifetime, so on this tree it never reached
+    depth zero at the first `mod tests` and reported twenty *test-only*
+    `Command::new("git")` calls as new production owners. That is the
+    false-positive direction: it hid the rule behind noise instead of
+    enforcing it. `rust_test_scan` lexes literals and comments, so the
+    span is the module's own.
+    """
+    text, spans = _source_and_spans(path)
+    if not spans:
         return False
-    depth = 0
-    in_test = False
-    test_depth = 0
-    for i, line in enumerate(lines, start=1):
-        stripped = line.strip()
-        if depth == 0 and "mod tests" in stripped and stripped.endswith("{"):
-            for j in range(i - 2, max(-1, i - 5), -1):
-                if j < 0:
-                    break
-                prev = lines[j].strip()
-                if not prev:
-                    continue
-                if "cfg(test)" in prev:
-                    in_test = True
-                    test_depth = depth
-                break
-        depth += stripped.count("{") - stripped.count("}")
-        if in_test and depth <= test_depth:
-            in_test = False
-        if i == lineno:
-            return in_test
-    return False
+    line_start = 0
+    for _ in range(lineno - 1):
+        next_newline = text.find("\n", line_start)
+        if next_newline < 0:
+            return False
+        line_start = next_newline + 1
+    return any(start <= line_start < end for start, end in spans)
+
+
+# --- Self-test --------------------------------------------------------------
+
+# The guard walks src/ and crates/ from ROOT and reads a fixed set of files
+# through read(). Pointing ROOT at a fixture tree therefore repoints every rule
+# at once, and the fixture holds exactly the files the guard reads.
+_SELF_TEST_PATHS = {
+    "ROOT": "",
+}
+
+# The fixture must contain every file read(rel) names, or the guard raises
+# instead of reporting. The two scheduler files and the evidence resolver are
+# the rules' subjects; the manifests are the dependency rule's.
+_SELF_TEST_SOURCES = (
+    "crates/egggit/src/subject.rs",
+    "src/work_plan_evidence.rs",
+    "src/scheduler/scheduler.rs",
+    "src/scheduler/executor.rs",
+    "src/execution_subject_capture.rs",
+    "src/work_plan_eggplan.rs",
+    "src/work_plan_repository_binding.rs",
+    "crates/codegg-core/src/jobs/mod.rs",
+    "crates/codegg-core/src/session/schema.rs",
+    "crates/codegg-core/Cargo.toml",
+)
+
+_CLEAN_RESULT = "execution-subject ownership guard ok"
+
+
+def _run_at(root: Path) -> tuple[int, str]:
+    """Run the guard's own main() against root, with its output captured."""
+    saved = {name: globals()[name] for name in _SELF_TEST_PATHS}
+    saved_failures = list(FAILURES)
+    saved_argv = sys.argv
+    buffer = io.StringIO()
+    try:
+        del FAILURES[:]
+        for name, rel in _SELF_TEST_PATHS.items():
+            globals()[name] = root if rel == "" else root / rel
+        sys.argv = [saved_argv[0]]
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = main()
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        globals().update(saved)
+        FAILURES[:] = saved_failures
+        sys.argv = saved_argv
+    return code, buffer.getvalue()
+
+
+def _synthetic_tree(real_root: Path, base: Path) -> Path:
+    """A copy of every file this guard reads, inside a temporary directory."""
+    tree = base / "tree"
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            raise AssertionError(f"self-test source is missing or empty: {rel}")
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    return tree
+
+
+def _self_test() -> int:
+    real_root = ROOT
+    failures: list[str] = []
+
+    def case(name: str, mutate, expect_code: int, needle: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _synthetic_tree(real_root, Path(tmp))
+            mutate(tree)
+            code, output = _run_at(tree)
+        if code != expect_code or needle not in output:
+            failures.append(
+                f"{name}: expected exit {expect_code} and {needle!r}; "
+                f"got exit {code} and {output.strip()!r}"
+            )
+
+    def edit(tree: Path, rel: str, mutate_text) -> None:
+        path = tree / rel
+        original = path.read_text(encoding="utf-8")
+        patched = mutate_text(original)
+        if patched == original:
+            raise AssertionError(f"self-test mutation did not change {rel}")
+        path.write_text(patched, encoding="utf-8")
+
+    def append(tree: Path, rel: str, extra: str) -> None:
+        edit(tree, rel, lambda text: text + "\n" + extra + "\n")
+
+    def unchanged(tree: Path) -> None:
+        return None
+
+    def provenance_field_removed(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-core/src/jobs/mod.rs",
+            lambda text: text.replace("pub source_subject", "pub attempt_subject", 1),
+        )
+
+    def second_capture_definition(tree: Path) -> None:
+        append(
+            tree,
+            "src/work_plan_evidence.rs",
+            "fn capture_git_source_subject(handle: &Handle) -> SourceSubject { todo!() }",
+        )
+
+    def scheduler_literal(tree: Path) -> None:
+        append(
+            tree,
+            "src/scheduler/scheduler.rs",
+            "fn injected() { let _ = ExecutionSubjectRevision { dirty_digest: none() }; }",
+        )
+
+    def backfill_helper(tree: Path) -> None:
+        append(tree, "src/work_plan_evidence.rs", "fn backfill_from_current_worktree() {}")
+
+    def eggplan_dependency(tree: Path) -> None:
+        append(tree, "crates/codegg-core/Cargo.toml", 'eggplan-repo = "0.1"')
+
+    def migration_renamed(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-core/src/session/schema.rs",
+            lambda text: text.replace("migrate_v67", "withdraw_v67"),
+        )
+
+    def raw_git_in_test_module(tree: Path) -> None:
+        # Test code owns raw commands for fixtures; only production ownership
+        # is restricted, so this must stay accepted.
+        append(
+            tree,
+            "src/execution_subject_capture.rs",
+            '#[cfg(test)]\nmod injected {\n    fn f() { Command::new("git"); }\n}',
+        )
+
+    case("clean tree", unchanged, 0, _CLEAN_RESULT)
+    case(
+        "provenance authority removed from the attempt",
+        provenance_field_removed,
+        1,
+        "JobAttempt must carry the source_subject provenance field",
+    )
+    case(
+        "second capture definition",
+        second_capture_definition,
+        1,
+        "capture_git_source_subject must be defined exactly once",
+    )
+    case(
+        "scheduler constructs a provenance literal",
+        scheduler_literal,
+        1,
+        "scheduler must not construct ExecutionSubjectRevision literals",
+    )
+    case(
+        "historical backfill helper",
+        backfill_helper,
+        1,
+        "no historical backfill helper may exist",
+    )
+    case(
+        "codegg-core gains an Eggplan dependency",
+        eggplan_dependency,
+        1,
+        "codegg-core must not depend on Eggplan crates",
+    )
+    case("migration withdrawn", migration_renamed, 1, "migrate_v67 missing")
+    case(
+        "raw git command only in test code",
+        raw_git_in_test_module,
+        0,
+        _CLEAN_RESULT,
+    )
+
+    # Anti-vacuity: rules 1, 1a, 1b, 1d, 3, 3b and 6b are directory walks. A
+    # rename that moved src/ or crates/ would leave every one of them scanning
+    # zero files and passing, which is the defect this case exists for.
+    for rel in ("src", "crates"):
+        walked = len(list((real_root / rel).rglob("*.rs")))
+        if walked == 0:
+            failures.append(
+                f"anti-vacuity: the {rel}/ walk finds no Rust files, so the "
+                "ownership rules would check nothing"
+            )
+
+    if failures:
+        for failure in failures:
+            print(f"execution-subject-ownership self-test failed: {failure}")
+        return 1
+    print("execution-subject-ownership self-test ok (8 cases)")
+    return 0
 
 
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
     for rel in [
         "crates/egggit/src/subject.rs",
         "src/work_plan_evidence.rs",

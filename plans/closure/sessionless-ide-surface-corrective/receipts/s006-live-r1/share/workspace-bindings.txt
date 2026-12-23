@@ -1,0 +1,3 @@
+id                                    canonical_root                                                                           project_id                            source    
+------------------------------------  ---------------------------------------------------------------------------------------  ------------------------------------  ----------
+528bc300-89df-43bc-bb4d-9816fdc91f44  /Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/share/w/share-project  c87adfcd-b027-4e8d-914c-ec33dbcd48cc  tui-launch

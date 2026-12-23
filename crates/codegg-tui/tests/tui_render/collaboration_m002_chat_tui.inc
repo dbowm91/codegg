@@ -1,4 +1,4 @@
-//! Project Collaboration M002 — TUI project chat and observer input routing.
+//! TUI project chat and observer input routing.
 //!
 //! TUI-side projection proof: daemon-owned `chat.v1` state renders as
 //! bounded per-project chat with send/reply/edit/redact/read/composing
@@ -74,7 +74,7 @@ impl FakeChatClient {
 
     /// Answer a command execution the way the daemon's executor does.
     ///
-    /// M007-D moved the chat effect behind `command.execute`: the daemon
+    /// The chat effect runs behind `command.execute`: the daemon
     /// owns the effect, and the inner response travels back inside the
     /// command's result. The fake rebuilds the inner request from the
     /// command's identity and argument, answers it exactly as it always
@@ -1011,7 +1011,7 @@ async fn unauthorized_and_absent_render_identically_with_draft_retained() {
     assert_eq!(app.chat.draft_for("secret"), "unsent words");
     assert!(app.chat.get("secret").unwrap().messages.is_empty());
     // Absent projects render the identical panel (denials are
-    // indistinguishable from absent — same convention as M001).
+    // indistinguishable from absent — one convention everywhere).
     let epoch = app.chat.reconnect_epoch;
     let req_absent = app.chat.begin_ensure("absent").unwrap();
     assert!(app.chat.apply_error(
@@ -1069,7 +1069,7 @@ async fn observer_insert_routes_to_chat_with_zero_control_requests() {
         "/models",
         "/new",
         "/revert",
-        "/lsp repair-local",
+        "/lsp repair local",
         "/shell rerun 42",
         "/terminal send h-1 text",
         "/plugin enable sample",
@@ -1173,7 +1173,7 @@ fn reconnect_resumes_cursor_or_resyncs_window() {
         epoch
     ));
     // In-flight fetch + reconnect: pre-reconnect completion drops, the
-    // entry flags resync, and the M001 cursor survives for resume.
+    // entry flags resync, and the cursor survives for resume.
     let in_flight = app.chat.begin_history("proj-a", "ch-a").unwrap();
     let new_epoch = app.chat.on_reconnect();
     assert_ne!(epoch, new_epoch);

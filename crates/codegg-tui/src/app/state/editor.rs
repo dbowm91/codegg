@@ -1,4 +1,4 @@
-//! M006-A: TUI editor state.
+//! TUI editor state.
 //!
 //! **Holds no document text.** Text reaches the render path only as a
 //! scoped borrow of `DocumentController::try_snapshot()` inside a single
@@ -28,8 +28,8 @@ impl EditorOperation {
     /// Whether completing this operation invalidates frontend undo history.
     ///
     /// Reload, resync, and close can replace or drop the local replica, so
-    /// inverse transactions recorded against the previous text no longer
-    /// describe it. Open starts a fresh document. Save does not: it writes
+    /// inverse transactions recorded against the prior text do not describe
+    /// its replacement. Open starts a fresh document. Save does not: it writes
     /// the same local text to disk, so undo stays meaningful.
     pub fn clears_undo_history(self) -> bool {
         !matches!(self, EditorOperation::Save)
@@ -63,7 +63,7 @@ pub enum EditorStatus {
     ReadOnly,
     /// Transport is down. The local draft is retained.
     Disconnected,
-    /// The daemon no longer has this document. The local draft is retained.
+    /// The document is absent from the daemon. The local draft is retained.
     GoneWithDraft,
 }
 
@@ -271,6 +271,13 @@ impl EditorNotice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorPendingPresentation {
+    pub cursor_byte: usize,
+    pub viewport_line: usize,
+    pub view_scroll: Option<usize>,
+}
+
 /// One generation- and local-revision-bound idle completion schedule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditorCompletionDebounce {
@@ -317,13 +324,16 @@ pub struct EditorState {
     pub status: EditorStatus,
     /// Whether the attachment was opened requesting the writer lease.
     pub wants_writer: bool,
-    /// Set by `:wq` so the document closes once — and only once — the
-    /// preceding save has been accepted by the daemon.
-    ///
-    /// Closing eagerly instead would discard the very draft the user asked
-    /// to keep, and leaving it unset on the completion would strand the
-    /// editor open after a successful write.
+    /// Set by `:wq` so the document closes once the preceding save is accepted:
+    /// closing earlier would discard the draft the user asked to keep.
     pub close_after_save: bool,
+    /// Whether this document is a provisional template draft: created but never
+    /// saved, so closing it without a save removes the file the create wrote.
+    /// The file does exist between create and close — the editor holds no text
+    /// of its own — and this flag only bounds how long it may outlive intent.
+    /// It rides the state, which is parked and restored with its file tab.
+    pub provisional_create: bool,
+    pub locator_suppressed: bool,
     /// Diagnostics, read results, and semantic spans bound to this document
     /// generation. Contains no document text.
     pub lsp: crate::editor_lsp::EditorLspState,
@@ -339,7 +349,7 @@ pub struct EditorState {
     /// It lives on the editor state rather than on the LSP state because it is
     /// an **editor** fact, not a language-server one: a file picker and a
     /// clipboard verb are named here too, and neither is an LSP read. A scope
-    /// change therefore no longer clears it — the document change below does.
+    /// change does not clear it; the document change below does.
     pub pending_effect: Option<crate::editor_effect::EditorPendingEffect>,
     /// When the quiet-period syntax-highlight re-request is due.
     ///
@@ -349,6 +359,10 @@ pub struct EditorState {
     pub completion_debounce: Option<EditorCompletionDebounce>,
     pub inline_assist: crate::editor_inline_assist::InlineAssistState,
     pub keymap: crate::editor_keymap::EditorKeymap,
+    /// Whether the VIM keymap profile is active.
+    pub vim_mode: bool,
+    /// Pending VIM gesture state: counts, operator, register, visual anchor.
+    pub vim: crate::commands::editor_vim::VimState,
     /// Server-free syntax highlighting for the attached document.
     ///
     /// The always-available floor under the LSP semantic tokens: a bounded
@@ -376,11 +390,15 @@ impl Default for EditorState {
             status: EditorStatus::Closed,
             wants_writer: false,
             close_after_save: false,
+            provisional_create: false,
             lsp: crate::editor_lsp::EditorLspState::default(),
             completion: crate::editor_completion::EditorCompletionState::default(),
             pending_effect: None,
+            locator_suppressed: false,
             inline_assist: crate::editor_inline_assist::InlineAssistState::default(),
             keymap: crate::editor_keymap::EditorKeymap::defaults(),
+            vim_mode: false,
+            vim: crate::commands::editor_vim::VimState::default(),
             highlight: crate::editor_highlight::EditorHighlight::default(),
         }
     }
@@ -513,6 +531,7 @@ impl EditorState {
         if let Some(session) = self.session.as_mut() {
             session.presentation_mut().disarm_prefix();
         }
+        self.vim.clear_pending_only();
     }
 
     /// Invalidate every in-flight completion and detach the session.
@@ -552,18 +571,19 @@ impl EditorState {
         self.session = None;
         self.path = None;
         self.scope = codegg_protocol::document::DocumentScope::default();
+        self.locator_suppressed = false;
         self.status = EditorStatus::Closed;
         self.notice = None;
         self.wants_writer = false;
         self.close_after_save = false;
+        // A detached state owes no discard; a failed open must never delete.
+        self.provisional_create = false;
         self.lsp.reset();
         self.completion.clear();
         self.inline_assist.clear();
-        // A parked effect is aimed at the document the editor was showing.
-        // A file picker opened against a document the editor no longer shows
-        // is stale, so a document change discards it — the same fate it had
-        // when the slot lived on the LSP state, but for a reason that no
-        // longer depends on the language server.
+        // A parked effect targets the editor's displayed document. Discard it
+        // when that document changes; editor effects include file pickers and
+        // clipboard actions.
         self.pending_effect = None;
         // The built-in highlighter keys on path, code theme, and revision —
         // and a fresh attachment to an unmodified file is *revision 0*, so
@@ -571,6 +591,7 @@ impl EditorState {
         // hand the new document the previous one's colors. Detaching is the
         // one point that unambiguously means "a different document".
         self.highlight.reset();
+        self.vim = crate::commands::editor_vim::VimState::default();
     }
 }
 

@@ -22,7 +22,7 @@ const EGGSEARCH_MAX_FOCUS_CHUNKS: u64 = 5;
 const EGGSEARCH_MAX_CACHE_AGE_SECONDS: u64 = 2_592_000;
 
 /// Shared daemon-owned MCP transport handle threaded explicitly through
-/// the eggsearch adapter (M005). `None` means bootstrap never connected
+/// the eggsearch adapter. `None` means bootstrap never connected
 /// a service for this runtime context; callers report
 /// `eggsearch_unavailable` instead of consulting a process-global slot.
 pub(crate) type McpHandle = std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpService>>;
@@ -1868,7 +1868,7 @@ mod tests {
     /// the documented actionable error (used to drive the
     /// "missing eggsearch" acceptance criterion).
     ///
-    /// M005: isolated explicit context with no installed service, so
+    /// Isolated explicit context with no installed service, so
     /// the failure surface is deterministic (no stale-global
     /// permissiveness needed). No locks, no global reset.
     #[tokio::test]

@@ -25,6 +25,10 @@ impl BatchFetchTool {
 
 #[async_trait]
 impl Tool for BatchFetchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "batch_fetch"
     }
@@ -101,7 +105,7 @@ impl Tool for BatchFetchTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: specialist batch fetch is deferred; discover via `tool_search`.
+    /// Specialist batch fetch is deferred; discover via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }

@@ -1,4 +1,4 @@
-//! Project Work Orders M001: bounded wire DTOs.
+//! Bounded wire DTOs.
 //!
 //! This module owns only data contracts for the durable project-level
 //! `WorkOrder` domain: creation/update/list requests, lane operations,
@@ -14,7 +14,7 @@
 //! unknown variants remain forward-compatible. Prompt bodies travel in
 //! create/update DTOs (they are author-supplied intent, not secrets);
 //! projections never carry trigger secrets, provider credentials, or
-//! hidden reasoning (M001 introduces no trigger secrets and no hidden
+//! hidden reasoning (no trigger secrets and no hidden
 //! reasoning field).
 
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ pub const WORK_ORDER_CAPABILITY: &str = "work_order.v1";
 
 // ── Gate description DTOs ────────────────────────────────────────────
 
-/// Wire name for one release-gate kind. The closed M001 gate set is
+/// Wire name for one release-gate kind. The closed gate set is
 /// `immediate`, `delay`, `not_before`, `sequence_ready`, and
 /// `external_trigger`. Unknown values fail closed at the daemon
 /// boundary (invalid gate, never a silent default).
@@ -231,7 +231,7 @@ pub struct WorkOrderDto {
 
 /// Wire shape of one work-order occurrence. Materialization references
 /// (`session_id`, `job_id`, `workspace_id`, `worktree_id`) are absent
-/// until the M002 coordinator claims the occurrence.
+/// until the coordinator claims the occurrence.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkOrderOccurrenceDto {
     pub occurrence_id: String,
@@ -259,7 +259,7 @@ pub struct WorkOrderOccurrenceDto {
     pub diagnostic: Option<String>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    /// Claim/materialization timestamps, set by the M002 coordinator.
+    /// Claim/materialization timestamps, set by the coordinator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -312,7 +312,7 @@ pub struct WorkOrderCapabilitiesDto {
     pub max_lane_members: usize,
 }
 
-// ── External task triggers (M005) ────────────────────────────────────
+// ── External task triggers ───────────────────────────────────────────
 //
 // A task trigger is a narrow capability bearer (`cggtr_<id>.<secret>`)
 // that satisfies one declared `ExternalTrigger` gate. Management (create
@@ -385,7 +385,7 @@ pub struct TaskTriggerFireResultDto {
     pub duplicate: bool,
 }
 
-// ── Global Workspace dashboard projection (M004) ─────────────────────
+// ── Global Workspace dashboard projection ────────────────────────────
 //
 // One bounded daemon-owned aggregate row per authorized project. The
 // TUI MUST use `CoreRequest::WorkspaceDashboard` (one request) instead

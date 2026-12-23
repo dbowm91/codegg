@@ -42,10 +42,14 @@ pub enum UnifiedRetryDisposition { Never, Transient, RateLimited { retry_after }
 ```
 
 - Hard ceilings: `MAX_CHAIN_ATTEMPTS = 8`, `MAX_CHAIN_DURATION = 300s`.
-  Provider (3) and tool (`1 + max_retries`) caps are lower ceilings.
+  Provider (default 3 attempts, configurable up to 8) and tool
+  (`1 + max_retries`) caps are lower ceilings.
 - Created at the logical operation/turn boundary
-  (`RetryContext::for_operation()` = 6 attempts / 180s;
-  `for_provider_turn()` = 3 / 120s; `single_attempt()` = 1 / 60s for legacy).
+  (`RetryContext::for_operation()` = 6 attempts / 300s, used by tool and
+  scheduler callers; `for_provider_turn()` / `for_provider_inference()` =
+  3 attempts with no wall-clock deadline; `without_deadline(total)` and
+  `clear_deadline()` build or clear a deadline-free chain; `single_attempt()`
+  = 1 / 60s for legacy).
 - `derive_child(max)` shares the chain ID and deadline but caps remaining;
   `consume_one()` accounts every failed attempt, including the terminal one.
 - `RetryContextDto` carries `remaining_millis`, never `Instant`, across
@@ -62,18 +66,33 @@ pub enum UnifiedRetryDisposition { Never, Transient, RateLimited { retry_after }
 ## Provider (`src/agent/provider_turn.rs`)
 
 - `receive_with_retry_context(loop_, request, Option<RetryContext>)`
-  binds to the caller chain; `receive` preserves legacy single-chain
-  behavior via `for_provider_turn()` (it is `#[allow(dead_code)]` — the
-  chain-bearing entry point is the live one).
-- Effective attempts = `min(3, chain.remaining)`; each failure consumes one;
-  deadline expiry stops with the last typed error. The provider's own
-  ceiling is `MAX_ATTEMPTS = 3` with a 120s setup budget and a 90s
-  stream-idle timeout.
+  binds to the caller chain and is the sole entry point.
+- Provider inference is attempt-bounded, not wall-clock-bounded: the loop
+  clears any passed chain deadline (`chain.clear_deadline()`) and effective
+  attempts = `min(configured retry_attempts, chain.remaining)`. The
+  configured default is 3 attempts (ceiling 8,
+  `ProviderTimeoutPhases::retry_attempts`); each failure consumes one attempt
+  from the shared chain.
+- Inactivity bounds resolve per selected provider from
+  `provider.<id>.timeout` (`ProviderTimeout::resolve`): setup (response
+  headers) default 1,800 s, first event default 1,800 s, inter-event idle
+  default 1,800 s. Each decoded event resets the idle timer, and a
+  content-free `ChatEvent::StreamActivity` resets it without visible output.
+  `Disabled(true)` removes inactivity bounds; no shape maps to a total
+  deadline.
+- Retries occur only before visible output and only for `Transient`
+  failures: full-jitter exponential backoff capped at 30 s, floored by a
+  server `Retry-After` hint honored up to 60 s (`MAX_RETRY_AFTER_HINT`).
+  Cancellation is observed during setup, first-event wait, inter-event waits,
+  active streaming and backoff sleep; cancellation returns promptly with no
+  further attempt.
 - M001 visible-output gate unchanged: replay after visible output is still
   supersession, not retry. Chain ID appears in tracing alongside attempt ID.
-- `AgentLoop` (`loop.rs`, `follow_up.rs`) creates one `for_operation()`
-  chain per turn and passes it to the provider; tool execution derives
-  narrower children from the same chain.
+- `AgentLoop` (`loop.rs`, `follow_up.rs`, `turn_completion.rs`) creates one
+  `for_provider_inference()` chain per provider call. Tool callers that pass
+  a `RetryContext` to `ToolBroker::execute_with_retry` keep the unchanged
+  6-attempt / 300 s `for_operation()` contract; `ToolBroker::execute` passes
+  `None` and runs one attempt.
 
 ## Tools (`src/tool/retry.rs`, `broker.rs`, `contract.rs`)
 
@@ -208,6 +227,30 @@ approval/sandbox or provider-failover change.
 
 ## Source verification
 
+Verified 2026-12-17 for the lax inactivity defaults and stream-activity
+liveness against `DEFAULT_PROVIDER_SETUP_TIMEOUT_MS`,
+`DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS` and
+`DEFAULT_PROVIDER_IDLE_TIMEOUT_MS` in `crates/codegg-config/src/schema.rs`,
+`ChatEvent::StreamActivity` in `crates/codegg-providers/src/provider_core.rs`,
+`shared_stream` in `crates/codegg-providers/src/wire.rs`, and
+`stream_once_inner` in `src/agent/provider_turn.rs`. Provider inference
+defaults are 1,800 s for setup, first event and inter-event idle; activity
+restarts the active bound without visible output. This supersedes the
+300 s / 300 s / 180 s defaults in the 2026-12-16 entry below.
+
+Verified 2026-12-16 for the provider-inference retry contract against
+`RetryContext::for_provider_inference`, `RetryContext::for_operation`,
+`RetryContext::without_deadline` and `RetryContext::clear_deadline` in
+`crates/codegg-providers/src/retry.rs`; `MAX_RETRY_AFTER_HINT` in
+`crates/codegg-providers/src/error.rs`; `ProviderTimeout`,
+`ProviderTimeoutPhases` and `ResolvedProviderTimeout` in
+`crates/codegg-config/src/schema.rs`; and `provider_timeout_bounds`,
+`retry_delay`, `stream_with_retry_inner` and the cancellation helpers in
+`src/agent/provider_turn.rs`. Provider inference retries are attempt-bounded
+with no wall-clock deadline; tool/scheduler callers keep the 6-attempt /
+300 s `for_operation()` chain. This supersedes the 3/120s and 6/180s values
+in the 2026-10-23 entry below.
+
 Verified 2026-10-23 against `crates/codegg-providers/src/retry.rs`,
 `src/tool/{retry,broker,contract}.rs`, `src/scheduler/submission.rs`,
 `src/agent/{provider_turn,loop,follow_up}.rs`, and
@@ -237,8 +280,8 @@ Corrections made in this pass:
 - **Corrected the broker's attempt-budget formula** to
   `min(1 + max_retries, chain.attempts_remaining())` and named the backoff
   policy (doubling from `base_delay_ms`, capped at `max_delay_ms`).
-- **Corrected `ProviderTurnAdapter::receive`**: it is
-  `#[allow(dead_code)]` — the chain-bearing entry point is the live one.
+- **Removed the caller-free `ProviderTurnAdapter::receive` wrapper**: the
+  chain-bearing `receive_with_retry_context` entry point is the only one.
 - **Added the provider's own ceilings** (`MAX_ATTEMPTS = 3`, 120s setup
   budget, 90s stream-idle timeout).
 - **Added the second qualification suite** and a `## Testing` section with
@@ -262,7 +305,9 @@ Confirmed explicitly: `MAX_CHAIN_ATTEMPTS = 8` (`retry.rs:17`),
 `ToolBroker::execute` (`broker.rs:752`) and `execute_with_retry` (`:774`);
 `ProgrammaticOutcome::UncertainSideEffect` (`broker.rs:494`, mapped from
 `ToolTerminalStatus::UncertainSideEffect`);
-`receive`/`receive_with_retry_context` (`provider_turn.rs:49,56`);
+`receive_with_retry_context` (`provider_turn.rs`);
 `JobSubmissionService::submit` (`submission.rs:250`) and
 `reconcile_by_key` (`:494`); the one `for_operation()` chain per turn
 (`loop.rs:1467`, `follow_up.rs:499`); and both qualification suites.
+
+2026-12-18 — rechecked `src/agent/provider_turn.rs` and removed the caller-free `ProviderTurnAdapter::receive` wrapper and its sole `stream_with_retry` wrapper; `receive_with_retry_context` is now the sole entry point and still reports the credential outcome after the bounded context-overflow retry.

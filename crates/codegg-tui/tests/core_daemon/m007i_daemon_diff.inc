@@ -1,18 +1,7 @@
-//! M007-I (work package A): the daemon's own diff read.
-//!
-//! The diff view used to be a frontend that spawned `git` and read the
-//! working tree itself. It is now a daemon effect: the daemon resolves the
-//! checkout from its own durable binding, reads the bytes through the
-//! read-only git fact layer, and answers with the diff's own bytes.
-//!
-//! Three properties are proved here:
-//!
-//! 1. the daemon's answer carries the **same bytes** the frontend's own read
-//!    produced, for **both** branches — `patch <path>` and the bare `patch`;
-//! 2. every diff invocation opens a **canonical `Run`** that is readable back
-//!    from the durable run store;
-//! 3. the frontend's arm is **gone** — the catalog form is daemon-served and
-//!    the frontend no longer constructs the read.
+//! The daemon owns diff reads. It resolves the checkout from its durable
+//! binding, reads through the read-only git fact layer, and returns the diff
+//! bytes. These tests verify both `patch <path>` and bare `patch`, durable
+//! canonical `Run` records, and daemon-served catalog routing.
 
 use super::common;
 
@@ -134,6 +123,8 @@ async fn diff(
                 workspace_id: workspace_id.to_owned(),
                 session_id: None,
                 path: path.map(str::to_owned),
+                commit: None,
+                staged: false,
             },
         },
     )
@@ -236,7 +227,7 @@ async fn a_diff_invocation_opens_a_canonical_run() {
                     workspace_id: "m007i-workspace".to_owned(),
                     session_id: None,
                 },
-                // M003 made the diff read `review`'s `patch` form; the id
+                // The diff read now uses `review`'s `patch` form; the id
                 // and form that named it are gone.
                 command_id: "review".to_owned(),
                 form: "patch".to_owned(),
@@ -269,12 +260,8 @@ async fn a_diff_invocation_opens_a_canonical_run() {
     );
 }
 
-/// The frontend's arm is gone.
-///
-/// Two properties: the catalog publishes the form as daemon-served, and the
-/// frontend's own source no longer constructs the read — the bespoke
-/// `handle_diff_command` path is gone, and the frontend dispatches the form
-/// to the daemon.
+/// The catalog publishes the diff form as daemon-served, and the frontend
+/// dispatches it to the daemon without a bespoke `handle_diff_command` path.
 #[tokio::test(flavor = "current_thread")]
 async fn the_frontends_diff_arm_is_gone() {
     // The catalog form is daemon-served.
@@ -309,7 +296,7 @@ async fn the_frontends_diff_arm_is_gone() {
         "the patch form must be published as daemon-served"
     );
 
-    // The frontend no longer constructs the read.
+    // The frontend dispatches the daemon-served diff form.
     let frontend = include_str!("../../src/app/mod.rs");
     assert!(
         !frontend.contains("handle_diff_command"),

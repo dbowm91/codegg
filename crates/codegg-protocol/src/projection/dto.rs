@@ -21,9 +21,7 @@ use crate::projection::limits::{
 
 /// Visibility classification carried on every projection DTO.
 ///
-/// The redactor uses this classification to decide whether the field
-/// is safe to share. The full policy lands in a later milestone; this
-/// milestone only exposes the typed seam.
+/// The redactor uses this classification to decide whether the field is safe to share.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum VisibilityClass {
@@ -869,9 +867,8 @@ pub struct AgentRunSummary {
     pub updated_at: i64,
     /// The run's recorded transcript, and how complete it is.
     ///
-    /// `None` means **no transcript was supplied at all** — a daemon older
-    /// than the transcript milestone, or a summary built for a lifecycle
-    /// event rather than read at a boundary. It is distinct from
+    /// `None` means **no transcript was supplied at all**, such as for a summary
+    /// built from a lifecycle event rather than read at a boundary. It is distinct from
     /// [`AgentRunTranscriptProjection::Absent`], which says the run has no
     /// recorded transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1006,7 +1003,7 @@ pub struct AgentRunGroupSummaryProjection {
     pub winner_run_id: Option<String>,
     pub cancel_remaining_on_satisfaction: bool,
     pub updated_at: i64,
-    /// Bounded M003 responsibility claims carried by authorized group
+    /// Bounded responsibility claims carried by authorized group
     /// projection updates. Older clients decode an empty list.
     #[serde(default)]
     pub workstream_claims: Vec<crate::projection::workstream::WorkstreamClaimProjection>,
@@ -1204,7 +1201,7 @@ impl ToolContractProjection {
 
 /// Bounded projection of one plugin in the daemon's published catalogue.
 ///
-/// M007-G (ADR-0057): the daemon's registry is the single authority for
+/// The daemon's registry is the single authority for
 /// the catalogue, and a frontend renders what the daemon published.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PluginCatalogueEntryProjection {
@@ -1249,7 +1246,7 @@ impl PluginCatalogueEntryProjection {
 
 /// Bounded projection of the daemon's work plan — the agent's plan.
 ///
-/// M007-H (D3): the daemon owns the plan and publishes it.
+/// The daemon owns the plan and publishes it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct WorkPlanProjection {
     pub plan_id: String,
@@ -1284,7 +1281,7 @@ pub struct WorkPlanItemProjection {
 
 /// Bounded projection of the daemon's test state for the session.
 ///
-/// M007-H (D4): the daemon owns the test runner and publishes its state.
+/// The daemon owns the test runner and publishes its state.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct TestStateProjection {
     pub status: String,
@@ -1293,7 +1290,7 @@ pub struct TestStateProjection {
     pub summary: Option<String>,
 }
 
-/// Bounded projection of a durable job (Phase 4 contract).
+/// Bounded projection of a durable job.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JobProjection {
     pub job_id: String,
@@ -1583,7 +1580,7 @@ mod tests {
         }
     }
 
-    /// C005: descriptors are bounded by their **own** named cap.
+    /// Descriptors are bounded by their **own** named cap.
     ///
     /// The cap is deliberately much smaller than
     /// [`MAX_PROJECTION_STRING_BYTES`]: a node already carries up to 4 KB of
@@ -1661,7 +1658,7 @@ mod tests {
         assert!(node.originating_turn_id.is_none());
     }
 
-    /// C004: the identity fields survive the wire in the **present** direction.
+    /// The identity fields survive the wire in the **present** direction.
     ///
     /// This struct is not an in-process convenience. `TuiMessage::ProjectionSnapshot`
     /// ships a `SessionProjectionSnapshot` to the frontend over the WebSocket
@@ -1707,7 +1704,7 @@ mod tests {
         assert_eq!(decoded, node, "the node changed crossing the wire");
     }
 
-    /// C005: a 16-node tree of maximal descriptors stays inside the budget.
+    /// A 16-node tree of maximal descriptors stays inside the budget.
     ///
     /// The real figures — 46 entries, longest profile 223 B, longest
     /// combined 291 B, so 16 × 291 = 4,656 B — are asserted against the real
@@ -1734,7 +1731,7 @@ mod tests {
      descriptor budget unenforced"
     );
 
-    /// C005: a full turn of maximal descriptors fits the asserted budget.
+    /// A full turn of maximal descriptors fits the asserted budget.
     ///
     /// Measured, not asserted from constants: sixteen nodes each carrying a
     /// descriptor at exactly the cap, aggregated over the whole tree. The real

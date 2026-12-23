@@ -374,18 +374,21 @@ before the parent accepts a child's output.
 through the module's `fan_out_children()` helper, which runs them concurrently and
 collects results in plan order. Children are independent read-only gathers over
 disjoint scopes, so coordination cost is the *slowest* child rather than the sum
-of all of them. Each child keeps its own `MAX_CHILD_TIMEOUT` (120s) budget and
-yields exactly one `ResearchEvidenceReport`, so a hung or failing child degrades
-to a failed report instead of stalling its siblings or shortening the ledger.
+of all of them. Each child inherits the parent's workspace identity, approval
+mode, sandbox ceiling, process admission, writer fence and execution attribution
+through `SpecializedChildAuthority`, so its tools are authorized; there is no
+blanket wall-clock timeout, and a slow provider or local model is bounded by its
+child tool budget and the parent's cancellation token. Each child yields exactly
+one `ResearchEvidenceReport`, so a hung or failing child degrades to a failed
+report instead of stalling its siblings or shortening the ledger.
 
 This matters because `coordinate_research()` is awaited inline while the turn is
 being prepared — before the agent loop spawns. Running children sequentially made
-a research turn able to sit silent for up to `MAX_CHILD_TASKS * MAX_CHILD_TIMEOUT`
-(6 minutes) with no agent output at all, which presented to the user as "research
-is broken" rather than "research is working". Concurrent fan-out bounds the same
-worst case at one `MAX_CHILD_TIMEOUT`, and the worker publishes
-`SubagentStarted`/`SubagentProgress` per child, so the TUI shows all children
-running at once.
+a research turn able to sit silent for the sum of every child's work with no agent
+output at all, which presented to the user as "research is broken" rather than
+"research is working". Concurrent fan-out bounds the wait at the slowest child,
+and the worker publishes `SubagentStarted`/`SubagentProgress` per child, so the
+TUI shows all children running at once.
 
 Determinism is preserved: results are returned in plan order, so ledger
 aggregation through `aggregate_research()` is identical to the previous
@@ -561,3 +564,49 @@ indeterminate. Offline schema fixtures live under
 previous M001 paragraph's unqualified claim that any complete zero-source
 response proves no-match was too broad; completion must now be established
 from role-aware tagged retrieval evidence.
+
+Verified 2026-12-17 against the tree after corrective milestones M014–M018
+(static grep and reads plus the focused tests named below; no live provider run
+in this entry):
+- **Corrected**: research child fan-out no longer has a blanket wall-clock
+  timeout. `MAX_CHILD_TIMEOUT` is gone; `SpecializedChildAuthority`
+  (`src/agent/specialized_runtime.rs`), `research_child_request` and the
+  `SubagentRequest` authority fields carry the parent's workspace identity,
+  sandbox ceiling, approval mode, process admission, writer fence and execution
+  attribution into each child. The child is bounded by its tool budget and the
+  parent's cancellation token.
+- **Corrected**: the research report contract is now enforced by
+  `report_schema()` (`src/research/runtime.rs`) plus
+  `extract_research_report_json`/`fallback_research_report`
+  (`src/agent/specialized_runtime.rs`). The research prompt requests a JSON
+  final report; a direct, fenced or balanced JSON block is extracted, and a
+  non-JSON answer is preserved as a failed-validation report rather than
+  dropped.
+- **Corrected**: delegated children get a durable parent association before the
+  child loop runs (`SessionStore::ensure_delegated_child`,
+  `crates/codegg-core/src/session/store.rs`).
+- **Corrected**: relative `allowed_paths` resolve against the child workspace
+  root and degenerate `.`/`..`/empty entries are refused
+  (`ToolTask::resolve_allowed_path_entry`, `src/tool/task.rs`); local-path
+  redaction ignores degenerate relative paths (`is_redactable_local_path`,
+  `src/agent/loop_output.rs`).
+- **Corrected**: a missing sandbox helper names the running executable and the
+  `cargo build --locked -p codegg-sandbox-helper --bin codegg-sandbox-helper`
+  recovery command (`sandbox_helper_resolution_error`, `src/install.rs`).
+- **Corrected**: grep skips `.git`/`.codegg` path components and NUL-containing
+  binary files, and reports the binary-skip count (`is_binary_file`,
+  `src/tool/grep.rs`).
+- **Corrected**: research local evidence now prunes `.git`, `.codegg`, `target`,
+  `node_modules` and `.svn` directories (the walk predicate previously skipped
+  only matching file names), skips NUL-containing binaries, and deduplicates
+  candidates by content hash (`LocalRepoSource::search_local` and `score_path`,
+  `src/research/sources/local_repo.rs`). A report with no verified claim states
+  that no verified answer was produced, and an enabled-network report with zero
+  web sources declares that limitation (`render_agent_answer`,
+  `src/research/synthesis.rs`).
+
+Verified 2026-12-17 (M020) against `src/research/sources/local_repo.rs::search_local`
+and `score_path`, and `src/research/synthesis.rs::render_agent_answer`; focused
+research tests (178) passed including `search_local_skips_vcs_and_harness_internals`,
+`search_local_deduplicates_identical_content`, `answer_states_when_no_verified_claim_exists`
+and `answer_notes_zero_web_sources_when_network_enabled`.

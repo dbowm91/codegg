@@ -1,4 +1,4 @@
-//! Application-layer assembly of WorkPlan host evidence (long-horizon M003).
+//! Application-layer assembly of WorkPlan host evidence.
 //!
 //! Reads durable owners and converts their records into the narrow,
 //! store-independent snapshot consumed by `codegg_core::work_plan`'s pure

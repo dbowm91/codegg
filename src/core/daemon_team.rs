@@ -1,4 +1,4 @@
-//! Team Collaboration Corrective M003: `team` request family for `CoreDaemon`.
+//! `Team` request family for `CoreDaemon`.
 //!
 //! Authorization (gate) runs before this handler:
 //! membership operations are `DirectProject + member.manage` (a project

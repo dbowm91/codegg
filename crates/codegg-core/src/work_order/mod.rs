@@ -1,5 +1,4 @@
 //! Durable project-level work orders, occurrences, and sequence lanes
-//! (Project Work Orders M001).
 //!
 //! A `WorkOrder` is project intent: it records that some future work
 //! should happen in a project, under which release conditions, in which
@@ -26,7 +25,7 @@
 //!   rows, while a reused key with a different payload is an explicit
 //!   mismatch conflict.
 //! - Prompt/title/gate/list/repeat fields are bounded before persistence
-//!   and projection. No trigger secret material exists in M001 and no
+//!   and projection. No trigger secret material exists here and no
 //!   hidden reasoning field exists.
 //! - Occurrence indexing is explicit and 0-based; repeat counts are
 //!   finite and bounded.

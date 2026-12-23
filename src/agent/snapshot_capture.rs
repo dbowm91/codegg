@@ -1,6 +1,6 @@
 //! Snapshot capture and security-review trigger evaluation.
 //!
-//! Physical decomposition of [`super::r#loop`] (M003): durable edit-snapshot
+//! Physical decomposition of [`super::r#loop`]: durable edit-snapshot
 //! capture (full and incremental), file-change event draining, and the
 //! heuristic security-review dispatch. Snapshot ownership stays with the
 //! snapshot manager; security-review work dispatches through the scheduler
@@ -103,6 +103,7 @@ impl AgentLoop {
             .and_then(|a| a.model.clone());
         if let Some(submission) = self.submission.clone() {
             let workspace_root = self.workspace_root.clone();
+            let parent_approval_mode = self.approval_mode();
             // scheduler-owned: daemon-mode security-review path
             // dispatches through JobSubmissionService.
             tokio::spawn(async move {
@@ -128,6 +129,7 @@ impl AgentLoop {
                         denied_tools: Vec::new(),
                         allowed_paths: vec![workspace_root.to_string_lossy().into_owned()],
                         max_tool_calls: None,
+                        parent_approval_mode: Some(parent_approval_mode),
                     },
                     resource_request: codegg_core::jobs::ResourceRequest::for_kind(
                         codegg_core::jobs::JobKind::Subagent,
@@ -176,16 +178,18 @@ impl AgentLoop {
             max_wall_clock_secs: None,
             parent_model,
             workspace_root: Some(self.workspace_root.clone()),
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: self.workspace_locks.clone(),
-            // M005: security-review fallback inherits the parent ceiling;
+            // Security-review fallback inherits the parent ceiling;
             // the worker narrows to the child profile.
             parent_sandbox_profile: None,
+            parent_approval_mode: Some(self.approval_mode()),
             sandbox_profile: None,
             process_admission: None,
             writer_fence: None,
-            // M005 corrective C009: this fallback path binds no actor, so the
+            // This fallback path binds no actor, so the
             // child's write stays unattributed.
             execution_audit: None,
         };

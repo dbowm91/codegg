@@ -1,8 +1,7 @@
-//! C002 corrective: AgentRun-link resolution and Eggplan bridge fixtures.
+//! AgentRun-link resolution and Eggplan bridge fixtures.
 //!
-//! Regression coverage for the `agent_run` link predicate fix (`run_id`,
-//! not `id`) and golden tests pinning the lossless Eggplan five-field
-//! projection. The legacy status-only `assemble` snapshot is unchanged.
+//! Pins `agent_run` link resolution through `run_id` and the lossless Eggplan
+//! five-field projection; the status-only `assemble` snapshot stays unchanged.
 
 use super::common;
 
@@ -464,7 +463,7 @@ fn eggplan_bridge_golden_dirty_subject() {
         revision: "b".repeat(40),
         state: ExecutionSubjectState::Dirty,
         dirty_digest: Some("c".repeat(64)),
-        // C001: M002 unbound projection still uses the native digest only;
+        // Unbound projection still uses the native digest only;
         // the Eggplan-compatible field never crosses this namespace.
         eggplan_dirty_digest: None,
     };

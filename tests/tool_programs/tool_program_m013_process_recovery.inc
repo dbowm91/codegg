@@ -1,6 +1,6 @@
-//! M013 process-level closure harness tests.
+//! Process-level tests for durable execution behavior.
 //!
-//! Covers closure criteria related to F09 / J1-J4:
+//! Verifies the durable process-recovery properties listed below:
 //! - J1: Durable storage boundaries survive simulated restart (SQLite close/reopen).
 //! - J2: Notification, ledger, result, and job stores are durable across independent instances.
 //! - J3: Notification concurrency uses independent service instances and connections.
@@ -38,7 +38,7 @@ use codegg_core::tool_program::{
 use codegg_core::workspace::WorkspaceId;
 use std::sync::Arc;
 
-/// Helper: build a ReplayFingerprint with all M013-F1 fields.
+/// Helper: build a ReplayFingerprint with all fields.
 fn make_fingerprint() -> codegg_core::tool_program::ReplayFingerprint {
     codegg_core::tool_program::ReplayFingerprint {
         schema_version: 2,

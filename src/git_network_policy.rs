@@ -32,29 +32,7 @@ use std::time::Duration;
 
 /// Environment variables preserved for network operations, on top of
 /// the always-restored set in [`crate::git_mutations::ALLOWED_ENV_VARS`].
-pub const NETWORK_ALLOWED_ENV_VARS: &[&str] = &[
-    "GIT_ASKPASS",
-    "GIT_SSH_COMMAND",
-    "GIT_SSH_VARIANT",
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_SYSTEM",
-    "GIT_AUTHOR_NAME",
-    "GIT_AUTHOR_EMAIL",
-    "GIT_AUTHOR_DATE",
-    "GIT_COMMITTER_NAME",
-    "GIT_COMMITTER_EMAIL",
-    "GIT_COMMITTER_DATE",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
-    "GIT_TRACE",
-    "GIT_TRACE_PACKET",
-    "GIT_CURL_VERBOSE",
-];
+pub use egggit::process::NETWORK_ALLOWED_ENV_VARS;
 
 /// Per-operation timeout for network operations. Network operations
 /// carry a tighter default than local mutations because failures are

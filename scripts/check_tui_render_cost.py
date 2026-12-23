@@ -66,13 +66,15 @@ Usage::
 from __future__ import annotations
 
 import argparse
-import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import guard_tree  # noqa: E402  (path is set above)
 
 PROMPT_RS = "crates/codegg-tui/src/components/prompt.rs"
 MESSAGES_RS = "crates/codegg-tui/src/components/messages.rs"
@@ -1635,26 +1637,16 @@ INJECTIONS = (
 
 
 def _copy_tree(destination: Path) -> None:
-    """Copy the tree under test, without the build output.
-
-    The build directory is the largest thing in a checkout and none of the
-    checks read it, so copying it would make the self-test slow enough that
-    people stop running it.
-    """
-    shutil.copytree(
-        REPO_ROOT,
-        destination,
-        symlinks=True,
-        ignore=shutil.ignore_patterns("target", ".git", "node_modules"),
-    )
+    """Mirror the tracked tree under test."""
+    guard_tree.mirror(destination)
 
 
 def _self_test() -> int:
     failures: list[str] = []
-    for expected_check, description, relative, find, replacement in INJECTIONS:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "tree"
-            _copy_tree(root)
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary) / "tree"
+        _copy_tree(root)
+        for expected_check, description, relative, find, replacement in INJECTIONS:
             target = root / relative
             original = target.read_text(encoding="utf-8")
             if find is None:
@@ -1668,6 +1660,9 @@ def _self_test() -> int:
                 mutated = original.replace(find, replacement)
             target.write_text(mutated, encoding="utf-8")
             violations = run_checks(root)
+            # Restore before the next case: each injection starts from the
+            # pristine mirror, so the tree is mirrored once, not 35 times.
+            target.write_text(original, encoding="utf-8")
             matching = [v for v in violations if v.check == expected_check]
             if not matching:
                 failures.append(

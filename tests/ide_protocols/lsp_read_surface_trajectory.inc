@@ -1,4 +1,4 @@
-//! M006-B trajectory: the native LSP read surface, and the properties
+//! Trajectory: the native LSP read surface, and the properties
 //! ADR-0012 says must hold rather than merely be intended.
 //!
 //! Four things are proven here, and three of them are properties that a
@@ -99,6 +99,8 @@ fn a_malformed_request_is_rejected_before_any_service_call() {
     let incoherent = LspReadRequestDto {
         operation: LspReadOperation::Hover,
         session_id: "session-1".to_string(),
+        project_id: None,
+        workspace_id: None,
         path: "src/lib.rs".to_string(),
         line: Some(3),
         column: Some(7),
@@ -112,6 +114,8 @@ fn a_malformed_request_is_rejected_before_any_service_call() {
     let escaping = LspReadRequestDto {
         operation: LspReadOperation::Hover,
         session_id: "session-1".to_string(),
+        project_id: None,
+        workspace_id: None,
         path: "../../etc/passwd".to_string(),
         line: Some(1),
         column: Some(1),
@@ -223,7 +227,7 @@ fn authoritative(files: Vec<LspFileDiagnosticsDto>) -> LspDiagnosticsResultDto {
 
 #[test]
 fn a_missed_envelope_is_detected_and_repaired_by_a_re_pull() {
-    // The property ADR-0012 §2 exists for. The client saw sequence 1; the
+    // The property ADR-0012 exists for. The client saw sequence 1; the
     // daemon moved to 3, meaning an envelope was dropped somewhere between
     // them. The client must notice and re-pull rather than render a stale set
     // as if it were current.
@@ -294,12 +298,10 @@ fn the_streamed_and_authoritative_payloads_are_the_same_type() {
 
 #[test]
 fn the_diagnostics_subscription_is_its_own_gated_request() {
-    // ADR-0012 §4 requires `file.read` for content-bearing reads. The generic
+    // ADR-0012 requires `file.read` for content-bearing reads. The generic
     // `ProjectionSubscribe` is `Opaque + project.observe` and cannot express
-    // that, so the diagnostics stream is a *separate* request rather than a
-    // flag on the generic one. This asserts the split exists: if someone later
-    // folds diagnostics back into `ProjectionSubscribe`, the gate regresses to
-    // `project.observe` and this no longer describes the protocol.
+    // the `file.read` requirement; diagnostics therefore use their own gated
+    // request instead of the generic projection subscription.
     use codegg_protocol::core::CoreRequest;
 
     let request = CoreRequest::LspDiagnosticsSubscribe {
@@ -330,6 +332,8 @@ fn the_point_reads_are_gated_at_file_read_too() {
             request: codegg_protocol::lsp::LspReadRequestDto {
                 operation: LspReadOperation::Hover,
                 session_id: "session-1".to_string(),
+                project_id: None,
+                workspace_id: None,
                 path: "src/lib.rs".to_string(),
                 line: Some(1),
                 column: Some(1),

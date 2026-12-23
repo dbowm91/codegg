@@ -1,4 +1,4 @@
-//! Team Collaboration M005 — Workspace selected-project chat view.
+//! Workspace selected-project chat view.
 //!
 //! Non-modal `Route::Workspace` primary view: the ordinary Session/Task
 //! composer stays editable for the selected project while the sidebar
@@ -24,7 +24,7 @@ use codegg::protocol::work_order::ProjectActivitySummaryDto;
 use codegg_tui::app::state::{
     ProjectTabState, ProjectTabs, WorkspaceDashboardState, WorkspaceFocus,
 };
-use codegg_tui::app::TuiMsg;
+use codegg_tui::app::{TuiCommand, TuiMsg};
 use codegg_tui::route::Route;
 use tokio::sync::mpsc;
 
@@ -33,6 +33,30 @@ use tokio::sync::mpsc;
 struct FakeM005Client;
 
 impl FakeM005Client {
+    fn project_details(project_id: &str) -> codegg::protocol::dto::ProjectDetailsDto {
+        codegg::protocol::dto::ProjectDetailsDto {
+            project: codegg::protocol::dto::ProjectSummaryDto {
+                project_id: project_id.to_string(),
+                display_name: format!("{project_id} display"),
+                lifecycle: "active".to_string(),
+                description: None,
+                tags: Vec::new(),
+                time_last_opened_at: None,
+                registration_source: "test".to_string(),
+                archived_at: None,
+                created_at: 1,
+                updated_at: 1,
+            },
+            workspaces: vec![codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+                workspace_id: format!("{project_id}-workspace"),
+                display_name: "registered workspace".to_string(),
+                canonical_root: Some(format!("/tmp/{project_id}")),
+            }],
+            session_count: 0,
+            health: None,
+        }
+    }
+
     fn dashboard_row(project_id: &str, display_name: &str) -> ProjectActivitySummaryDto {
         ProjectActivitySummaryDto {
             project_id: project_id.to_string(),
@@ -123,6 +147,9 @@ impl CoreClient for FakeM005Client {
                 next_cursor: 0,
                 resync_required: false,
                 retention_floor_seq: 0,
+            },
+            CoreRequest::ProjectGet { project_id } => CoreResponse::ProjectGet {
+                project: Self::project_details(&project_id),
             },
             _ => CoreResponse::Error {
                 code: "unsupported_in_test".to_string(),
@@ -329,28 +356,213 @@ async fn session_submit_targets_selected_project_not_hidden_session() {
     assert!(app.prompt_state.pending_send);
 }
 
+fn cache_project_workspaces(
+    app: &mut codegg_tui::app::App,
+    project_id: &str,
+    workspaces: Vec<codegg::protocol::dto::ProjectWorkspaceSummaryDto>,
+) {
+    let dashboard = app
+        .dialog_state
+        .workspace_dashboard
+        .as_mut()
+        .expect("workspace open");
+    let generation = dashboard.generation;
+    dashboard
+        .view
+        .workspaces
+        .insert(project_id.to_string(), workspaces);
+    dashboard
+        .view
+        .workspace_generations
+        .insert(project_id.to_string(), generation);
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn session_submit_fails_visibly_without_selected_tab_never_fallback() {
+async fn session_submit_defers_for_selected_project_lookup_without_fallback() {
     let mut app = test_app_with_tabs();
+    app.session_state.session = Some(codegg::session::models::Session {
+        id: "sess-a".to_string(),
+        title: "A".to_string(),
+        project_id: "project-a".to_string(),
+        workspace_id: Some("workspace-a".to_string()),
+        directory: "/tmp/a".to_string(),
+        ..Default::default()
+    });
     open_workspace(&mut app);
     tokio::task::yield_now().await;
     tokio::task::yield_now().await;
-    // Dashboard row with no open tab.
     apply_rows(
         &mut app,
         vec![FakeM005Client::dashboard_row("project-z", "Zeta")],
     );
     assert_eq!(selected_project(&app).as_deref(), Some("project-z"));
-    app.prompt_state.prompt.set_text("should fail".to_string());
+
+    // Capture this lookup's completion without the private command dispatcher.
+    let (tx, mut rx) = mpsc::channel(4);
+    app.tui_cmd_tx = Some(tx);
+    app.prompt_state
+        .prompt
+        .set_text("send to selected project".to_string());
     app.process_msg(TuiMsg::SubmitPrompt);
-    assert!(
-        app.prompt_state.pending_session_submit.is_none(),
-        "must not create a session for another project"
+
+    let (request_id, pending_project) = {
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        let pending = dashboard
+            .view
+            .pending_composer_target
+            .as_ref()
+            .expect("target resolution is deferred, not refused");
+        let intent = app
+            .dialog_state
+            .workspace_composer_target_intent
+            .as_ref()
+            .expect("prompt intent survives the lookup");
+        assert!(matches!(
+            &intent.intent,
+            codegg_tui::app::state::workspace_view::PendingComposerTargetIntent::PromptSubmit { prompt }
+                if prompt == "send to selected project"
+        ));
+        (pending.request_id, pending.selection.project_id.clone())
+    };
+    assert_eq!(pending_project, "project-z");
+    assert!(app.prompt_state.pending_send);
+    assert!(app.prompt_state.pending_session_submit.is_none());
+    assert_eq!(
+        app.prompt_state.prompt.get_text(),
+        "send to selected project"
     );
-    assert!(
-        !app.prompt_state.pending_send,
-        "must not mark sending on failure"
+    assert_eq!(app.active_project_id(), Some("project-a"));
+    assert!(app.project_tabs.find_by_project("project-z").is_none());
+
+    let command = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .expect("ProjectGet completed")
+        .expect("completion sender remains open");
+    match command {
+        TuiCommand::WorkspaceProjectLoaded {
+            request_id: completed_id,
+            project_id,
+            project: Some(project),
+            error: None,
+            ..
+        } => {
+            assert_eq!(completed_id, request_id);
+            assert_eq!(project_id, "project-z");
+            assert_eq!(project.project.project_id, "project-z");
+            assert_eq!(project.workspaces[0].workspace_id, "project-z-workspace");
+        }
+        other => panic!("expected successful selected-project lookup, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn session_submit_materializes_fresh_selected_workspace_without_fallback() {
+    let mut app = test_app_with_tabs();
+    app.session_state.session = Some(codegg::session::models::Session {
+        id: "sess-a".to_string(),
+        title: "A".to_string(),
+        project_id: "project-a".to_string(),
+        workspace_id: Some("workspace-a".to_string()),
+        directory: "/tmp/a".to_string(),
+        ..Default::default()
+    });
+    open_workspace(&mut app);
+    tokio::task::yield_now().await;
+    tokio::task::yield_now().await;
+    apply_rows(
+        &mut app,
+        vec![FakeM005Client::dashboard_row("project-z", "Zeta")],
     );
+    cache_project_workspaces(
+        &mut app,
+        "project-z",
+        vec![codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+            workspace_id: "workspace-z".to_string(),
+            display_name: "Zeta workspace".to_string(),
+            canonical_root: Some("/tmp/project-z".to_string()),
+        }],
+    );
+    app.prompt_state
+        .prompt
+        .set_text("send to materialized project".to_string());
+    app.process_msg(TuiMsg::SubmitPrompt);
+
+    let tab = app
+        .project_tabs
+        .find_by_project("project-z")
+        .expect("the fresh registered binding materializes its selected tab");
+    assert_eq!(tab.workspace_id.as_deref(), Some("workspace-z"));
+    assert_eq!(
+        tab.workspace_root.as_deref(),
+        Some(std::path::Path::new("/tmp/project-z"))
+    );
+    assert_eq!(app.active_project_id(), Some("project-z"));
+    let pending = app
+        .prompt_state
+        .pending_session_submit
+        .as_ref()
+        .expect("session creation is captured for the materialized target");
+    assert_eq!(pending.prompt, "send to materialized project");
+    assert_eq!(pending.context.project_id.as_deref(), Some("project-z"));
+    assert_eq!(pending.context.workspace_id.as_deref(), Some("workspace-z"));
+    assert_eq!(
+        pending.context.workspace_root,
+        std::path::PathBuf::from("/tmp/project-z")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn session_submit_refuses_ambiguous_selected_workspace_without_fallback() {
+    let mut app = test_app_with_tabs();
+    app.session_state.session = Some(codegg::session::models::Session {
+        id: "sess-a".to_string(),
+        title: "A".to_string(),
+        project_id: "project-a".to_string(),
+        workspace_id: Some("workspace-a".to_string()),
+        directory: "/tmp/a".to_string(),
+        ..Default::default()
+    });
+    open_workspace(&mut app);
+    tokio::task::yield_now().await;
+    tokio::task::yield_now().await;
+    apply_rows(
+        &mut app,
+        vec![FakeM005Client::dashboard_row("project-z", "Zeta")],
+    );
+    cache_project_workspaces(
+        &mut app,
+        "project-z",
+        vec![
+            codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+                workspace_id: "workspace-z1".to_string(),
+                display_name: "Zeta first workspace".to_string(),
+                canonical_root: Some("/tmp/project-z1".to_string()),
+            },
+            codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+                workspace_id: "workspace-z2".to_string(),
+                display_name: "Zeta second workspace".to_string(),
+                canonical_root: Some("/tmp/project-z2".to_string()),
+            },
+        ],
+    );
+    app.prompt_state
+        .prompt
+        .set_text("do not guess a workspace".to_string());
+    app.process_msg(TuiMsg::SubmitPrompt);
+
+    assert_eq!(
+        app.prompt_state.prompt.get_text(),
+        "do not guess a workspace"
+    );
+    assert!(!app.prompt_state.pending_send);
+    assert!(app.prompt_state.pending_session_submit.is_none());
+    assert!(app.project_tabs.find_by_project("project-z").is_none());
+    assert_eq!(app.active_project_id(), Some("project-a"));
+    assert!(app
+        .messages_state
+        .toasts
+        .iter()
+        .any(|toast| toast.message.contains("unambiguous registered workspace")));
 }
 
 #[test]

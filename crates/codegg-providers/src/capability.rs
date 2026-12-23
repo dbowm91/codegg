@@ -70,7 +70,7 @@ pub type ReasoningCapabilityNotices = Result<Vec<AdaptationNotice>, CodecError>;
 ///
 /// The kernel's neutral capability type is **status-only** — it carries
 /// no accepted-label list — so it never validates a label. The accepted
-/// set is CodeGG's own record's business.
+/// set is CodeGG's own record's business. CodeGG checks a declared set before this seam; when the effort axis is unknown, this wrapper drops a stored effort choice rather than forwarding a label with no declaration.
 ///
 /// `target` is the wire surface the request will be encoded on. The
 /// kernel reads it only to **label** the notice and the error it
@@ -86,10 +86,24 @@ pub fn apply_reasoning_capability_policy(
 ) -> ReasoningCapabilityNotices {
     let mut request = CanonicalRequest::from_canonical(model, Vec::new());
     request.reasoning = decision_intent(selection);
+    let effort_is_unknown = matches!(selection, ReasoningCapabilitySelection::Effort(_))
+        && matches!(
+            capability.effort,
+            NeutralCapabilityStatus::Unknown | NeutralCapabilityStatus::Conflicting
+        );
+    let selection_policy = ReasoningCapabilityPolicy {
+        unsupported: policy.unsupported,
+        unknown: if effort_is_unknown {
+            CapabilityDisposition::WarnDrop
+        } else {
+            policy.unknown
+        },
+        mixed: policy.mixed,
+    };
     let outcome = reasoning_capability_notices_neutral(
         &request,
         capability,
-        policy,
+        &selection_policy,
         target.unwrap_or(WireSurface::OpenaiChatCompletions),
     );
     match (target, outcome) {
@@ -270,6 +284,35 @@ mod tests {
         assert_eq!(policy.unsupported, CapabilityDisposition::Reject);
         assert_eq!(policy.unknown, CapabilityDisposition::Reject);
         assert_eq!(policy.mixed, CapabilityDisposition::WarnDrop);
+    }
+
+    #[test]
+    fn an_effort_selection_on_an_unknown_axis_is_dropped_with_a_notice() {
+        let policy = ReasoningCapabilityPolicy {
+            unsupported: CapabilityDisposition::WarnDrop,
+            unknown: CapabilityDisposition::Allow,
+            mixed: CapabilityDisposition::WarnDrop,
+        };
+        let unknown = NeutralThinkingCapability {
+            status: NeutralCapabilityStatus::Unknown,
+            toggle: NeutralCapabilityStatus::Unknown,
+            effort: NeutralCapabilityStatus::Unknown,
+            budget: NeutralCapabilityStatus::Unknown,
+        };
+        let notices = apply_reasoning_capability_policy(
+            "model",
+            ReasoningCapabilitySelection::Effort("stale-label"),
+            &unknown,
+            &policy,
+            Some(WireSurface::OpenaiChatCompletions),
+        )
+        .expect("an undeclared effort selection is dropped, not refused");
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.code.0 == NOTICE_REASONING_DROPPED),
+            "a dropped effort selection must produce the dropped-reasoning notice: {notices:?}"
+        );
     }
 
     #[test]

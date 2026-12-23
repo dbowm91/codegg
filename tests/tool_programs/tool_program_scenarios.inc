@@ -1,4 +1,4 @@
-//! Scenario schema and deterministic runner for Tool Programs (M010).
+//! Scenario schema and deterministic runner for Tool Programs.
 //!
 //! Provides a reusable `Scenario` format with versioned fields, a
 //! deterministic scripted-provider driver, resource convergence

@@ -8,12 +8,12 @@ use crate::error::{AppError, ToolError};
 
 pub struct Formatter {
     rules: HashMap<String, FormatterRule>,
-    /// M005 corrective C005: the process admission policy for the
+    /// The process admission policy for the
     /// formatting execution.
     ///
     /// The formatter runs a **command** — `rustfmt`, `prettier`, a project
     /// script — so it is a process surface. `None` means the formatter was
-    /// built without a resolved scope, which is the pre-C005 behavior.
+    /// built without a resolved scope, which is the older behavior.
     process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
 }
 
@@ -29,7 +29,7 @@ impl Formatter {
         }
     }
 
-    /// M005 corrective C005: install the process admission policy.
+    /// Install the process admission policy.
     pub fn with_process_admission(
         mut self,
         policy: crate::tool::process_admission::SharedProcessAdmission,

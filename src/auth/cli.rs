@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn set_key_without_master_key_bootstraps_fresh_store() {
-        // First-run path (M001): a fresh store with no key env bootstraps
+        // First-run path: a fresh store with no key env bootstraps
         // a managed key automatically instead of failing.
         let _guard = crate::auth::test_support::lock_env();
         let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();

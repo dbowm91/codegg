@@ -1,4 +1,4 @@
-//! Phase 4 durable schedule model.
+//! Durable schedule model.
 //!
 //! Schedules are typed records that describe recurring or one-shot
 //! work. A firing schedule produces at most one job per scheduled
@@ -7,8 +7,6 @@
 //! after a restart cannot enqueue the same occurrence twice.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -56,7 +54,7 @@ impl ScheduleState {
     }
 }
 
-/// Schedule kind. Calendar/cron syntax is deferred to a later phase.
+/// A one-shot or fixed-interval schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum ScheduleKind {
@@ -463,6 +461,7 @@ impl JobTemplate {
                 denied_tools: Vec::new(),
                 allowed_paths: Vec::new(),
                 max_tool_calls: None,
+                parent_approval_mode: None,
             },
             resource_request: ResourceRequest::for_kind(kind),
             retry_policy: RetryPolicy::no_retry(),
@@ -570,8 +569,3 @@ pub fn missed_run_targets(
         MissedRunPolicy::CatchUpBounded { .. } => candidates,
     }
 }
-
-#[allow(dead_code)]
-fn _ensure_pathbuf_used(_p: PathBuf) {}
-#[allow(dead_code)]
-fn _ensure_arc_used<T>(_a: &Arc<T>) {}

@@ -76,7 +76,6 @@ pub const CHAT_SCHEMA_STATEMENTS: &[&str] = &[
 ];
 
 /// Canonical `CREATE TABLE` statements for structured chat actions
-/// (M003).
 ///
 /// The session-schema migration (v56) executes these same statements;
 /// this helper keeps tests and pool-less guards on the identical shape.

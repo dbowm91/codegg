@@ -1,4 +1,4 @@
-//! M003 trajectory: the authorized LSP completion read contract
+//! Trajectory: the authorized LSP completion read contract
 //! (ADR-0021, Option B).
 //!
 //! Properties proven here, each of which a plausible-looking implementation
@@ -9,19 +9,18 @@
 //!    commands, out-of-snapshot ranges and oversized edits stay visible with
 //!    a reason and are never silently downgraded to label insertion.
 //! 2. A cold read returns `NotReady` **and starts no process**.
-//! 3. A denied read (no membership, wrong project) is an *error*, not
-//!    `NotReady`.
+//! 3. A denied read is an *error*, not `NotReady`.
 //! 4. A caller behind the daemon is `Stale`; a synchronized draft is `Ready`
 //!    again; an old revision never becomes applicable later.
 //! 5. A document the server never saw is `Unsynced`, even with a warm server.
-//! 6. Scope confusion (path/attachment mismatch, cross-workspace attachment)
-//!    fails closed.
+//! 6. Scope confusion (path mismatch, cross-workspace) fails closed.
 //! 7. No completion read changes document text or disk bytes.
 //! 8. Reconnect is an explicit re-query, never a replayed acceptance.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use codegg::core::daemon::CoreDaemon;
 use codegg::core::new_request;
@@ -31,7 +30,7 @@ use codegg_core::identity::ProjectId;
 use codegg_core::team::{PrincipalKind, ProjectRole, TeamStore};
 use codegg_core::transport_auth::AuthenticatedPrincipal;
 use codegg_core::transport_auth::PersonalTokenStore;
-use codegg_protocol::core::{CoreRequest, CoreResponse};
+use codegg_protocol::core::{CoreRequest, CoreResponse, DocumentLspSync};
 use codegg_protocol::document::{
     DocumentScope, DocumentSnapshotDto, DocumentTextEditDto, DocumentTextRangeDto,
     DocumentTransactionDto,
@@ -121,7 +120,6 @@ fn service_for(root: &Path, scenario_value: &Value) -> (Arc<LspService>, PathBuf
         "rust-analyzer".into(),
         LspRule::Active {
             command: vec![fake_server().display().to_string()],
-            extensions: Some(vec!["rs".into()]),
             disabled: None,
             env: Some(env),
             initialization: None,
@@ -306,7 +304,17 @@ async fn open_lib(fixture: &Fixture) -> DocumentSnapshotDto {
     )
     .await
     {
-        CoreResponse::DocumentSnapshot { snapshot, .. } => snapshot,
+        CoreResponse::DocumentSnapshot {
+            snapshot,
+            lsp_degraded,
+            lsp_sync,
+            ..
+        } => {
+            // ADR-0065: the open schedules publication and claims no push.
+            assert_eq!(lsp_sync, DocumentLspSync::Pending);
+            assert!(!lsp_degraded, "a pending publication is not a failure");
+            snapshot
+        }
         other => panic!("document open failed: {other:?}"),
     }
 }
@@ -327,6 +335,8 @@ async fn complete(
         CoreRequest::LspCompletionGet {
             request: LspCompletionRequestDto {
                 session_id: fixture.session_id.clone(),
+                project_id: None,
+                workspace_id: None,
                 path: path.to_string(),
                 document_id: document_id.to_string(),
                 revision,
@@ -338,6 +348,52 @@ async fn complete(
         },
     )
     .await
+}
+
+const COMPLETION_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+const COMPLETION_SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// Re-ask until an interactive open's publication settles (ADR-0065):
+/// `NotReady` and `Unsynced` are wait states, not answers, and neither
+/// queries the server. A push that never settles fails at the deadline.
+async fn complete_settled(
+    fixture: &Fixture,
+    client: &str,
+    path: &str,
+    document_id: &str,
+    revision: u64,
+    line: u32,
+    character: u32,
+    max_candidates: u32,
+) -> LspCompletionResultDto {
+    let started = Instant::now();
+    loop {
+        let result = as_completion(
+            complete(
+                fixture,
+                client,
+                path,
+                document_id,
+                revision,
+                line,
+                character,
+                max_candidates,
+            )
+            .await,
+        );
+        match result.status {
+            LspCompletionStatus::NotReady | LspCompletionStatus::Unsynced => {
+                assert!(
+                    started.elapsed() < COMPLETION_SETTLE_TIMEOUT,
+                    "publication never settled: {result:?}"
+                );
+                tokio::time::sleep(COMPLETION_SETTLE_POLL_INTERVAL).await;
+            }
+            LspCompletionStatus::Ready
+            | LspCompletionStatus::Stale
+            | LspCompletionStatus::Unsupported => return result,
+        }
+    }
 }
 
 fn as_completion(response: CoreResponse) -> LspCompletionResultDto {
@@ -420,19 +476,17 @@ async fn a_warmed_server_returns_typed_candidates_with_explicit_applicability() 
     let disk_before = std::fs::read(fixture.root.join("src/lib.rs")).unwrap();
     let snapshot = open_lib(&fixture).await;
 
-    let result = as_completion(
-        complete(
-            &fixture,
-            MEMBER,
-            "src/lib.rs",
-            &snapshot.document_id,
-            snapshot.revision,
-            1,
-            8,
-            100,
-        )
-        .await,
-    );
+    let result = complete_settled(
+        &fixture,
+        MEMBER,
+        "src/lib.rs",
+        &snapshot.document_id,
+        snapshot.revision,
+        1,
+        8,
+        100,
+    )
+    .await;
     assert_eq!(result.status, LspCompletionStatus::Ready);
     assert_eq!(result.document_id, snapshot.document_id);
     assert_eq!(result.revision, snapshot.revision);
@@ -493,10 +547,8 @@ async fn a_warmed_server_returns_typed_candidates_with_explicit_applicability() 
         LspCompletionUnsupportedReason::EditTooLarge
     );
 
-    // A reconnect is an explicit re-query on a new transport, never a replay:
-    // the same request from a fresh client answers Ready again. The fresh
-    // principal needs its own grant: authorization follows the principal,
-    // not the transport.
+    // A reconnect is an explicit re-query on a new transport, never a
+    // replay; the fresh principal needs its own grant.
     let team = TeamStore::new(fixture.pool.clone());
     let member = human_token(&team, "Member2", "client-member-2").await;
     let principal = team
@@ -560,19 +612,17 @@ async fn surrogate_split_ranges_are_out_of_range_at_the_daemon() {
     let fixture = fixture(content, &scenario(vec![completion_step(list)])).await;
     let snapshot = open_lib(&fixture).await;
 
-    let result = as_completion(
-        complete(
-            &fixture,
-            MEMBER,
-            "src/lib.rs",
-            &snapshot.document_id,
-            snapshot.revision,
-            0,
-            6,
-            100,
-        )
-        .await,
-    );
+    let result = complete_settled(
+        &fixture,
+        MEMBER,
+        "src/lib.rs",
+        &snapshot.document_id,
+        snapshot.revision,
+        0,
+        6,
+        100,
+    )
+    .await;
     assert_eq!(result.status, LspCompletionStatus::Ready);
     assert_eq!(result.candidates.len(), 2);
     assert_eq!(applicable(&result, 0), (0, 5, 0, 6, "y"));
@@ -607,19 +657,17 @@ async fn one_hundred_one_candidates_truncate_to_one_hundred() {
     .await;
     let snapshot = open_lib(&fixture).await;
 
-    let result = as_completion(
-        complete(
-            &fixture,
-            MEMBER,
-            "src/lib.rs",
-            &snapshot.document_id,
-            snapshot.revision,
-            1,
-            8,
-            100,
-        )
-        .await,
-    );
+    let result = complete_settled(
+        &fixture,
+        MEMBER,
+        "src/lib.rs",
+        &snapshot.document_id,
+        snapshot.revision,
+        1,
+        8,
+        100,
+    )
+    .await;
     assert_eq!(result.status, LspCompletionStatus::Ready);
     assert_eq!(result.candidates.len(), 100);
     assert!(result.truncated, "the 101st item must be reported");
@@ -640,19 +688,17 @@ async fn the_result_byte_budget_truncates_before_the_count_cap() {
     .await;
     let snapshot = open_lib(&fixture).await;
 
-    let result = as_completion(
-        complete(
-            &fixture,
-            MEMBER,
-            "src/lib.rs",
-            &snapshot.document_id,
-            snapshot.revision,
-            1,
-            8,
-            100,
-        )
-        .await,
-    );
+    let result = complete_settled(
+        &fixture,
+        MEMBER,
+        "src/lib.rs",
+        &snapshot.document_id,
+        snapshot.revision,
+        1,
+        8,
+        100,
+    )
+    .await;
     assert_eq!(result.status, LspCompletionStatus::Ready);
     assert!(result.truncated, "the byte budget must fire");
     assert!(
@@ -775,6 +821,8 @@ async fn a_cold_read_is_not_ready_and_starts_no_process() {
         CoreRequest::LspCompletionGet {
             request: LspCompletionRequestDto {
                 session_id: session_id.clone(),
+                project_id: None,
+                workspace_id: None,
                 path: "src/lib.rs".to_string(),
                 document_id: snapshot.document_id.clone(),
                 revision: snapshot.revision,
@@ -874,19 +922,17 @@ async fn stale_revisions_cannot_become_applicable_and_drafts_resync() {
     }
 
     // The synchronized draft is Ready again, bound to the new revision.
-    let synced = as_completion(
-        complete(
-            &fixture,
-            MEMBER,
-            "src/lib.rs",
-            &snapshot.document_id,
-            revision + 1,
-            1,
-            9,
-            100,
-        )
-        .await,
-    );
+    let synced = complete_settled(
+        &fixture,
+        MEMBER,
+        "src/lib.rs",
+        &snapshot.document_id,
+        revision + 1,
+        1,
+        9,
+        100,
+    )
+    .await;
     assert_eq!(synced.status, LspCompletionStatus::Ready);
     assert_eq!(synced.revision, revision + 1);
     assert_eq!(synced.synced_revision, Some(revision + 1));
@@ -910,8 +956,7 @@ async fn stale_revisions_cannot_become_applicable_and_drafts_resync() {
     assert_eq!(late.revision, revision + 1);
     assert!(late.candidates.is_empty());
 
-    // The edit never touched the disk: completion-adjacent writes do not
-    // happen, and the change itself stayed a dirty buffer.
+    // The edit never touched the disk and stayed a dirty buffer.
     assert_eq!(
         std::fs::read_to_string(fixture.root.join("src/lib.rs")).unwrap(),
         LIB_RS
@@ -935,8 +980,8 @@ async fn a_document_the_server_never_saw_is_unsynced_despite_a_warm_server() {
     let fixture = fixture(LIB_RS, &scenario(vec![completion_step(rs_list)])).await;
     std::fs::write(fixture.root.join("notes.txt"), "plain notes\n").unwrap();
 
-    // A file type with no server rule fails its push: degraded, no witness.
-    let degraded = match call(
+    // The open only schedules publication (ADR-0065): it answers `Pending`.
+    let notes = match call(
         &fixture.daemon,
         MEMBER,
         CoreRequest::DocumentOpen {
@@ -951,26 +996,66 @@ async fn a_document_the_server_never_saw_is_unsynced_despite_a_warm_server() {
         CoreResponse::DocumentSnapshot {
             snapshot,
             lsp_degraded,
+            lsp_sync,
             ..
         } => {
-            assert!(lsp_degraded, "the txt push must fail");
+            assert_eq!(lsp_sync, DocumentLspSync::Pending);
+            assert!(!lsp_degraded, "a pending publication is not a failure");
             snapshot
         }
         other => panic!("document open failed: {other:?}"),
     };
+    // The awaited snapshot read settles it: no server claims `.txt`.
+    let never_synced = match call(
+        &fixture.daemon,
+        MEMBER,
+        CoreRequest::DocumentSnapshotGet {
+            project_id: fixture.project_id.clone(),
+            document_id: notes.document_id.clone(),
+        },
+    )
+    .await
+    {
+        CoreResponse::DocumentSnapshot {
+            snapshot,
+            lsp_degraded,
+            lsp_sync,
+            ..
+        } => {
+            assert_eq!(lsp_sync, DocumentLspSync::Unavailable);
+            assert!(lsp_degraded, "the txt push must fail");
+            snapshot
+        }
+        other => panic!("document snapshot failed: {other:?}"),
+    };
+    assert_eq!(never_synced.revision, notes.revision);
 
-    // Warm the server through the Rust document.
+    // Warm the server through the Rust document; the control proves the
+    // same server answers the later Unsynced verdict.
     let rs = open_lib(&fixture).await;
+    let control = complete_settled(
+        &fixture,
+        MEMBER,
+        "src/lib.rs",
+        &rs.document_id,
+        rs.revision,
+        1,
+        8,
+        100,
+    )
+    .await;
+    assert_eq!(control.status, LspCompletionStatus::Ready);
+    assert_eq!(control.synced_revision, Some(rs.revision));
 
-    // The server is warm now, but it never saw notes.txt: Unsynced, with the
+    // The server is warm, but it never saw notes.txt: Unsynced, with the
     // binding echoed so the client can wait rather than guess.
     let result = as_completion(
         complete(
             &fixture,
             MEMBER,
             "notes.txt",
-            &degraded.document_id,
-            degraded.revision,
+            &never_synced.document_id,
+            never_synced.revision,
             0,
             0,
             100,
@@ -978,27 +1063,10 @@ async fn a_document_the_server_never_saw_is_unsynced_despite_a_warm_server() {
         .await,
     );
     assert_eq!(result.status, LspCompletionStatus::Unsynced);
-    assert_eq!(result.document_id, degraded.document_id);
-    assert_eq!(result.revision, degraded.revision);
+    assert_eq!(result.document_id, never_synced.document_id);
+    assert_eq!(result.revision, never_synced.revision);
     assert_eq!(result.synced_revision, None);
     assert!(result.candidates.is_empty());
-    // The Rust control answers Ready against the same warm server, proving
-    // the Unsynced verdict is about the document, not the server.
-    let control = as_completion(
-        complete(
-            &fixture,
-            MEMBER,
-            "src/lib.rs",
-            &rs.document_id,
-            rs.revision,
-            1,
-            8,
-            100,
-        )
-        .await,
-    );
-    assert_eq!(control.status, LspCompletionStatus::Ready);
-    assert_eq!(control.synced_revision, Some(rs.revision));
 
     fixture.service.shutdown_all().await;
     let transcript = std::fs::read_to_string(&fixture.transcript).unwrap();
@@ -1048,6 +1116,8 @@ async fn scope_confusion_and_denied_callers_fail_closed() {
         CoreRequest::LspCompletionGet {
             request: LspCompletionRequestDto {
                 session_id: fixture.session_id.clone(),
+                project_id: None,
+                workspace_id: None,
                 path: String::new(),
                 document_id: snapshot.document_id.clone(),
                 revision: snapshot.revision,
@@ -1066,6 +1136,8 @@ async fn scope_confusion_and_denied_callers_fail_closed() {
         CoreRequest::LspCompletionGet {
             request: LspCompletionRequestDto {
                 session_id: fixture.session_id.clone(),
+                project_id: None,
+                workspace_id: None,
                 path: "src/lib.rs".to_string(),
                 document_id: snapshot.document_id.clone(),
                 revision: snapshot.revision,
@@ -1101,9 +1173,8 @@ async fn scope_confusion_and_denied_callers_fail_closed() {
     );
 
     // A member of another project is denied on this session too. The second
-    // project lives under its own workspace: project registration is
-    // idempotent per workspace, so reusing this workspace would collapse
-    // back onto the member's own project and prove nothing.
+    // project needs its own workspace: registration is idempotent per
+    // workspace, so reusing this one would prove nothing.
     let temp_b = TempDir::new().unwrap();
     let root_b = temp_b.path().to_path_buf();
     let workspace_b = match local_call(
@@ -1289,6 +1360,8 @@ async fn a_cross_workspace_attachment_is_not_found() {
 fn the_completion_variant_has_its_own_wire_tag() {
     let request = LspCompletionRequestDto {
         session_id: "session-1".to_string(),
+        project_id: None,
+        workspace_id: None,
         path: "src/lib.rs".to_string(),
         document_id: "doc-1".to_string(),
         revision: 4,

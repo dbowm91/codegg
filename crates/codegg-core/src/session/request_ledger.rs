@@ -1,4 +1,4 @@
-//! M002: the durable request ledger — one row per model request attempt.
+//! The durable request ledger — one row per model request attempt.
 //!
 //! `record_attempt` is the only writer: it opens `BEGIN IMMEDIATE` because it
 //! counts and prunes rows before it inserts, and `settle_attempt` only updates

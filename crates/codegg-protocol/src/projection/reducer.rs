@@ -122,8 +122,8 @@ pub enum ApplyOutcome {
         current_seq: u64,
     },
     /// The reducer failed to apply the event because the envelope is
-    /// fundamentally incompatible (wrong protocol version or seq
-    /// regression with replay disabled). The snapshot is unchanged.
+    /// fundamentally incompatible (wrong protocol version or a sequence
+    /// number moving backward with replay disabled). The snapshot is unchanged.
     Error(ReducerError),
 }
 
@@ -591,7 +591,7 @@ impl ProjectionReducer {
                     )
                 }
             }
-            // M006-B: LSP diagnostics are published on the **project** stream.
+            // LSP diagnostics are published on the **project** stream.
             // This reducer folds the *session* snapshot, so applying them here
             // would put project state into a session view. Recording a
             // diagnostic and returning `Reconciled` says "seen, deliberately
@@ -689,8 +689,7 @@ impl ProjectionReducer {
                         "TurnCompleted referenced an unknown turn",
                     );
                 }
-                // Usage is accumulated onto the turn record so a completed
-                // turn carries the cost it actually incurred.
+                // Accumulated usage stays on the completed turn record.
                 if let Some(value) = input_tokens {
                     turn.input_tokens = Some(*value);
                 }
@@ -709,6 +708,8 @@ impl ProjectionReducer {
                 turn.status = TurnStatus::Completed;
                 turn.stop_reason =
                     Some(clip_str(stop_reason, MAX_PROJECTION_STRING_BYTES).to_string());
+                // Completion is the turn's last update; LAST TURN age and rate both read it.
+                turn.updated_at = *completed_at;
                 snapshot.primary_session.has_active_turn = false;
                 snapshot.primary_session.time_updated_at = Some(*completed_at);
                 let completed = snapshot.active_turn.take().expect("just checked");
@@ -2153,7 +2154,7 @@ mod tests {
         assert!(!serialized.contains("reasoning"));
     }
 
-    /// C004: the reducer must not re-draw a subagent's name.
+    /// The reducer must not re-draw a subagent's name.
     #[test]
     fn a_subagent_node_keeps_the_name_it_arrived_with() {
         use crate::projection::dto::{AgentTreeNodeProjection, AgentTreeStatus};
@@ -2202,7 +2203,7 @@ mod tests {
     /// Replaying the same script twice must produce byte-identical agent trees.
     ///
     /// Determinism is the whole justification for carrying the name in the
-    /// event, and it is only observable by doing it twice. C005 rides the same
+    /// event, and it is only observable by doing it twice. rides the same
     /// contract with the descriptors: `subagent_event_script` carries them, so
     /// this test would fail if the reducer ever re-drew either field instead
     /// of copying it.
@@ -2230,7 +2231,7 @@ mod tests {
         );
     }
 
-    /// C006: a `SubagentStarted` with no active turn is dropped **and
+    /// A `SubagentStarted` with no active turn is dropped **and
     /// diagnosed** — the behaviour this test pins. Whether the drop is
     /// *right* was the milestone's actual question, and the answer is no: the
     /// node is genuinely reachable with no active turn.
@@ -2537,7 +2538,7 @@ mod tests {
         assert_eq!(snap.shell_runs.len(), MAX_PROJECTION_SHELL_RUNS);
     }
 
-    /// M007-G (ADR-0057): the catalogue reaches the session projection.
+    /// The catalogue reaches the session projection.
     #[test]
     fn the_plugin_catalogue_reaches_the_session_projection() {
         let mut snap = SessionProjectionSnapshot::empty("s", "p", "w");
@@ -2623,7 +2624,7 @@ mod tests {
         );
     }
 
-    /// M007-H (D3, D4): the daemon's published plan and test state reach the
+    /// The daemon's published plan and test state reach the
     /// session projection, so a frontend reads the daemon's answer.
     #[test]
     fn the_published_plan_and_test_state_reach_the_session_projection() {
@@ -2806,7 +2807,7 @@ mod tests {
         );
     }
 
-    /// M002: the transcript-advanced hint updates a bounded dirty watermark
+    /// The transcript-advanced hint updates a bounded dirty watermark
     /// and nothing else.
     ///
     /// The reducer must not invent transcript entries from the hint: the
@@ -2848,7 +2849,7 @@ mod tests {
         );
     }
 
-    /// M002: the canonical storage ordinal dominates an advisory watermark.
+    /// The canonical storage ordinal dominates an advisory watermark.
     ///
     /// A duplicate or out-of-order hint never moves the watermark
     /// backwards, and the recording-stopped flag is sticky.

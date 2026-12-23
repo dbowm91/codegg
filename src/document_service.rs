@@ -126,20 +126,20 @@ pub struct DocumentService {
     by_id: DashMap<String, Arc<Mutex<OpenDocument>>>,
     by_key: DashMap<String, String>,
     key_locks: DashMap<String, Weak<Mutex<()>>>,
-    /// M003: daemon revision last successfully delivered to the warm language
+    /// Daemon revision last successfully delivered to the warm language
     /// server per document id, or absent when never pushed or after a push
     /// failure. This is the synchronization witness the completion read
     /// compares against the daemon-current revision: equal means the server
     /// saw exactly this snapshot, anything else is `Unsynced`. The map holds
     /// revisions only, never text.
     lsp_synced_revision: DashMap<String, u64>,
-    /// M006: the newest revision scheduled to reach the warm language server,
+    /// The newest revision scheduled to reach the warm language server,
     /// per document id. Ordering metadata only — it is never a claim that a
     /// push happened, and it holds no text. A push that finishes late for an
     /// older revision compares against this so it cannot record itself over a
     /// newer one.
     publication_revision: DashMap<String, u64>,
-    /// M006: one publication lock per document id.
+    /// One publication lock per document id.
     ///
     /// Serializes a document's full-text managed pushes, so an interactive
     /// open, a debounced change, and a save cannot interleave
@@ -148,7 +148,7 @@ pub struct DocumentService {
     publication_locks: DashMap<String, Arc<Mutex<()>>>,
 }
 
-/// M003: the daemon-side binding one completion read validates against.
+/// The daemon-side binding one completion read validates against.
 ///
 /// The attachment's workspace, path and current revision plus the revision
 /// last delivered to the language server. Returned without a reader
@@ -175,7 +175,7 @@ impl DocumentService {
         Self::default()
     }
 
-    /// M005 C004: the workspace that owns an attached document.
+    /// The workspace that owns an attached document.
     ///
     /// The checkout mediation needs the document's workspace root before it
     /// can ask whether that checkout is reserved. This reads the attachment
@@ -282,6 +282,94 @@ impl DocumentService {
         Ok((snapshot, lease))
     }
 
+    /// Open or create a daemon-owned in-memory document.
+    ///
+    /// No path is canonicalized and no bytes are read from disk: the daemon
+    /// supplies the initial text and the document lives only in memory under
+    /// its `scope`. A retained document is returned as-is unless `replace` is
+    /// true, in which case its buffer is replaced with `initial_text`.
+    pub async fn open_in_memory(
+        &self,
+        project_id: String,
+        workspace_id: String,
+        relative_path: &str,
+        client_id: &str,
+        writable: bool,
+        scope: DocumentScope,
+        initial_text: String,
+        replace: bool,
+    ) -> Result<(DocumentSnapshotDto, Option<String>), DocumentServiceError> {
+        if initial_text.len() > codegg_protocol::document::MAX_DOCUMENT_TEXT_BYTES {
+            return Err(DocumentServiceError::ResourceLimit);
+        }
+        let relative = validate_relative(relative_path)?;
+        let key_string = DocumentKey::key_string(
+            &project_id,
+            &workspace_id,
+            scope,
+            &relative.to_string_lossy(),
+        );
+        let lock = self.key_lock(&key_string)?;
+        let _guard = lock.lock().await;
+        if let Some(id) = self.by_key.get(&key_string).map(|id| id.value().clone()) {
+            let Some(entry) = self.by_id.get(&id).map(|doc| doc.value().clone()) else {
+                self.by_key.remove(&key_string);
+                return Err(DocumentServiceError::NotFound);
+            };
+            let mut doc = entry.lock().await;
+            attach(&mut doc, client_id, writable)?;
+            if replace && doc.buffer.snapshot().to_string() != initial_text {
+                doc.buffer.replace_text(initial_text.as_str())?;
+                doc.base_digest = digest(initial_text.as_bytes());
+                doc.dirty = false;
+                doc.conflicted = false;
+                doc.recent.clear();
+            }
+            let lease = doc
+                .writer
+                .as_ref()
+                .filter(|(owner, _)| owner == client_id)
+                .map(|(_, lease)| lease.clone());
+            return Ok((doc.snapshot(client_id), lease));
+        }
+        if self.by_id.len() >= MAX_DOCUMENTS {
+            return Err(DocumentServiceError::ResourceLimit);
+        }
+        if self
+            .resident_bytes()
+            .await
+            .saturating_add(initial_text.len())
+            > MAX_RESIDENT_BYTES
+        {
+            return Err(DocumentServiceError::ResourceLimit);
+        }
+        let id = format!("doc_{}", uuid::Uuid::new_v4().simple());
+        let base_digest = digest(initial_text.as_bytes());
+        let mut doc = OpenDocument {
+            id: id.clone(),
+            key: DocumentKey {
+                project_id,
+                workspace_id,
+                scope,
+                relative_path: relative.to_string_lossy().into_owned(),
+            },
+            workspace_root: PathBuf::new(),
+            buffer: DocumentBuffer::new(initial_text),
+            base_digest,
+            dirty: false,
+            conflicted: false,
+            readers: HashMap::new(),
+            writer: None,
+            recent: HashMap::new(),
+            operation: Arc::new(Mutex::new(())),
+        };
+        attach(&mut doc, client_id, writable)?;
+        let lease = doc.writer.as_ref().map(|(_, lease)| lease.clone());
+        let snapshot = doc.snapshot(client_id);
+        self.by_id.insert(id.clone(), Arc::new(Mutex::new(doc)));
+        self.by_key.insert(key_string, id);
+        Ok((snapshot, lease))
+    }
     /// Whether any document for `project_id` is currently attached to
     /// `relative_path` under `scope`.
     ///
@@ -335,7 +423,7 @@ impl DocumentService {
         Ok(doc.snapshot(client))
     }
 
-    /// M003: read the completion binding for one attachment id.
+    /// Read the completion binding for one attachment id.
     ///
     /// Returns `None` for an unknown id. The caller — the completion
     /// handler — still verifies the attachment's workspace against the
@@ -353,10 +441,10 @@ impl DocumentService {
         })
     }
 
-    /// M003: record that `revision` of `id` was delivered to the language
+    /// Record that `revision` of `id` was delivered to the language
     /// server. Called only from the managed-document push path on success.
     ///
-    /// M006: raise-only. A push that finishes late for an older revision must
+    /// Raise-only. A push that finishes late for an older revision must
     /// not lower a witness a newer push already recorded; the witness is the
     /// newest revision the server provably has.
     pub fn record_lsp_synced(&self, id: &str, revision: u64) {
@@ -366,7 +454,7 @@ impl DocumentService {
             .or_insert(revision);
     }
 
-    /// M003: forget the sync witness for `id`. Called when a push fails and
+    /// Forget the sync witness for `id`. Called when a push fails and
     /// when the document is evicted, so a stale revision can never later
     /// read as synchronized.
     ///
@@ -482,7 +570,10 @@ impl DocumentService {
             {
                 doc.writer = None;
             }
-            let evict = !doc.dirty && doc.readers.is_empty() && doc.writer.is_none();
+            let evict = !doc.dirty
+                && doc.readers.is_empty()
+                && doc.writer.is_none()
+                && doc.key.scope != DocumentScope::CommitMessage;
             if evict {
                 let key = doc.key.to_key_string();
                 drop(doc);
@@ -873,7 +964,11 @@ impl DocumentService {
         let mut remove = Vec::new();
         for item in self.by_id.iter() {
             let doc = item.value().lock().await;
-            if !doc.dirty && doc.readers.is_empty() && doc.writer.is_none() {
+            if !doc.dirty
+                && doc.readers.is_empty()
+                && doc.writer.is_none()
+                && doc.key.scope != DocumentScope::CommitMessage
+            {
                 remove.push((item.key().clone(), doc.key.clone()));
             }
         }

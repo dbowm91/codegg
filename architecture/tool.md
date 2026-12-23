@@ -78,6 +78,18 @@ and deterministic joins. New callers should prefer typed `AgentRunId` values,
 inspection paths for older clients. Child completion still requires explicit
 parent-side integration when a worktree produced a commit.
 
+The `task` tool also exposes the group-scoped workstream claim lifecycle. A
+parent uses `claim` for an advisory responsibility label (default one-hour
+lease, maximum 24 hours) and may attach up to 32 same-group claim/run
+prerequisites in the same transaction. Version/generation-fenced claim actions
+release or adjust it. A child can complete, block, or unblock only the
+claim owned by its bound run; `board` may use `mine_only: true` to return
+only that actor's claims. A short note (maximum 512 characters) records status
+only: it is not instruction text. An optional document-path/anchor reference
+is stored opaquely and is not resolved by the claim tool. Expiry never
+automatically reaps a claim while its owning run is live; instructions remain
+in the linked corpus document rather than in a claim note.
+
 ## Where It Lives
 
 ```
@@ -313,6 +325,7 @@ pub trait Tool: Send + Sync {
     fn description(&self) -> &str;
     fn parameters(&self) -> serde_json::Value;
     async fn execute(&self, input: serde_json::Value) -> Result<String, ToolError>;
+    fn remote_class(&self) -> RemoteToolClass;
 
     fn category(&self) -> ToolCategory { ToolCategory::Mutating }
     fn set_available_tools(&mut self, _tools: Vec<String>) {}
@@ -337,6 +350,14 @@ pub trait Tool: Send + Sync {
 experiment (`crate::tool_advisor::causal_frontier`). A `None` means "not
 causally classifiable", never "forbidden"; pilot native tools override it with
 `native_causal_contract(...)`.
+
+`remote_class()` is required: every `Tool` declares exactly one
+`RemoteToolClass` (`src/tool/remote.rs`: `Forwarded`, `ForwardedProcess`,
+`CoordinatorOnly`, `PerTarget`, `MustRefuse`) and there is no default, so an
+unclassified tool fails to compile; `scripts/check_remote_tool_classification.py`
+independently verifies production declarations and its `--self-test` runs in
+`scripts/verify.sh` and CI. See `architecture/remote-workspace.md` for the
+proxy registry and R005 remote execution contract.
 
 ### ToolCategory
 
@@ -468,9 +489,9 @@ advertised):
 | **verify** | Core | `verify.rs` | Bounded Cargo `check`/`build`/`lint`/`typecheck`/`format_check`/`auto` facade delegating through `BashTool`. Takes no command/package/path field. |
 | **read** | Core | `read.rs` | Read file contents with line numbers. Images/PDFs as base64. |
 | **write** | Core | `write.rs` | Create or overwrite files with auto-formatting. |
-| **edit** | Core | `edit.rs` | Surgical search-and-replace with 8 matching strategies. |
-| **glob** | Core | `glob.rs` | Find files matching patterns relative to the validated search directory (gitignore-compliant); results are canonical paths. |
-| **grep** | Core | `grep.rs` | Regex content search with bounded workers and path-ordered output. |
+| **edit** | Core | `edit.rs` | Surgical search-and-replace with 8 matching strategies; success labels the affected span as matched lines, separately from old/new line counts. |
+| **glob** | Core | `glob.rs` | Find files matching patterns relative to the validated search directory (gitignore-compliant); `*` matches within one path segment and `**` matches recursively. Sorted canonical-path pages default to 200 results (max 1000), cap output at 16 KiB, and use zero-based `offset`/`next_offset` continuation. |
+| **grep** | Core | `grep.rs` | Regex content search with bounded workers and path-ordered output; rendered lines (including context) page by zero-based `offset`/`next_offset` with default limit 200 (max 1000) and a 16 KiB output cap. Internal walk/result caps are reported separately from page continuation. |
 | **list** | Core | `list.rs` | Directory tree listing, limited to 300 files. |
 | **task** | Core | `task.rs` | Spawn subagents. Supports spawn/get actions. |
 | **webfetch** | Core | `webfetch.rs` | URL content fetching via search_backend dispatch. |
@@ -515,7 +536,7 @@ Registered only when `[search].backend = "eggsearch"` (evidence enabled).
 |------|------|-------------|
 | **repo_search** | `repo_search.rs` | Search repositories via eggsearch. |
 | **repo_fetch** | `repo_fetch.rs` | Fetch repository file content via eggsearch. |
-| **repo_map** | `repo_map.rs` | Get repository directory structure. |
+| **repo_map** | `repo_map.rs` | Get repository directory structure; the local-tree fallback reports `filtered_by` and supports `include_ignored`. |
 | **security_search** | `security_search.rs` | Search security advisories (CVE/GHSA/OSV). |
 | **research_search** | `research_search.rs` | Search academic/research sources. |
 | **batch_fetch** | `batch_fetch.rs` | Fetch tagged web or repository items. |
@@ -598,6 +619,51 @@ path_normalize, text_security_inspect.
 
 **Deferred (5):** text_inspect, config_preflight, identifier_inspect,
 structured_data_compare, text_fingerprint.
+
+### Browser tools
+
+`ToolRegistry::with_options` in `src/tool/mod.rs` registers `BrowserTool` and
+`BrowserActTool` with the loaded `BrowserConfig`. `BrowserTool::run` in
+`src/browser/tools.rs` implements the read-only inspection and screenshot
+actions; `BrowserActTool::run` implements the mutating page actions and the
+workspace-contained file upload. Both admit through `admit_tool_process`, and
+`src/tool/process_capability.rs` classifies `browser` and `browser_act` as
+`Spawns(ProcessKind::ManagedProcess)`.
+
+The browser process is **session-owned, not request-scoped**. `get_session` in
+`src/browser/session.rs` stores a `BrowserSession` in the session-keyed
+`SESSIONS` map; `BrowserSession::start` requests a persistent child from
+`ManagedProcessService`, and `shutdown` and `spawn_idle_reaper` terminate it.
+Each session's profile is a `session-`-prefixed `tempfile::TempDir` inside
+`browser-profiles` under the local data directory (`dirs::data_local_dir()`,
+falling back to `dirs::data_dir()`), outside any checkout.
+
+`EgressPolicy::check` in `src/browser/policy.rs` validates the requested
+top-level URL, refuses metadata-address literals, and applies the public or
+local-only host policy; every `open` action calls it, an agent-supplied URL
+included. It is not a network firewall: DNS answers, redirect destinations and
+subresource requests are not filtered, so a redirect target is never re-checked
+by `EgressPolicy`.
+
+`PINNED_SHELL` in `src/browser/provision.rs` pins Chrome for Testing
+`158.0.8127.107` for `mac-arm64` at SHA-256
+`9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7`.
+`install` downloads the pinned archive, verifies that digest before extraction
+and retains the archive for resolution-time verification; it refuses on any
+other platform and never downloads an unverified binary.
+
+### Browser review actions
+
+The browser review path separates measurement from deterministic classification.
+`classify_overflow` and `review_report` in `src/browser/review.rs` operate on
+recorded values without session access or I/O. `BrowserTool::review` in
+`src/browser/tools.rs` reads an already-open page and, for `audit`, returns
+screenshot attachments with the report. `ViewportReport.screenshot_attachment`
+holds the attachment name, not a durable artifact handle, and
+`ViewportReport.screenshot_withheld` holds the reason a viewport carries no
+attachment: a viewport whose screenshot would exceed the per-result
+attachment cap still produces its report, with no attachment and that reason,
+so an absent attachment is never silent.
 
 ## ToolRegistry
 
@@ -805,15 +871,46 @@ The resolved config is stashed on `ToolRegistry.integrated_config` and
 consumed by `with_options()`, `build_report()`, and subagent
 construction (`worker.rs`).
 
+### Remote proxy registries (R005)
+
+`ToolRegistry` has a `remote_attachment: Option<RemoteAttachmentIdentity>`
+field, populated only by
+`ToolRegistry::into_remote_registry(&RemoteAttachment)`. `is_remote()` and
+`remote_attachment()` expose that state. Conversion:
+
+- replaces each `Forwarded` / `ForwardedProcess` tool with a `RemoteProxyTool`
+  built from the node-reported descriptor (name, description, parameters,
+  category, class and contract must match the coordinator's declaration, or
+  conversion returns a typed `RemoteRegistryError`);
+- keeps `CoordinatorOnly` tools local;
+- replaces `PerTarget` and `MustRefuse` tools with hidden `RemoteRefusalTool`
+  stubs that preserve metadata and return a typed `ToolError::Disabled` reason;
+- clears the local default working directory so no remote-relative path is
+  rewritten against a coordinator path.
+
+`RemoteProxyTool` forwards arguments unchanged to the node `invoke` method and
+never touches local disk. Every forwarded call still crosses `ToolBroker`
+(see `architecture/tool_broker.md`), which skips the local `ctx.cwd.is_dir()`
+check only for a remote registry. On a closed connection during an in-flight
+invoke the proxy reconnects through the attachment's reconnector, checks
+`invoke_status`, and reissues the same invocation id only when the node still
+reports it `running`; a lost invocation is a typed network failure, never a
+second execution.
+
 ### execute_capture (Central Execution Path)
 
 `ToolRegistry::execute_capture(name, input, ctx)` at
 `src/tool/mod.rs:1701-1733` is the central execution path for native
 tools. It calls `Tool::execute_structured()` internally, populates
 a fallback `ToolProvenance::legacy(...)` for tools that do not override
-it, and records provenance via `tracing::debug!`. The returned
-`StructuredToolResult` is collapsed to `structured.output` for the
-model — identical to the legacy `execute()` path.
+it, and records provenance via `tracing::debug!`. `StructuredToolResult.output`
+remains the tool text; typed `ToolAttachment` values are separate, and their
+payload field is skipped by serialization. `ReadTool::execute_structured`
+returns image/PDF attachments alongside concise text. The agent media-preparation
+path stores supported payloads by artifact handle and inserts provider-facing
+media after tool replies; `Unknown` and `Unsupported` capability values withhold
+the attachment and append a notice. Durable transcript/projection replay is not
+yet connected to these media handles.
 
 MCP tools (`mcp__server__tool`) dispatch through
 `McpService::call_tool` and are not funnelled through `execute_capture`.
@@ -926,7 +1023,12 @@ scripts ran in the daemon's launch directory.
 
 The `test` tool reports its verdict through a `CODEGG_VALIDATION_RESULT`
 marker. The runner's own verdict travels in the summary: a run that selected
-zero tests formats `no_tests: …` into it, and the tool reads that prefix.
+recognized Rust or Python output with zero tests formats `no_tests: …` into
+the summary, and the tool reads that prefix. Unrecognized/generic output is not
+evidence that no tests were selected. The report carries
+`TestStatus::NoTests` (serialized as `no_tests`) and renders `No tests
+selected.`; it never presents the run as passed. Scheduler completion still
+describes the process lifecycle, not a test pass.
 
 That only works while the summary *is* the runner's. When the scheduler cannot
 recover it — the durable-state fallback in `wait_for_completion`, which
@@ -1114,6 +1216,31 @@ reconciliation without replay, and cancellation during backoff.
 
 ## Source Verification
 
+Verified 2026-12-04 for tool media against `ToolAttachment` and `StructuredToolResult`
+in `src/tool/backend.rs`, `ReadTool::execute_structured` in `src/tool/read.rs`,
+`prepare_tool_attachments`, `append_withheld_notice` and `media_user_message` in
+`src/agent/media.rs`, and the main/follow-up media insertion paths.
+
+Verified 2026-12-04 for the browser review actions against `classify_overflow`
+and `review_report` in `src/browser/review.rs`, `BrowserTool::run` and
+`BrowserTool::review` in `src/browser/tools.rs`, `ViewportReport::screenshot` in
+`src/browser/review.rs`, and `prepare_tool_attachments` in `src/agent/media.rs`.
+
+Verified 2026-12-05 for the egress and review-report wording against
+`EgressPolicy::check` in `src/browser/policy.rs`, the `open` arm of
+`BrowserTool::run` and `BrowserTool::review` in `src/browser/tools.rs`, and
+`ViewportReport::screenshot_attachment` and `::screenshot_withheld` in
+`src/browser/review.rs`.
+
+Verified 2026-12-04 for the browser tool, session, egress and pin contract against
+`ToolRegistry::with_options` in `src/tool/mod.rs`, `BrowserTool::run`,
+`BrowserActTool::run` and `MAX_SCREENSHOT_BYTES` in `src/browser/tools.rs`,
+`get_session`, `BrowserSession::start`, `shutdown`, `spawn_idle_reaper`,
+`browser_profile_dir` and `egress_policy` in `src/browser/session.rs`,
+`EgressPolicy::check` and the module doc in `src/browser/policy.rs`,
+`PINNED_SHELL` in `src/browser/provision.rs`, and the `browser` / `browser_act`
+classification in `src/tool/process_capability.rs`.
+
 Verified 2026-10-23 against source. The registration counts in this document
 were re-derived from `src/tool/mod.rs` and reconciled with the
 `architecture/overview.md` "Verified counts" table (measured 2026-10-23),
@@ -1222,3 +1349,17 @@ tool it replaces (`lsp`, `lsp_read`, `security`) and `UnrootedTool` forwards
 its inner tool's name. Re-measure with `python3 scripts/measure_overview_counts.py`;
 the method and the correction history are in
 [count_audit_history.md](count_audit_history.md).
+
+## Source verification
+
+2026-12-05 — checked `src/tool/grep.rs::GrepTool::execute` and `render_grep_page`, `src/tool/edit.rs::EditTool::execute`, `src/tool/glob.rs::GlobTool::execute` and `render_glob_page`, plus `src/tool/repo_map.rs::RepoMapTool::local_tree_fallback`; grep and glob use bounded zero-based pages, edit labels the affected span as matched lines, and the local tree discloses active ignore filters and honors `include_ignored` without treating filtering as truncation.
+
+2026-12-06 — checked `src/test_runner/types.rs::TestStatus`, `src/test_runner/parse.rs::TestParseState::is_no_tests`, `src/test_runner/runner.rs::build_report` and `persist_to_run_store`, `src/test_runner/report.rs::format_test_report_with_cap`, and `src/test_runner/projection.rs::format_report_body`; recognized zero-test output has a distinct `no_tests` report status and headline.
+
+2026-12-06 — checked `src/tool/glob.rs::GlobTool::execute`; `GlobBuilder::literal_separator` keeps `*` segment-local while `**` remains recursive.
+
+2026-12-17 — checked `src/tool/list.rs::ListTool::execute` and `count_ignored_list_entries`, `src/tool/glob.rs::GlobTool::execute` and `count_ignored_glob_matches`, and `src/tool/repo_map.rs::RepoMapTool::local_tree_fallback`; all three skip `.git` and `.codegg` by default via `is_internal_discovery_name` and include them with `include_ignored:true`, and `repo_map` reports `internal` in `filtered_by`.
+
+2026-12-17 — checked the WP C iteration-5 tool correctives. `src/python_script/tool.rs::python_submission_key` and `build_python_request` thread the session id and per-invocation key, `crates/codegg-core/src/jobs/mod.rs::JobPayload::Python` carries the optional `submission_key`, `src/scheduler/submission.rs::payload_matches_submission_key` matches it with the legacy fallback, and `src/tool/mod.rs` wires `options.session_id`; `src/workspace_cache.rs::ensure_codegg_gitignore` writes the self-ignoring `.codegg/.gitignore` from `gc_workspace_caches`, and `src/tool/broker.rs::register_artifacts` redacts artifacts before persistence. `src/test_runner/resolve.rs` resolves Python tests to `python3 -m pytest`, `src/test_runner/custom.rs::CUSTOM_COMMAND_ALLOWLIST` accepts the module forms, and `src/tool/verify.rs` names its Cargo-only resolver. `src/tool/deterministic.rs` applies the noise filter to `text_inspect`, drops ASCII-only single-character confusables, and returns `config_yaml_unsupported_result` as `success:true`/`ok:true`. `src/tool/apply_patch.rs`, `src/tool/edit.rs`, `src/tool/write.rs` and `src/tool/util.rs::directory_target_error` reject empty `old_string` and directory targets with actionable errors before any write. `src/tool/disclosure.rs::PLAN_ALLOWED` includes `git_query`, `src/tool/bash.rs::BashTool::description` states POSIX `sh`, `src/tool/bash/policy.rs::outside_workspace_warning` skips interpreter paths and quoted literal text, and `src/tool/bash/process.rs::partial_timeout_report` emits `timed_out` plus stdout/stderr truncation labels. `src/tool/session_working_directory.rs` returns `applies_to: later_turns` with a note, and `src/tool/repo_map.rs::local_tree_fallback` leads with a fallback line and reports `fallback: local` and `remote_status: no_native_tree`.
+
+2026-12-20 — checked R005 remote tool classification and proxy registries against `src/tool/mod.rs::Tool::remote_class` and `ToolRegistry::into_remote_registry`, `src/tool/remote.rs::{RemoteToolClass,RemoteProxyTool,RemoteRefusalTool}`, `src/tool/broker.rs` remote-registry cwd check, and `scripts/check_remote_tool_classification.py`.

@@ -1,0 +1,217 @@
+{
+  "assertions": [
+    {
+      "assertion": "the connect notice names the connection",
+      "detail": "                                                                   \u2502                            \u2502\n\u2502 bg 1   workspace  build  default  interactive \u00b7 workspace-write  tasks 1                                        \u21930 \u21910 \u2502                            \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n",
+      "ok": false
+    },
+    {
+      "assertion": "the notice paints no escape debris",
+      "detail": 0,
+      "ok": true
+    },
+    {
+      "assertion": "the notice paints its endpoint once",
+      "detail": 1,
+      "ok": true
+    },
+    {
+      "assertion": "the notice is clean at 240x45",
+      "detail": "                      \u21930 \u21910 \u2502                            \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n",
+      "ok": true
+    },
+    {
+      "assertion": "two same-kind connections are named apart",
+      "detail": "                                                                                                                  \u2502                            \u2502\n\u2502[INS] [build][LLM]  \u276f                                                                                                  \u2502                            \u2502\n\u2502Ask anything\u2026                                                                                                          \u2502                            \u2502\n\u2502                                                                                                                       \u2502                            \u2502\n\u2502 bg 1   workspace  build  default  interactive \u00b7 workspace-write  tasks 1                                        \u21930 \u21910 \u2502                            \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n",
+      "ok": false
+    },
+    {
+      "assertion": "the picker names both at 240x45",
+      "detail": "                                                                                       \u2502                            \u2502\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                                                                                                                           \u21930 \u21910 \u2502                            \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n",
+      "ok": true
+    },
+    {
+      "assertion": "two active connections of one kind exist",
+      "detail": [
+        {
+          "display_name": "alpha",
+          "id": "037b207f-3d69-45c4-8267-f1d563718503",
+          "provider_kind": "openai",
+          "revision": 1,
+          "state": "active"
+        },
+        {
+          "display_name": "beta",
+          "id": "223e5d37-68ab-4149-bd2c-c46c08c9b519",
+          "provider_kind": "openai",
+          "revision": 1,
+          "state": "active"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "assertion": "the first turn completes",
+      "detail": " anything\u2026                                                                                                          \u2502[project] documentation     \u2551\n\u2502                                                                                                                       \u2502    Keeping AGENTS.md, READ\u2026\u2551\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                              \u21935 \u21912 0% \u2502[project] git               \u2551\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2551\n",
+      "ok": true
+    },
+    {
+      "assertion": "the turn pins the session to a connection",
+      "detail": [
+        {
+          "id": "d6b030a2-dfcb-4791-b43a-bbaa40c80f1f",
+          "model_catalog_revision": "c66377de901291029ff416c8a08074461afad17fea24622c314a7ac2694c18a3",
+          "provider_connection_id": "037b207f-3d69-45c4-8267-f1d563718503",
+          "provider_connection_revision": 1
+        }
+      ],
+      "ok": true
+    },
+    {
+      "assertion": "the re-key notice names alpha",
+      "detail": "                                                                   \u2502    Keeping AGENTS.md, READ\u2026\u2551\n\u2502 bg 1   workspace  build  default  interactive \u00b7 workspace-write  tasks 1                                     \u21935 \u21912 0% \u2502[project] git               \u2551\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2551\n",
+      "ok": true
+    },
+    {
+      "assertion": "the pinned session runs again after a re-key",
+      "detail": "              \u2502[project] core              \u2551\n\u2502[INS] [build][LLM]  \u276f                                                                                                  \u2502    Core facade and transpo\u2026\u2551\n\u2502Ask anything\u2026                                                                                                          \u2502[project] documentation     \u2551\n\u2502                                                                                                                       \u2502    Keeping AGENTS.md, READ\u2026\u2551\n\u2502 bg 1   workspace  build  default  interactive \u00b7 workspace-write  tasks 1                                     \u21935 \u21912 0% \u2502[project] git               \u2551\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2551\n",
+      "ok": true
+    },
+    {
+      "assertion": "the superseded row is retired",
+      "detail": [
+        {
+          "display_name": "alpha",
+          "id": "037b207f-3d69-45c4-8267-f1d563718503",
+          "provider_kind": "openai",
+          "revision": 2,
+          "state": "disabled"
+        },
+        {
+          "display_name": "beta",
+          "id": "223e5d37-68ab-4149-bd2c-c46c08c9b519",
+          "provider_kind": "openai",
+          "revision": 1,
+          "state": "active"
+        },
+        {
+          "display_name": "alpha",
+          "id": "f9fbd867-3666-4c95-b796-f71a4461f327",
+          "provider_kind": "openai",
+          "revision": 1,
+          "state": "active"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "assertion": "the pin moved to the replacement",
+      "detail": [
+        {
+          "id": "d6b030a2-dfcb-4791-b43a-bbaa40c80f1f",
+          "model_catalog_revision": "c66377de901291029ff416c8a08074461afad17fea24622c314a7ac2694c18a3",
+          "provider_connection_id": "f9fbd867-3666-4c95-b796-f71a4461f327",
+          "provider_connection_revision": 1
+        }
+      ],
+      "ok": true
+    },
+    {
+      "assertion": "the post-rotation turn spent the replacement credential",
+      "detail": [
+        "Bearer alpha-lane-key",
+        "Bearer alpha-lane-key"
+      ],
+      "ok": false
+    },
+    {
+      "assertion": "the pre-rotation turn spent the original credential",
+      "detail": [
+        "Bearer alpha-lane-key",
+        "Bearer alpha-lane-key"
+      ],
+      "ok": true
+    }
+  ],
+  "binary": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg",
+  "binary_mtime": "2026-12-09T08:49:11.535814+00:00",
+  "captured_at": "2026-12-09T08:50:42.472243+00:00",
+  "connections_after": [
+    {
+      "display_name": "alpha",
+      "id": "037b207f-3d69-45c4-8267-f1d563718503",
+      "provider_kind": "openai",
+      "revision": 2,
+      "state": "disabled"
+    },
+    {
+      "display_name": "beta",
+      "id": "223e5d37-68ab-4149-bd2c-c46c08c9b519",
+      "provider_kind": "openai",
+      "revision": 1,
+      "state": "active"
+    },
+    {
+      "display_name": "alpha",
+      "id": "f9fbd867-3666-4c95-b796-f71a4461f327",
+      "provider_kind": "openai",
+      "revision": 1,
+      "state": "active"
+    }
+  ],
+  "connections_before": [
+    {
+      "display_name": "alpha",
+      "id": "037b207f-3d69-45c4-8267-f1d563718503",
+      "provider_kind": "openai",
+      "revision": 1,
+      "state": "active"
+    },
+    {
+      "display_name": "beta",
+      "id": "223e5d37-68ab-4149-bd2c-c46c08c9b519",
+      "provider_kind": "openai",
+      "revision": 1,
+      "state": "active"
+    }
+  ],
+  "frames": [
+    "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T085015Z/a4-connect-alpha-150x45.png",
+    "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T085015Z/a4-connect-beta-240x45.png",
+    "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T085015Z/a4-models-150x45.png",
+    "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T085015Z/a4-models-240x45.png"
+  ],
+  "lane": "A002/A003/A004 acceptance",
+  "pins_after": [
+    {
+      "id": "d6b030a2-dfcb-4791-b43a-bbaa40c80f1f",
+      "model_catalog_revision": "c66377de901291029ff416c8a08074461afad17fea24622c314a7ac2694c18a3",
+      "provider_connection_id": "f9fbd867-3666-4c95-b796-f71a4461f327",
+      "provider_connection_revision": 1
+    }
+  ],
+  "pins_before": [
+    {
+      "id": "d6b030a2-dfcb-4791-b43a-bbaa40c80f1f",
+      "model_catalog_revision": "c66377de901291029ff416c8a08074461afad17fea24622c314a7ac2694c18a3",
+      "provider_connection_id": "037b207f-3d69-45c4-8267-f1d563718503",
+      "provider_connection_revision": 1
+    }
+  ],
+  "provider": "127.0.0.1 loopback OpenAI-compatible deterministic stub",
+  "run_dir": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T085015Z",
+  "stub_requests": [
+    {
+      "at": "2026-12-09T08:50:37.893527+00:00",
+      "authorization": "Bearer alpha-lane-key",
+      "event": "completion",
+      "model": "gpt-4o-mini"
+    },
+    {
+      "at": "2026-12-09T08:50:38.128339+00:00",
+      "authorization": "Bearer alpha-lane-key",
+      "event": "completion",
+      "model": "gpt-4o-mini"
+    }
+  ]
+}

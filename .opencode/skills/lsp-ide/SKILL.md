@@ -13,11 +13,35 @@ capability-gated requests. Keep the TUI and other frontends as consumers of
 typed CodeGG operations rather than adding direct language-server processes
 or transport-specific parsing to a renderer.
 
-Language-to-server resolution is derived from the server definitions' declared
-languages; add support in that registry rather than maintaining a parallel map.
-For files with extensions, the daemon uses server extension claims and preserves
-ambiguity when several warm servers claim one. For extension-less recognized
-names such as `Dockerfile`, it uses the shared language detector and mapping.
+**A read is a project fact (ADR-0088).** The read and completion DTOs carry
+`project_id` and `workspace_id`; the daemon resolves the exact workspace,
+then the project's bound root, then a turn-scoped caller's session row. Do
+not reintroduce a session requirement — the `/lsp` commands carry the same
+locators — and never make a read start a server:
+the warm-up is `DocumentOpen`'s publication.
+
+Publish on the root the read will resolve. The client key is
+`{root}:{server_id}`, so pass the workspace's canonical root to
+`get_or_create_client_at_root` / `set_managed_document_at_root` /
+`set_managed_document_interactive_at_root` / `schedule_managed_document_change(root, …)`
+rather than letting the service derive a second root: a second guess warms one
+key and the read resolves another, and the read finds the server cold with no
+error to point at. The path-only forms stay for a caller that holds a file and
+no workspace. `find_project_root` starts at the file's directory (a file is
+never a root) and returns `None` for a path that does not exist, so a caller
+refuses instead of launching a server somewhere unrelated. A configured
+`command` is a name: resolve it on PATH before the spawn, and refuse an
+unresolvable one with the command and the fix named.
+
+Configured services build one immutable `LanguageCatalog` via
+`src/lsp/mod.rs::configured_service_at_root`; use it for detection, roots, and
+server bindings. The owned `LspLaunchSpec` carries file-type/language-ID rules
+to the client for `didOpen` and restarts. See `architecture/lsp.md`.
+
+For editor reads with extensions, the daemon still uses warm server extension
+claims and preserves ambiguity when several warm servers claim one. For
+extension-less recognized names such as `Dockerfile`, it uses the shared
+language catalog.
 
 Before changing behavior, read `architecture/lsp.md`,
 `architecture/tui.md`, and `architecture/client.md`. Check the active LSP
@@ -59,30 +83,21 @@ away. Warm-only is structural, not a pre-gate check: every daemon read path
 goes through a `*_for_warm_client` entry point, and any new operation must have
 one, or it will resolve a client of its own and can start a server.
 
-The native TUI editor uses F2 for diagnostics, F3 for hover, F4 for
-definition, F5 for references, F6 for document symbols, and F7 for workspace
-symbol search. These are existing `LspDiagnosticsGet`/`LspReadGet` operations;
-bind results to the active editor identity and generation. M013 added the
-Helix leaves on top: `space k` hover, `space s` document symbols, `space S`
-workspace symbols, `space d` diagnostics, `space h` and `gr` references,
-`gd` definition, `gi` implementation. A leaf that cannot run says so in the
-status row rather than doing nothing. M015 added the two **preview** leaves:
-`space r` previews renaming the symbol under the cursor — the new name is
-collected on the `:` line, the same line the editor's other argument-taking
-commands use — and `=` previews what formatting would change. M016 gave both
-previews a way to become an edit: a complete preview carries the material the
-apply path consumes, and the chord opens the **change review** on it, where
-`[a]pply` writes it and `Esc` rejects it. A preview that cannot be applied
-(truncated, empty, too large) stays a preview and says so. M017 added the third
-preview leaf, `space a`: it asks the server what code actions it would offer
-at the cursor, **once**, and works out each action's own diff locally. A code
-action is a *choice*, so the LSP panel is the picker — `j`/`k` move and `Enter`
-opens the change review on the selected action. An action the server attached
-a **command** to is never applied here, even one that also carries an edit:
-the LSP specification applies an action's edit *and then* its command, and
-applying half of an action is not applying it. The panel says which actions
-cannot be applied and why; the reason is per action, because one action in a
-list can be command-only while the one beside it is perfectly applicable.
+The native TUI editor uses F2 diagnostics, F3 hover, F4 definition, F5
+references, F6 document symbols and F7 workspace symbols — existing
+`LspDiagnosticsGet`/`LspReadGet` operations, bound to the active editor
+identity and generation. Helix leaves: `space k` hover, `space s` document
+symbols, `space S` workspace symbols, `space d` active-file diagnostics,
+`space D` the bounded workspace diagnostics view backed by the existing project
+pull/stream, `space h`/`gr` references, `gd` definition, `gy` type definition,
+`gi` implementation, `space r` rename preview
+(the new name comes from the `:` line), `=` format preview, `space a` code
+actions. A leaf that cannot run says so in the status row. A complete preview
+opens the **change review** on its chord (`[a]pply` writes, `Esc` rejects); a
+truncated, empty or oversized one stays a preview. Code actions are a
+*choice*, so the panel is the picker. An action carrying a **command** is
+never applied here, even with an edit: the specification applies the edit
+*and then* the command.
 
 **The write path is the daemon's, and it is ADR-0008's.** ADR-0008 is accepted
 and owns it: `CoreRequest::LspPreviewApply` is authorized `via_session` +
@@ -95,9 +110,24 @@ constructed (`scripts/check_tui_editor_apply_path.py` enforces that). Nothing
 is registered: `apply_preview` recomputes the digest over the request's own
 patches, so a candidate altered in transit fails the check. Do not describe
 this as a missing ADR, and do not add a second apply path.
+The **read-back** is the project's (ADR-0089): the session is provenance and
+`preview_id` is guessable, so the scope authorization resolves is the
+isolation. `CoreRequest::LspPreviewRead` is `direct_project` + `file.read`
+(the sixth descriptor there); `/review <preview-id>` builds it. Never key the
+handle on the session or read it back on id alone.
 Semantic tokens are only a presentation overlay for the exact controller
 revision that was queried; malformed UTF-16 ranges, overlap, unsupported types,
 or revision changes fall back to plain text.
+
+Diagnostics stay current for a **bound local workspace with no chat session**
+as well as for a live session; a session-less update carries an empty
+`session_id` and routes by `project_id` (`workspace_diagnostics_target` in
+`src/core/daemon_lsp.rs`). Semantic-token refresh is ambient and waits while
+a panel is open or a read is in flight (`request_editor_semantic_tokens`,
+`read_opens_panel`, `apply_semantic_read` in `crates/codegg-tui/src/`).
+Diagnostic newlines render as spaces (`single_line_diagnostic_message`),
+hover markdown as plain rows (`hover_lines`), and narrow panels use a compact
+title (`EditorWidget::lsp_panel_title`).
 
 For location DTOs, preserve display `path` separately from optional
 `workspace_relative_path`. Only the daemon derives this locator after
@@ -118,6 +148,10 @@ fails. Never accept profile selection from an LSP client payload.
 
 Use the root package's `lsp-test-support` feature and its
 `codegg-lsp-test-server` harness for deterministic integration scenarios.
+The read-delivery family needs its fake server built first:
+`cargo build -p codegg --features lsp-test-support --bin codegg-lsp-test-server`,
+then `cargo test -p codegg-tui --features lsp-test-support --test lsp_test_support`
+(one member: `-- lsp_read_delivery_m013`).
 The `egglsp` crate also builds a separate `egglsp-test-server` binary; they
 are distinct targets. Real-server tests require separately installed servers
 and are excluded from default workspace sweeps; follow the exact feature
@@ -142,44 +176,4 @@ separately planned edit contract authorizes mutation.
 
 ## Source verification
 
-Verified 2026-10-27 against `crates/egglsp/src/server.rs`,
-`crates/egglsp/src/bin/`, `crates/egglsp-test-server/src/main.rs`,
-`src/lsp/`, `src/core/daemon_lsp.rs`, `src/tui/commands/change_review.rs`,
-`crates/codegg-protocol/src/core.rs`,
-`scripts/check_tui_editor_apply_path.py`, `Cargo.toml`, and `AGENTS.md`.
-
-Confirmed unchanged: `crates/egglsp` owning the implementation with
-`src/lsp/` as a thin shim (the shim holds `mod.rs`, `mutation.rs`,
-`semantic_context.rs`, the `hunk_nav*` modules, and `m004.rs` — no language
-server implementation); `CoreDaemon::start_lsp_diagnostics_driver`
-(`src/core/daemon_lsp.rs:1456`), called from `src/main.rs:4580,4860`;
-`build_apply_request` (`src/tui/commands/change_review.rs:77`) as the single
-place a `CoreRequest::LspPreviewApply` is built;
-`CoreRequest::LspPreviewApply` (`crates/codegg-protocol/src/core.rs:3530`);
-`scripts/check_tui_editor_apply_path.py` enforcing that single apply path;
-and the two distinct test-server binaries — `codegg-lsp-test-server` is the
-root package's `[[bin]]` behind `lsp-test-support`
-(`Cargo.toml:106-109`, path `crates/egglsp-test-server/src/main.rs`), while
-the `egglsp` package builds `egglsp-test-server` from `crates/egglsp/src/bin/`.
-
-No claim in this skill was contradicted by the current tree. The only changes
-are the addition of this note and of the missing `## See Also` section, which
-the skill's own intro pointed at (`architecture/lsp.md`, `architecture/tui.md`,
-`architecture/client.md`) but never listed under a `## See Also` heading.
-
-Verified the diagnostics stream contract against
-`crates/codegg-client/src/lsp.rs`, `src/tui/commands/editor.rs`,
-`src/tui/editor_lsp.rs`, `apps/desktop/src-tauri/src/document.rs`,
-`apps/desktop/src-tauri/src/lib.rs`, and `apps/desktop/src/editor/session.ts`:
-both frontends receive events before subscribing, perform an authoritative
-readiness pull, retain complete content on `NotReady`, clear on `Ready(empty)`,
-and resubscribe after loss. This is a stream cursor protocol; the snapshot
-does not carry a ready status.
-
-Not verified: the F2–F7 key bindings and the `space k` / `space s` /
-`space S` / `space d` / `space h` / `gr` / `gd` / `gi` / `space r` / `=` /
-`space a` chords are asserted by this skill but were **not** re-checked
-line-by-line against the TUI keymap in this pass — the TUI keymap lives in
-`src/tui/` and is owned by the `tui` skill's audit. Treat the chord list as
-authoritative only after reading the TUI editor's own keymap.
-
+Verified 2026-12-22 against `LanguageCatalog` and `resolve_launch_spec` in `crates/egglsp/src`, `configured_service_at_root` in `src/lsp/mod.rs`, `type_definition_for_warm_client` in `crates/egglsp/src/operations/navigation.rs`, `DiagnosticsTarget`, `workspace_diagnostics_target`, `diagnostics_targets` and `publish_changed_diagnostics` in `src/core/daemon_lsp.rs`, `projection_events_from_core` in `crates/codegg-core/src/projection_replay/publication.rs`, `service_editor_semantic_refresh`, `request_editor_semantic_tokens` and `read_opens_panel` in `crates/codegg-tui/src/commands/editor.rs`, `apply_semantic_read`, `single_line_diagnostic_message` and `hover_lines` in `crates/codegg-tui/src/editor_lsp.rs`, and `EditorWidget::lsp_panel_title` in `crates/codegg-tui/src/components/editor.rs`.

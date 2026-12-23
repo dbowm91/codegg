@@ -5,8 +5,10 @@ use crate::app::TuiCommand;
 use crate::async_cmd::spawn_registered_tui_task;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
+use codegg_protocol::projection::controller::ControllerApplyOutcome;
+use codegg_protocol::projection::event::ProjectionEnvelope;
 use codegg_protocol::projection::replay::{
-    ProjectionSnapshotBundle, ProjectionStreamKind, ProjectionSubscriptionId,
+    ProjectionSnapshotBundle, ProjectionStreamId, ProjectionStreamKind, ProjectionSubscriptionId,
 };
 
 pub(crate) struct PrimaryProjectionCompletion {
@@ -29,7 +31,7 @@ pub(crate) fn after_event(
     subscription_id: &ProjectionSubscriptionId,
     outcome: codegg_protocol::projection::controller::ControllerApplyOutcome,
 ) {
-    // M007-H (D3, D4): the derived state carries the daemon's published
+    // The derived state carries the daemon's published
     // answer; the frontend keeps no second copy of either.
     sync_derived_from_projection(app);
     if matches!(
@@ -69,7 +71,7 @@ pub(crate) fn after_event(
 
 /// Carry the daemon's published plan and test state into the derived state.
 ///
-/// M007-H (D3, D4): the read is from the **active** snapshot, because that
+/// The read is from the **active** snapshot, because that
 /// is the snapshot the primary subscription maintains for the session on
 /// screen.
 pub(crate) fn sync_derived_from_projection(app: &mut App) {
@@ -85,6 +87,14 @@ pub(crate) fn sync_derived_from_projection(app: &mut App) {
 
 pub(crate) fn bind_active_session(app: &mut App) {
     let active_session_id = app.active_session_id().map(str::to_owned);
+    let active_project_id = app.active_project_id().map(str::to_owned);
+    crate::commands::mcp_sidebar::refresh_for_session(app, active_session_id.clone(), false);
+    crate::commands::skills_sidebar::refresh_for_binding(
+        app,
+        active_session_id.clone(),
+        active_project_id,
+        false,
+    );
     if app.projection_client.primary_session_id() != active_session_id.as_deref() {
         // Rows are session-scoped. A missing new snapshot during a session
         // switch must not leave the previous session's children visible or
@@ -321,6 +331,46 @@ fn start_subscription_inner(
     );
 }
 
+/// Apply buffered envelopes that arrived before the replay snapshot landed.
+///
+/// Returns `true` when one of them requested a resync; the caller then rebuilds
+/// the subscription from an authoritative snapshot. Rejected envelopes are
+/// logged and the remaining buffered events keep draining, matching the live
+/// event path's disposition.
+fn apply_buffered_primary_envelopes(
+    app: &mut App,
+    subscription_id: &ProjectionSubscriptionId,
+    stream_id: &ProjectionStreamId,
+    tab_id: &str,
+    pending: Vec<ProjectionEnvelope>,
+) -> bool {
+    let mut resync_requested = false;
+    for envelope in pending {
+        let outcome =
+            app.apply_projection_envelope_on_stream(subscription_id, stream_id, tab_id, envelope);
+        match outcome {
+            ControllerApplyOutcome::ResyncRequested { reason, .. } => {
+                tracing::warn!(
+                    ?reason,
+                    "buffered primary projection envelope requested resync"
+                );
+                resync_requested = true;
+                break;
+            }
+            ControllerApplyOutcome::ScopeMismatch { .. } | ControllerApplyOutcome::Error(_) => {
+                tracing::warn!(
+                    ?outcome,
+                    "buffered primary projection envelope was rejected"
+                );
+            }
+            ControllerApplyOutcome::Applied { .. }
+            | ControllerApplyOutcome::Duplicate { .. }
+            | ControllerApplyOutcome::Reconciled { .. } => {}
+        }
+    }
+    resync_requested
+}
+
 pub(crate) fn apply_subscribed(app: &mut App, completion: PrimaryProjectionCompletion) {
     let PrimaryProjectionCompletion {
         request_id,
@@ -473,18 +523,112 @@ pub(crate) fn apply_subscribed(app: &mut App, completion: PrimaryProjectionCompl
                 .projection_client
                 .take_pending_envelopes(&subscription_id, &stream_id);
             let tab_id = tab_id.as_deref().unwrap_or("default");
-            for envelope in pending {
-                let _ = app.apply_projection_envelope_on_stream(
-                    &subscription_id,
-                    &stream_id,
-                    tab_id,
-                    envelope,
-                );
-            }
-            if overflowed {
-                tracing::warn!(%session_id, "primary projection pre-install buffer overflowed; rebuilding snapshot");
+            let resync_requested = apply_buffered_primary_envelopes(
+                app,
+                &subscription_id,
+                &stream_id,
+                tab_id,
+                pending,
+            );
+            if overflowed || resync_requested {
+                if overflowed {
+                    tracing::warn!(%session_id, "primary projection pre-install buffer overflowed; rebuilding snapshot");
+                }
                 start_subscription(app, project_id, session_id);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codegg::protocol::projection::event::{ProjectionEvent, ProjectionStreamScope};
+    use codegg::protocol::projection::replay::ProjectionStreamKind;
+    use codegg::protocol::projection::snapshot::SessionProjectionSnapshot;
+    use codegg_protocol::projection::replay::ProjectionStreamDescriptor;
+
+    fn install_session(
+        app: &mut App,
+        subscription_id: &ProjectionSubscriptionId,
+        stream_id: &ProjectionStreamId,
+    ) {
+        let descriptor = ProjectionStreamDescriptor {
+            stream_id: stream_id.clone(),
+            kind: ProjectionStreamKind::Session,
+            project_id: "proj".into(),
+            workspace_id: Some("ws".into()),
+            session_id: Some("sess".into()),
+            projection_version: 1,
+            retention_floor_seq: 0,
+            high_water_seq: 0,
+            latest_checkpoint_seq: None,
+        };
+        let snapshot = SessionProjectionSnapshot::empty("sess", "proj", "ws");
+        let outcome = app.projection_client.controller_mut().install_subscription(
+            subscription_id.clone(),
+            descriptor,
+            snapshot,
+        );
+        assert!(matches!(
+            outcome,
+            codegg_protocol::projection::controller::ControllerSubscribeOutcome::Subscribed { .. }
+        ));
+    }
+
+    fn envelope(seq: u64, protocol_version: u32) -> ProjectionEnvelope {
+        ProjectionEnvelope {
+            protocol_version,
+            event_seq: seq,
+            timestamp_ms: 0,
+            session_id: Some("sess".into()),
+            turn_id: None,
+            scope: ProjectionStreamScope::Session,
+            payload: ProjectionEvent::Diagnostic {
+                code: "test".into(),
+                message: "buffered".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn buffered_envelope_resync_is_propagated_not_dropped() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let subscription_id = ProjectionSubscriptionId::new("primary-buffered");
+        let stream_id = ProjectionStreamId::new("stream-buffered").expect("valid stream id");
+        install_session(&mut app, &subscription_id, &stream_id);
+
+        let resync = apply_buffered_primary_envelopes(
+            &mut app,
+            &subscription_id,
+            &stream_id,
+            "default",
+            vec![envelope(1, 2)],
+        );
+
+        assert!(resync, "a version mismatch must request a rebuild");
+        assert_eq!(app.projection_client.resync_request_count(), 1);
+    }
+
+    #[test]
+    fn buffered_envelope_for_unknown_subscription_is_rejected_without_resync() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let subscription_id = ProjectionSubscriptionId::new("unknown");
+        let stream_id = ProjectionStreamId::new("stream-unknown").expect("valid stream id");
+
+        let resync = apply_buffered_primary_envelopes(
+            &mut app,
+            &subscription_id,
+            &stream_id,
+            "default",
+            vec![envelope(1, 1)],
+        );
+
+        assert!(
+            !resync,
+            "a rejected envelope must not be reported as a resync"
+        );
+        assert_eq!(app.projection_client.resync_request_count(), 0);
+        assert!(app.projection_client.controller().snapshots().is_empty());
     }
 }

@@ -769,10 +769,14 @@ attributes.
   hosted lane's evidence while **no filesystem-enforcement backend is
   registered for Windows at all**, so no CI run could produce the missing
   evidence.
-- **Confirmed the fifteen mediated sinks.**
-  `CheckoutWriterSink` (`src/core/checkout_mediation.rs:41`) has exactly 15
+- **Confirmed the sixteen mediated sinks.**
+  `CheckoutWriterSink` (`src/core/checkout_mediation.rs:41`) has exactly 16
   variants, and `src/core/checkout_mediation.rs:251` names itself the live
-  owner of the `checkout_writer_refusal` audit action.
+  owner of the `checkout_writer_refusal` audit action. The sixteenth,
+  `WorkspaceFileMutation`, is the files-panel mutation family
+  (`CoreRequest::WorkspaceFileMutation`/`WorkspaceFileUndo`/`WorkspaceFileRedo`)
+  added by ADR-0101 and claimed by the manifest's
+  `module.daemon_workspace_files` root.
 - **The skill publication is one of them.** M007-I moved the publication of
   a validated skill proposal into the daemon, for **both** the project scope
   and the global scope. The project scope writes into the checkout's

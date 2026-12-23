@@ -1,13 +1,13 @@
-//! M005 C005 — the tool-layer contract for refusing a process launch.
+//! The tool-layer contract for refusing a process launch.
 //!
 //! # What this module is
 //!
-//! The C003 fence answers *"may this execution write, and under which
+//! The fence answers *"may this execution write, and under which
 //! permit?"*. It cannot answer *"may this execution start a process?"*,
 //! because a process's write set is not enumerable at the call site: the
 //! program decides, at runtime, what to touch.
 //!
-//! So the C005 contract is a **refusal**, not a permit. There is no
+//! So the contract is a **refusal**, not a permit. There is no
 //! "process permit" and no "settled / unproven" outcome, because there is no
 //! effect to settle: the refusal happens *before* a process exists, and a
 //! refused launch leaves nothing behind to account for.
@@ -272,8 +272,7 @@ pub async fn admit_process_for_context(
 ///
 /// A `None` policy is an execution that is not under the restricted shared
 /// profile — an ordinary single-user session, a CLI run, a test harness.
-/// There is no reservation to violate, so the launch is allowed, exactly as
-/// it was before this milestone.
+/// There is no reservation to violate, so the launch is allowed.
 ///
 /// The refusal is typed and carries the recovery path. It is deliberately
 /// *not* a [`codegg_core::error::ToolError::Permission`]: a permission

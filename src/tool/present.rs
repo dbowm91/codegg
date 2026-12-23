@@ -141,6 +141,13 @@ impl PresentResult {
             out.push_str(" — ");
             out.push_str(&refusal.reason);
         }
+        if self
+            .refused
+            .iter()
+            .any(|refusal| refusal.kind == PresentRefusalKind::NotWrittenThisTurn)
+        {
+            out.push_str("\n  hint: include only files written or modified during this turn");
+        }
         out
     }
 }
@@ -578,6 +585,10 @@ fn normalise_description(text: &str) -> String {
 
 #[async_trait]
 impl Tool for PresentTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "present"
     }
@@ -1166,6 +1177,7 @@ mod tests {
         std::fs::create_dir_all(&root).expect("workspace root");
         let workspace = Arc::new(codegg_core::workspace::WorkspaceRecord {
             id: codegg_core::workspace::WorkspaceId::parse(WORKSPACE).expect("workspace id"),
+            target: codegg_core::workspace::WorkspaceTarget::Local,
             canonical_root: root,
             display_name: "present-test".to_string(),
             created_at: chrono::Utc::now(),
@@ -1219,6 +1231,21 @@ mod tests {
         let rendered = render_present_display(&result);
 
         assert_eq!(parse_present_display(&rendered), Some(result.delivered));
+    }
+
+    #[test]
+    fn refusal_message_hints_files_written_this_turn() {
+        let result = PresentResult {
+            delivered: Vec::new(),
+            refused: vec![PresentRefusal {
+                path: Some("README.md".into()),
+                kind: PresentRefusalKind::NotWrittenThisTurn,
+                reason: "the turn's write record has no change for this path".into(),
+            }],
+        };
+        assert!(result
+            .refusal_message()
+            .contains("written or modified during this turn"));
     }
 
     #[test]

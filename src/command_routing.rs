@@ -1,4 +1,4 @@
-//! Compatibility facade for the pre-M006 routing API.
+//! Compatibility facade for the older routing API.
 
 use crate::command_intent::plan::CommandPlan;
 

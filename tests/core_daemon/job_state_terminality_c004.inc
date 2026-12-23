@@ -1,4 +1,4 @@
-//! C004 — the domain's terminality authority, and the session projection
+//! The domain's terminality authority, and the session projection
 //! that has to agree with it.
 //!
 //! `JobState::is_terminal()` in `crates/codegg-core/src/jobs/mod.rs` is the
@@ -6,11 +6,8 @@
 //! `Cancelled`, `TimedOut` and `Expired`. `Interrupted` is **not** terminal,
 //! because an interrupted attempt may still be requeued.
 //!
-//! The session projection used to keep its own list of "terminal" states,
-//! and that list included `Interrupted` — a terminality claim that
-//! contradicted the domain. The projection's queries are read here and
-//! checked against the domain, because a query's state list is a set of rows
-//! selected rather than a value returned: it is observable nowhere else.
+//! Projection queries are checked against the domain's terminal states;
+//! their SQL state lists are observable only through the selected rows.
 
 use codegg_core::jobs::JobState;
 

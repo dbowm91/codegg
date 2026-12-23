@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import re
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -67,9 +68,9 @@ class Finding:
     gate_text: str
 
 
-def collect_findings() -> list[Finding]:
+def collect_findings(root: Path = SRC) -> list[Finding]:
     findings: list[Finding] = []
-    for path in sorted(SRC.rglob("*.rs")):
+    for path in sorted(root.rglob("*.rs")):
         try:
             lines = path.read_text().splitlines()
         except UnicodeDecodeError:
@@ -117,5 +118,101 @@ def main() -> int:
     return 0
 
 
+def _self_test() -> int:
+    """Inject each defect into a synthetic tree and assert rejection.
+
+    The positive case matters as much as the negative ones: a guard that
+    flagged every send would pass the rejection cases while telling the
+    reader nothing about which gate is authoritative.
+    """
+    failures = 0
+
+    def check(name: str, condition: bool, detail: str = "") -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            print(f"  FAIL: {name} {detail}")
+            failures += 1
+
+    check(
+        "the real transport scan set is non-empty",
+        any(True for _ in SRC.rglob("*.rs")),
+        f"{SRC} yields no source file",
+    )
+
+    with tempfile.TemporaryDirectory(prefix="codegg-tui-transport-self-test-") as raw:
+        root = Path(raw)
+
+        def findings_for(source: str) -> int:
+            (root / "fixture.rs").write_text(source)
+            return len(collect_findings(root))
+
+        check(
+            "a mode-only gate around a remote send is rejected",
+            findings_for(
+                "fn f(&mut self) {\n"
+                "    if self.mode == AppMode::RemoteCore {\n"
+                "        self.send_remote_message(msg);\n"
+                "    }\n}\n"
+            )
+            == 1,
+        )
+        check(
+            "the authoritative transport gate is accepted",
+            findings_for(
+                "fn f(&mut self) {\n"
+                "    if self.is_ws_attach_transport() {\n"
+                "        self.send_remote_message(msg);\n"
+                "    }\n}\n"
+            )
+            == 0,
+        )
+        check(
+            "a mode read that is not a transport decision is accepted",
+            findings_for(
+                "fn f(&mut self) {\n"
+                "    if self.mode == AppMode::RemoteCore {\n"
+                "        self.storage = daemon_storage();\n"
+                "    }\n}\n"
+            )
+            == 0,
+        )
+        check(
+            "an else-if chain gated on the mode alone is rejected",
+            findings_for(
+                "fn f(&mut self) {\n"
+                "    if self.is_connected() {\n"
+                "        self.flush();\n"
+                "    } else if self.mode == AppMode::RemoteCore {\n"
+                "        self.send_remote_message(msg);\n"
+                "    }\n}\n"
+            )
+            == 1,
+        )
+        # The guard inspects the branch line, so a `match` whose gate is on a
+        # later arm line is outside it. This case pins that bound: it asserts
+        # what the guard does, not more, and a future widening of the guard
+        # will have to change this expectation deliberately.
+        check(
+            "a match whose mode gate is on a later line is outside the guard's bound",
+            findings_for(
+                "fn f(&mut self) {\n"
+                "    match self.mode {\n"
+                "        AppMode::RemoteCore => self.send_remote_message(msg),\n"
+                "    }\n}\n"
+            )
+            == 0,
+        )
+
+    if failures:
+        print(f"TUI transport-authority self-test: {failures} failing")
+        return 1
+    print("TUI transport-authority self-test: all checks pass")
+    return 0
+
+
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        sys.exit(_self_test())
     sys.exit(main())

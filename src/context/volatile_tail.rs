@@ -211,7 +211,9 @@ pub fn estimate_message_tokens(msg: &Message) -> usize {
             .map(|p| match p {
                 ContentPart::Text { text } => estimate_tokens(text.as_ref()),
                 ContentPart::Reasoning { text, .. } => estimate_tokens(text.as_ref()),
-                _ => 10, // image placeholder
+                ContentPart::Image { .. } => 10,
+                ContentPart::Audio { .. } => 10,
+                ContentPart::Document { .. } => 10, // bounded non-text estimate; never payload bytes
             })
             .sum(),
         Message::Assistant {
@@ -223,7 +225,9 @@ pub fn estimate_message_tokens(msg: &Message) -> usize {
                 .map(|p| match p {
                     ContentPart::Text { text } => estimate_tokens(text.as_ref()),
                     ContentPart::Reasoning { text, .. } => estimate_tokens(text.as_ref()),
-                    _ => 10,
+                    ContentPart::Image { .. } => 10,
+                    ContentPart::Audio { .. } => 10,
+                    ContentPart::Document { .. } => 10,
                 })
                 .sum();
             let tc_tokens: usize = tool_calls

@@ -1,0 +1,6 @@
+{"command":"tui-test --session c003-124428 get size","exit_code":0,"observed":{"cols":150,"rows":45}}
+{"command":"tui-test --session c003-124428 expect text Z9 --timeout 5000","exit_code":0,"observed":"visible shell output"}
+{"command":"tui-test --session c003-124428 expect text 'no session' --timeout 5000","exit_code":0,"observed":"no chat session"}
+{"command":"tui-test --session c003-124428 key press i; key press Ctrl+C; submit 'echo Z9'; expect text Z9","exit_code":0,"observed":"Z9 appeared under bash prompt"}
+{"command":"tui-test --session c003-124428 screenshot plans/closure/sessionless-workspace-authority-corrective/receipts/c003-20261204T124428Z-e8b46d2/frame-150x45.svg","exit_code":0,"observed":"saved SVG frame"}
+{"command":"tui-test --session c003-124428 submit 'echo FRESH_OK_124428' && expect text FRESH_OK_124428 --timeout 5000","exit_code":1,"observed":"timed out; not counted as proof; the pane showed only a command prefix, so the exact cause was not established"}

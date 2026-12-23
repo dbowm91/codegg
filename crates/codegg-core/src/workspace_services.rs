@@ -15,7 +15,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::StorageError;
 use crate::run_store::{FsRunStore, RunStore};
-use crate::workspace::{WorkspaceError, WorkspaceId, WorkspaceRecord, WorkspaceRegistry};
+use crate::workspace::{
+    ExecutionContext, RemoteHostRef, TargetRoot, WorkspaceError, WorkspaceId, WorkspaceRecord,
+    WorkspaceRegistry,
+};
 
 /// Errors produced by [`WorkspaceServiceRegistry`] and the lease lifecycle.
 #[derive(Debug, Error)]
@@ -57,22 +60,88 @@ impl Default for WorkspaceServicePolicy {
     }
 }
 
+/// Remote target identity carried by a path policy for a remote workspace.
+///
+/// The remote root is text-only and never becomes a local `PathBuf`; the
+/// local path fields of [`WorkspacePathPolicy`] stay empty for remote targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePathPolicy {
+    pub host: RemoteHostRef,
+    pub root: TargetRoot,
+    pub allowed_read_roots: Arc<[TargetRoot]>,
+    pub allowed_write_roots: Arc<[TargetRoot]>,
+}
+
 /// Authoritative path-policy snapshot supplied through a workspace service lease.
 /// Child-only scratch roots belong to the tool-level scratch scope, not this policy.
 #[derive(Debug, Clone)]
 pub struct WorkspacePathPolicy {
-    /// Canonical workspace root.
+    /// Canonical workspace root. Empty for a remote target.
     pub canonical_root: PathBuf,
     /// Approved additional read roots (always starts with `canonical_root`).
     pub allowed_read_roots: Arc<[PathBuf]>,
     /// Approved additional write roots (always starts with `canonical_root`).
     pub allowed_write_roots: Arc<[PathBuf]>,
+    /// Remote target identity when the workspace is remote.
+    pub remote: Option<RemotePathPolicy>,
 }
 
 impl WorkspacePathPolicy {
-    /// Build a path policy rooted at the workspace's canonical root.
+    /// Build a path policy rooted at the workspace's canonical root, or the
+    /// remote target identity when the workspace is remote.
     pub fn for_workspace(workspace: &WorkspaceRecord) -> Arc<Self> {
-        Self::for_root(workspace.canonical_root.clone())
+        match workspace.target.remote_parts() {
+            Some((host, root)) => Self::for_remote(host.clone(), root.clone()),
+            None => Self::for_root(workspace.canonical_root.clone()),
+        }
+    }
+
+    /// Build a policy for an attached remote target. Only host/root text is
+    /// carried; no remote value is converted to a local path.
+    pub fn for_remote(host: RemoteHostRef, root: TargetRoot) -> Arc<Self> {
+        let read: Arc<[TargetRoot]> = Arc::from([root.clone()]);
+        let write = read.clone();
+        Arc::new(Self {
+            canonical_root: PathBuf::new(),
+            allowed_read_roots: Arc::from([]),
+            allowed_write_roots: Arc::from([]),
+            remote: Some(RemotePathPolicy {
+                host,
+                root,
+                allowed_read_roots: read,
+                allowed_write_roots: write,
+            }),
+        })
+    }
+
+    /// Build the policy for one immutable execution context. Remote
+    /// executions bind host/root text and the context's remote allowed roots;
+    /// local executions keep the single-root policy over the canonical root.
+    pub fn for_execution(execution: &ExecutionContext) -> Arc<Self> {
+        if let Some((host, root)) = execution.target.remote_parts() {
+            let read: Arc<[TargetRoot]> = if execution.remote_allowed_read_roots.is_empty() {
+                Arc::from([root.clone()])
+            } else {
+                execution.remote_allowed_read_roots.clone()
+            };
+            let write: Arc<[TargetRoot]> = if execution.remote_allowed_write_roots.is_empty() {
+                Arc::from([root.clone()])
+            } else {
+                execution.remote_allowed_write_roots.clone()
+            };
+            return Arc::new(Self {
+                canonical_root: PathBuf::new(),
+                allowed_read_roots: Arc::from([]),
+                allowed_write_roots: Arc::from([]),
+                remote: Some(RemotePathPolicy {
+                    host: host.clone(),
+                    root: root.clone(),
+                    allowed_read_roots: read,
+                    allowed_write_roots: write,
+                }),
+            });
+        }
+        Self::for_root(execution.workspace_root.clone())
     }
 
     /// Build a single-root path policy for a root the caller already owns.
@@ -95,6 +164,7 @@ impl WorkspacePathPolicy {
             canonical_root: canonical_root.clone(),
             allowed_read_roots: Arc::from([canonical_root.clone()]),
             allowed_write_roots: Arc::from([canonical_root]),
+            remote: None,
         })
     }
 
@@ -104,6 +174,10 @@ impl WorkspacePathPolicy {
         extra_read: Vec<PathBuf>,
         extra_write: Vec<PathBuf>,
     ) -> Arc<Self> {
+        if let Some((host, root)) = workspace.target.remote_parts() {
+            // Local PathBuf grants cannot widen a remote target.
+            return Self::for_remote(host.clone(), root.clone());
+        }
         let root = workspace.canonical_root.clone();
         let mut read = vec![root.clone()];
         for r in extra_read {
@@ -121,6 +195,7 @@ impl WorkspacePathPolicy {
             canonical_root: root,
             allowed_read_roots: Arc::from(read.into_boxed_slice()),
             allowed_write_roots: Arc::from(write.into_boxed_slice()),
+            remote: None,
         })
     }
 
@@ -150,6 +225,32 @@ impl WorkspacePathPolicy {
             hasher.update([0]);
             hasher.update(path.to_string_lossy().as_bytes());
             hasher.update([0]);
+        }
+        if let Some(remote) = &self.remote {
+            hasher.update(b"remote-host\0");
+            hasher.update(remote.host.as_str().as_bytes());
+            hasher.update(b"\0remote-root\0");
+            hasher.update(remote.root.as_str().as_bytes());
+            let mut remote_roots: Vec<(&str, &str)> = Vec::new();
+            remote_roots.extend(
+                remote
+                    .allowed_read_roots
+                    .iter()
+                    .map(|root| ("read", root.as_str())),
+            );
+            remote_roots.extend(
+                remote
+                    .allowed_write_roots
+                    .iter()
+                    .map(|root| ("write", root.as_str())),
+            );
+            remote_roots.sort();
+            for (kind, root) in remote_roots {
+                hasher.update([0]);
+                hasher.update(kind.as_bytes());
+                hasher.update([0]);
+                hasher.update(root.as_bytes());
+            }
         }
         format!("sha256:{:x}", hasher.finalize())
     }
@@ -182,15 +283,8 @@ pub enum ConfigDiagnosticSeverity {
     Error,
 }
 
-/// Lock table keyed by repository/worktree root. Used by Phase 3 Git
-/// mutation flows to ensure native Git tool calls and Bash-translated
-/// Git operations contend on the same per-repository lock.
-///
-/// The table only stores the lock objects — it does not parse Git
-/// repositories itself. The Phase F Git service and Bash-translation
-/// dispatcher both call [`WorkspaceLockTable::acquire_repository`] with
-/// the canonical repository root (already resolved by their respective
-/// Git roots helpers).
+/// Lock table keyed by canonical repository/worktree root so native Git
+/// mutations and Bash-translated Git operations contend on the same lock.
 #[derive(Debug, Default)]
 pub struct WorkspaceLockTable {
     inner: DashMap<PathBuf, Arc<AsyncMutex<()>>>,
@@ -393,7 +487,17 @@ pub struct ProductionWorkspaceServicesFactory;
 
 impl WorkspaceServicesFactory for ProductionWorkspaceServicesFactory {
     fn build(&self, workspace: Arc<WorkspaceRecord>) -> Result<Arc<WorkspaceServices>, String> {
-        let run_root = workspace.canonical_root.join(".codegg").join("runs");
+        let run_root = match workspace.target.remote_parts() {
+            // A remote workspace has no local canonical root. Coordinator-owned
+            // run records stay in a private local directory keyed by the
+            // opaque workspace identity; nothing is written under a relative
+            // process path and no remote text becomes a local path.
+            Some(_) => std::env::temp_dir()
+                .join("codegg-remote-workspace-services")
+                .join(workspace.id.as_str())
+                .join("runs"),
+            None => workspace.canonical_root.join(".codegg").join("runs"),
+        };
         if let Some(parent) = run_root.parent() {
             if !parent.exists() {
                 std::fs::create_dir_all(parent).map_err(|e| {
@@ -669,12 +773,8 @@ impl WorkspaceServiceRegistry {
     }
 
     /// Reload the workspace configuration snapshot, producing a new
-    /// revision. Existing leases continue to see their previously-held
-    /// snapshot; future leases see the new one.
-    ///
-    /// Phase 3 implements the simple case: bumps the revision
-    /// monotonically and records the new `loaded_at`. A future phase
-    /// can add file watching and source file tracking.
+    /// revision. Existing leases continue to see their held snapshot; future
+    /// leases see the new one.
     pub fn reload_config(
         &self,
         workspace_id: &WorkspaceId,
@@ -760,16 +860,19 @@ mod tests {
             canonical_root: root.clone(),
             allowed_read_roots: Arc::from([root.clone()]),
             allowed_write_roots: Arc::from([root.clone()]),
+            remote: None,
         };
         let same_policy = WorkspacePathPolicy {
             canonical_root: root.clone(),
             allowed_read_roots: Arc::from([root.clone()]),
             allowed_write_roots: Arc::from([root.clone()]),
+            remote: None,
         };
         let widened = WorkspacePathPolicy {
             canonical_root: root.clone(),
             allowed_read_roots: Arc::from([root.clone(), PathBuf::from("/shared/read")]),
             allowed_write_roots: Arc::from([root]),
+            remote: None,
         };
         assert_eq!(
             baseline.authority_fingerprint(),
@@ -778,6 +881,79 @@ mod tests {
         assert_ne!(
             baseline.authority_fingerprint(),
             widened.authority_fingerprint()
+        );
+    }
+
+    #[test]
+    fn remote_path_policy_keeps_local_fields_empty_and_fingerprints_remote_identity() {
+        let host = RemoteHostRef::parse("host-a").unwrap();
+        let other_host = RemoteHostRef::parse("host-b").unwrap();
+        let root = TargetRoot::new("/srv/project").unwrap();
+        let policy = WorkspacePathPolicy::for_remote(host.clone(), root.clone());
+        assert!(policy.canonical_root.as_os_str().is_empty());
+        assert!(policy.allowed_read_roots.is_empty());
+        assert!(policy.allowed_write_roots.is_empty());
+        let remote = policy.remote.as_ref().expect("remote identity");
+        assert_eq!(remote.host, host);
+        assert_eq!(remote.root, root);
+        assert_eq!(remote.allowed_read_roots.as_ref(), &[root.clone()]);
+        assert_eq!(remote.allowed_write_roots.as_ref(), &[root.clone()]);
+        let same = WorkspacePathPolicy::for_remote(host.clone(), root.clone());
+        assert_eq!(policy.authority_fingerprint(), same.authority_fingerprint());
+        let other_root =
+            WorkspacePathPolicy::for_remote(host.clone(), TargetRoot::new("/srv/other").unwrap());
+        let next_host = WorkspacePathPolicy::for_remote(other_host, root.clone());
+        let local = WorkspacePathPolicy::for_root(PathBuf::from("/srv/project"));
+        assert_ne!(
+            policy.authority_fingerprint(),
+            other_root.authority_fingerprint()
+        );
+        assert_ne!(
+            policy.authority_fingerprint(),
+            next_host.authority_fingerprint()
+        );
+        assert_ne!(
+            policy.authority_fingerprint(),
+            local.authority_fingerprint()
+        );
+
+        let record = WorkspaceRecord {
+            id: WorkspaceId::new(),
+            target: crate::workspace::WorkspaceTarget::Ssh {
+                host: host.clone(),
+                root: root.clone(),
+            },
+            canonical_root: PathBuf::new(),
+            display_name: "project".into(),
+            created_at: Utc::now(),
+            last_opened_at: Utc::now(),
+            archived_at: None,
+        };
+        let from_workspace = WorkspacePathPolicy::for_workspace(&record);
+        assert_eq!(
+            from_workspace.authority_fingerprint(),
+            policy.authority_fingerprint()
+        );
+        let widened = WorkspacePathPolicy::with_allowed_roots(
+            &record,
+            vec![PathBuf::from("/local/read")],
+            vec![PathBuf::from("/local/write")],
+        );
+        assert_eq!(
+            widened.authority_fingerprint(),
+            policy.authority_fingerprint(),
+            "local grants must not widen a remote target"
+        );
+        let execution =
+            ExecutionContext::new(Arc::new(record), Some("s".into()), Default::default());
+        let from_execution = WorkspacePathPolicy::for_execution(&execution);
+        assert!(from_execution.canonical_root.as_os_str().is_empty());
+        assert_eq!(
+            from_execution
+                .remote
+                .as_ref()
+                .map(|remote| (remote.host.as_str(), remote.root.as_str())),
+            Some(("host-a", "/srv/project"))
         );
     }
 
@@ -804,6 +980,7 @@ mod tests {
     fn record_for_tmp(tmp: &tempfile::TempDir) -> Arc<WorkspaceRecord> {
         Arc::new(WorkspaceRecord {
             id: WorkspaceId::new_unchecked(uuid::Uuid::new_v4().to_string()),
+            target: crate::workspace::WorkspaceTarget::Local,
             canonical_root: tmp.path().canonicalize().unwrap(),
             display_name: "tmp".into(),
             created_at: Utc::now(),
@@ -844,6 +1021,7 @@ mod tests {
         let rec_a = record_for_tmp(&tmp_a);
         let rec_b = Arc::new(WorkspaceRecord {
             id: WorkspaceId::new_unchecked(uuid::Uuid::new_v4().to_string()),
+            target: crate::workspace::WorkspaceTarget::Local,
             canonical_root: tmp_b.path().canonicalize().unwrap(),
             display_name: "b".into(),
             created_at: Utc::now(),

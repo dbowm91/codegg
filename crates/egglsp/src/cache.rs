@@ -1,4 +1,4 @@
-//! Bounded in-memory semantic context cache (Phase 12).
+//! Bounded in-memory semantic context cache.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -341,7 +341,6 @@ impl LspSemanticCache {
             return None;
         }
 
-        // Phase 1: gather validity data under a short-lived borrow.
         let validity = {
             let entry = self.entries.get(key)?;
             let ttl = std::time::Duration::from_secs(self.config.ttl_seconds);
@@ -368,7 +367,6 @@ impl LspSemanticCache {
         };
         // `self` is fully available again after the block above.
 
-        // Phase 2: act on the validity data.
         if validity.0 {
             tracing::debug!("cache miss: TTL expired for key {:?}", key);
             self.stats.misses += 1;
@@ -393,7 +391,6 @@ impl LspSemanticCache {
             return None;
         }
 
-        // Phase 3: cache hit — update metadata and return.
         let entry = self.entries.get_mut(key).unwrap();
         entry.last_used = Instant::now();
         entry.hit_count += 1;

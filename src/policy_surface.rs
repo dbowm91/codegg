@@ -1,6 +1,6 @@
-//! Frontend-neutral approval/sandbox user-surface logic (M007).
+//! Frontend-neutral approval/sandbox user-surface logic.
 //!
-//! This module owns the *presentation* half of the M007 milestone: warning
+//! This module owns the *presentation* half of the milestone: warning
 //! and confirmation mapping for every approval-mode × sandbox-profile
 //! combination, effective-state rendering (requested preference versus
 //! daemon-resolved effective state), startup restore summaries, and CLI

@@ -22,7 +22,7 @@ use crate::editor_lsp::EditorDiagnosticStep;
 /// `yank_editor_range`: the buffer resolves the *target*, the App layer owns
 /// the *bytes*.
 ///
-/// M007 split the **source** from the verb without adding a fourth variant.
+/// The **source** is split from the verb without a fourth variant.
 /// These three describe *where the text lands* — after, before, or in place of
 /// the target — and that is all they ever described. Whether the bytes come
 /// from the system clipboard (`space p`) or from a register (`p`, or `"ap`) is
@@ -71,7 +71,7 @@ impl ClipboardVerb {
 /// the App layer holds a core client, a task registry and toasts, so it owns
 /// *how* the request runs. The leaf names the effect and the App drains it.
 ///
-/// The type is **editor-level**, not LSP-level. M013's version could only say
+/// The type is **editor-level**, not LSP-level. the version could only say
 /// "ask a language server", which is why a file picker and a clipboard verb
 /// had nowhere to live: they are not LSP facts, and `EditorLspState` is
 /// reset wholesale on a scope change, which is the wrong fate for an effect
@@ -82,8 +82,10 @@ pub enum EditorPendingEffect {
     /// token under the cursor, exactly as F7 does — a read with no query is
     /// not a request the daemon can answer.
     Read(LspReadOperation),
-    /// Refresh and open the diagnostics panel.
+    /// Refresh and open the active-file diagnostics panel.
     OpenDiagnostics,
+    /// Refresh and open the bounded project-wide diagnostics panel.
+    OpenWorkspaceDiagnostics,
     /// Step to the next or previous diagnostic and move the cursor there.
     ///
     /// Not an `LspReadOperation`: nothing is asked of a language server. The
@@ -104,6 +106,12 @@ pub enum EditorPendingEffect {
     OpenFilePicker,
     /// Open the editor's `:` command palette.
     OpenCommandPalette,
+    /// Toggle a daemon-stored breakpoint on the cursor line.
+    ///
+    /// The key names the line; the App layer owns the cached daemon
+    /// breakpoint projection and the request fence, so the buffer cannot
+    /// invent or drop a breakpoint on its own.
+    ToggleBreakpoint,
     /// Open the **jumplist picker** — the editor's own history of visited
     /// positions, newest first.
     ///
@@ -125,7 +133,7 @@ pub enum EditorPendingEffect {
     /// user needs.
     ///
     /// Present so the key says *why* rather than doing nothing. An unbound
-    /// letter is the M002 failure mode: the user cannot tell a missing
+    /// letter is the failure mode: the user cannot tell a missing
     /// feature from a key that never arrived. The message says which, and the
     /// reason is the same text the docs carry.
     Unavailable(&'static str),

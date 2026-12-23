@@ -73,6 +73,10 @@ impl CodeSearchTool {
 
 #[async_trait]
 impl Tool for CodeSearchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "codesearch"
     }
@@ -103,7 +107,7 @@ impl Tool for CodeSearchTool {
         ToolCategory::ReadOnly
     }
 
-    /// M001 compatibility alias is hidden: the canonical `repo_search`
+    /// Compatibility alias is hidden: the canonical `repo_search`
     /// stays core. The alias remains registered and callable for compat
     /// but is excluded from definitions and `tool_search` listings.
     fn defer_loading(&self) -> bool {

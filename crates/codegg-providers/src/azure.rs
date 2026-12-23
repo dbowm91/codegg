@@ -168,6 +168,7 @@ impl Provider for AzureProvider {
                 supports_tools: false,
                 supports_vision: false,
                 variants: Vec::new(),
+                reasoning_capability: None,
             });
         }
 

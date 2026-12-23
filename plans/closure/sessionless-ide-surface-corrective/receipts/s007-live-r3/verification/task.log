@@ -1,0 +1,505 @@
+warning: unused workspace dependency `codegg-sdk`
+  --> Cargo.toml:34:1
+   |
+34 | codegg-sdk = { version = "=0.1.0", path = "crates/codegg-sdk" }
+   | ^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `codegg-sdk`
+warning: workspace (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sandbox/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sandbox` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+   --> Cargo.toml
+    = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+    |
+583 ~ strip = "debuginfo"
+584 + [lints]
+585 + workspace = true
+    |
+help: to clarify your intent to not inherit, add:
+    |
+583 ~ strip = "debuginfo"
+584 + [lints]
+    |
+warning: `package.homepage` is redundant with `package.repository`
+   --> Cargo.toml:104:1
+    |
+103 | repository.workspace = true
+    | ----------
+104 | homepage.workspace = true
+    | ^^^^^^^^
+    |
+    = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-document/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-document` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-core/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-core` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-client/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-client` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-host-protocol/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json.workspace = true
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json.workspace = true
+15 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-host-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-host-protocol` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-cli/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-cli` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/eggcontext/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tiktoken = "3.1"
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tiktoken = "3.1"
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/eggcontext/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `eggcontext` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-tui/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-tui` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-git/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+19 ~ serde_json.workspace = true
+20 + [lints]
+21 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+19 ~ serde_json.workspace = true
+20 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-git/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-git` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/egglsp/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+86 ~ tempfile.workspace = true
+87 + [lints]
+88 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+86 ~ tempfile.workspace = true
+87 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/egglsp/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `egglsp` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-sandbox-helper/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tempfile.workspace = true
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tempfile.workspace = true
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sandbox-helper/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sandbox-helper` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/eggsentry/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+29 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/eggsentry/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `eggsentry` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-config/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+29 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-config/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-config` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-providers/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+65 ~ capture-test-support = []
+66 + [lints]
+67 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+65 ~ capture-test-support = []
+66 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-providers/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-providers` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-node-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-node-protocol` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-protocol/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ thiserror.workspace = true
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ thiserror.workspace = true
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-protocol` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-sdk/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync", "time"] }
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync", "time"] }
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sdk/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sdk` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/egggit/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+36 ~ rustix = { version = "1.1.4", features = ["fs"] }
+37 + [lints]
+38 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+36 ~ rustix = { version = "1.1.4", features = ["fs"] }
+37 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/egggit/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `egggit` (manifest) generated 2 warnings
+warning: linker stderr: ld: __eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table, performance of exception handling might be affected
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `codegg-tui` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running unittests src/lib.rs (target/debug/build/codegg-tui/4d2ea6dc5f6976a0/out/codegg_tui-4d2ea6dc5f6976a0)
+
+running 107 tests
+test app::state::subagents::tests::the_row_keeps_the_task_alongside_the_descriptor ... ok
+test app::state::subagents::tests::topic_is_the_descriptor_when_present_and_the_task_otherwise ... ok
+test app::state::center_tabs::tests::a_blank_task_id_cannot_key_a_tab ... ok
+test app::state::tasks::tests::an_unknown_job_state_reads_as_live_rather_than_finished ... ok
+test app::state::center_tabs::tests::reused_numeric_task_id_uses_distinct_child_generations ... ok
+test app::state::tasks::tests::empty_inputs_render_nothing_at_all ... ok
+test app::state::subagents::tests::a_task_id_addresses_the_same_tab_a_row_index_does ... ok
+test app::state::tasks::tests::a_subagent_row_without_a_descriptor_carries_none ... ok
+test app::state::tasks::tests::a_subagent_row_carries_the_identity_a_tab_is_keyed_on ... ok
+test app::state::tasks::tests::a_created_child_reaches_the_overlay ... ok
+test app::state::tasks::tests::a_running_subagent_and_a_queued_job_both_appear ... ok
+test app::state::tasks::tests::a_subagent_row_carries_the_projected_descriptor ... ok
+test app::state::tasks::tests::finished_subagents_and_jobs_are_omitted ... ok
+test app::state::tasks::tests::group_order_is_todos_subagents_jobs_regardless_of_source_order ... ok
+test app::state::tasks::tests::bounding_keeps_every_header ... ok
+test app::state::tasks::tests::a_small_overlay_is_passed_through_untouched ... ok
+test app::state::tasks::tests::live_state_matching_tolerates_producer_spelling ... ok
+test app::state::tasks::tests::nothing_running_renders_todos_only_with_no_empty_headings ... ok
+test app::state::tasks::tests::bounding_respects_the_global_budget_however_many_groups_are_full ... ok
+test app::state::tasks::tests::one_saturated_group_cannot_starve_the_others ... ok
+test app::state::tasks::tests::subagent_label_falls_back_to_agent_type_when_unnamed ... ok
+test app::state::tasks::tests::only_subagent_rows_have_something_to_open ... ok
+test app::state::tasks::tests::terminal_states_are_filtered_out ... ok
+test app::state::work_orders::tests::task_rows_group_into_bounded_sections ... ok
+test commands::tasks::tests::project_task_listing_uses_the_task_view_without_a_session ... ok
+test async_cmd_tests::apply_tasks_listed_stale_is_ignored ... ok
+test commands::tasks::tests::schedule_display_token_is_centralized_and_bounded ... ok
+test async_cmd_tests::apply_task_operation_finished_stale_error_is_ignored ... ok
+test commands::dispatch_tests::a_refused_command_spawns_no_task ... ok
+test commands::tasks::tests::schedule_id_resolver_accepts_exact_and_unique_display_prefix ... ok
+test commands::tasks::tests::schedule_id_resolver_only_considers_workspace_scoped_list_results ... ok
+test commands::tasks::tests::schedule_id_resolver_rejects_ambiguous_prefix_without_selecting_one ... ok
+test commands::tasks::tests::schedule_id_resolver_rejects_empty_too_short_and_unknown_input ... ok
+test commands::tasks::tests::schedule_label_extracts_prompt_from_durable_subagent_record ... ok
+test commands::tasks::tests::schedule_label_and_row_keep_long_prompt_bounded_at_presentation_boundary ... ok
+test commands::tasks::tests::schedule_label_falls_back_for_missing_or_unsupported_detail ... ok
+test async_cmd_tests::apply_task_operation_finished_stale_is_ignored ... ok
+test commands::tasks::tests::task_list_projects_durable_schedule_summary_for_existing_view ... ok
+test commands::tasks::tests::task_schedule_uses_durable_opaque_schedule_contract ... ok
+test commands::tasks::tests::legacy_task_listing_defers_until_session_creation_finishes ... ok
+test app::state::tasks::tests::the_overlay_keeps_adopted_rows_when_no_snapshot_is_available ... ok
+test commands::file_tree::tests::a_hundred_rapid_rebuilds_keep_one_live_task ... ok
+test commands::tasks::tests::refused_subagent_completion_does_not_echo_a_delegation ... ok
+test commands::research::tests::research_starters_register_tasks_with_workspace_root ... ok
+test commands::tasks::tests::delete_completion_does_not_finish_a_schedule_request ... ok
+test async_cmd_tests::apply_tasks_listed_stale_error_is_ignored ... ok
+test async_cmd_tests::prepare_shutdown_cancels_registered_tasks ... ok
+test commands::tasks::tests::task_schedule_reports_a_missing_project_workspace ... ok
+test commands::tasks::tests::session_scoped_task_mutations_defer_with_their_arguments ... ok
+test commands::tasks::tests::subagent_spawn_reports_the_core_cause_when_binding_cannot_start ... ok
+test command_route::command_route_tests::the_task_command_carries_its_bound_in_the_argument ... ok
+test commands::work_orders::isolation_tests::closed_task_tab_captures_cancel_by_work_order_id ... ok
+test components::dialogs::session::pending_section_tests::child_generation_keys_selection_but_enter_uses_the_actual_task_id ... ok
+test commands::work_orders::isolation_tests::closed_task_tab_defers_trigger_creation_until_materialized ... ok
+test components::dialogs::task_schedule::tests::confirm_emits_edited_values ... ok
+test components::dialogs::task_schedule::tests::external_trigger_toggle_respects_capability ... ok
+test components::dialogs::task_schedule::tests::focused_queue_jk_moves_insertion_with_pinned_head ... ok
+test components::dialogs::task_schedule::tests::queue_marker_never_crosses_pinned_head ... ok
+test components::dialogs::task_schedule::tests::queue_movement_does_not_change_focus_or_emit_agent_msgs ... ok
+test components::dialogs::task_schedule::tests::space_toggles_sequential_and_join ... ok
+test components::dialogs::task_schedule::tests::sheet_renders_across_terminal_sizes_without_panic ... ok
+test components::dialogs::task_schedule::tests::tab_cycles_fields_and_never_emits_agent_msgs ... ok
+test components::dialogs::task_view::tests::insert_escape_returns_to_normal_and_preserves_the_filter ... ok
+test components::dialogs::task_view::tests::snapshot_groups_attention_with_stable_labels ... ok
+test components::dialogs::task_schedule::tests::the_sheet_verbs_ride_the_bottom_edge ... ok
+test components::dialogs::task_view::tests::view_renders_sections_across_terminal_sizes_without_panic ... ok
+test components::dialogs::task_view::tests::vim_keys_map_to_view_actions_without_collisions ... ok
+test components::sidebar::tests::activating_a_subagent_row_addresses_the_projection_task_id ... ok
+test components::sidebar::tests::leaf_tree_node_joins_exact_durable_task_id_for_inspection ... ok
+test input::tests::ctrl_t_opens_the_tasks_overlay_in_both_modes ... ok
+test input::tests::ctrl_t_is_the_only_spelling_of_the_tasks_overlay ... ok
+test commands::work_orders::isolation_tests::closed_task_tab_restores_from_project_get_and_resumes_captured_row_action ... ok
+test commands::work_orders::tests::remembered_task_model_falls_back_visibly_when_unknown ... ok
+test commands::work_orders::isolation_tests::task_view_refresh_surfaces_tab_capacity_refusal ... ok
+test input::tests::lowercase_t_is_not_the_tasks_overlay ... ok
+test task_lifecycle::tests::cancel_for_tab_only_aborts_scoped_tasks ... ok
+test task_lifecycle::tests::cancel_for_session_only_aborts_scoped_tasks ... ok
+test task_lifecycle::tests::cancel_for_stale_epoch_aborts_only_older ... ok
+test task_lifecycle::tests::cancel_nonexistent_returns_false ... ok
+test task_lifecycle::tests::cancel_kind_aborts_matching_tasks ... ok
+test commands::work_orders::tests::running_task_opens_canonical_session ... ok
+test commands::work_orders::isolation_tests::mounted_task_view_captures_captured_workspace_tab_while_another_workspace_tab_is_active ... ok
+test task_lifecycle::tests::kind_display ... ok
+test task_lifecycle::tests::new_registry_is_empty ... ok
+test commands::work_orders::tests::task_mode_enter_opens_sheet_without_touching_transcript ... ok
+test commands::work_orders::isolation_tests::task_view_route_stays_bound_to_its_project_after_composer_switch ... ok
+test task_lifecycle::tests::reap_skips_still_running_tasks ... ok
+test commands::work_orders::isolation_tests::task_view_open_switches_to_captured_workspace_tab_before_focusing_session ... ok
+test commands::work_orders::tests::tasks_command_opens_view_not_schedule_list ... ok
+test task_lifecycle::tests::summary_empty ... ok
+test task_lifecycle::tests::summary_includes_all_counters ... ok
+test task_lifecycle::tests::summary_orders_task_kinds_deterministically ... ok
+test task_lifecycle::tests::summary_with_tasks ... ok
+test ui_builders::stats::tests::test_stats_node_includes_task_summary ... ok
+test task_lifecycle::tests::cancel_aborts_task ... ok
+test task_lifecycle::tests::cancel_all_aborts_everything ... ok
+test task_lifecycle::tests::cancellation_token_cancellation_is_observed ... ok
+test task_lifecycle::tests::completed_task_is_reaped_cleanly ... ok
+test commands::workspace_dashboard::tests::uncached_task_view_action_opens_after_project_materialization ... ok
+test task_lifecycle::tests::spawn_increments_active_count ... ok
+test task_lifecycle::tests::completed_count_increments_on_reap ... ok
+test task_lifecycle::tests::cancelled_tasks_bump_cancelled_not_completed ... ok
+test task_lifecycle::tests::reap_finished_removes_completed_tasks ... ok
+test task_lifecycle::tests::summary_after_completion_shows_completed_count ... ok
+test task_lifecycle::tests::panicked_tasks_are_reported ... ok
+test commands::work_orders::isolation_tests::closed_task_tab_resumes_each_deferred_action_after_materialization ... ok
+test commands::work_orders::isolation_tests::silent_project_get_times_out_and_keeps_task_action_unapplied ... ok
+
+test result: ok. 107 passed; 0 failed; 0 ignored; 0 measured; 3738 filtered out; finished in 3.05s
+

@@ -7,7 +7,7 @@ pub fn stable_digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 
-/// M005/C002: the accepted execution ceiling that bounds a Tool Program and
+/// The accepted execution ceiling that bounds a Tool Program and
 /// every job it delegates.
 ///
 /// The filesystem profile and the network intent are **independent** axes:
@@ -100,7 +100,7 @@ pub fn to_core_context(
         .unwrap_or_else(|| format!("tool-program:{program_id}"));
     let session_id = context.session_id.clone();
     let agent_id = context.agent_id.clone();
-    // M005/C002: capture the accepted execution ceiling into the immutable
+    // Capture the accepted execution ceiling into the immutable
     // context so the executor can bind it to every delegated child job.
     // The program cannot widen it later; the ceiling travels with the job.
     let (sandbox_profile, network_intent) = accepted_execution_ceiling(context)?;
@@ -151,7 +151,7 @@ pub fn authority_digest(
     stable_digest(&material.to_string())
 }
 
-/// M014-B2: Compute the canonical contract catalog digest from the
+/// Compute the canonical contract catalog digest from the
 /// resolved tool contracts. Uses deterministic serialization (sorted
 /// tool names, stable field order) and SHA-256. The same helper must
 /// be used at submission, executor admission, and every nested Broker
@@ -185,7 +185,7 @@ pub fn canonical_contract_digest(contracts: &[ContractEntry]) -> Result<String, 
     Ok(format!("sha256:{}", stable_digest(&material)))
 }
 
-/// M014-B1: A single entry in the frozen contract catalog snapshot.
+/// A single entry in the frozen contract catalog snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ContractEntry {
     pub tool_name: String,
@@ -240,7 +240,7 @@ pub fn contract_entry(
     })
 }
 
-/// M014-B1: Resolve the frozen contract snapshot for the requested tools
+/// Resolve the frozen contract snapshot for the requested tools
 /// from the production Broker catalog. Returns `Err` if any requested tool
 /// is missing, direct-only, mutation-capable, or schema-incomplete.
 pub fn resolve_contract_snapshot(
@@ -257,7 +257,7 @@ pub fn resolve_contract_snapshot(
         let contract = broker
             .lookup_contract(tool_name)
             .map_err(|e| format!("tool '{}' not found in catalog: {}", tool_name, e))?;
-        // M014-B1 + M003: program-callable contracts are
+        // Program-callable contracts are
         // `DirectOrProgrammatic` (ordinary reads such as `read`,
         // `diff`, `repo_search`) or `ProgrammaticOnly` (hidden
         // operation-scoped adapters such as `git_read`/`lsp_read`
@@ -289,7 +289,7 @@ pub fn resolve_contract_snapshot(
     Ok(entries)
 }
 
-/// M012-B / M013-A: Build a real authority grant from the execution
+/// Build a real authority grant from the execution
 /// context, allowed tools, source, IR, and contract catalog.
 ///
 /// This function constructs a `ToolAuthorityGrant` from the durable
@@ -324,7 +324,7 @@ pub fn build_authority_grant(
         .decision_issued_at
         .ok_or_else(|| "accepted permission decision is missing issued_at".to_string())?;
 
-    // M014-A2: Build the manifest digest from the actual frozen contract
+    // Build the manifest digest from the actual frozen contract
     // snapshot (allowed tools + source + IR + contract). This is the same
     // canonical digest used at executor admission and every nested Broker
     // call.
@@ -341,7 +341,7 @@ pub fn build_authority_grant(
         )
     );
 
-    // M014-A2: Extract decision fields from the execution context.
+    // Extract decision fields from the execution context.
     // These come from the actual accepted permission/path-policy decision
     // in the agent loop, not from synthesized identity strings.
     let grant = codegg_core::jobs::ToolAuthorityGrant {
@@ -367,7 +367,7 @@ pub fn build_authority_grant(
         revoked_at: exec_ctx.decision_revoked_at,
         decision_digest: String::new(),
     };
-    // M013-A2 / C-04: compute the digest over every security-relevant
+    // / C-04: compute the digest over every security-relevant
     // field so any later tamper fails `verify_integrity()`.
     let decision_digest = grant.compute_digest();
     Ok(codegg_core::jobs::ToolAuthorityGrant {

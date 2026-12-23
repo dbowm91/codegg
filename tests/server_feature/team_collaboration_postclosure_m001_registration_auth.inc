@@ -1,11 +1,9 @@
-//! Team Collaboration Post-Closure M001 — registration authority boundary.
+//! Registration authority boundary.
 //!
-//! Adversarial regression proving raw daemon-local workspace/project
-//! bootstrap is LocalOwner/proven-local only. Ordinary team principals
-//! (Owner/Contributor/Viewer on an unrelated project, plus an outsider
-//! with no grants) fail closed with zero filesystem/catalog/membership
-//! side effects through both Core and HTTP. LocalOwner bootstrap and
-//! project-scoped `POST /api/workspace` remain functional.
+//! Raw daemon-local workspace/project bootstrap is limited to LocalOwner and
+//! proven-local principals. Other team principals and outsiders fail closed
+//! without filesystem, catalog, or membership side effects through Core and
+//! HTTP. LocalOwner bootstrap and project-scoped `POST /api/workspace` work.
 
 use std::sync::Arc;
 

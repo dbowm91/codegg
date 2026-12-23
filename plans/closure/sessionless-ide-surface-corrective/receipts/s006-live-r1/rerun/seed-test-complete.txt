@@ -1,0 +1,45 @@
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐┌ Session ───────────────────┐
+│                                                                                                                       │[-]  Todos (0)              │
+│                                                        codegg                                                         │  No todos                  │
+│                                                                                                                       │                            │
+│                                                Type a prompt to begin                                                 │[-]  Subagents (0)          │
+│                                                                                                                       │  No subagents              │
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Doctor ────────────────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │                                                                                        ││                            │
+│                             └────────────────────────────────────────────────────────────────────────────────────────┘│ Skills                     │
+│                             ┌────────────────────────────────────────────────────────────────────────────────────────┐│  Skills unavailable        │
+│                             │Test run passed.                                                                        ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │Command:                                                                                ││  No snippets               │
+│                             │cargo test                                                                              ││                            │
+│                             │                                                                                        ││                            │
+│                             │Duration:                                                                               ││                            │
+│                             │0.48s                                                                                   ││                            │
+│                             │                                                                                        ││                            │
+│                             │Exit code:                                                                              ││                            │
+│                             │0                                                                                       ││                            │
+│                             │                                                                                        ││                            │
+│                             │Summary:                                                                                ││                            │
+│                             │1 passed                                                                                ││                            │
+│                             │                                                                                        ││                            │
+│                             │Logs:                                                                                   ││                            │
+│                             │stdout:                                                                                 ││                            │
+│                             │/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/rerun/w/rerun-project/││                            │
+│                             │.codegg/test-runs/20261215T021640Z-c3dfa307/stdout.log                                  ││                            │
+│                             └ Esc/Enter close · Showing 1-18 of 24 · j/k scroll ─────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   rerun-project  build  default  interactive · workspace-write                                             ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

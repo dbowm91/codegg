@@ -1,6 +1,6 @@
 //! Follow-up prompt draining and pending-notification injection.
 //!
-//! Physical decomposition of [`super::r#loop`] (M003): notification recovery
+//! Physical decomposition of [`super::r#loop`]: notification recovery
 //! injection at safe turn boundaries and the non-blocking follow-up drain
 //! that powers goal-continuation turns. Queue ownership and recovery
 //! authority stay with the notification service and run control.
@@ -8,7 +8,7 @@
 use super::context_runtime::ContextPackObservationPhase;
 use super::loop_output::redact_local_paths;
 use super::r#loop::AgentLoop;
-use super::tool_inspect::{is_soft_stop_reason, tool_outcome_is_success};
+use super::tool_inspect::{post_tool_stop_is_unanswered, tool_outcome_is_success};
 use crate::agent::coordinator::TurnPhase;
 use crate::agent::processor::EventProcessor;
 use crate::agent::progress_recovery::AutonomyState;
@@ -267,7 +267,7 @@ impl AgentLoop {
                         }),
                     ))
                 }
-                // M007 exposes coarse job status to same-session peer-group
+                // Exposes coarse job status to same-session peer-group
                 // members, excluding the observer's own job. Commands,
                 // environment, logs and artifacts remain in the durable job
                 // record and are never included in this hint.
@@ -359,6 +359,9 @@ impl AgentLoop {
             return (observations, None);
         }
 
+        if !tool_calls.is_empty() {
+            self.state.peer_fenced_response_aborted = true;
+        }
         let reason = "Error: a peer observation arrived while this response was in flight. No action from this response was executed. Review the observation and refresh task action=board before choosing the next action.";
         let results = tool_calls
             .iter()
@@ -368,6 +371,7 @@ impl AgentLoop {
                     crate::agent::progress_recovery::ToolExecutionOutcome {
                         status: crate::agent::progress_recovery::ToolExecutionStatus::Denied,
                         model_text: reason.to_owned(),
+                        attachments: Vec::new(),
                     },
                 )
             })
@@ -379,8 +383,8 @@ impl AgentLoop {
     /// inject them as system messages. Called at safe turn boundaries
     /// (start of each run).
     ///
-    /// Classifies notifications into three categories as required by
-    /// the plan: completed, incomplete-recoverable, and failed-terminal.
+    /// Classifies notifications into three categories: completed,
+    /// incomplete-recoverable, and failed-terminal.
     /// Recovery for cross-process crashes is delegated to
     /// [`crate::agent::tool_program_recovery::inject_recoverable_notifications`].
     pub(super) async fn inject_pending_notifications(&self, messages: &mut Vec<Message>) {
@@ -400,7 +404,7 @@ impl AgentLoop {
                 tracing::error!(%error, "Tool Program notification recovery error");
             }
         }
-        // M004: advance due CI watches first (bounded daemon-owned
+        // Advance due CI watches first (bounded daemon-owned
         // observations), so watches that terminalize on this boundary flow
         // into the notice injection below in the same turn. At most
         // MAX_ADVANCE_PER_BOUNDARY observations; idle watches cost zero.
@@ -410,7 +414,7 @@ impl AgentLoop {
                 tracing::debug!(advanced, "advanced due CI watches at turn boundary");
             }
         }
-        // M001: generic job terminal notices share the same safe-boundary
+        // Generic job terminal notices share the same safe-boundary
         // injection. No consumption-only toast: every notice becomes one
         // durable session event plus one system message at the next turn.
         // The durable notice row is the authoritative channel for a
@@ -514,7 +518,7 @@ impl AgentLoop {
                     ContextPackObservationPhase::BeforeProviderCall,
                 );
                 self.lifecycle.set_phase(TurnPhase::ProviderInvocation);
-                let turn_retry = crate::provider::RetryContext::for_operation();
+                let turn_retry = crate::provider::RetryContext::for_provider_inference();
                 let events = match crate::agent::provider_turn::ProviderTurnAdapter::receive_with_retry_context(
                     self,
                     request,
@@ -550,7 +554,7 @@ impl AgentLoop {
                             .resolve_adapter(Some(self.services.provider.id()), &request.model);
                     if let Some(profile) = adapter.text_tool_repair.as_deref() {
                         if !autonomy.adapter_repair_allowed() {
-                            // Repair budget exhausted: M002 permits at most one
+                            // Repair budget exhausted: the policy permits at most one
                             // bounded textual adapter repair.
                         } else {
                             match repair_text_as_tool_calls(
@@ -585,9 +589,11 @@ impl AgentLoop {
                 }
 
                 if tool_calls.is_empty() {
-                    if just_executed_tools
-                        && is_soft_stop_reason(processor.stop_reason())
-                        && autonomy.continuation_allowed()
+                    if post_tool_stop_is_unanswered(
+                        just_executed_tools,
+                        processor.stop_reason(),
+                        processor.text(),
+                    ) && autonomy.continuation_allowed()
                     {
                         if let Some(msg) = processor.to_assistant_message() {
                             request.messages.push(msg);
@@ -635,22 +641,28 @@ impl AgentLoop {
                 self.lifecycle.set_phase(TurnPhase::ToolExecution);
                 let (deferred_peer_observations, fenced_results) =
                     self.fence_tool_batch_on_peer_update(&tool_calls);
-                let tool_results = match fenced_results {
+                let mut tool_results = match fenced_results {
                     Some(results) => results,
-                    None => match crate::agent::tool_batch::ToolBatchExecutor::new(self)
+                    None => {
+                        let advisor_context = self.advisor_batch_context(&request.messages);
+                        match crate::agent::tool_batch::ToolBatchExecutor::new(
+                            self,
+                            advisor_context,
+                        )
                         .execute(&tool_calls)
                         .await
-                    {
-                        Ok(results) => results,
-                        Err(e) => {
-                            // The main loop propagates this with `?` into
-                            // `TurnFailed`. Returning `Ok(())` here reported a
-                            // failed tool dispatch as a finished turn.
-                            tracing::error!("Tool execution error: {}", e);
-                            processor.reset();
-                            return Err(e);
+                        {
+                            Ok(results) => results,
+                            Err(e) => {
+                                // The main loop propagates this with `?` into
+                                // `TurnFailed`. Returning `Ok(())` here reported a
+                                // failed tool dispatch as a finished turn.
+                                tracing::error!("Tool execution error: {}", e);
+                                processor.reset();
+                                return Err(e);
+                            }
                         }
-                    },
+                    }
                 };
                 self.lifecycle.set_phase(TurnPhase::Recovery);
                 just_executed_tools = !tool_results.is_empty();
@@ -661,6 +673,16 @@ impl AgentLoop {
                     request.messages.push(msg);
                 }
 
+                let media_capabilities = request
+                    .context
+                    .wire_policy
+                    .as_deref()
+                    .map(|policy| policy.media)
+                    .unwrap_or_default();
+                let (media_notices, media_parts) = self
+                    .prepare_tool_result_media(media_capabilities, &tool_calls, &mut tool_results)
+                    .await;
+
                 for (id, outcome) in &tool_results {
                     let tool_name = tool_calls
                         .iter()
@@ -668,8 +690,17 @@ impl AgentLoop {
                         .map(|tc| tc.name.to_string())
                         .unwrap_or_default();
                     let success = tool_outcome_is_success(outcome);
-                    let redacted_output =
-                        redact_local_paths(&outcome.model_text, &self.local_paths);
+                    let noticed_output = crate::agent::media::append_withheld_notice(
+                        &outcome.model_text,
+                        media_notices.get(id).map(String::as_str),
+                    );
+                    let redacted_output = redact_local_paths(&noticed_output, &self.local_paths);
+                    let (durable_output, _) =
+                        super::r#loop::bound_retained_tool_output(&redacted_output);
+                    all_events.push(ChatEvent::ToolResult {
+                        tool_call_id: std::sync::Arc::new(id.clone()),
+                        content: std::sync::Arc::new(durable_output),
+                    });
                     crate::bus::global::GlobalEventBus::publish(AppEvent::ToolResult {
                         tool_id: id.clone(),
                         tool_name,
@@ -695,6 +726,9 @@ impl AgentLoop {
                     }
 
                     let redacted_content = redact_local_paths(content, &self.local_paths);
+                    let notice = media_notices.get(id).map(String::as_str);
+                    let artifact_text =
+                        crate::agent::media::append_withheld_notice(&redacted_content, notice);
 
                     let tool_name_str = tool_calls
                         .iter()
@@ -721,12 +755,12 @@ impl AgentLoop {
                                         kind: crate::context::ArtifactKind::ToolResult,
                                         created_at_ms: chrono::Utc::now().timestamp_millis(),
                                         content_hash: crate::context::compute_content_hash(
-                                            &redacted_content,
+                                            &artifact_text,
                                         ),
-                                        redacted_content: redacted_content.clone(),
-                                        raw_bytes_len: redacted_content.len(),
+                                        redacted_content: artifact_text.clone(),
+                                        raw_bytes_len: artifact_text.len(),
                                         estimated_tokens: crate::context::estimate_tokens(
-                                            &redacted_content,
+                                            &artifact_text,
                                         ),
                                     })
                                     .await;
@@ -764,7 +798,7 @@ impl AgentLoop {
                         .find(|tc| tc.id.as_str() == id.as_str())
                         .map(|tc| tc.arguments.to_string());
 
-                    let proj = crate::context::project_tool_output(
+                    let mut proj = crate::context::project_tool_output(
                         &tool_name_str,
                         tool_args.as_deref(),
                         &redacted_content,
@@ -772,6 +806,12 @@ impl AgentLoop {
                         effective_handle,
                         &self.services.projection_config,
                     );
+                    if let Some(notice) = notice {
+                        proj.model_text = crate::agent::media::append_withheld_notice(
+                            &proj.model_text,
+                            Some(notice),
+                        );
+                    }
 
                     self.context_ledger
                         .record_projection(&proj, effective_handle);
@@ -781,6 +821,10 @@ impl AgentLoop {
                         content: proj.model_text.into(),
                     };
                     request.messages.push(msg);
+                }
+                if let Some(media_message) = crate::agent::media::media_user_message(media_parts) {
+                    self.services.context_tracker.add_message(&media_message);
+                    request.messages.push(media_message);
                 }
 
                 // Preserve transcript causality: first record the completed
@@ -841,7 +885,7 @@ mod tests {
     use crate::agent::r#loop::AgentLoop;
     use crate::provider::{
         ChatEvent, ChatRequest, ContentPart, EventStream, Message, ModelInfo, Provider,
-        ProviderError, TokenUsage,
+        ProviderError, TokenUsage, ToolCall,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -942,6 +986,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn peer_fenced_response_is_retained_as_run_data() {
+        let (provider, _) = recording_provider(Vec::new());
+        let (mut agent_loop, _workspace) = test_loop(Box::new(provider));
+        let run_id = codegg_core::identity::AgentRunId::new();
+        agent_loop.run_id = Some(run_id.clone());
+        agent_loop.peer_observation_rx = Some(crate::bus::global::GlobalEventBus::subscribe());
+        agent_loop
+            .peer_group_members
+            .insert("group".into(), vec![run_id.to_string()]);
+        agent_loop.peer_observation_gap = true;
+        let tool_call: ToolCall = serde_json::from_value(serde_json::json!({
+            "id": "call-1",
+            "name": "read",
+            "arguments": {"path": "src/lib.rs"}
+        }))
+        .expect("a provider tool call");
+
+        let (observations, fenced_results) =
+            agent_loop.fence_tool_batch_on_peer_update(&[tool_call]);
+
+        assert!(!observations.is_empty());
+        assert_eq!(
+            fenced_results
+                .expect("peer update fences the response")
+                .len(),
+            1
+        );
+        assert!(agent_loop.peer_fenced_response_aborted());
+    }
     #[tokio::test]
     async fn the_follow_up_drain_obeys_the_spent_budget() {
         let (provider, calls) = recording_provider(Vec::new());

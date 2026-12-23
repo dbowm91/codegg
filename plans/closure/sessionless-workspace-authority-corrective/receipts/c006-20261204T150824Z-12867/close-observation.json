@@ -1,0 +1,9 @@
+{
+  "arm_attempt_count": 1,
+  "arm_hint_visible": true,
+  "closed_at": "2026-12-04T15:09:49.600804+00:00",
+  "confirm_command_exit_code": 0,
+  "escape_command_exit_code": 0,
+  "process_exit_observed": true,
+  "process_exit_wait_code": 0
+}

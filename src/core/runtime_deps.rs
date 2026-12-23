@@ -12,7 +12,7 @@ struct DurableWorktreeOwnerResolver {
     runs: Arc<dyn codegg_core::agent_run::AgentRunStore>,
     /// The durable run-group service, when the daemon has one.
     ///
-    /// M005 corrective C007 §6.2: a run that ends while it still holds a
+    /// A run that ends while it still holds a
     /// checkout **on behalf of a live group** is not finished with that
     /// checkout. The group's other members are still writing under that
     /// lease, so the reconcile path must not release it.
@@ -83,7 +83,7 @@ pub struct CoreRuntimeDeps {
     pub memory_auto_consolidate: bool,
     /// Where the habit candidates live.
     ///
-    /// M007-I (work package B): the daemon's promotion workflow reads the
+    /// The daemon's promotion workflow reads the
     /// habit candidate from here, and the model-facing tool reads it from
     /// the same place. It is a host setting: `None` means the standard
     /// user-scoped memory root.
@@ -113,17 +113,17 @@ pub struct CoreRuntimeDeps {
     /// have not yet been migrated; production daemons always populate
     /// this.
     pub workspace_services: Option<Arc<WorkspaceServiceRegistry>>,
-    /// M003: durable daemon-owned managed worktree service.
+    /// Durable daemon-owned managed worktree service.
     pub worktree_service: Option<Arc<codegg_core::worktree_service::WorktreeService>>,
-    /// M005 corrective C002: durable, generation-fenced checkout writer permit
+    /// Durable, generation-fenced checkout writer permit
     /// service.
     ///
     /// The daemon owns exactly one. It is the *authority* for who may write
     /// to a managed checkout, and it is deliberately **not** wired to any
-    /// writer: C002 builds the permit, and C003/C004 are what route writers
-    /// through it. No shared mutation is enabled by its presence.
+    /// writer: this service builds the permit, and the writer paths are what
+    /// route through it. No shared mutation is enabled by its presence.
     pub writer_permit_service: Option<Arc<crate::core::writer_permit::WriterPermitService>>,
-    /// M006: the durable, recoverable session-launch service.
+    /// The durable, recoverable session-launch service.
     ///
     /// It places a new or forked session in an isolated managed
     /// checkout. Like the permit service it is durable: the launch
@@ -155,17 +155,17 @@ pub struct CoreRuntimeDeps {
     /// Daemon-owned create/enqueue facade. Production tools use this
     /// instead of writing to `JobStore` and dispatching separately.
     pub submission: Option<Arc<crate::scheduler::JobSubmissionService>>,
-    /// C001 daemon-scoped singleton job-terminal notifier. Created once per
+    /// Daemon-scoped singleton job-terminal notifier. Created once per
     /// daemon lifetime and injected into turn runtime + watch service; per-turn
-    /// construction is the pre-C001 fallback only. `None` in legacy/test
+    /// construction is the older fallback only. `None` in legacy/test
     /// daemons that have not yet asked for the shared handle.
     pub job_notification_service:
         Option<Arc<crate::scheduler::job_notifications::JobNotificationService>>,
-    /// C001 daemon-scoped singleton CI-watch service. Created once per
+    /// Daemon-scoped singleton CI-watch service. Created once per
     /// daemon lifetime alongside the notifier above; shared by every turn
     /// and by the daemon-owned idle driver. `None` until initialized.
     pub ci_watch_service: Option<Arc<crate::scheduler::ci_watch::CiWatchService>>,
-    /// C004 daemon-scoped singleton idle-continuation grant/intent store.
+    /// Daemon-scoped singleton idle-continuation grant/intent store.
     /// Created once per daemon lifetime alongside the notifier above.
     /// Production idle provider dispatch remains blocked (fail-closed):
     /// no daemon path calls `maybe_dispatch` with a real executor until
@@ -173,7 +173,7 @@ pub struct CoreRuntimeDeps {
     /// here so future grant issuance can bind server-resolved principal,
     /// session, and workspace instead of caller-supplied strings.
     pub continuation_service: Option<Arc<crate::scheduler::idle_continuation::ContinuationService>>,
-    /// C001 daemon-owned idle CI-watch coordinator (earliest-due wake loop).
+    /// Daemon-owned idle CI-watch coordinator (earliest-due wake loop).
     /// `None` when idle watch support is unavailable (pool-less) or not yet
     /// started; exactly one loop per daemon when present.
     pub ci_watch_driver: Option<Arc<crate::scheduler::ci_watch_idle::CiWatchIdleDriver>>,
@@ -181,7 +181,7 @@ pub struct CoreRuntimeDeps {
     /// Even when `scheduler` is `None`, the resolved config is held
     /// here so it can be queried for snapshots and settings pages.
     pub scheduler_config: crate::scheduler::config::ResolvedSchedulerConfig,
-    /// M001: daemon-owned admission policy for explicit remote job
+    /// Daemon-owned admission policy for explicit remote job
     /// targets.
     ///
     /// `None` means "derive the policy from the daemon configuration at
@@ -195,7 +195,7 @@ pub struct CoreRuntimeDeps {
     /// legacy/test constructors source-compatible; production wiring can
     /// install it with [`Self::with_connection_manager`].
     pub connection_manager: Option<Arc<crate::core::provider_connections::ConnectionManager>>,
-    /// Eggwork M002: daemon-owned coordinator for remote node host
+    /// Daemon-owned coordinator for remote node host
     /// telemetry.
     ///
     /// One service per daemon, holding one cache and one probe lock per
@@ -207,7 +207,7 @@ pub struct CoreRuntimeDeps {
     /// The service is independent of job dispatch: it exists whether or not
     /// the scheduler is enabled, and reading it never touches the queue.
     pub node_telemetry: Option<Arc<crate::scheduler::eggwork_telemetry::NodeTelemetryService>>,
-    /// M007-D: the daemon-owned run store.
+    /// The daemon-owned run store.
     ///
     /// The daemon audits every daemon-effect command as a canonical `Run`
     /// (ADR-0052). It needs a run store to open that run, and it refuses
@@ -215,6 +215,10 @@ pub struct CoreRuntimeDeps {
     /// effect is not permitted.
     pub run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
     pub search_runtime: Option<crate::search_backend::SearchRuntimeContext>,
+    /// Daemon-owned data root when the caller pinned one. `None` resolves
+    /// the default root at construction time (without touching the
+    /// filesystem until a remote host actually connects).
+    pub daemon_data_root: Option<std::path::PathBuf>,
 }
 
 impl Clone for CoreRuntimeDeps {
@@ -253,6 +257,7 @@ impl Clone for CoreRuntimeDeps {
             node_telemetry: self.node_telemetry.clone(),
             run_store: self.run_store.clone(),
             search_runtime: self.search_runtime.clone(),
+            daemon_data_root: self.daemon_data_root.clone(),
         }
     }
 }
@@ -264,7 +269,7 @@ impl CoreRuntimeDeps {
         self
     }
 
-    /// M001: install the daemon-owned remote-target admission policy.
+    /// Install the daemon-owned remote-target admission policy.
     ///
     /// The policy is built from the daemon configuration at construction
     /// time so the host boundary answers "may this client name that
@@ -277,7 +282,7 @@ impl CoreRuntimeDeps {
         self
     }
 
-    /// Eggwork M002: install the daemon-owned node telemetry coordinator.
+    /// Install the daemon-owned node telemetry coordinator.
     ///
     /// Production wiring builds this from the daemon configuration; the
     /// builder exists so a test can install a coordinator over a scripted
@@ -290,7 +295,7 @@ impl CoreRuntimeDeps {
         self
     }
 
-    /// C001 shared daemon-scoped notifier, creating it once on first use.
+    /// Shared daemon-scoped notifier, creating it once on first use.
     /// The same `Arc` is returned on every call (pointer identity is the
     /// singleton proof); per-turn construction must not replace it.
     pub fn shared_job_notification_service(
@@ -309,7 +314,7 @@ impl CoreRuntimeDeps {
         created
     }
 
-    /// C001 shared daemon-scoped watch service, creating it once on first use
+    /// Shared daemon-scoped watch service, creating it once on first use
     /// over the shared notifier above. Pointer identity is the singleton proof.
     pub fn shared_ci_watch_service(&mut self) -> Arc<crate::scheduler::ci_watch::CiWatchService> {
         if let Some(existing) = self.ci_watch_service.clone() {
@@ -332,7 +337,7 @@ impl CoreRuntimeDeps {
         created
     }
 
-    /// C004 shared daemon-scoped continuation store, creating it once on
+    /// Shared daemon-scoped continuation store, creating it once on
     /// first use. Pointer identity is the singleton proof. Production
     /// dispatch stays fail-closed: owning the store does not start turns.
     pub fn shared_continuation_service(
@@ -374,6 +379,7 @@ impl CoreRuntimeDeps {
             memory_store,
             memory_auto_consolidate: false,
             habit_root: None,
+            daemon_data_root: None,
             legacy_agent: LegacyAgentRuntimeDeps { subagent_pool },
             agent_run_store,
             run_control,
@@ -432,6 +438,7 @@ impl CoreRuntimeDeps {
             memory_store,
             memory_auto_consolidate: false,
             habit_root: None,
+            daemon_data_root: None,
             legacy_agent,
             agent_run_store,
             run_control,
@@ -510,8 +517,20 @@ impl CoreRuntimeDeps {
         .with_owner_resolver(Arc::new(DurableWorktreeOwnerResolver {
             runs: agent_run_store.clone(),
             groups: Some(run_group_service.clone()),
-        }));
-        // C008: the daemon owns the contained managed-worktree creation path.
+        }))
+        // Removing a managed checkout is not releasing a lease. A lease is held
+        // by a running agent run; an idle session holds none, so without this
+        // seam the checkout a session's working directory points at stays
+        // removable and that session's next turn starts in a directory that no
+        // longer exists. The service refuses while any non-archived session is
+        // bound to the checkout's workspace, and refuses when it cannot find
+        // out — an unreadable session store is not an empty one.
+        .with_session_bindings(Arc::new(
+            crate::core::worktree_session_bindings::SqliteWorktreeSessionBindings::new(
+                pool.clone(),
+            ),
+        ));
+        // The daemon owns the contained managed-worktree creation path.
         //
         // Without it, `WorktreeService::create_reserved` reaches `git worktree
         // add`, which is classified as requiring `CleanSmudgeFilter`
@@ -533,12 +552,12 @@ impl CoreRuntimeDeps {
             )),
             None => worktree_service,
         };
-        // M005 corrective C002: the permit service is the daemon's authority
+        // The permit service is the daemon's authority
         // for who may write to a managed checkout. It shares the daemon's pool
         // and the daemon's worktree service, so the scope it resolves is read
         // from the same authoritative records the rest of the daemon uses.
         //
-        // M005 corrective C009 (U2): the authorization seam is wired here, so
+        // The authorization seam is wired here, so
         // the permit resolves the writer's `file.modify` grant **for the
         // checkout's own project** through the daemon's authorization
         // service. Without it every writer that reached the authority held
@@ -591,12 +610,13 @@ impl CoreRuntimeDeps {
             node_telemetry: None,
             run_store: None,
             search_runtime: None,
+            daemon_data_root: None,
         }
     }
 
     /// Builder-style setter for the checkout writer permit service.
     ///
-    /// M005 corrective C002. The daemon owns exactly one of these; the
+    /// The daemon owns exactly one of these; the
     /// pool-backed constructor installs one by default.
     pub fn with_writer_permit_service(
         mut self,
@@ -608,7 +628,7 @@ impl CoreRuntimeDeps {
 
     /// Builder-style setter for the session launch service.
     ///
-    /// M006. The daemon owns exactly one of these; the constructor
+    /// The daemon owns exactly one of these; the constructor
     /// installs one when a pool is available.
     pub fn with_session_launch_service(
         mut self,
@@ -625,7 +645,7 @@ impl CoreRuntimeDeps {
     }
 
     /// Builder-style setter for the shared LSP service.
-    /// M007-D: install the daemon-owned run store used to audit
+    /// Install the daemon-owned run store for auditing
     /// daemon-effect commands as canonical `Run`s.
     /// Point the habit candidates at an explicit root.
     pub fn with_habit_root(mut self, root: std::path::PathBuf) -> Self {
@@ -635,6 +655,12 @@ impl CoreRuntimeDeps {
 
     pub fn with_run_store(mut self, store: Arc<dyn codegg_core::run_store::RunStore>) -> Self {
         self.run_store = Some(store);
+        self
+    }
+
+    /// Point the remote subsystem at an explicit daemon data root.
+    pub fn with_daemon_data_root(mut self, root: std::path::PathBuf) -> Self {
+        self.daemon_data_root = Some(root);
         self
     }
 

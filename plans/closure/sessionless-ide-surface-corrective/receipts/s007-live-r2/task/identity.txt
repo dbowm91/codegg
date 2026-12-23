@@ -1,0 +1,10 @@
+surface=task
+seed_session_id=1999a3f5-1f60-4f58-912e-18f25f4884ab
+anchor_project_id=63e173d4-15d3-472f-9990-389c547c4898
+target_project_id=070b45ce-acad-4bea-b064-af95061be6dc
+target_workspace_id=221c710d-28f9-41d2-9b21-c6f4a4c5de8d
+anchor_workspace=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/w/anchor-task
+target_workspace=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/w/target-task
+action_home=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/ta
+daemon_home=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/td
+seed_home_holds_daemon_catalog=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/ts

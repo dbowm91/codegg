@@ -231,12 +231,12 @@ mod tests {
         assert!(watcher.watched_paths.is_empty());
     }
 
-    /// C007: the configuration watcher must reload a file that still carries
+    /// The configuration watcher must reload a file that still carries
     /// the retired `chunk_timeout` key without error, and the key's presence
     /// must not change the effective configuration. The key is inert, not
     /// merely ignored on the first load.
     #[test]
-    fn retired_chunk_timeout_key_is_inert_on_watcher_reload() {
+    fn watcher_reloads_yaml_and_ignores_retired_config_keys() {
         const WITH_KEY: &str = r#"{
             "provider": {
                 "retirement_demo": {
@@ -292,6 +292,35 @@ mod tests {
             provider_with, provider_without,
             "the retired `chunk_timeout` key must be inert on reload, not carried into the schema"
         );
+        {
+            let dir = tempfile::tempdir().expect("temporary config directory");
+            let path = dir.path().join("watcher.yml");
+            std::fs::write(
+                &path,
+                r#"version: "1"
+connections:
+  watcher-local:
+    provider_kind: local
+    display_name: watcher-local
+    endpoint: http://127.0.0.1:11434/v1
+    tls_policy: optional
+    scope: { kind: personal, owner: local-user }
+"#,
+            )
+            .expect("write YAML config");
+
+            _env.point_at(&path);
+            let reloaded_yaml = watcher
+                .reload_now()
+                .expect("watcher reloads YAML through config discovery");
+            assert!(
+                reloaded_yaml
+                    .connections
+                    .as_ref()
+                    .is_some_and(|connections| connections.contains_key("watcher-local")),
+                "YAML declaration is present in the reloaded config"
+            );
+        }
     }
 
     /// The environment is process-global, so the tests that point

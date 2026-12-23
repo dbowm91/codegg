@@ -1,12 +1,6 @@
-//! C006: the render path derives each expensive result once.
+//! The render path derives each expensive result once.
 //!
-//! This milestone is a **cost** milestone, so its evidence is a count of
-//! operations rather than a picture of the screen: a frame that wraps the
-//! composer four times and a frame that wraps it once draw the same pixels,
-//! and only the count tells them apart.
-//!
-//! Two things are asserted here, and they are the two halves of the
-//! milestone's contract:
+//! The cost tests count operations rather than pixels and assert both bounded work and output equivalence:
 //!
 //! * **the cost** — the counters in `codegg_tui::render_cost` say how many
 //!   wraps, parses, scans and row copies the work took, and the counts are
@@ -280,7 +274,7 @@ fn a_message_parts_markdown_is_parsed_once() {
 /// it away — on the one path the cache was built for.
 #[test]
 fn a_local_edit_keeps_the_highlights_of_the_lines_above_it() {
-    // M005 loads the bundled grammar and theme sets on a background thread, so
+    // Loads the bundled grammar and theme sets on a background thread, so
     // an integration test (which links the library without `cfg(test)`) has
     // to wait for the load before asserting on spans.
     assert!(

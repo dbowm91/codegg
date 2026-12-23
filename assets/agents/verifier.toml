@@ -3,8 +3,15 @@ name = "verifier"
 role = "semantic_verifier"
 description = "Independent, read-only semantic verification of a producer result."
 mode = "Subagent"
+selectable = false
+subagent = true
+default = false
 hidden = true
 prompt_file = "prompts/agents/verifier.md"
+# Read-only inspection plus non-mutating execution: `bash` and `test` come from
+# the class, `bash` bounded by the read-only classifier. Non-mutating means not
+# *source*-mutating; `cargo test` still writes `target/`.
+capability = "verify"
 
 [agent.permissions]
 read = "allow"
@@ -19,7 +26,9 @@ edit = "deny"
 replace = "deny"
 apply_patch = "deny"
 lsp_preview_apply = "deny"
-bash = "deny"
+# `bash` is supplied by the `verify` class and bounded by the read-only command
+# classifier. It is not denied here: an explicit deny wins over the class, which
+# would leave the verifier unable to run the checks it exists to verify.
 terminal = "deny"
 # The Python tool is `python_script` (`src/python_script/tool.rs`). There is no
 # tool named `python`; an earlier `python = "deny"` entry denied nothing and
@@ -35,7 +44,9 @@ question = "deny"
 # There is no tool named `permission`; the human-interaction tool is
 # `question`, denied above. The earlier `permission = "deny"` entry denied
 # nothing and read as though it did.
-test = "deny"
+# `test` is supplied by the `verify` class. It is a modelled surface — its argv is
+# either host-constructed or validated against the custom-command allowlist — so it
+# needs no additional binding here.
 repo_fetch = "deny"
 research = "deny"
 webfetch = "deny"

@@ -1,4 +1,4 @@
-//! The detail view shows a formatted document (milestone M002).
+//! The detail view shows a formatted document.
 //!
 //! The search backend wraps every external result in a trust frame before it
 //! reaches the model: an opening marker, a prose banner, the payload, and a
@@ -60,6 +60,7 @@ fn framed_websearch_part() -> MsgPart {
         output: framed_websearch_output(WEBSEARCH_RESULTS),
         status: ToolStatus::Completed,
         duration_ms: Some(120),
+        started_at: None,
         exit_code: Some(0),
         output_lines: Some(1),
         expanded: true,

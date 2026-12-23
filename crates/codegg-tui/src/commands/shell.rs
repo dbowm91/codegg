@@ -71,7 +71,7 @@ pub(crate) fn spawn_human_shell(
     let id = app.shell_store.alloc_id();
     app.messages_state
         .messages
-        .add_shell_cell(id.0, &command, "daemon workspace");
+        .add_shell_cell(id.0, &command, "project checkout");
     app.messages_state.messages.update_shell_cell(id.0, |cell| {
         cell.status = Some("submitting".to_string());
     });
@@ -100,7 +100,7 @@ pub(crate) fn spawn_human_shell(
             else {
                 emit!(codegg::shell::ShellEvent::FailedToStart {
                     id,
-                    error: "human shell requires a selected daemon workspace and project".into(),
+                    error: "human shell requires a selected project and checkout".into(),
                 });
                 return;
             };
@@ -295,6 +295,17 @@ fn shell_binding_matches_current(app: &app::App, id: u64) -> bool {
         .is_some_and(|binding| binding == &current_shell_binding(app))
 }
 
+fn shell_binding_matches_deferred_sessionless_run(app: &app::App, id: u64) -> bool {
+    let Some((source_session_id, source_workspace_id)) = app.shell_command_bindings.get(&id) else {
+        return false;
+    };
+    let (current_session_id, current_workspace_id) = current_shell_binding(app);
+    source_session_id.is_none()
+        && source_workspace_id.is_some()
+        && source_workspace_id == &current_workspace_id
+        && current_session_id.is_some()
+}
+
 /// Drop the bindings whose local entry is gone. A binding outlives its
 /// run: it is the only join to the daemon's run id.
 fn prune_remote_shell_bindings(app: &mut app::App) {
@@ -466,15 +477,20 @@ pub(crate) fn handle_shell_event(app: &mut app::App, event: codegg::shell::Shell
                             )
                         }
                     };
-                    if app.session_state.session.is_none() {
+                    if !shell_binding_matches_current(app, id.0) {
                         app.messages_state.toasts.warning(
-                            "Shell output remains private because no session is bound; select a session before promoting it",
+                            "Shell output stayed private because the active run or checkout changed",
                         );
                         return;
                     }
-                    if !shell_binding_matches_current(app, id.0) {
-                        app.messages_state.toasts.warning(
-                            "Shell output stayed private because the active session or workspace changed",
+                    if app.session_state.session.is_none() {
+                        crate::commands::session_seam::with_session(
+                            app,
+                            crate::commands::session_seam::DeferredAction::PromoteShellOutput {
+                                id: id.0,
+                                mode: "failure_digest".to_string(),
+                                question: None,
+                            },
                         );
                         return;
                     }
@@ -485,7 +501,7 @@ pub(crate) fn handle_shell_event(app: &mut app::App, event: codegg::shell::Shell
                             {
                                 app.prompt_state.prompt.set_text(include_text);
                                 app.messages_state.toasts.warning(
-                                    "Redacted shell evidence is an unsubmitted composer draft because no session owner is connected",
+                                    "Redacted shell evidence is an unsubmitted composer draft because no connected owner is available",
                                 );
                             }
                         }
@@ -519,28 +535,73 @@ pub(crate) fn handle_shell_include(
     app: &mut app::App,
     id: u64,
     mode: String,
-    _question: Option<String>,
+    question: Option<String>,
+) {
+    handle_shell_include_inner(app, id, mode, question, false);
+}
+
+pub(crate) fn handle_deferred_shell_include(
+    app: &mut app::App,
+    id: u64,
+    mode: String,
+    question: Option<String>,
+) {
+    handle_shell_include_inner(app, id, mode, question, true);
+}
+
+fn handle_shell_include_inner(
+    app: &mut app::App,
+    id: u64,
+    mode: String,
+    question: Option<String>,
+    allow_sessionless_source_after_bind: bool,
 ) {
     use codegg::shell::types::{ShellCommandId, ShellPromotionMode};
 
     if app.observer.blocks_prompt_submit() {
         app.messages_state
             .toasts
-            .warning("Observer sessions cannot promote shell output into model context");
-        return;
-    }
-    if app.session_state.session.is_none() {
-        app.messages_state
-            .toasts
-            .warning("Select a session before promoting shell output; the output remains private");
+            .warning("Observer mode cannot promote shell output into model context");
         return;
     }
     let cmd_id = ShellCommandId(id);
+    let Some(status) = app.shell_store.get(cmd_id).map(|entry| entry.status) else {
+        app.messages_state
+            .toasts
+            .error(&format!("Shell command {} not found", id));
+        return;
+    };
+    if status != codegg::shell::types::ShellStatus::Exited {
+        app.messages_state
+            .toasts
+            .error("Shell output can only be promoted after the command exits");
+        return;
+    }
+    if app.session_state.session.is_none() && !shell_binding_matches_current(app, id) {
+        app.messages_state
+            .toasts
+            .warning("Shell output cannot be promoted because its run or checkout binding changed");
+        return;
+    }
+    if app.session_state.session.is_none() {
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::PromoteShellOutput {
+                id,
+                mode,
+                question,
+            },
+        );
+        return;
+    }
     if let Some(entry) = app.shell_store.get(cmd_id) {
-        if !shell_binding_matches_current(app, id) {
-            app.messages_state
-                .toasts
-                .warning("Shell output cannot be promoted into a different session or workspace");
+        if !shell_binding_matches_current(app, id)
+            && !(allow_sessionless_source_after_bind
+                && shell_binding_matches_deferred_sessionless_run(app, id))
+        {
+            app.messages_state.toasts.warning(
+                "Shell output cannot be promoted because its run or checkout binding changed",
+            );
             return;
         }
         if entry.status != codegg::shell::types::ShellStatus::Exited {
@@ -671,7 +732,7 @@ pub(crate) fn handle_shell_include(
                 if !stage_local_shell_projection(app, id, include_text.clone()) {
                     app.prompt_state.prompt.set_text(include_text);
                     app.messages_state.toasts.warning(
-                        "Redacted shell evidence is an unsubmitted composer draft because no session owner is connected",
+                        "Redacted shell evidence is an unsubmitted composer draft because no connected owner is available",
                     );
                 }
             }
@@ -689,19 +750,16 @@ pub(crate) fn begin_shell_ask(app: &mut App, id: u64) {
     app.prompt_state.pending_shell_ask = Some(id);
     app.ui_state.command_mode = false;
     app.ui_state.input_mode = crate::input::InputMode::Insert;
-    app.messages_state.toasts.info(&format!(
-        "Ask a question about shell run {id} and press Enter; Esc cancels"
-    ));
 }
 
 pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
     if app.observer.blocks_prompt_submit() {
         app.messages_state
             .toasts
-            .warning("Observer sessions cannot submit shell output to a model");
+            .warning("Observer mode cannot submit shell output to a model");
         return;
     }
-    // M007-I (work package E): the evidence is the **daemon's** own run
+    // The evidence is the **daemon's** own run
     // bytes. The frontend names the run and the question; it never reads
     // the run's bytes and never assembles the evidence. The daemon reads
     // its own bytes and redacts the assembled evidence.
@@ -715,7 +773,7 @@ pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
         if app.session_state.session.is_some() && !shell_binding_matches_current(app, id) {
             app.messages_state
                 .toasts
-                .warning("Shell output cannot be submitted from a different session or workspace");
+                .warning("Shell output cannot be submitted from a different run or checkout");
             return;
         }
         submit_shell_ask(app, id, binding.run_id, question);
@@ -729,7 +787,7 @@ pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
         if app.session_state.session.is_some() && !shell_binding_matches_current(app, id) {
             app.messages_state
                 .toasts
-                .warning("Shell output cannot be submitted from a different session or workspace");
+                .warning("Shell output cannot be submitted from a different run or checkout");
             return;
         }
         if entry.status != codegg::shell::types::ShellStatus::Exited {
@@ -771,23 +829,28 @@ pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
 
 /// Submit the ask, as one request.
 ///
-/// M007-I (work packages D and E): the frontend sends the run id and the
+/// The frontend sends the run id and the
 /// question. The daemon reads its own run bytes, redacts the assembled
 /// evidence, stages it and admits the turn **together**. There is no second
 /// request, and therefore no `pending` row that survives a failed one.
-fn submit_shell_ask(app: &mut app::App, id: u64, run_id: String, question: String) {
+pub(super) fn submit_shell_ask(app: &mut app::App, id: u64, run_id: String, question: String) {
     use codegg::protocol::core::{CoreRequest, CoreResponse};
 
+    let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::AskShellQuestion {
+                id,
+                run_id,
+                question,
+            },
+        );
+        return;
+    };
     let Some(client) = app.core_client.clone() else {
         app.messages_state
             .toasts
             .error("Cannot submit shell question: no daemon is connected");
-        return;
-    };
-    let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
-        app.messages_state
-            .toasts
-            .warning("Select a session before asking about shell output");
         return;
     };
     let Some(tx) = app.tui_cmd_tx.clone() else {
@@ -840,9 +903,9 @@ fn submit_shell_ask_standalone(app: &mut app::App, id: u64, text: String) {
     if let Some(client) = app.core_client.clone() {
         let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
             app.prompt_state.prompt.set_text(text);
-            app.messages_state
-                .toasts
-                .warning("Select a session before asking about shell output; evidence remains in the composer");
+            app.messages_state.toasts.warning(
+                "Shell evidence remains in the composer until durable staging is available",
+            );
             return;
         };
         let Some(tx) = app.tui_cmd_tx.clone() else {
@@ -964,9 +1027,9 @@ fn submit_shell_ask_standalone(app: &mut app::App, id: u64, text: String) {
                     .info("Redacted shell question sent; remote session acceptance is pending");
             }
             Err(error) => {
-                app.messages_state.toasts.error(&format!(
-                    "Shell question was not submitted; retry when the remote connection is ready: {error}"
-                ));
+                app.messages_state
+                    .toasts
+                    .error(&format!("Shell question was not submitted: {error}"));
             }
         }
         return;
@@ -975,7 +1038,7 @@ fn submit_shell_ask_standalone(app: &mut app::App, id: u64, text: String) {
     app.prompt_state.prompt.set_text(text);
     app.messages_state
         .toasts
-        .error("Cannot submit shell question without a session connection; evidence remains in the composer");
+        .error("Cannot submit shell question: no daemon connection and no remote channel; evidence remains in the composer");
 }
 
 pub(crate) fn apply_shell_ask_submitted(
@@ -1070,9 +1133,9 @@ fn stage_remote_shell_projection(app: &mut app::App, text: String) -> bool {
     }
     if app.prompt_state.prompt.get_text().is_empty() {
         app.prompt_state.prompt.set_text(text);
-        app.messages_state.toasts.info(
-            "Redacted shell evidence is in the composer; submit it to send it to the remote session",
-        );
+        app.messages_state
+            .toasts
+            .info("Redacted shell evidence is in the composer");
     } else {
         app.messages_state.toasts.warning(
             "Remote session cannot stage shell context separately; existing composer text was kept",
@@ -1098,7 +1161,7 @@ fn stage_local_shell_projection(app: &mut app::App, source_id: u64, projection: 
     if app.observer.blocks_prompt_submit() {
         app.messages_state
             .toasts
-            .warning("Observer sessions cannot stage shell output for model context");
+            .warning("Observer mode cannot stage shell output for model context");
         return true;
     }
     let Some(tx) = app.tui_cmd_tx.clone() else {
@@ -1269,9 +1332,6 @@ pub(crate) fn handle_shell_kill(app: &mut app::App, id: u64) {
             .map(|e| e.started_at.elapsed().unwrap_or(std::time::Duration::ZERO))
             .unwrap_or(std::time::Duration::ZERO);
         app.shell_store.mark_killed(cmd_id, elapsed);
-        app.messages_state
-            .toasts
-            .info(&format!("Killed shell command {}", id));
     } else if let Some(binding) = binding.filter(|_| still_running) {
         let Some(client) = app.core_client.clone() else {
             app.messages_state
@@ -1329,17 +1389,12 @@ pub(crate) fn handle_shell_list(app: &mut app::App) {
             .warning("The daemon's shell command list is unavailable");
         return;
     };
-    if lines.is_empty() {
-        app.messages_state
-            .toasts
-            .info("No shell commands in history");
-        return;
-    }
-    if lines.len() > 5 {
-        app.open_info_dialog(crate::components::dialogs::info::InfoType::ShellShow, lines);
+    let lines = if lines.is_empty() {
+        vec!["No shell commands in history".to_string()]
     } else {
-        app.messages_state.toasts.info(&lines.join("\n"));
-    }
+        lines
+    };
+    app.open_info_dialog(crate::components::dialogs::info::InfoType::ShellShow, lines);
 }
 
 /// The daemon's run ids this frontend promoted: its own annotation,
@@ -1760,7 +1815,7 @@ mod promotion_tests {
 
 #[cfg(test)]
 mod shell_list_projection_tests {
-    use super::handle_shell_list;
+    use super::{handle_shell_event, handle_shell_include, handle_shell_list, submit_shell_ask};
     use crate::app::App;
     use codegg::protocol::projection::dto::ShellRunProjection;
     use codegg::protocol::projection::replay::{
@@ -1815,6 +1870,14 @@ mod shell_list_projection_tests {
             .join("\n")
     }
 
+    fn info_text(app: &App) -> String {
+        app.focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("the list is shown in an InfoDialog")
+    }
+
     #[test]
     fn shell_list_renders_the_published_runs_in_the_daemons_order() {
         let mut app = app_with_published_runs(vec![
@@ -1824,7 +1887,7 @@ mod shell_list_projection_tests {
 
         handle_shell_list(&mut app);
 
-        let text = toast_text(&app);
+        let text = info_text(&app);
         let newer = text.find("echo newer").expect("the newer run is listed");
         let older = text.find("echo older").expect("the older run is listed");
         assert!(newer < older, "the daemon's order is kept: {text}");
@@ -1842,7 +1905,7 @@ mod shell_list_projection_tests {
 
         handle_shell_list(&mut app);
 
-        let text = toast_text(&app);
+        let text = info_text(&app);
         assert!(
             text.contains("No shell commands in history"),
             "an empty published list reads as empty: {text}"
@@ -1902,7 +1965,7 @@ mod shell_list_projection_tests {
 
         handle_shell_list(&mut app);
 
-        let text = toast_text(&app);
+        let text = info_text(&app);
         let promoted = text
             .lines()
             .find(|line| line.contains("echo promoted"))
@@ -1930,11 +1993,137 @@ mod shell_list_projection_tests {
 
         handle_shell_list(&mut app);
 
-        let text = toast_text(&app);
+        let text = info_text(&app);
         assert!(
             !text.contains("[promoted]"),
             "a run with no daemon binding is not claimed: {text}"
         );
+    }
+
+    #[test]
+    fn shell_include_without_a_bound_session_defers_promotion() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.session_seam_create_started = true;
+        app.prompt_state
+            .prompt
+            .set_text("keep this draft".to_string());
+        local_entry(&mut app, 17, "echo deferred");
+        app.shell_store.mark_exited(
+            codegg::shell::types::ShellCommandId(17),
+            Some(0),
+            std::time::Duration::from_secs(1),
+        );
+        super::capture_shell_binding(&mut app, 17);
+
+        handle_shell_include(&mut app, 17, "summary".into(), None);
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(
+                &crate::commands::session_seam::DeferredAction::PromoteShellOutput {
+                    id: 17,
+                    mode: "summary".to_string(),
+                    question: None,
+                }
+            ),
+            "the promotion waits behind the session seam with its run id intact"
+        );
+        assert_eq!(app.prompt_state.prompt.text(), "keep this draft");
+        assert!(
+            toast_text(&app).is_empty(),
+            "deferring is not a refusal: {}",
+            toast_text(&app)
+        );
+    }
+
+    #[test]
+    fn automatic_shell_promotion_without_a_bound_session_defers_promotion() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.session_seam_create_started = true;
+        local_entry(&mut app, 18, "echo private");
+        super::capture_shell_binding(&mut app, 18);
+        assert!(app
+            .shell_store
+            .get(codegg::shell::types::ShellCommandId(18))
+            .is_some_and(|entry| entry.promote_after));
+
+        handle_shell_event(
+            &mut app,
+            codegg::shell::ShellEvent::Exited {
+                id: codegg::shell::types::ShellCommandId(18),
+                status: Some(0),
+                elapsed: std::time::Duration::from_secs(1),
+            },
+        );
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(
+                &crate::commands::session_seam::DeferredAction::PromoteShellOutput {
+                    id: 18,
+                    mode: "failure_digest".to_string(),
+                    question: None,
+                }
+            ),
+            "auto-promotion uses the same seam as an explicit include"
+        );
+        assert!(!app
+            .shell_store
+            .get(codegg::shell::types::ShellCommandId(18))
+            .is_some_and(|entry| entry.promoted));
+        assert!(
+            toast_text(&app).is_empty(),
+            "deferring is not a refusal: {}",
+            toast_text(&app)
+        );
+    }
+
+    #[test]
+    fn standalone_shell_ask_refusal_names_the_transport() {
+        let mut app = App::new_for_testing("/tmp".into());
+
+        super::submit_shell_ask_standalone(&mut app, 19, "Shell evidence prose".to_string());
+
+        let message = toast_text(&app);
+        assert!(
+            message.contains("no daemon connection and no remote channel"),
+            "the refusal names the missing transport: {message}"
+        );
+        assert!(
+            message.contains("evidence remains in the composer"),
+            "the evidence is kept: {message}"
+        );
+        assert_eq!(app.prompt_state.prompt.text(), "Shell evidence prose");
+        let lower = message.to_ascii_lowercase();
+        assert!(
+            !lower.contains("session") && !lower.contains("conversation"),
+            "the transport refusal carries no session or conversation noun: {message}"
+        );
+    }
+
+    #[test]
+    fn shell_question_is_deferred_with_its_run_and_question_intact() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.session_seam_create_started = true;
+
+        submit_shell_ask(
+            &mut app,
+            19,
+            "daemon-run-19".to_string(),
+            "why did it fail?".to_string(),
+        );
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(
+                &crate::commands::session_seam::DeferredAction::AskShellQuestion {
+                    id: 19,
+                    run_id: "daemon-run-19".to_string(),
+                    question: "why did it fail?".to_string(),
+                }
+            )
+        );
+        assert!(app.messages_state.toasts.is_empty());
     }
 }
 
@@ -1948,9 +2137,10 @@ pub(crate) fn dispatch_shell_rerun(app: &mut App, argument: &str) {
             }
         }
         None => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /shell rerun <id|last>");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /shell rerun <id|last>".to_string()],
+            );
         }
     }
 }
@@ -1965,9 +2155,10 @@ pub(crate) fn dispatch_shell_kill(app: &mut App, argument: &str) {
             }
         }
         None => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /shell kill <id|last>");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /shell kill <id|last>".to_string()],
+            );
         }
     }
 }
@@ -1978,12 +2169,10 @@ pub(crate) fn dispatch_shell_list(app: &mut App) {
         let _ = send_tui(tx, TuiCommand::ShellList);
     } else {
         let recent = app.shell_store.list_recent(10);
-        if recent.is_empty() {
-            app.messages_state
-                .toasts
-                .info("No shell commands in history");
+        let lines = if recent.is_empty() {
+            vec!["No shell commands in history".to_string()]
         } else {
-            let lines: Vec<String> = recent
+            recent
                 .iter()
                 .map(|e| {
                     format!(
@@ -1999,9 +2188,9 @@ pub(crate) fn dispatch_shell_list(app: &mut App) {
                         }
                     )
                 })
-                .collect();
-            app.messages_state.toasts.info(&lines.join("\n"));
-        }
+                .collect()
+        };
+        app.open_info_dialog(crate::components::dialogs::info::InfoType::ShellShow, lines);
     }
 }
 
@@ -2015,9 +2204,10 @@ pub(crate) fn dispatch_shell_show(app: &mut App, argument: &str) {
             }
         }
         None => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /shell show <id|last>");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /shell show <id|last>".to_string()],
+            );
         }
     }
 }
@@ -2043,9 +2233,34 @@ pub(crate) fn dispatch_shell_expand(app: &mut App, argument: &str) {
             }
         }
         None => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /shell expand <id|last> stdout|stderr [start..end]");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /shell expand <id|last> stdout|stderr [start..end]".to_string()],
+            );
         }
+    }
+}
+
+#[cfg(test)]
+mod shell_ask_arm_tests {
+    use super::begin_shell_ask;
+    use crate::app::App;
+
+    #[test]
+    fn arming_a_shell_ask_moves_to_the_composer_without_a_toast() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.prompt_state.prompt.set_text("draft".to_string());
+
+        begin_shell_ask(&mut app, 7);
+
+        assert_eq!(app.prompt_state.pending_shell_ask, Some(7));
+        assert!(
+            app.prompt_state.prompt.get_text().is_empty(),
+            "the composer starts fresh for the shell question"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "the composer badge, placeholder, and hint carry the armed ask without a toast"
+        );
     }
 }

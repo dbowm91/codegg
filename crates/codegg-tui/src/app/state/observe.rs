@@ -1,4 +1,4 @@
-//! Authorized read-only session observation (Presence M003).
+//! Authorized read-only session observation.
 //!
 //! Daemon-owned canonical projections are the authority; this module is a
 //! bounded frontend projection of the observer session plus the central
@@ -183,8 +183,23 @@ impl ObserverState {
         Some(request_id)
     }
 
+    pub fn request_matches(
+        &self,
+        request_id: u64,
+        project_id: &str,
+        session_id: &str,
+        reconnect_epoch: u64,
+    ) -> bool {
+        reconnect_epoch == self.reconnect_epoch
+            && self.target.as_ref().is_some_and(|target| {
+                target.current_request_id == request_id
+                    && target.project_id == project_id
+                    && target.session_id == session_id
+            })
+    }
+
     /// Apply an authorized subscribe completion. Drops stale completions
-    /// (wrong request id, wrong epoch, or session mismatch).
+    /// (wrong request id, wrong epoch, or project/session mismatch).
     pub fn apply_subscribed(
         &mut self,
         request_id: u64,
@@ -194,20 +209,18 @@ impl ObserverState {
         cursor: ProjectionCursor,
         reconnect_epoch: u64,
     ) -> bool {
-        if reconnect_epoch != self.reconnect_epoch {
+        if !self.request_matches(request_id, project_id, session_id, reconnect_epoch)
+            || subscription_id.as_str().is_empty()
+            || cursor.stream_id.as_str().is_empty()
+        {
             return false;
         }
         let Some(target) = self.target.as_mut() else {
             return false;
         };
-        if target.current_request_id != request_id {
-            return false;
-        }
-        if target.project_id != project_id || target.session_id != session_id {
-            return false;
-        }
         target.subscription_id = Some(subscription_id);
         target.cursor = Some(cursor);
+        target.last_delivered_seq = target.cursor.as_ref().map_or(0, |cursor| cursor.event_seq);
         target.current_request_id = 0;
         target.needs_resync = false;
         target.last_error = None;
@@ -220,23 +233,24 @@ impl ObserverState {
     pub fn apply_resumed(
         &mut self,
         request_id: u64,
+        project_id: &str,
         session_id: &str,
+        subscription_id: ProjectionSubscriptionId,
         cursor: ProjectionCursor,
         last_delivered_seq: u64,
         reconnect_epoch: u64,
     ) -> bool {
-        if reconnect_epoch != self.reconnect_epoch {
+        if !self.request_matches(request_id, project_id, session_id, reconnect_epoch)
+            || subscription_id.as_str().is_empty()
+            || cursor.stream_id.as_str().is_empty()
+            || cursor.event_seq != last_delivered_seq
+        {
             return false;
         }
         let Some(target) = self.target.as_mut() else {
             return false;
         };
-        if target.current_request_id != request_id {
-            return false;
-        }
-        if target.session_id != session_id {
-            return false;
-        }
+        target.subscription_id = Some(subscription_id);
         target.cursor = Some(cursor);
         target.last_delivered_seq = last_delivered_seq;
         target.current_request_id = 0;
@@ -246,6 +260,30 @@ impl ObserverState {
         true
     }
 
+    pub fn note_event(
+        &mut self,
+        subscription_id: &ProjectionSubscriptionId,
+        stream_id: &codegg_protocol::projection::replay::ProjectionStreamId,
+        event_seq: u64,
+    ) -> bool {
+        let Some(target) = self.target.as_mut() else {
+            return false;
+        };
+        if target.status != ObserveStatus::Live
+            || target.subscription_id.as_ref() != Some(subscription_id)
+        {
+            return false;
+        }
+        let Some(cursor) = target.cursor.as_mut() else {
+            return false;
+        };
+        if &cursor.stream_id != stream_id || event_seq <= cursor.event_seq {
+            return false;
+        }
+        cursor.event_seq = event_seq;
+        target.last_delivered_seq = event_seq;
+        true
+    }
     /// Apply an authorization denial (`project_not_found`). Clears
     /// subscription/cursor so no observed content is retained; the target
     /// shell is retained in `Denied` state so the banner can explain
@@ -414,7 +452,7 @@ impl ObserverState {
         ))
     }
 
-    /// Collaboration input seam (project-collaboration M002 consumes
+    /// Collaboration input seam (project-collaboration consumes
     /// this). Bare observer insert-mode input routes to project chat via
     /// `crate::commands::chat::route_observer_insert_to_chat`; this
     /// returns the stable user-facing fallback explaining that observer
@@ -485,10 +523,10 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
             .unwrap_or_default()
             .to_string()
     };
-    // M003 folds command ids into families whose forms mix inspection and
+    // Command ids are folded into families whose forms mix inspection and
     // mutation. Match each folded id on its **form** so a family cannot widen
-    // observer authority: only previously allowed forms remain allowed, and
-    // bare or undeclared forms stay blocked.
+    // observer authority: only explicitly allowed forms pass, and bare or
+    // undeclared forms stay blocked.
     //
     // `/lsp` folded seventeen ids; the allowlist follows the full declared
     // path so a read-only group sibling cannot widen observer authority.
@@ -527,6 +565,16 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "habit" => Some(matches!(form.as_str(), "" | "ready")),
         "plugin" => Some(matches!(form.as_str(), "" | "info" | "doctor")),
         "research" => Some(matches!(form.as_str(), "open" | "runs" | "show")),
+        // The fold moved the refresh under `/models`. Only the refresh form
+        // was ever allowed here, so the bare picker stays blocked.
+        "models" => Some(form == "refresh"),
+        // `/tool` folds the two diagnostics. Only the backends read was ever
+        // allowed here, and the bare placeholder stays blocked with every
+        // other undeclared form.
+        "tool" => Some(form == "backends"),
+        // `/edit` is a mutation family. `checkpoints` is a read, but no
+        // `/edit` form was allowed here before, so none is now: the fold may
+        // not widen observer authority.
         _ => None,
     };
     if let Some(allowed) = folded {
@@ -536,9 +584,9 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         normalized.as_str(),
         // Observer lifecycle itself.
         "observe" | "watch" | "stop-observing" | "unwatch" |
-        // Project chat (M002 collaboration seam). Read/write through the
+        // Project chat. Read/write through the
         // daemon-authorized `chat.v1` surface only; never session control.
-        // M003 structured actions are explicit typed operations through
+        // Structured actions are explicit typed operations through
         // the same gate plus the ordinary semantic capability
         // (`agent.delegate` / `job.submit` / `session.read`); the daemon
         // denies callers lacking the capability and creates nothing.
@@ -548,29 +596,26 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "collaborators" | "presence" | "team" |
         "context" | "cost" | "usage" | "stats" | "state" |
         "search" | "timeline" | "export" |
-        "timestamps" | "toggle-timestamps" | "thinking" | "toggle-thinking" |
+        "timestamps" | "toggle-timestamps" |
         "tui" | "fullscreen" | "themes" | "theme" | "keybinds" |
         "tts" | "voice" |
         "doctor" | "tree" |
-        "tests" |
         // Read-only tool inspection and the surviving aliases of `/plugin`.
-        "tool-backends" | "tools" | "backends" |
         "plugin-list" | "plugin-ls" |
-        // `/tui-stats` survived M003 as an alias of `/stats`, so it is still
+        // `/tui-stats` is an alias of `/stats`, so it is still
         // a spelling an observer can type.
         "tui-stats" |
-        // Eggwork M002: a read-only operator read of remote node host
+        // A read-only operator read of remote node host
         // telemetry. It observes hosts; it creates no work.
-        "nodes" |
-        "models-refresh" | "refresh-models"
+        "nodes"
     )
 }
 
 /// Human-readable denial for blocked observer commands. Bounded and
-/// secret-free; directs to `/stop-observing` and the project chat seam.
+/// secret-free.
 pub fn observer_blocked_message(command: &str) -> String {
     format!(
-        "Observer mode is read-only — /{0} is disabled while observing. Use /stop-observing to resume control.",
+        "Observer mode is read-only — /{0} is disabled while observing.",
         command
             .trim()
             .trim_start_matches('/')
@@ -736,6 +781,7 @@ mod tests {
             "/research open run-1",
             "/research runs",
             "/research show run-1",
+            "/tool backends",
         ] {
             assert!(
                 !state.blocks_command(allowed),
@@ -754,7 +800,7 @@ mod tests {
             "permission_respond",
             "question_respond",
             "/permission",
-            // M004 shared-session control handoff (every subcommand,
+            // Shared-session control handoff (every subcommand,
             // including read-only get: observers already see the
             // controller through the session projection).
             "/control",
@@ -766,7 +812,6 @@ mod tests {
             "session_control_takeover",
             // Model/provider/agent settings.
             "/models",
-            "/agent",
             "/agents",
             "/connections",
             "/connect",
@@ -782,12 +827,10 @@ mod tests {
             // File/worktree mutations.
             "/revert",
             "/worktree",
-            "/edit-undo",
-            "/edit-reapply",
-            "/edit-checkpoints",
-            "/checkpoints",
-            "/history",
-            "/tool-contracts",
+            "/edit undo",
+            "/edit reapply",
+            "/edit checkpoints",
+            "/tool contracts",
             "/shell kill 42",
             "/shell",
             "/terminal",
@@ -816,7 +859,6 @@ mod tests {
             "/issue",
             // Jobs/schedules.
             "/loop",
-            "/task-del",
             "/test",
             // Shell/terminal control.
             "/shell rerun 42",
@@ -854,7 +896,15 @@ mod tests {
         ));
         // Resume path works on the new epoch.
         let resume_req = state.begin_resume().map(|(id, _, _)| id).unwrap();
-        assert!(state.apply_resumed(resume_req, "s1", cursor("a", 7), 7, new_epoch));
+        assert!(state.apply_resumed(
+            resume_req,
+            "p1",
+            "s1",
+            sub_id("sub-1"),
+            cursor("a", 7),
+            7,
+            new_epoch
+        ));
         assert!(state.is_live());
     }
 

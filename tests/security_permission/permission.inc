@@ -22,9 +22,8 @@ fn test_parse_level_invalid_defaults_to_ask() {
 
 #[test]
 fn test_default_ruleset_read_only_allowed() {
-    // Read-only and safe-mutating tools no longer need rules: they
-    // short-circuit to Allow in `PermissionChecker::check()` based on
-    // their `ToolCategory`. The default ruleset is for mutating tools.
+    // Read-only and safe-mutating tools short-circuit to Allow by
+    // `ToolCategory`; the default ruleset covers mutating tools.
     let ruleset = default_ruleset();
     assert!(matches!(ruleset.default, PermissionLevel::Ask));
 
@@ -69,8 +68,7 @@ fn test_default_ruleset_destructive_tools_ask() {
         .collect();
 
     assert!(ask_tools.contains(&"edit"));
-    // Note: bash is no longer in default_ruleset (handled by destructive check)
-    // Note: todowrite is no longer in default_ruleset (short-circuited to Allow)
+    // Bash uses destructive-command checks; todowrite is allowed by category.
 }
 
 #[tokio::test]
@@ -314,6 +312,9 @@ async fn authorized_workspace_development_corpus_has_no_syntax_only_asks() {
             }
             PermissionResult::Deny => {
                 panic!("routine command was denied: {command}");
+            }
+            PermissionResult::DenyWithReason(reason) => {
+                panic!("routine command was denied: {command}: {reason}");
             }
         }
     }
@@ -1144,6 +1145,7 @@ async fn test_permission_bash_patterns_none_allows_all() {
 fn agent_declaring(name: &str, permissions: &[(&str, &str)]) -> codegg::agent::Agent {
     codegg::agent::Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: name.to_string(),
         permissions: permissions
             .iter()

@@ -11,8 +11,51 @@ use crate::app::types::{HistoryEntry, SessionStatus};
 use crate::route::Route;
 use codegg::protocol::tui::TuiMessage as RemoteTuiMessage;
 
+fn session_matches_target(
+    app: &App,
+    context: &crate::app::state::ProjectExecutionContext,
+    tab_id: &crate::app::state::ProjectTabId,
+) -> bool {
+    if app.active_tab_id().as_ref() != Some(tab_id) {
+        return false;
+    }
+    let Some(tab) = app.project_tabs.get(tab_id) else {
+        return false;
+    };
+    if tab.project_id != context.project_id
+        || tab.workspace_id != context.workspace_id
+        || tab.session_id != context.session_id
+    {
+        return false;
+    }
+    let Some(session) = app
+        .session_state
+        .session
+        .as_ref()
+        .filter(|session| !session.id.trim().is_empty())
+    else {
+        return false;
+    };
+    let session_project_id =
+        (!session.project_id.is_empty()).then_some(session.project_id.as_str());
+    context.session_id.as_deref() == Some(session.id.as_str())
+        && tab.session_id.as_deref() == Some(session.id.as_str())
+        && context.project_id.as_deref() == session_project_id
+        && context.workspace_id.as_deref() == session.workspace_id.as_deref()
+}
+
 impl App {
     pub(crate) fn send_prompt(&mut self) {
+        self.send_prompt_with_target(None);
+    }
+
+    pub(crate) fn send_prompt_with_target(
+        &mut self,
+        resolved_target: Option<(
+            crate::app::state::ProjectExecutionContext,
+            crate::app::state::ProjectTabId,
+        )>,
+    ) {
         let text = self.prompt_state.prompt.get_text();
         let trimmed_text = text.trim().to_string();
         tracing::debug!(target: "codegg::tui::app",
@@ -68,20 +111,13 @@ impl App {
             return;
         }
         if self.prompt_state.pending_send {
-            self.messages_state.toasts.warning(
-                if self.prompt_state.pending_session_submit.is_some() {
-                    "Still creating a session for the previous prompt"
-                } else {
-                    "Still waiting for previous prompt to finish"
-                },
-            );
             tracing::debug!(target: "codegg::tui::app", "send_prompt: returning - pending_send already true");
             return;
         }
-        // Presence M003: observer mode is explicitly read-only. Slash
+        // Observer mode is explicitly read-only. Slash
         // commands route to the allowlisted dispatcher; bare insert-mode
         // input (chat, human-shell `!`) routes to project chat via the
-        // M002 collaboration seam and is never sent as a turn.
+        // Collaboration seam and is never sent as a turn.
         if self.observer.blocks_prompt_submit() {
             if trimmed_text.starts_with('/') {
                 if self.handle_slash_command(&text) {
@@ -97,7 +133,7 @@ impl App {
                 self.prompt_state.show_completions = false;
                 return;
             }
-            // M002: observer insert-mode text targets the observed
+            // Observer insert-mode text targets the observed
             // project's chat. Zero turn steering/control flows through
             // this path — only `Chat*` core requests are issued.
             if self.route_observer_text_to_chat(&text) {
@@ -111,7 +147,7 @@ impl App {
             self.prompt_state.show_completions = false;
             return;
         }
-        // C007: the composer is addressed to one subagent.
+        // The composer is addressed to one subagent.
         //
         // Placed after the observer branch — which returns unconditionally, so
         // an observer provably cannot reach here, and arming is an
@@ -146,6 +182,42 @@ impl App {
             return;
         }
 
+        let workspace_active = crate::commands::workspace_dashboard::is_workspace_view_active(self);
+        let mut resolved_target = resolved_target;
+        if workspace_active && resolved_target.is_none() {
+            match crate::commands::workspace_dashboard::begin_composer_target_resolution(self) {
+                crate::commands::workspace_dashboard::ComposerTargetStart::Ready {
+                    context,
+                    tab_id,
+                } => resolved_target = Some((context, tab_id)),
+                crate::commands::workspace_dashboard::ComposerTargetStart::Pending(request_id) => {
+                    let stored = crate::commands::workspace_dashboard::defer_composer_target_intent(
+                        self,
+                        request_id,
+                        crate::app::state::workspace_view::PendingComposerTargetIntent::PromptSubmit {
+                            prompt: trimmed_text.clone(),
+                        },
+                    );
+                    if stored {
+                        self.prompt_state.pending_send = true;
+                        self.prompt_state.prompt.set_waiting(true);
+                    } else {
+                        crate::commands::workspace_dashboard::cancel_composer_target_request(
+                            self, request_id,
+                        );
+                        self.messages_state
+                            .toasts
+                            .error("Could not retain the pending prompt");
+                    }
+                    return;
+                }
+                crate::commands::workspace_dashboard::ComposerTargetStart::Refused(refusal) => {
+                    self.messages_state.toasts.error(&refusal.to_string());
+                    return;
+                }
+            }
+        }
+
         match codegg::shell::classify_prompt_submission(&trimmed_text) {
             codegg::shell::types::PromptSubmissionKind::HumanShell {
                 command,
@@ -160,16 +232,19 @@ impl App {
                         .error("Human shell is disabled by configuration");
                     return;
                 }
-                // M005: Workspace selection drives the execution root;
-                // fail visibly instead of falling back to cwd/active tab.
-                let cwd =
+                // A resolved Workspace selection is authoritative. Otherwise
+                // the explicit active-tab execution root is used, never cwd.
+                let cwd = if let Some((context, _)) = resolved_target.as_ref() {
+                    context.workspace_root.clone()
+                } else {
                     match crate::commands::workspace_dashboard::composer_execution_context(self) {
                         Ok(context) => context.workspace_root,
                         Err(error) => {
                             self.messages_state.toasts.error(&error);
                             return;
                         }
-                    };
+                    }
+                };
                 if let Some(ref tx) = self.tui_cmd_tx {
                     let _ = send_tui(
                         tx,
@@ -190,7 +265,7 @@ impl App {
             codegg::shell::types::PromptSubmissionKind::Chat(_) => {}
         }
 
-        // Project Work Orders M003: Task composer mode opens the
+        // Task composer mode opens the
         // scheduling sheet instead of submitting a turn. The prompt
         // text stays editable until `WorkOrderCreate` succeeds; slash
         // commands and human-shell input were handled above and keep
@@ -204,87 +279,79 @@ impl App {
         // message state.  A no-session prompt must never fall back to the tab
         // that happens to be active when SessionCreate completes.
         //
-        // M005: while the Workspace view is active, the selected project
+        // While the Workspace view is active, the selected project
         // owns routing. The hidden prior session must never silently
         // receive the submit when the selection points elsewhere: a
         // mismatched existing session forces creation of an ordinary
         // session for the selected project (daemon work keeps running;
         // only the frontend binding changes). Ambiguous context fails
         // visibly; never cwd or prior-session fallback.
-        let workspace_active = crate::commands::workspace_dashboard::is_workspace_view_active(self);
-        let workspace_selected =
-            crate::commands::workspace_dashboard::workspace_selected_project_id(self);
-        // M005: explicit submit focuses the selected project's tab so the
-        // tab/session/composer stay aligned. Daemon work for the hidden
-        // prior session is untouched; only the frontend binding changes.
-        if workspace_active {
-            if let Some(selected) = workspace_selected.clone() {
-                if let Some(tab) = self
-                    .project_tabs
-                    .ordered()
-                    .iter()
-                    .find(|tab| tab.project_id.as_deref() == Some(selected.as_str()))
-                    .map(|tab| tab.tab_id.clone())
-                {
-                    let current = self.active_tab_id();
-                    if current.as_ref() != Some(&tab) {
-                        let _ = self.switch_active_tab(&tab);
-                    }
-                }
-            }
-        }
-        let session_matches_selection = match (&self.session_state.session, &workspace_selected) {
-            (_, None) => true,
-            (None, _) => true,
-            (Some(sess), Some(selected)) => {
-                // Empty project ids are legacy compat bindings: treat as
-                // mismatch when Workspace selection is explicit so the
-                // hidden session is never reused silently.
-                !sess.project_id.is_empty() && sess.project_id == *selected
-            }
-        };
-        // Session creation is suppressed ONLY for the WebSocket attach
-        // transport. See `App::is_ws_attach_transport`: gating on the mode
-        // alone left a brand-new repo with no way to ever submit a prompt.
-        let needs_session_create = !self.is_ws_attach_transport()
-            && (self.session_state.session.is_none()
-                || (workspace_active && !session_matches_selection));
-        let pending_session_route = if needs_session_create {
-            let context =
-                match crate::commands::workspace_dashboard::composer_execution_context(self) {
-                    Ok(context) => context,
-                    Err(error) => {
-                        self.messages_state.toasts.error(&error);
-                        return;
-                    }
-                };
-            let tab_id = match crate::commands::workspace_dashboard::composer_tab_id(self) {
-                Some(tab_id) => tab_id,
-                None => {
-                    self.messages_state
-                        .toasts
-                        .error("No active project tab; choose a project before sending");
+        let target_context =
+            match crate::commands::workspace_dashboard::composer_execution_context(self) {
+                Ok(context) => context,
+                Err(error) => {
+                    self.messages_state.toasts.error(&error);
                     return;
                 }
             };
+        let Some(target_tab_id) = crate::commands::workspace_dashboard::composer_tab_id(self)
+        else {
+            self.messages_state.toasts.error(
+                &crate::commands::workspace_dashboard::ComposerRefusal::NoProject.to_string(),
+            );
+            return;
+        };
+        if resolved_target
+            .as_ref()
+            .is_some_and(|(context, tab_id)| context != &target_context || tab_id != &target_tab_id)
+        {
+            self.messages_state
+                .toasts
+                .error("The prompt target changed before submission");
+            return;
+        }
+        if workspace_active && self.active_tab_id().as_ref() != Some(&target_tab_id) {
+            if !self.switch_active_tab(&target_tab_id) {
+                self.messages_state
+                    .toasts
+                    .error("The prompt target changed before submission");
+                return;
+            }
+        }
+        let session_matches_selection =
+            session_matches_target(self, &target_context, &target_tab_id);
+        let ws_attach = self.is_ws_attach_transport();
+        if (ws_attach || target_context.session_id.is_some()) && !session_matches_selection {
+            self.messages_state
+                .toasts
+                .error("The selected session does not match the selected project; prompt not sent");
+            return;
+        }
+        // Explicit submit focuses the selected project's tab so the
+        // tab/session/composer stay aligned. Daemon work for the hidden
+        // prior session is untouched; only the frontend binding changes.
+        // Session creation is suppressed ONLY for the WebSocket attach
+        // transport. See `App::is_ws_attach_transport`: gating on the mode
+        // alone left a brand-new repo with no way to ever submit a prompt.
+        let needs_session_create = !ws_attach && !session_matches_selection;
+        let pending_session_route = if needs_session_create {
+            let (context, tab_id) = match resolved_target.take() {
+                Some(target) => target,
+                None => (target_context.clone(), target_tab_id.clone()),
+            };
             let request_id = self.prompt_state.session_submit_request.begin();
-            // M005: token carries the composer target (selected project
+            // Token carries the composer target (selected project
             // while Workspace is active), never the hidden prior session.
-            let token_project = context
-                .project_id
-                .clone()
-                .or_else(|| self.active_project_id().map(str::to_string));
-            let token_workspace = context
-                .workspace_id
-                .clone()
-                .or_else(|| self.active_workspace_id().map(str::to_string));
+            let token_project = context.project_id.clone();
+            let token_workspace = context.workspace_id.clone();
+            let token_session = context.session_id.clone();
             Some((
                 context,
                 crate::app::state::UiRouteToken::new(
                     Some(tab_id),
                     token_project,
                     token_workspace,
-                    self.active_session_id().map(str::to_string),
+                    token_session,
                     self.view_switch.active_view_epoch,
                     self.routing_registry.reconnect_epoch,
                     request_id,
@@ -351,7 +418,7 @@ impl App {
             });
             self.prompt_state.pending_send = false;
         } else if socket_daemon {
-            if self.session_state.session.is_some() {
+            if session_matches_selection {
                 dispatch_failed = !self.dispatch_turn_submit_request(trimmed_text.clone());
                 self.prompt_state.pending_send = false;
             } else if let Some((context, route, request_id)) = pending_session_route {
@@ -377,7 +444,7 @@ impl App {
                 self.set_session_status(SessionStatus::Error);
                 self.messages_state
                     .toasts
-                    .error("No session bound to the daemon connection; prompt was not submitted");
+                    .error("The daemon connection has no project route for this prompt");
                 return;
             }
         } else {
@@ -404,6 +471,7 @@ impl App {
 
         // Navigate to session view when user sends a prompt
         let session_id = self.session_state.session.as_ref().map(|s| s.id.clone());
+        self.close_space_menu();
         if let Some(ref sid) = session_id {
             self.ui_state
                 .routes

@@ -36,8 +36,20 @@ from pathlib import Path
 # leakage groups with zero exact/normalized/template cross-split overlap.
 # The frozen partition fingerprints are recorded in the C001 closure record;
 # changing the seed re-freezes every fingerprint and requires requalification.
-SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 20260922
-OUTPUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("assets/tool-advisor/corpus.jsonl")
+# A bare first argument is the seed; a flag is not a seed. Without the digit
+# guard, `--check` would be parsed as one.
+SEED = (
+    int(sys.argv[1])
+    if len(sys.argv) > 1 and sys.argv[1].isdigit()
+    else 20260922
+)
+# A flag is never an output path: without the guard, `<seed> --check` would
+# write the corpus to a file literally named `--check`.
+OUTPUT = (
+    Path(sys.argv[2])
+    if len(sys.argv) > 2 and not sys.argv[2].startswith("--")
+    else Path("assets/tool-advisor/corpus.jsonl")
+)
 
 # (name, description, category, disclosure)
 TOOLS: dict[str, list[tuple[str, str, str, str]]] = {
@@ -303,6 +315,7 @@ def candidate(name: str, description: str, category: str, disclosure: str) -> di
 
 
 def main() -> int:
+    check_mode = "--check" in sys.argv
     rng = random.Random(SEED)
     all_tools = [(family, *tool) for family, tools in TOOLS.items() for tool in tools]
     cases: list[dict] = []
@@ -603,11 +616,25 @@ def main() -> int:
             if cand["name"] not in relevant
         ), c["case_id"]
 
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    with OUTPUT.open("w", encoding="utf-8") as handle:
-        for case in cases:
-            handle.write(json.dumps(case, ensure_ascii=False, sort_keys=True) + "\n")
-    print(f"wrote {len(cases)} cases to {OUTPUT}")
+    rendered = "".join(
+        json.dumps(case, ensure_ascii=False, sort_keys=True) + "\n" for case in cases
+    )
+    if check_mode:
+        # --check regenerates in memory and compares. It must not create the
+        # directory or write the corpus: a check that repairs what it checks
+        # reports success for a tree nobody can review.
+        current = OUTPUT.read_text(encoding="utf-8") if OUTPUT.exists() else ""
+        if current != rendered:
+            print(
+                f"{OUTPUT} differs from generator output; regenerate without --check",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"{OUTPUT} matches generator output ({len(cases)} cases)")
+    else:
+        OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+        OUTPUT.write_text(rendered, encoding="utf-8")
+        print(f"wrote {len(cases)} cases to {OUTPUT}")
     print(f"leakage groups: {len(variant_families)}, valid counterfactual pairs: {valid_pairs}")
     print(dict(tag_counts))
     return 0

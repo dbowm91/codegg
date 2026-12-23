@@ -1,4 +1,4 @@
-//! Integration tests for Tool Program child-job composition (M007).
+//! Integration tests for Tool Program child-job composition.
 //!
 //! Tests that programs can submit and await scheduler-owned build, test,
 //! lint, and format child jobs through the Tool Broker, with correct
@@ -78,7 +78,7 @@ impl BrokerCallback for ChildJobBroker {
     }
 }
 
-/// Broker that always rejects child jobs — used to test error propagation.
+/// Broker that rejects every child job so tests can verify error propagation.
 struct NoopChildBroker;
 
 #[async_trait::async_trait]

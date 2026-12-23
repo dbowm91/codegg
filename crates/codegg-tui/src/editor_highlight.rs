@@ -1,38 +1,9 @@
 //! Bounded, server-free syntax highlighting for the TUI editor.
 //!
-//! The editor's *authoritative* highlighting is LSP semantic tokens
-//! (`crate::editor_lsp`), which know the real grammar of the open
-//! project. But a language server is optional: with none installed, every
-//! file rendered as flat text, so "syntax highlighting" was really a
-//! property of the machine rather than of the editor.
-//!
-//! This module is the always-available floor *underneath* those tokens. It
-//! is a plain `syntect` scan of the same document — no server, no network,
-//! no daemon round trip — and the renderer prefers an LSP token whenever one
-//! covers the same bytes.
-//!
-//! ## Why the scan is sequential, and why that stays bounded
-//!
-//! `syntect`'s parser is a state machine: line N's colours depend on whether
-//! line N-1 opened a block comment or an unterminated string. Colouring a
-//! line in isolation would paint the body of a multi-line comment as code,
-//! which is worse than being right on 99% of lines and briefly odd on the
-//! rest.
-//!
-//! So the machine advances **forward only** and caches the spans of the
-//! lines it has already consumed. A viewport that scrolls backwards, or
-//! jumps, resets the machine and re-scans from the top — bounded by
-//! [`MAX_HIGHLIGHT_SCAN_LINES`], past which highlighting disables itself
-//! and reports that, rather than stalling a frame on a file nobody can
-//! realistically edit in one sitting.
-//!
-//! ## Bounded work (C002, unchanged)
-//!
-//! This module adds no budget of its own to the render path: it is asked
-//! for one visible row at a time and returns that row's spans. The frame
-//! budget that governs how many *bytes* are read lives in the renderer
-//! (`MAX_FRAME_SOURCE_BYTES`), and the two compose — a row the frame budget
-//! has already refused is never offered here.
+//! LSP semantic tokens take precedence; bundled `syntect` provides a local
+//! fallback. Its forward-only parser caches line spans and replays from the
+//! first changed line, with work bounded by [`MAX_HIGHLIGHT_SCAN_LINES`].
+//! Rendering requests visible rows only; source-byte limits belong to the renderer.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -48,14 +19,9 @@ use syntect::easy::HighlightLines;
 use syntect::highlighting::ThemeSet;
 use syntect::parsing::{SyntaxReference, SyntaxSet};
 
-/// The bundled grammar and theme sets, loaded once.
+/// Bundled syntax and theme sets, loaded off the render path.
 ///
-/// ADR-0034 Option B keeps syntect as the server-free highlight floor. The
-/// load itself is a few hundred milliseconds of deserialization, so it does
-/// not belong on the thread that paints the first frame: [`assets`] answers
-/// `None` until the background load lands, and a frame without it renders
-/// plain text plus the gutter — the same degradation as a file with no
-/// bundled grammar, never a stall.
+/// ADR-0034 keeps `syntect` as the server-free highlight fallback.
 pub struct HighlightAssets {
     syntax_set: SyntaxSet,
     theme_set: ThemeSet,
@@ -150,17 +116,8 @@ pub struct HighlightSpan {
     pub color: Color,
 }
 
-/// Identity the cached spans were produced for.
-///
-/// Any difference invalidates the cache: a new path is a different grammar
-/// and a new code theme is a different palette.
-///
-/// The **revision** is deliberately not part of the key. A local edit bumps
-/// the revision, and keying on it meant every keystroke threw the whole
-/// cache away — on the one path the cache was built for. The document's
-/// *content* decides instead: the per-line hashes say **where** the
-/// document changed, so a keystroke in the middle of a file keeps the lines
-/// above it.
+/// Path and code theme identify the grammar and palette; revision is excluded
+/// so line hashes can retain unchanged spans across edits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ScanKey {
     path: String,
@@ -191,22 +148,8 @@ pub struct EditorHighlight {
     line_hashes: BTreeMap<usize, u64>,
     /// The revision the scan was made against.
     scanned_revision: u64,
-    /// The first line an accepted edit could have touched, pending the next
-    /// prefix check.
-    ///
-    /// The check's job is to find the **first** line whose content differs
-    /// from the scan the cache holds. Starting at line 0 answers that
-    /// question by re-reading every scanned line, which is the whole file on
-    /// every keystroke. An edit knows where it landed: nothing above it
-    /// changed, so the check can start there and stop at the first
-    /// difference.
-    ///
-    /// `None` is the honest fallback — a change the presentation did not
-    /// make (a daemon-side edit, a reload) is not placed by anything here,
-    /// and a check seeded above a real change would colour rows from a
-    /// context that no longer exists. A missed change is a wrong colour,
-    /// which is a correctness defect: this cache is the only source of a
-    /// row's spans.
+    /// Earliest line a local edit may have touched, for the next prefix check.
+    /// `None` means no trusted edit location is available; check from line 0.
     pending_edit_from: Option<usize>,
     /// Set once the document exceeds [`MAX_HIGHLIGHT_SCAN_LINES`].
     disabled: bool,
@@ -241,18 +184,8 @@ impl EditorHighlight {
         self.disabled
     }
 
-    /// Note that an accepted edit landed on `line`.
-    ///
-    /// The caller is the edit funnel: the transaction's edits are sorted, so
-    /// its **first** edit's line is a line above which nothing in that
-    /// transaction changed. Several edits between two frames combine by
-    /// `min`, because the earliest of them is the first line the next check
-    /// has to verify.
-    ///
-    /// `line` must be resolved against the **post-edit** snapshot. That is
-    /// not a detail: an edit that inserts or deletes lines above itself
-    /// moves every later line index, and a seed recorded from the pre-edit
-    /// numbering would name a line the change is no longer on.
+    /// Record the earliest changed line in post-edit coordinates.
+    /// Multiple edits combine at the earliest line.
     pub fn note_edit_from(&mut self, line: usize) {
         self.pending_edit_from = Some(match self.pending_edit_from {
             Some(existing) => existing.min(line),
@@ -271,16 +204,8 @@ impl EditorHighlight {
         self.pending_edit_from
     }
 
-    /// Coloured runs for `line`, or an empty slice when this line cannot be
-    /// highlighted.
-    ///
-    /// `snapshot` is borrowed for the call and dropped with it; nothing
-    /// here retains document text.
-    ///
-    /// The first call starts the default-set load if nothing else has. It
-    /// does not wait for it: the load is a few hundred milliseconds of
-    /// deserialization, and a frame that blocked on it would be the stall
-    /// this module moved off the render thread.
+    /// Coloured spans for `line`, or empty when unavailable or over the scan bound.
+    /// The snapshot is borrowed; asset loading never blocks the render path.
     pub fn spans_for_line(
         &mut self,
         snapshot: &DocumentSnapshot,
@@ -288,12 +213,7 @@ impl EditorHighlight {
         code_theme: &str,
         line: usize,
     ) -> &[HighlightSpan] {
-        // Idempotent and non-blocking: the first frame may start the load it
-        // will benefit from two frames later.
         ensure_highlight_assets();
-        // Compare before allocating. `spans_for_line` runs once per visible
-        // row per frame, so building the key first meant two `String`s per
-        // row to re-derive an identity that had not changed.
         let same_document = self
             .key
             .as_ref()
@@ -309,9 +229,7 @@ impl EditorHighlight {
             self.disabled = true;
             return &[];
         }
-        // The document changed under the cache. The revision says *that* it
-        // changed; the per-line hashes say *where*, so the lines the edit did
-        // not touch keep their spans.
+        // Revision detects change; line hashes locate it and retain earlier spans.
         let revision = snapshot.revision().get();
         if self.state.is_some() && self.scanned_revision != revision {
             self.rebase(snapshot, path, code_theme, revision);
@@ -327,24 +245,12 @@ impl EditorHighlight {
         self.cache.get(&line).map_or(&[], Vec::as_slice)
     }
 
-    /// Rebuild the machine after the document changed under it.
-    ///
-    /// A local edit changes the lines it touches and none of the others, so
-    /// the cache is **not** thrown away. The lines before the change keep
-    /// their spans; the machine is replayed to the change, because the
-    /// parser is forward-only and the lines after the change have to be
-    /// coloured from the context they would have been coloured from.
+    /// Recheck the scanned prefix and replay the forward-only parser from the first changed line.
     fn rebase(&mut self, snapshot: &DocumentSnapshot, path: &str, code_theme: &str, revision: u64) {
         self.scanned_revision = revision;
-        // Where the check starts. An edit the presentation placed says
-        // nothing above it changed, so verifying from there is complete; an
-        // edit it did not place (a daemon-side change, a reload) has to be
-        // found from the top, because assuming "nothing above" is exactly
-        // how a row ends up with the previous content's colours.
+        // Unplaced changes have no trusted seed, so check from line 0.
         let from = self.pending_edit_from.take().unwrap_or(0);
         let Some(changed) = self.first_changed_line(snapshot, from) else {
-            // The scanned lines are unchanged: the edit is below them, and
-            // the machine's state is still the state of those lines.
             return;
         };
         self.cache.retain(|index, _| *index < changed);
@@ -352,21 +258,14 @@ impl EditorHighlight {
         self.replay_to(snapshot, path, code_theme, changed);
     }
 
-    /// The first line at or after `from` whose content differs from the scan
-    /// the cache holds.
-    ///
-    /// `from` is a **lower bound on the answer**, not a hint to be
-    /// second-guessed: the caller only passes a line it knows nothing above
-    /// changed. The walk stops at the first difference, so an edit on line
-    /// 4,900 of a 5,000-line document costs one line rather than 4,900.
+    /// First changed line at or after the caller-verified lower bound `from`.
     fn first_changed_line(&self, snapshot: &DocumentSnapshot, from: usize) -> Option<usize> {
         let mut examined = 0u64;
         let mut changed = None;
         for index in from..self.scanned_to {
             examined += 1;
             let Some(cached) = self.line_hashes.get(&index) else {
-                // The line's bytes are not known, so nothing above it can be
-                // trusted either.
+                // Missing hashes invalidate the remainder of the scanned prefix.
                 changed = Some(index);
                 break;
             };
@@ -890,9 +789,6 @@ mod tests {
             "a same-keyed request is served from cache by design"
         );
 
-        // The fix is not a cleverer key — `EditorState::detach` resets the
-        // scanner, because "a different document" is a fact about the
-        // attachment rather than about the bytes.
         highlight.reset();
         assert!(
             highlight.state.is_none() && highlight.cache.is_empty(),
@@ -900,7 +796,7 @@ mod tests {
         );
     }
 
-    // ── M005: the prefix check's seed ─────────────────────────────────
+    // ── The prefix check's seed ───────────────────────────────────────
 
     /// An edit **above** the cached scan is detected.
     ///

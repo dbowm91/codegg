@@ -1,4 +1,4 @@
-//! Resource convergence tests for Tool Programs (M010).
+//! Resource convergence tests for Tool Programs.
 //!
 //! Measures and asserts that tool programs do not leak resources:
 //! processes, tasks, permits, jobs, calls, leases, notifications,

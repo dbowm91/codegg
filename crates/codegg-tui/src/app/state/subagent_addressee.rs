@@ -1,4 +1,4 @@
-//! C007 / ADR-0041 Option A: who the composer's next submission is for.
+//! / ADR-0041 Option A: who the composer's next submission is for.
 //!
 //! An armed addressee is **composer data, not a focus mode**. `InputTarget`
 //! stays `{Build, Chat}` (ADR-0041, *Neutral or deferred*) because this state
@@ -9,7 +9,7 @@
 //! The captured identity is what the user was *looking at* when they armed it.
 //! Nothing here re-derives a name, an agent type, or a description: the pool
 //! that mints display names lives in `src/agent/subagent_names/`, and the TUI
-//! deliberately has no pool (C005's I1 boundary). Copying the facts off the
+//! deliberately has no pool. Copying the facts off the
 //! row is the only thing this type may do, which is also why it stores them
 //! rather than holding a row: the row moves under the user, the captured
 //! addressee must not silently retarget to a re-opened tab showing a different
@@ -41,7 +41,7 @@ pub struct SubagentAddressee {
     /// The projected task this addressee was captured from.
     ///
     /// Present so a snapshot that stops reporting this task can clear the
-    /// addressee instead of leaving it aimed at a run that is no longer there.
+    /// addressee instead of leaving it aimed at a run absent from the projection.
     pub task_id: String,
     /// The subagent's agent type, e.g. `explore`.
     pub agent: String,
@@ -137,13 +137,13 @@ impl SubagentAddressee {
     }
 }
 
-/// Drop an addressee whose run the projection no longer vouches for.
+/// Drop an addressee when its run is absent or not running in the projection.
 ///
 /// Returns `true` when one was cleared.
 ///
 /// Two things invalidate an addressee, and both are read from the arriving
 /// snapshot rather than guessed: the row disappeared (the run left the tree),
-/// or the row is still there but no longer running (the run finished). The
+/// or the row is still there but not running (the run finished). The
 /// second case matters as much as the first — a run that completed while the
 /// user was typing still appears in the tree, so a check for presence alone
 /// would keep the addressee armed and the next submit would steer a finished

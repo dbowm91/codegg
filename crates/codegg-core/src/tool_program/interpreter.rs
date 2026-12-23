@@ -461,7 +461,7 @@ impl Default for BudgetSnapshot {
 
 /// Serializable interpreter state at a checkpoint boundary.
 ///
-/// M014-C1: Extended to include bounded locals values, stack, control
+/// Extended to include bounded locals values, stack, control
 /// frames, pending child wait identity, original deadline, checkpoint
 /// sequence, and a SHA-256 digest over the complete semantic state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -472,23 +472,23 @@ pub struct InterpreterCheckpoint {
     pub calls_completed: u32,
     pub bytes_used: u64,
     pub parallel_groups: u32,
-    /// M014-C1: Bounded locals values (not just a hash). Limited to
+    /// Bounded locals values (not just a hash). Limited to
     /// a bounded count and size to prevent unbounded checkpoint growth.
     pub locals: Vec<Option<ProgramValue>>,
-    /// M014-C1: Bounded stack snapshot for control-frame restoration.
+    /// Bounded stack snapshot for control-frame restoration.
     pub stack: Vec<ProgramValue>,
-    /// M014-C1: Pending child wait identity, if the interpreter is
+    /// Pending child wait identity, if the interpreter is
     /// blocked waiting on a child job at this checkpoint.
     pub pending_child_wait: Option<PendingChildWait>,
-    /// M014-C1: Original absolute deadline (millis since epoch),
+    /// Original absolute deadline (millis since epoch),
     /// preserved across restart so a recovered program cannot gain
     /// wall time.
     pub original_deadline_millis: Option<i64>,
-    /// M014-C1: Monotonically increasing checkpoint sequence.
+    /// Monotonically increasing checkpoint sequence.
     pub checkpoint_sequence: u32,
-    /// M014-C1: Creation time (millis since epoch).
+    /// Creation time (millis since epoch).
     pub created_at_millis: i64,
-    /// M014-C1: SHA-256 digest over the complete semantic checkpoint.
+    /// SHA-256 digest over the complete semantic checkpoint.
     pub semantic_digest: String,
     /// Completed calls for replay.
     pub completed_calls: Vec<CompletedCall>,
@@ -496,7 +496,7 @@ pub struct InterpreterCheckpoint {
     pub locals_hash: String,
 }
 
-/// M014-C1: Pending child wait state at a checkpoint boundary.
+/// Pending child wait state at a checkpoint boundary.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingChildWait {
     /// The child job ID being waited on.
@@ -609,7 +609,7 @@ pub struct CallRequest {
 pub struct CallResult {
     pub output: ProgramValue,
     pub artifacts: Vec<String>,
-    /// M013-F02: Tool call outcome status. `true` indicates a successful
+    /// Tool call outcome status. `true` indicates a successful
     /// tool call; `false` indicates the tool returned an error or produced
     /// an invalid/unrecoverable result. Completed-calls with `success=false`
     /// are NOT persisted to the journal.
@@ -631,7 +631,7 @@ impl Default for CallResult {
 /// Used during replay to verify that the current execution context matches
 /// the context in which the original call was executed (C-21).
 ///
-/// M013-F1: Bind every field a replay safety gate depends on: program
+/// Bind every field a replay safety gate depends on: program
 /// identity, authority grant digest, execution-context digest,
 /// workspace + path-policy revision, frozen tool manifest digest,
 /// contract catalog/version digest, source/IR identity, backend
@@ -680,7 +680,7 @@ pub struct CompletedCall {
     pub request: CallRequest,
     pub result: CallResult,
     /// Execution context fingerprint for replay verification (C-21).
-    /// `None` for legacy calls predating M012 full replay binding.
+    /// `None` for legacy calls predating full replay binding.
     #[serde(default)]
     pub replay_fingerprint: Option<ReplayFingerprint>,
 }
@@ -1376,7 +1376,7 @@ impl MeteredInterpreter {
 
                     match call_result {
                         Ok(result) => {
-                            // M013-F02: Only persist completed calls with
+                            // Only persist completed calls with
                             // successful tool outcomes. Failed tool results
                             // are NOT persisted to the journal.
                             if result.success {
@@ -1474,7 +1474,7 @@ impl MeteredInterpreter {
 
                                 match call_result {
                                     Ok(result) => {
-                                        // M013-F02: Only persist completed
+                                        // Only persist completed
                                         // calls with successful tool outcomes,
                                         // mirroring sequential ExecuteCall.
                                         // Failed results are NOT journaled so
@@ -2428,7 +2428,7 @@ impl MeteredInterpreter {
         // ExecuteCall handler looks up each sequence in order.
     }
 
-    /// M014-C1: Restore interpreter state from a durable checkpoint.
+    /// Restore interpreter state from a durable checkpoint.
     /// Restores program counter, budget counters, locals, stack,
     /// completed calls, pending child wait, and original deadline.
     /// Fails with a typed divergence if the checkpoint digest is invalid.
@@ -2436,7 +2436,7 @@ impl MeteredInterpreter {
         &mut self,
         checkpoint: InterpreterCheckpoint,
     ) -> Result<(), InterpreterError> {
-        // M014-C1: Verify the semantic digest before restoring.
+        // Verify the semantic digest before restoring.
         let legacy_material = serde_json::to_string(&LegacyCheckpointSemanticMaterial {
             pc: checkpoint.pc,
             steps: checkpoint.steps,
@@ -2482,9 +2482,9 @@ impl MeteredInterpreter {
         self.budget.calls = checkpoint.calls_completed;
         self.budget.bytes = checkpoint.bytes_used;
         self.budget.parallel_groups = checkpoint.parallel_groups;
-        // M014-C1: Restore bounded locals values (not just the hash).
+        // Restore bounded locals values (not just the hash).
         self.locals = checkpoint.locals;
-        // M014-C1: Restore the stack for control-frame continuity.
+        // Restore the stack for control-frame continuity.
         self.stack = checkpoint.stack;
         self.pending_child_wait = checkpoint.pending_child_wait;
         for completed in checkpoint.completed_calls {
@@ -2527,7 +2527,7 @@ impl MeteredInterpreter {
         Ok(())
     }
 
-    /// M013 C-23: Compute the current locals hash for integrity
+    /// C-23: Compute the current locals hash for integrity
     /// verification against a checkpoint's `locals_hash`.
     pub fn compute_locals_hash(&self) -> String {
         use std::collections::hash_map::DefaultHasher;
@@ -2575,7 +2575,7 @@ impl MeteredInterpreter {
         match (&self.replay_fingerprint, &loaded.replay_fingerprint) {
             (Some(current), Some(stored)) => {
                 if current != stored {
-                    // M013-F4: expose per-field divergence so the failure
+                    // Expose per-field divergence so the failure
                     // is diagnostically inspectable. The full stored
                     // fingerprint is included for cross-process inspection.
                     return Err(InterpreterError::ReplayDivergence(format!(

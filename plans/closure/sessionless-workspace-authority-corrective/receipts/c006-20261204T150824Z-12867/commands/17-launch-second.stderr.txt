@@ -1,0 +1,1 @@
+daemon logging to /tmp/c006h-12867/.tui-test/c006-second-12867.log

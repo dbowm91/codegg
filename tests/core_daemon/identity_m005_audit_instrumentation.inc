@@ -1,9 +1,9 @@
-//! Identity M005 — audit instrumentation and attribution closure.
+//! Audit instrumentation and attribution.
 //!
 //! Proves the Phase-11 required-event matrix is executable: representative
 //! control-plane and execution activity is reconstructable from the
 //! authenticated principal through causal chains (request -> session/turn
-//! -> run/task -> job/tool/Git/worktree) using the M004 store, with
+//! -> run/task -> job/tool/Git/worktree) using the store, with
 //! bounded redacted metadata, idempotent retries, bounded writer
 //! pressure, and authorized reads.
 

@@ -18,6 +18,7 @@ fn verifier_vertical_slice_contract_is_bounded_and_typed() {
         run_id: AgentRunId::new(),
         status: AgentRunResultStatus::Succeeded,
         summary: "producer result".into(),
+        peer_fenced_response_aborted: false,
         worktree_id: None,
         base_commit: Some("base".into()),
         result_commit: Some("result".into()),

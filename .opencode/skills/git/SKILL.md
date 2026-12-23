@@ -20,7 +20,7 @@ and invariants that are easy to violate.
 | Layer | Location | Role |
 |-------|----------|------|
 | Typed workflow model | `crates/codegg-git/` | `GitOperation` (54 variants), `GitRiskClass` (11 classes), argv parser/renderer, `RepoPath`/`RefName` safety types, credential redaction |
-| Read-only git facts | `crates/egggit/` | Structured status/diff/log/blame/refs/worktree/conflict/operation-state reads; canonical subprocess env policy |
+| Read-only git facts | `crates/egggit/` | Structured status/diff/log/blame/refs/worktree/conflict/operation-state reads, including `diff::changed_line_ranges` (bounded changed-line ranges) and `status_v2::rich_repo_status`; canonical subprocess env policy |
 | Read executor | `src/git_service.rs` | `GitExecutionService` — maps typed ops to egggit reads and the process boundary |
 | Mutations | `src/git_mutations.rs`, `src/git_mutations_ops.rs` | `GitMutationExecutor`, snapshot/delta capture, stage/commit/branch/restore/stash/merge/rebase/cherry-pick/revert/tag ops |
 | Contained worktree creation | `src/git_contained_worktree.rs` | The ADR-0048 route: `git worktree add --detach <path> <commit>` followed by `git symbolic-ref HEAD refs/heads/<branch>`, both inside an OS-contained child whose writable grant is the **shared** administration root `<common-gitdir>/worktrees/` (plus the new checkout and the daemon scratch). The child's argv pins `core.hooksPath`, so the repository's own hooks cannot run inside the containment — a defence in depth that does not narrow the grant |
@@ -28,6 +28,8 @@ and invariants that are easy to violate.
 | Recovery | `src/git_recovery.rs` | `continue_in_progress`, `abort_in_progress_typed`, `skip_in_progress`, `assert_action_matches` |
 | Projection | `src/git_mutation_projector.rs` | `project_mutation`, `project_network_mutation`, `project_destructive_mutation`, `project_recovery` |
 | Persistence | `src/git_run_store.rs` | `persist_mutation`, `persist_recovery` (argv always sanitized) |
+| Human Git panel | `src/core/daemon_reads.rs`, `src/core/daemon_git.rs`, `src/core/daemon_git_commit_message.rs` | Changes/History reads, diff sources, typed human stage/commit/push, one-shot commit-message generation |
+| Commit-message document | `src/document_service.rs`, `src/core/daemon_documents.rs` | `DocumentScope::CommitMessage` in-memory virtual `COMMIT_EDITMSG` buffer (see `architecture/document.md`) |
 
 ## Hard Rules
 
@@ -43,17 +45,17 @@ and invariants that are easy to violate.
    through `sanitize_argv_for_run_store`; result text through
    `sanitize_truncate_for_result`.
 4. **Destructive ops stay denied by default.** Force-push classifies
-   `DestructiveHistory` (`operation.rs:441`), which the command-intent
+   `DestructiveHistory` (`crates/codegg-git/src/operation.rs`), which the command-intent
    classifier turns into capability `DestructiveFileMutation` with default
-   `Deny` (`src/command_intent/mod.rs:581`); `clean -f` classifies
+   `Deny` (`src/command_intent/mod.rs`); `clean -f` classifies
    `DestructiveWorktree` the same way. Only a *broad* clean is refused
-  outright — `CleanRequest::is_broad()` (`src/git_network_ops.rs:723`) is
+  outright — `CleanRequest::is_broad()` (`src/git_network_ops.rs`) is
   `ignored && paths.is_empty()`, rejected at the tool dispatch layer
-  (`src/tool/git.rs:978`). Dangerous `git config` keys are denied by
-  `CONFIG_DENIED_KEY_PATTERNS` (`src/git_network_ops.rs:458`):
+  (`src/tool/git.rs`). Dangerous `git config` keys are denied by
+  `CONFIG_DENIED_KEY_PATTERNS` (`src/git_network_ops.rs`):
   `credential.*`, `http.*`, `url.*`, `core.gitProxy`, `core.sshCommand`,
   `core.sshVariant`. Merge strategies are allowlisted
-  (`ALLOWED_MERGE_STRATEGIES` at `src/git_mutations_ops.rs:414`).
+  (`ALLOWED_MERGE_STRATEGIES` at `src/git_mutations_ops.rs` (`ALLOWED_MERGE_STRATEGIES`)).
 5. **Recovery re-reads state.** `assert_action_matches` re-reads operation
    state from disk immediately before acting (TOCTOU defense); mismatch is
    `GitMutationError::StateMismatch`. Recovery is never auto-resolved:
@@ -69,6 +71,32 @@ and invariants that are easy to violate.
    killed as a tree must become their own process-group leaders before spawn;
    otherwise `getpgid(child)` can identify the caller's group and cleanup can
    kill the caller.
+9. **Uncommitted-change highlighting is a daemon read, not a client diff.**
+   `egggit::diff::changed_line_ranges` parses bounded unified-diff hunks and
+   untracked prefix line counts for `GitReadOperationDto::WorkspaceChanges`;
+   `CoreDaemon::workspace_change_facts` resolves the workspace binding and
+   returns workspace-relative paths and inclusive line ranges only (no patch
+   text, no absolute path). Clients never call `egggit` or compute a diff for
+   highlighting; bounds are `MAX_GIT_CHANGED_LINE_RANGES_PER_FILE` (256) and
+   `MAX_GIT_CHANGED_LINE_RANGES` (4096), and truncation is reported honestly.
+10. **Human-attested Git is an explicit daemon opt-in.** `GitEnvPolicy::with_human_attested`
+    (`crates/egggit/src/process.rs`) defaults off; `GitEnvPolicy::default()` remains the
+    model-facing contract and still refuses `add`, index-only `restore`, and `push`.
+    The opt-in discharges only certified `add` (non-dash paths), exact
+    `restore --staged -- <paths>`, and typed non-force, non-delete `push` with
+    capabilities `[RemoteHelper, Network, Credential]`, and only when
+    `capabilities_for_report` is empty; a truncated inspection refuses. Handlers
+    `handle_git_stage`, `handle_git_commit`, and `handle_git_push`
+    (`src/core/daemon_git.rs`) resolve the checkout from the durable binding, validate
+    every path as `RepoPath`, take and settle the session writer fence, and emit the
+    `git_operation` audit. `DocumentScope::CommitMessage` accepts only virtual
+    `COMMIT_EDITMSG` and never reads or writes disk or publishes to LSP.
+
+11. **TUI `/git` is only a panel entry point.** `/git`,
+    `/git changes|history|diff|stage|unstage|commit|push`, and `/panels` open
+    or focus the Git panel; `dispatch_git` calls the panel's existing daemon
+    requests and confirmation overlays and never runs `git` or mutates in the
+    frontend.
 
 ## Static Guards
 
@@ -111,41 +139,4 @@ The git members live in the `command_git` family: the correct form is
 
 ## Source verification
 
-Verified 2026-10-23 against `crates/codegg-git/src/{operation,risk,parser,render}.rs`,
-`crates/egggit/src/process.rs`, `src/git_service.rs`,
-`src/git_mutations.rs`, `src/git_mutations_ops.rs`, `src/git_network_ops.rs`,
-`src/git_network_policy.rs`, `src/git_recovery.rs`,
-`src/git_mutation_projector.rs`, `src/git_run_store.rs`,
-`src/git_contained_worktree.rs`, `src/tool/git.rs`, `src/tool/git_read.rs`,
-`src/command_intent/mod.rs`, `docs/execution-ownership.toml`, and
-`scripts/check_git_forbidden_patterns.py`.
-
-Confirmed: `GitOperation` / `GitRiskClass` (`crates/codegg-git/src/operation.rs:10`,
-`risk.rs:8`) with 54 and 11 variants respectively, matching the authoritative
-counts table; `parse_git_argv` / `render_argv` (`parser.rs:11`, `render.rs:9`)
-as the only argv parser/renderer; `GitExecutionService` (`src/git_service.rs:282`);
-`GitMutationExecutor`; the ADR-0048 route's `git worktree add --detach` plus
-`git symbolic-ref HEAD refs/heads/<branch>` (`src/git_contained_worktree.rs:141-145,690-713`,
-`plans/adrs/ADR-0048-contained-git-execution-for-managed-worktree-creation.md`);
-the recovery entry points (`continue_in_progress` `:49`,
-`abort_in_progress_typed` `:111`, `skip_in_progress` `:169`,
-`assert_action_matches` `:228` in `src/git_recovery.rs`); the projector
-functions (`src/git_mutation_projector.rs:27,153,174,189`); `persist_mutation`
-/ `persist_recovery` (`src/git_run_store.rs:40,248`); `ALLOWED_ENV_VARS` and
-`GitEnvPolicy` living canonically in `egggit::process`
-(`crates/egggit/src/process.rs:33,157`); and the `git_read` adapter's 64 KiB
-cap (`src/tool/git_read.rs:49`).
-
-Corrected: the broad-clean rejection was cited at `src/tool/git.rs:794` — that
-line is a `restore_worktree` dispatch arm; the rejection is at
-`src/tool/git.rs:978`. `CleanRequest::is_broad()` is at
-`src/git_network_ops.rs:731` (was `:728`); `CONFIG_DENIED_KEY_PATTERNS` at
-`:467` (was `:463`); `ALLOWED_MERGE_STRATEGIES` at
-`src/git_mutations_ops.rs:421` (was `:419`); the
-`DestructiveFileMutation` capability at `src/command_intent/mod.rs:581`
-(was `:579`). The three integration-test commands named targets that do not
-exist — the members are `git_mutations_integration.inc`,
-`git_network_integration.inc`, and `git_recovery_integration.inc` inside the
-`command_git` family, so `cargo test --test <member>` selected zero tests and
-exited 0; they now use `cargo test --test command_git -- <member>`.
-
+Earlier verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; checked 2026-12-18 the workspace-change read path against `crates/egggit/src/diff.rs::{changed_line_ranges,ChangedLinesSummary,ChangedFileLines,LineRange}`, `crates/egggit/src/status_v2.rs::rich_repo_status`, `crates/codegg-protocol/src/git.rs::{GitReadOperationDto::WorkspaceChanges,GitWorkspaceChangesDto,GitWorkspaceChangedFileDto,GitLineRangeDto,MAX_GIT_CHANGED_LINE_RANGES_PER_FILE,MAX_GIT_CHANGED_LINE_RANGES}`, and `src/core/daemon_reads.rs::{CoreDaemon::workspace_change_facts,CoreDaemon::resolve_workspace_git_root}`. Checked 2026-12-20 the human Git panel contract against `crates/codegg-protocol/src/git.rs::{GitChangesDto,GitHistoryDto,GitDiffRequestDto,GitCommitMessageOutcome,validate_git_commit_oid,COMMIT_MESSAGE_VIRTUAL_PATH}`, `crates/egggit/src/process.rs::{GitEnvPolicy::with_human_attested,ensure_trusted_git_request,human_attested_shape,capabilities_for_report}`, `src/git_mutations.rs`, `src/core/daemon_git.rs::{handle_git_diff,handle_git_stage,handle_git_commit,handle_git_push,human_executor}`, `src/core/daemon_reads.rs::{changes_facts,history_facts}`, `src/core/daemon_git_commit_message.rs::{handle_git_commit_message_generate,resolve_commit_message_model}`, `crates/codegg-protocol/src/document.rs::{DocumentScope::CommitMessage,validate_commit_message_filename}`, `src/document_service.rs::open_in_memory`, and `src/core/daemon_documents.rs::open_commit_message`. Checked 2026-12-21 for `/git` and `/panels` against `crates/codegg-core/src/command_catalog.rs` (`/git`), `crates/codegg-core/src/frontend_action.rs::FrontendAction::OpenGitPanel`, `crates/codegg-tui/src/commands/git_panel.rs::dispatch_git`, `crates/codegg-tui/src/app/state/git_panel.rs::GitPanelOverlay`, and `crates/codegg-tui/src/commands/panels.rs::open_panel_box`.

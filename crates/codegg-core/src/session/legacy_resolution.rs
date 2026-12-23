@@ -326,10 +326,8 @@ mod tests {
         }
     }
 
-    /// Regression: the `/connect` replacement path tombstones the superseded row
-    /// in place rather than deleting it. A tombstoned row must not make the
-    /// provider look ambiguous, otherwise every replaced provider becomes
-    /// permanently unresolvable through the legacy `provider/model` string.
+    /// Tombstoned replacement rows are ignored when resolving a legacy
+    /// `provider/model` string.
     #[tokio::test(flavor = "current_thread")]
     async fn tombstoned_connection_does_not_make_provider_ambiguous() {
         let database = pool().await;

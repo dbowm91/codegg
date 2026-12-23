@@ -13,6 +13,10 @@ pub struct PlanEnterTool;
 
 #[async_trait]
 impl Tool for PlanEnterTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "plan_enter"
     }
@@ -69,6 +73,10 @@ pub struct PlanExitTool;
 
 #[async_trait]
 impl Tool for PlanExitTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "plan_exit"
     }

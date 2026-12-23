@@ -195,6 +195,8 @@ pub struct ProjectionClientState {
     /// Counter incremented on every resync request surfaced to the UI.
     resync_requests: u64,
     primary: PrimaryProjectionBinding,
+    /// Observer-owned subscription is kept out of primary-derived views.
+    observer_subscription_id: Option<ProjectionSubscriptionId>,
     pending_envelopes: VecDeque<PendingProjectionEnvelope>,
     pending_envelopes_overflowed: bool,
 }
@@ -222,6 +224,7 @@ impl ProjectionClientState {
             artifact_excerpts: HashMap::new(),
             resync_requests: 0,
             primary: PrimaryProjectionBinding::default(),
+            observer_subscription_id: None,
             pending_envelopes: VecDeque::new(),
             pending_envelopes_overflowed: false,
         }
@@ -255,13 +258,30 @@ impl ProjectionClientState {
         self.controller.reconnect_epoch()
     }
 
+    fn clear_projection_bindings(&mut self, reason: impl Into<String>) {
+        self.tab_summaries.clear();
+        self.cursors.clear();
+        self.artifact_reads.clear();
+        self.artifact_handles.clear();
+        self.artifact_excerpts.clear();
+        self.primary.subscription_id = None;
+        self.primary.stream_id = None;
+        self.primary.status = self
+            .primary
+            .session_id
+            .as_ref()
+            .map(|_| PrimaryProjectionStatus::Unavailable(reason.into()));
+        self.observer_subscription_id = None;
+        self.pending_envelopes.clear();
+        self.pending_envelopes_overflowed = false;
+    }
+
     /// Force a renegotiation. The caller is expected to drive a fresh
     /// `ProjectionCapabilities` round-trip with the daemon.
     pub fn renegotiate(&mut self, daemon_caps: Option<&ProjectionCapabilities>) {
         self.controller.negotiate(daemon_caps);
         if self.mode().is_unsupported() {
-            self.tab_summaries.clear();
-            self.cursors.clear();
+            self.clear_projection_bindings("session projection is unsupported");
         }
     }
 
@@ -270,9 +290,9 @@ impl ProjectionClientState {
     /// `ServerCapabilities`. The TUI then keeps using the raw-core
     /// compatibility path.
     pub fn enter_raw_compatibility(&mut self, reason: impl Into<String>) {
-        self.controller.enter_raw_compatibility(reason);
-        self.tab_summaries.clear();
-        self.cursors.clear();
+        let reason = reason.into();
+        self.controller.enter_raw_compatibility(reason.clone());
+        self.clear_projection_bindings(reason);
     }
 
     /// Bump the reconnect epoch and drop all subscriptions. The
@@ -288,6 +308,7 @@ impl ProjectionClientState {
         self.active_tab_id = None;
         self.primary.subscription_id = None;
         self.primary.stream_id = None;
+        self.observer_subscription_id = None;
         self.primary.status = self
             .primary
             .session_id
@@ -327,6 +348,18 @@ impl ProjectionClientState {
     /// Update the cursor info for a tab.
     pub fn set_cursor(&mut self, tab_id: &str, info: ProjectionCursorInfo) {
         self.cursors.insert(tab_id.to_string(), info);
+        if self.cursors.len() > MAX_TAB_PROJECTION_SUMMARIES {
+            let to_remove: Vec<String> = self
+                .cursors
+                .keys()
+                .filter(|key| Some(key.as_str()) != self.active_tab_id.as_deref())
+                .take(self.cursors.len() - MAX_TAB_PROJECTION_SUMMARIES)
+                .cloned()
+                .collect();
+            for key in to_remove {
+                self.cursors.remove(&key);
+            }
+        }
     }
 
     /// Read the inactive summary for a tab.
@@ -366,6 +399,26 @@ impl ProjectionClientState {
         self.finish_envelope_apply(tab_id, outcome)
     }
 
+    /// Apply an observer-owned envelope without publishing it as a primary
+    /// tab summary. The observer has its own cursor and viewport.
+    pub fn apply_observer_envelope_on_stream(
+        &mut self,
+        subscription_id: &ProjectionSubscriptionId,
+        stream_id: &ProjectionStreamId,
+        envelope: ProjectionEnvelope,
+    ) -> codegg_protocol::projection::controller::ControllerApplyOutcome {
+        let outcome =
+            self.controller
+                .apply_envelope_on_stream(subscription_id, stream_id, envelope);
+        if matches!(
+            outcome,
+            codegg_protocol::projection::controller::ControllerApplyOutcome::ResyncRequested { .. }
+        ) {
+            self.resync_requests = self.resync_requests.saturating_add(1);
+        }
+        outcome
+    }
+
     fn finish_envelope_apply(
         &mut self,
         tab_id: &str,
@@ -391,21 +444,19 @@ impl ProjectionClientState {
     /// Refresh a tab summary from the controller's snapshot for the
     /// matching stream.
     pub fn refresh_tab_summary_from_controller(&mut self, tab_id: &str) {
-        // Try every stream the controller holds; in practice the TUI
-        // uses one stream per active tab.
-        let mut snapshot: Option<(ProjectionStreamId, SessionProjectionSnapshot)> = None;
-        for (stream_id, snap) in self.controller.snapshots() {
-            if stream_id.as_str().ends_with(tab_id) {
-                snapshot = Some((stream_id.clone(), snap.clone()));
-                break;
-            }
-            snapshot = Some((stream_id.clone(), snap.clone()));
-        }
-        if let Some((_, snap)) = snapshot {
-            let mut summary = ProjectionTabSummary::from_snapshot(tab_id, &snap);
-            summary.last_resync_reason = self.controller.last_resync_reason();
-            self.upsert_tab_summary(summary);
-        }
+        let snapshot = self
+            .controller
+            .snapshots()
+            .iter()
+            .find(|(stream_id, _)| stream_id.as_str().ends_with(tab_id))
+            .map(|(_, snapshot)| snapshot.clone());
+        let Some(snapshot) = snapshot else {
+            tracing::warn!(tab_id, "no projection stream matches tab summary refresh");
+            return;
+        };
+        let mut summary = ProjectionTabSummary::from_snapshot(tab_id, &snapshot);
+        summary.last_resync_reason = self.controller.last_resync_reason();
+        self.upsert_tab_summary(summary);
     }
 
     /// Begin an artifact read for a tab. Returns the request id; the
@@ -543,6 +594,45 @@ impl ProjectionClientState {
         self.mode().is_raw_compatibility()
     }
 
+    /// Bind the observer-owned projection subscription. Observer snapshots
+    /// are intentionally excluded from primary-derived UI surfaces.
+    pub fn bind_observer_subscription(&mut self, id: ProjectionSubscriptionId) -> bool {
+        if self.primary.subscription_id.as_ref() == Some(&id) {
+            return false;
+        }
+        let previous = self.observer_subscription_id.replace(id.clone());
+        if let Some(previous) = previous.filter(|previous| previous != &id) {
+            self.remove_observer_subscription(&previous);
+        }
+        true
+    }
+
+    pub fn observer_subscription_id(&self) -> Option<&ProjectionSubscriptionId> {
+        self.observer_subscription_id.as_ref()
+    }
+
+    /// Remove only observer-owned projection state. A primary binding is
+    /// never unsubscribed through this cleanup path.
+    pub fn remove_observer_subscription(&mut self, id: &ProjectionSubscriptionId) -> bool {
+        if self.primary.subscription_id.as_ref() == Some(id) {
+            return false;
+        }
+        if self.observer_subscription_id.as_ref() == Some(id) {
+            self.observer_subscription_id = None;
+        }
+        self.controller.unsubscribe(id);
+        self.pending_envelopes
+            .retain(|pending| &pending.subscription_id != id);
+        self.tab_summaries.remove("observe");
+        self.cursors.remove("observe");
+        self.clear_tab_artifacts("observe");
+        true
+    }
+
+    pub fn clear_observer_subscription(&mut self) -> Option<ProjectionSubscriptionId> {
+        let id = self.observer_subscription_id.clone()?;
+        self.remove_observer_subscription(&id).then_some(id)
+    }
     /// Return the active tab's projection snapshot, if available.
     /// Returns `(stream_id, snapshot)` when the controller holds a
     /// snapshot for the active tab.
@@ -553,40 +643,35 @@ impl ProjectionClientState {
                 .get(stream_id)
                 .map(|snapshot| (stream_id.clone(), snapshot));
         }
-        // A bound primary session without an installed stream is loading or
-        // unavailable. Never fall through to an observer or stale tab's
-        // snapshot while that authoritative subscription is absent.
         if self.primary.session_id.is_some() {
             return None;
         }
+        let observer_stream_id = self
+            .observer_subscription_id
+            .as_ref()
+            .and_then(|id| self.controller.descriptor_for_subscription(id))
+            .map(|descriptor| &descriptor.stream_id);
+        let available: Vec<_> = snaps
+            .iter()
+            .filter(|(stream_id, _)| Some(*stream_id) != observer_stream_id)
+            .collect();
         let Some(tab_id) = self.active_tab_id.as_deref() else {
-            // The daemon-attached TUI has no project tab switch to key on:
-            // its subscription is established per session, not per tab, so
-            // `active_tab_id` legitimately stays `None`. Bailing out here
-            // made every derived status read "no snapshot" and so report
-            // idle while real subagents and jobs were in flight. With
-            // exactly one live subscription there is no ambiguity about
-            // which session this is, so answer. Two or more streams means
-            // we genuinely cannot tell which one is on screen, and
-            // returning an arbitrary one would attribute another
-            // session's jobs to this screen — stay silent instead.
-            return match snaps.len() {
-                1 => snaps.iter().next().map(|(id, snap)| (id.clone(), snap)),
+            return match available.as_slice() {
+                [(id, snapshot)] => Some(((*id).clone(), *snapshot)),
                 _ => None,
             };
         };
-        if let Some((stream_id, snapshot)) = snaps
+        if let Some((stream_id, snapshot)) = available
             .iter()
             .find(|(stream_id, _)| stream_id.as_str().ends_with(tab_id))
         {
-            return Some((stream_id.clone(), snapshot));
+            return Some(((*stream_id).clone(), *snapshot));
         }
-        if snaps.len() == 1 {
-            return snaps.iter().next().map(|(id, snap)| (id.clone(), snap));
+        match available.as_slice() {
+            [(id, snapshot)] => Some(((*id).clone(), *snapshot)),
+            _ => None,
         }
-        None
     }
-
     /// Begin a default-session subscription and return its generation token.
     pub fn begin_primary_subscription(
         &mut self,
@@ -738,6 +823,52 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_renegotiation_clears_primary_and_observer_bindings() {
+        let mut state = state_with_active_primary_and_observer();
+        let primary_id = subscription("primary");
+        let observer_id = subscription("observer");
+
+        state.renegotiate(None);
+
+        assert!(state.is_unsupported());
+        assert_eq!(state.primary_subscription_id(), None);
+        assert_eq!(state.primary_stream_id(), None);
+        assert!(matches!(
+            state.primary_status(),
+            Some(PrimaryProjectionStatus::Unavailable(_))
+        ));
+        assert_eq!(state.observer_subscription_id(), None);
+        assert_eq!(state.subscription_count(), 0);
+        assert!(state.controller().subscription(&primary_id).is_none());
+        assert!(state.controller().subscription(&observer_id).is_none());
+        assert!(state.controller().snapshots().is_empty());
+        assert!(state.active_snapshot().is_none());
+    }
+
+    #[test]
+    fn raw_compatibility_clears_observer_and_primary_bindings() {
+        let mut state = state_with_active_primary_and_observer();
+        let primary_id = subscription("primary");
+        let observer_id = subscription("observer");
+
+        state.enter_raw_compatibility("test fallback");
+
+        assert!(state.is_raw_compatibility());
+        assert_eq!(state.primary_subscription_id(), None);
+        assert_eq!(state.primary_stream_id(), None);
+        assert!(matches!(
+            state.primary_status(),
+            Some(PrimaryProjectionStatus::Unavailable(_))
+        ));
+        assert_eq!(state.observer_subscription_id(), None);
+        assert_eq!(state.subscription_count(), 0);
+        assert!(state.controller().subscription(&primary_id).is_none());
+        assert!(state.controller().subscription(&observer_id).is_none());
+        assert!(state.controller().snapshots().is_empty());
+        assert!(state.active_snapshot().is_none());
+    }
+
+    #[test]
     fn raw_compatibility_clears_summaries() {
         let mut state = ProjectionClientState::new();
         let summary = ProjectionTabSummary {
@@ -758,6 +889,41 @@ mod tests {
         state.on_reconnect();
         assert!(state.tab_summary("default").is_none());
         assert!(state.active_tab_id().is_none());
+    }
+
+    #[test]
+    fn observer_cleanup_preserves_the_primary_subscription() {
+        let mut state = ProjectionClientState::new();
+        let primary_id = subscription("primary");
+        let primary_descriptor = descriptor("primary");
+        state.controller_mut().install_subscription(
+            primary_id.clone(),
+            primary_descriptor.clone(),
+            snapshot_for(),
+        );
+        let primary_request =
+            state.begin_primary_subscription("proj".into(), "sess".into(), Some("primary".into()));
+        state.finish_primary_subscription(
+            primary_request,
+            Some(primary_id.clone()),
+            Some(primary_descriptor.stream_id.clone()),
+            None,
+        );
+
+        let observer_id = subscription("observer");
+        state.controller_mut().install_subscription(
+            observer_id.clone(),
+            descriptor("observer"),
+            snapshot_for(),
+        );
+        assert!(state.bind_observer_subscription(observer_id.clone()));
+
+        assert!(!state.remove_observer_subscription(&primary_id));
+        assert!(state.remove_observer_subscription(&observer_id));
+        assert_eq!(state.primary_subscription_id(), Some(&primary_id));
+        assert_eq!(state.observer_subscription_id(), None);
+        assert!(state.controller().subscription(&primary_id).is_some());
+        assert!(state.controller().subscription(&observer_id).is_none());
     }
 
     #[test]
@@ -870,6 +1036,30 @@ mod tests {
     }
 
     #[test]
+    fn summary_refresh_without_a_matching_stream_keeps_previous_value() {
+        let mut state = ProjectionClientState::new();
+        state.upsert_tab_summary(ProjectionTabSummary {
+            tab_id: "requested".into(),
+            session_id: Some("previous-session".into()),
+            ..Default::default()
+        });
+        state.controller_mut().install_subscription(
+            subscription("other"),
+            descriptor("other"),
+            snapshot_for(),
+        );
+
+        state.refresh_tab_summary_from_controller("requested");
+
+        assert_eq!(
+            state
+                .tab_summary("requested")
+                .and_then(|summary| summary.session_id.as_deref()),
+            Some("previous-session")
+        );
+    }
+
+    #[test]
     fn resync_counter_advances_on_resync() {
         let mut state = ProjectionClientState::new();
         // Push an envelope for an unknown subscription to trigger a
@@ -909,6 +1099,15 @@ mod tests {
         );
         let info = state.cursor("tab-1").expect("cursor");
         assert_eq!(info.last_delivered_seq, 10);
+    }
+
+    #[test]
+    fn cursors_bounded_to_summary_max() {
+        let mut state = ProjectionClientState::new();
+        for i in 0..(MAX_TAB_PROJECTION_SUMMARIES * 2) {
+            state.set_cursor(&format!("tab-{i}"), ProjectionCursorInfo::default());
+        }
+        assert!(state.cursors.len() <= MAX_TAB_PROJECTION_SUMMARIES);
     }
 
     fn handle_entry(id: &str) -> ArtifactHandleCacheEntry {
@@ -1048,6 +1247,40 @@ mod tests {
 
     fn subscription(n: &str) -> codegg_protocol::projection::replay::ProjectionSubscriptionId {
         codegg_protocol::projection::replay::ProjectionSubscriptionId::new(format!("sub-{n}"))
+    }
+
+    fn state_with_active_primary_and_observer() -> ProjectionClientState {
+        let mut state = ProjectionClientState::new();
+        let primary_id = subscription("primary");
+        let primary_descriptor = descriptor("primary");
+        assert!(matches!(
+            state.controller_mut().install_subscription(
+                primary_id.clone(),
+                primary_descriptor.clone(),
+                snapshot_for(),
+            ),
+            codegg_protocol::projection::controller::ControllerSubscribeOutcome::Subscribed { .. }
+        ));
+        let primary_request =
+            state.begin_primary_subscription("proj".into(), "sess".into(), Some("primary".into()));
+        state.finish_primary_subscription(
+            primary_request,
+            Some(primary_id),
+            Some(primary_descriptor.stream_id),
+            None,
+        );
+
+        let observer_id = subscription("observer");
+        assert!(matches!(
+            state.controller_mut().install_subscription(
+                observer_id.clone(),
+                descriptor("observer"),
+                snapshot_for(),
+            ),
+            codegg_protocol::projection::controller::ControllerSubscribeOutcome::Subscribed { .. }
+        ));
+        assert!(state.bind_observer_subscription(observer_id));
+        state
     }
 
     /// The daemon-attached TUI never switches a project tab, so

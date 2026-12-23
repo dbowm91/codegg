@@ -1,0 +1,1 @@
+no daemon running for session 'c006-first-12867'

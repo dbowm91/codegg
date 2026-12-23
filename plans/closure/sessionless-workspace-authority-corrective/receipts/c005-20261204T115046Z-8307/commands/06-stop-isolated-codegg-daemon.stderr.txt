@@ -1,0 +1,1 @@
+Error: Other(cannot safely stop daemon at /tmp/c005d-8307: metadata is missing; refusing to use the legacy PID file without live identity evidence)

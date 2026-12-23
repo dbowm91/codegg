@@ -1,4 +1,4 @@
-//! Project Collaboration M001 — project channel, message, and sync contract.
+//! Project channel, message, and sync contract.
 //!
 //! Boundary proof for the plan: daemon-owned durable channels/messages with
 //! replies/threads, mentions, typed references, edits/redactions, read

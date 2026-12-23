@@ -1,18 +1,12 @@
-//! Project Work Orders M004: global Workspace dashboard commands.
+//! Global Workspace dashboard commands.
 //!
-//! Frontend projection/controller for the global Workspace dashboard.
-//! Durable truth stays daemon-side behind the single bounded
-//! `CoreRequest::WorkspaceDashboard` aggregate; this module issues
-//! exactly one such request per refresh and one bounded
-//! `WorkOrderList` per explicit inline expansion — never an N+1
-//! per-project fan-out. Opening the dashboard never activates
-//! projects/services and never cancels running work: entering stores
-//! the active tab as the return target, `Esc` pops back to the exact
-//! prior view, and `Enter` descends through the existing project-tab /
-//! Task-view machinery (no second tab model, no fabricated sessions).
+//! One bounded `WorkspaceDashboard` request per refresh and one `WorkOrderList`
+//! per explicit expansion (never N+1). Opening activates or cancels nothing;
+//! `Esc` returns to the prior view and `Enter` descends through project-tab/Task routing.
 
 use crate::app::state::{
-    ProjectExecutionContext, WorkspaceDashboardState, WorkspaceFocus, MAX_DASHBOARD_EXPANDED_TASKS,
+    ProjectExecutionContext, ProjectTabId, ProjectTabState, WorkspaceDashboardState,
+    WorkspaceFocus, MAX_DASHBOARD_EXPANDED_TASKS,
 };
 use crate::app::{App, TuiCommand};
 use crate::async_cmd::spawn_scoped_registered_tui_task;
@@ -23,17 +17,13 @@ use codegg::protocol::work_order::{ProjectActivitySummaryDto, WorkOrderDto};
 
 // ── Workspace view identity ──────────────────────────────────────────
 
-/// M005: whether the non-modal Workspace primary view is active.
-/// Modal `Dialog::WorkspaceDashboard` ownership is obsolete; the view is
-/// identified solely by `Route::Workspace` plus cached dashboard state.
+/// Whether the non-modal Workspace primary view is active (Route::Workspace + cached state).
 pub(crate) fn is_workspace_view_active(app: &App) -> bool {
     matches!(app.ui_state.routes.current(), Route::Workspace)
         && app.dialog_state.workspace_dashboard.is_some()
 }
 
-/// M005: canonical selected-project locator for composer/chat routing.
-/// `None` when the view is closed or no row is selected.
-/// Prefers the whole-view tree cursor over the legacy dashboard cursor.
+/// Canonical selected-project locator; prefers the tree cursor over the legacy cursor.
 pub(crate) fn workspace_selected_project_id(app: &App) -> Option<String> {
     if app.dialog_state.workspace_dashboard.is_some() {
         if let Some(row_project) = crate::commands::workspace_view::selected_project_id(app) {
@@ -46,34 +36,85 @@ pub(crate) fn workspace_selected_project_id(app: &App) -> Option<String> {
         .and_then(|dashboard| dashboard.selected_project_id())
 }
 
-/// M005: resolve the selected project's execution context without eager
-/// activation. Uses an open project tab's canonical binding; fails
-/// visibly when the selected project has no open tab/root. Never falls
-/// back to the active tab, cwd, or the hidden prior session.
-pub(crate) fn workspace_composer_context(app: &App) -> Result<ProjectExecutionContext, String> {
-    let dashboard = app
-        .dialog_state
-        .workspace_dashboard
-        .as_ref()
-        .ok_or_else(|| "Workspace view is not open; open /workspace first".to_string())?;
-    let selected = dashboard
-        .selected_project_id()
-        .ok_or_else(|| "No project selected in Workspace; select a project first".to_string())?;
-    let tab = app.project_tabs.find_by_project(&selected).ok_or_else(|| {
-        format!(
-            "Selected project has no open tab; open the project tab for '{selected}' first (no automatic activation)"
+/// Workspace row identity; `Some(None)` is an incomplete row and never falls back.
+fn selected_workspace_target(app: &App, project_id: &str) -> Option<Option<String>> {
+    if !is_workspace_view_active(app) {
+        return None;
+    }
+    let dashboard = app.dialog_state.workspace_dashboard.as_ref()?;
+    if dashboard.view.detail.is_some() {
+        return None;
+    }
+    let row = crate::commands::workspace_view::selected_row(app)?;
+    if row.project_id != project_id
+        || !matches!(
+            row.kind,
+            crate::app::state::workspace_view::TreeKind::Workspace
+                | crate::app::state::workspace_view::TreeKind::Worktree
         )
-    })?;
-    ProjectExecutionContext::from_tab(tab).map_err(|_| {
-        format!(
-            "Selected project '{selected}' has no resolved workspace root; select or restore the workspace before sending"
-        )
-    })
+    {
+        return None;
+    }
+    Some(row.workspace_id)
 }
 
-/// M005: composer execution context for Session/Task submission.
-/// When the Workspace view is active, resolves the selected project;
-/// otherwise resolves the active tab. Never falls back to cwd.
+/// Selected Workspace target's tab: active match wins, else a unique project tab.
+fn find_workspace_target_tab<'a>(app: &'a App, project_id: &str) -> Option<&'a ProjectTabState> {
+    match selected_workspace_target(app, project_id) {
+        Some(Some(workspace_id)) => {
+            let matches: Vec<_> = app
+                .project_tabs
+                .ordered()
+                .into_iter()
+                .filter(|tab| {
+                    tab.project_id.as_deref() == Some(project_id)
+                        && tab.workspace_id.as_deref() == Some(workspace_id.as_str())
+                })
+                .collect();
+            let active_id = app.project_tabs.active_tab_id();
+            if let Some(active) = matches
+                .iter()
+                .find(|tab| active_id.is_some_and(|id| id == &tab.tab_id))
+            {
+                return Some(*active);
+            }
+            (matches.len() == 1).then(|| matches[0])
+        }
+        Some(None) => None,
+        None => {
+            if let Some(active) = app
+                .project_tabs
+                .active()
+                .filter(|tab| tab.project_id.as_deref() == Some(project_id))
+            {
+                return Some(active);
+            }
+            let matches: Vec<_> = app
+                .project_tabs
+                .ordered()
+                .into_iter()
+                .filter(|tab| tab.project_id.as_deref() == Some(project_id))
+                .collect();
+            (matches.len() == 1).then(|| matches[0])
+        }
+    }
+}
+
+/// Resolve the selected project/workspace binding without activating anything;
+/// this read-only lookup never falls back to another tab, cwd, or hidden session.
+pub(crate) fn workspace_composer_context(app: &App) -> Result<ProjectExecutionContext, String> {
+    if app.dialog_state.workspace_dashboard.is_none() {
+        return Err("Project view is not open".to_string());
+    }
+    let selected =
+        workspace_selected_project_id(app).ok_or_else(|| "No project selected".to_string())?;
+    let tab = find_workspace_target_tab(app, &selected)
+        .ok_or_else(|| format!("Selected project '{selected}' has no resolved checkout binding"))?;
+    ProjectExecutionContext::from_tab(tab)
+        .map_err(|_| format!("Selected project '{selected}' has no resolved checkout root"))
+}
+
+/// Composer context: Workspace selection while active, else the active tab; never cwd.
 pub(crate) fn composer_execution_context(app: &App) -> Result<ProjectExecutionContext, String> {
     if is_workspace_view_active(app) {
         workspace_composer_context(app)
@@ -82,21 +123,17 @@ pub(crate) fn composer_execution_context(app: &App) -> Result<ProjectExecutionCo
     }
 }
 
-/// M005: tab owning the current composer target. Workspace selection
-/// resolves through `find_by_project`; otherwise the active tab.
+/// Tab owning the current composer target: Workspace selection, else the active tab.
 pub(crate) fn composer_tab_id(app: &App) -> Option<crate::app::state::ProjectTabId> {
     if is_workspace_view_active(app) {
         let selected = workspace_selected_project_id(app)?;
-        app.project_tabs
-            .find_by_project(&selected)
-            .map(|tab| tab.tab_id.clone())
+        find_workspace_target_tab(app, &selected).map(|tab| tab.tab_id.clone())
     } else {
         app.active_tab_id()
     }
 }
 
-/// M005: project owning the current composer target. Workspace selection
-/// is authoritative while the view is active; otherwise the active tab.
+/// Project owning the composer target: Workspace selection while active, else active tab.
 pub(crate) fn composer_project_id(app: &App) -> Option<String> {
     if is_workspace_view_active(app) {
         workspace_selected_project_id(app)
@@ -105,22 +142,527 @@ pub(crate) fn composer_project_id(app: &App) -> Option<String> {
     }
 }
 
-// ── Open / refresh ───────────────────────────────────────────────────
-
-/// Open the global Workspace as a non-modal primary view.
-///
-/// Stores the active tab as the return diagnostic, navigates to
-/// `Route::Workspace`, and issues one bounded aggregate refresh. The
-/// active session/tab keeps running underneath; nothing is activated,
-/// reloaded, or cancelled. The ordinary bottom composer stays editable
-/// and the sidebar shows project chat for the selection. No
-/// FocusManager modal is pushed for normal navigation; other modal
-/// dialogs may still open above this route.
-pub(crate) fn open_workspace_dashboard(app: &mut App) {
-    open_workspace_dashboard_inner(app, true);
+/// A composer target could not be materialized from the current project data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComposerRefusal {
+    NoProject,
+    TabCapacity,
+    WorkspaceUnavailable,
+    ResolutionInProgress,
 }
 
-fn open_workspace_dashboard_inner(app: &mut App, announce: bool) {
+impl std::fmt::Display for ComposerRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoProject => f.write_str("No project selected."),
+            Self::TabCapacity => write!(
+                f,
+                "Project tab limit reached ({}).",
+                crate::app::state::project_picker::MAX_OPEN_PROJECT_TABS
+            ),
+            Self::WorkspaceUnavailable => f.write_str(
+                "No unambiguous registered checkout and root are available for this project.",
+            ),
+            Self::ResolutionInProgress => {
+                f.write_str("Project lookup is still awaiting completion.")
+            }
+        }
+    }
+}
+
+/// Resolve and materialize the composer's project target. Workspace selection
+/// wins; otherwise the active tab. Never guesses a root, registers, or changes trust.
+pub(crate) fn resolve_composer_target(
+    app: &mut App,
+) -> Result<(ProjectExecutionContext, ProjectTabId), ComposerRefusal> {
+    let project_id = if is_workspace_view_active(app) {
+        workspace_selected_project_id(app)
+    } else {
+        app.active_project_id().map(str::to_string)
+    }
+    .filter(|project_id| !project_id.is_empty())
+    .ok_or(ComposerRefusal::NoProject)?;
+
+    let workspace_selection = selected_workspace_target(app, &project_id);
+    if workspace_selection
+        .as_ref()
+        .is_some_and(|workspace_id| workspace_id.is_none())
+    {
+        return Err(ComposerRefusal::WorkspaceUnavailable);
+    }
+    if let Some(tab_id) = find_workspace_target_tab(app, &project_id).map(|tab| tab.tab_id.clone())
+    {
+        let context = app
+            .project_tabs
+            .get(&tab_id)
+            .and_then(|tab| ProjectExecutionContext::from_tab(tab).ok())
+            .ok_or(ComposerRefusal::WorkspaceUnavailable)?;
+        if app.project_tabs.active_tab_id() != Some(&tab_id) {
+            crate::commands::project_picker::switch_active_tab(app, &tab_id);
+        }
+        return Ok((context, tab_id));
+    }
+
+    if app.project_tabs.is_at_capacity() {
+        return Err(ComposerRefusal::TabCapacity);
+    }
+
+    let selected_workspace_id = workspace_selection
+        .as_ref()
+        .and_then(|workspace_id| workspace_id.as_deref());
+    let dashboard = app
+        .dialog_state
+        .workspace_dashboard
+        .as_ref()
+        .ok_or(ComposerRefusal::WorkspaceUnavailable)?;
+    let cache_is_fresh =
+        dashboard.view.workspace_generations.get(&project_id) == Some(&dashboard.generation);
+    let workspaces = cache_is_fresh
+        .then(|| {
+            dashboard.view.workspaces.get(&project_id).or_else(|| {
+                dashboard
+                    .view
+                    .detail_data
+                    .as_ref()
+                    .filter(|details| details.project.project_id == project_id)
+                    .map(|details| &details.workspaces)
+            })
+        })
+        .flatten()
+        .ok_or(ComposerRefusal::WorkspaceUnavailable)?;
+    let workspace = match selected_workspace_id {
+        Some(workspace_id) => workspaces
+            .iter()
+            .find(|workspace| workspace.workspace_id == workspace_id),
+        None if workspaces.len() == 1 => workspaces.first(),
+        None => None,
+    }
+    .filter(|workspace| {
+        !workspace.workspace_id.is_empty()
+            && workspace
+                .canonical_root
+                .as_deref()
+                .is_some_and(|root| !root.trim().is_empty())
+    })
+    .ok_or(ComposerRefusal::WorkspaceUnavailable)?;
+
+    let label = dashboard
+        .rows
+        .iter()
+        .find(|row| row.summary.project_id == project_id)
+        .map(|row| row.summary.display_name.clone())
+        .unwrap_or_else(|| workspace.display_name.clone());
+    let mut tab = ProjectTabState::empty(
+        ProjectTabId::new(),
+        crate::app::state::project_picker::truncate_tab_label(&label),
+    );
+    tab.project_id = Some(project_id);
+    tab.workspace_id = Some(workspace.workspace_id.clone());
+    tab.workspace_root = workspace
+        .canonical_root
+        .as_deref()
+        .map(std::path::PathBuf::from);
+    let context = ProjectExecutionContext::from_tab(&tab)
+        .map_err(|_| ComposerRefusal::WorkspaceUnavailable)?;
+    let tab_id = app.project_tabs.add_tab(tab);
+    crate::commands::project_picker::switch_active_tab(app, &tab_id);
+    app.schedule_manifest_save();
+    Ok((context, tab_id))
+}
+
+/// Start target resolution without blocking. Callers retain their intent for
+/// `Pending(request_id)` and consume [`take_composer_target_completion`] later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ComposerTargetStart {
+    Ready {
+        context: ProjectExecutionContext,
+        tab_id: ProjectTabId,
+    },
+    Pending(u64),
+    Refused(ComposerRefusal),
+}
+
+/// Capture every selection component that can change a composer action.
+pub(crate) fn composer_selection_snapshot(
+    app: &App,
+) -> Option<crate::app::state::workspace_view::ComposerSelectionSnapshot> {
+    let project_id = workspace_selected_project_id(app)?;
+    let row = crate::commands::workspace_view::selected_row(app);
+    let detail_project_id = app
+        .dialog_state
+        .workspace_dashboard
+        .as_ref()?
+        .view
+        .detail
+        .clone();
+    Some(
+        crate::app::state::workspace_view::ComposerSelectionSnapshot {
+            project_id,
+            row_kind: row.as_ref().map(|row| row.kind),
+            row_id: row.as_ref().map(|row| row.id.clone()),
+            workspace_id: row.and_then(|row| row.workspace_id),
+            detail_project_id,
+        },
+    )
+}
+
+/// Resolve from an existing tab/cache, or start/reuse the ProjectGet that materializes.
+pub(crate) fn begin_composer_target_resolution(app: &mut App) -> ComposerTargetStart {
+    if !is_workspace_view_active(app) {
+        return match resolve_composer_target(app) {
+            Ok((context, tab_id)) => ComposerTargetStart::Ready { context, tab_id },
+            Err(refusal) => ComposerTargetStart::Refused(refusal),
+        };
+    }
+
+    if app
+        .dialog_state
+        .workspace_dashboard
+        .as_ref()
+        .is_some_and(|dashboard| dashboard.reconnect_epoch != app.routing_registry.reconnect_epoch)
+    {
+        refresh_workspace_dashboard(app);
+    }
+    if app
+        .dialog_state
+        .workspace_dashboard
+        .as_ref()
+        .is_some_and(|dashboard| dashboard.view.pending_composer_target.is_some())
+    {
+        return ComposerTargetStart::Refused(ComposerRefusal::ResolutionInProgress);
+    }
+    let Some(selection) = composer_selection_snapshot(app) else {
+        return ComposerTargetStart::Refused(ComposerRefusal::NoProject);
+    };
+    let Some(dashboard) = app.dialog_state.workspace_dashboard.as_ref() else {
+        return ComposerTargetStart::Refused(ComposerRefusal::WorkspaceUnavailable);
+    };
+    let has_tab = find_workspace_target_tab(app, &selection.project_id).is_some();
+    let cache_is_fresh = dashboard
+        .view
+        .workspaces
+        .contains_key(&selection.project_id)
+        && dashboard
+            .view
+            .workspace_generations
+            .get(&selection.project_id)
+            == Some(&dashboard.generation);
+    if has_tab || cache_is_fresh || app.project_tabs.is_at_capacity() {
+        return match resolve_composer_target(app) {
+            Ok((context, tab_id)) => ComposerTargetStart::Ready { context, tab_id },
+            Err(refusal) => ComposerTargetStart::Refused(refusal),
+        };
+    }
+
+    if app
+        .dialog_state
+        .workspace_composer_target_completion
+        .is_some()
+    {
+        return ComposerTargetStart::Refused(ComposerRefusal::ResolutionInProgress);
+    }
+    let Some(request_id) = crate::commands::workspace_view::start_project_workspaces_load(
+        app,
+        selection.project_id.clone(),
+    ) else {
+        return ComposerTargetStart::Refused(ComposerRefusal::WorkspaceUnavailable);
+    };
+    let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() else {
+        return ComposerTargetStart::Refused(ComposerRefusal::WorkspaceUnavailable);
+    };
+    dashboard.view.pending_composer_target =
+        Some(crate::app::state::workspace_view::PendingComposerTarget {
+            request_id,
+            view_id: dashboard.view_instance_id,
+            generation: dashboard.generation,
+            reconnect_epoch: dashboard.reconnect_epoch,
+            selection,
+        });
+    ComposerTargetStart::Pending(request_id)
+}
+
+/// Publish the single bounded terminal result for the active continuation.
+pub(crate) fn complete_composer_target(
+    app: &mut App,
+    request_id: u64,
+    outcome: crate::app::state::workspace_view::ComposerTargetOutcome,
+) -> bool {
+    if app
+        .dialog_state
+        .workspace_composer_target_completion
+        .is_some()
+    {
+        return false;
+    }
+    let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() else {
+        return false;
+    };
+    if !dashboard
+        .view
+        .pending_composer_target
+        .as_ref()
+        .is_some_and(|pending| pending.request_id == request_id)
+    {
+        return false;
+    }
+    dashboard.view.pending_composer_target = None;
+    app.dialog_state.workspace_composer_target_completion = Some(
+        crate::app::state::workspace_view::ComposerTargetCompletion {
+            request_id,
+            outcome,
+        },
+    );
+    true
+}
+
+/// Cancel a matching continuation and clear its request bookkeeping.
+pub(crate) fn cancel_composer_target_request(app: &mut App, request_id: u64) {
+    if app
+        .dialog_state
+        .workspace_composer_target_completion
+        .is_some()
+    {
+        return;
+    }
+    let project_id = app
+        .dialog_state
+        .workspace_dashboard
+        .as_ref()
+        .and_then(|dashboard| dashboard.view.pending_composer_target.as_ref())
+        .filter(|pending| pending.request_id == request_id)
+        .map(|pending| pending.selection.project_id.clone());
+    let Some(project_id) = project_id else {
+        return;
+    };
+    if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
+        if dashboard.view.project_request_ids.get(&project_id) == Some(&request_id) {
+            dashboard.view.project_request_ids.remove(&project_id);
+            dashboard.view.workspaces_loading.remove(&project_id);
+        }
+    }
+    let _ = complete_composer_target(
+        app,
+        request_id,
+        crate::app::state::workspace_view::ComposerTargetOutcome::Cancelled,
+    );
+    // Cancellation can abort the only result producer; consume the intent now.
+    resume_pending_composer_target(app, request_id);
+}
+
+/// Cancel the one continuation when a new dashboard generation supersedes it.
+pub(crate) fn cancel_pending_composer_target(app: &mut App) {
+    let request_id = app
+        .dialog_state
+        .workspace_dashboard
+        .as_ref()
+        .and_then(|dashboard| dashboard.view.pending_composer_target.as_ref())
+        .map(|pending| pending.request_id);
+    if let Some(request_id) = request_id {
+        cancel_composer_target_request(app, request_id);
+    }
+}
+
+/// Cancel a continuation whose project authorization was revoked.
+pub(crate) fn cancel_composer_target_for_project(app: &mut App, project_id: &str) {
+    let request_id = app
+        .dialog_state
+        .workspace_dashboard
+        .as_ref()
+        .and_then(|dashboard| dashboard.view.pending_composer_target.as_ref())
+        .filter(|pending| pending.selection.project_id == project_id)
+        .map(|pending| pending.request_id);
+    if let Some(request_id) = request_id {
+        cancel_composer_target_request(app, request_id);
+    }
+}
+
+/// Consume the one-shot result matching a pending request id.
+pub(crate) fn take_composer_target_completion(
+    app: &mut App,
+    request_id: u64,
+) -> Option<crate::app::state::workspace_view::ComposerTargetOutcome> {
+    if app
+        .dialog_state
+        .workspace_composer_target_completion
+        .as_ref()
+        .is_some_and(|completion| completion.request_id == request_id)
+    {
+        return app
+            .dialog_state
+            .workspace_composer_target_completion
+            .take()
+            .map(|completion| completion.outcome);
+    }
+    None
+}
+
+/// Pair a protected caller's immutable intent with its in-flight target lookup.
+pub(crate) fn defer_composer_target_intent(
+    app: &mut App,
+    request_id: u64,
+    intent: crate::app::state::workspace_view::PendingComposerTargetIntent,
+) -> bool {
+    let pending_matches = app
+        .dialog_state
+        .workspace_dashboard
+        .as_ref()
+        .and_then(|dashboard| dashboard.view.pending_composer_target.as_ref())
+        .is_some_and(|pending| pending.request_id == request_id);
+    if !pending_matches
+        || app.dialog_state.workspace_composer_target_intent.is_some()
+        || app
+            .dialog_state
+            .workspace_composer_target_completion
+            .is_some()
+    {
+        return false;
+    }
+    app.dialog_state.workspace_composer_target_intent =
+        Some(crate::app::state::workspace_view::PendingComposerTargetAction { request_id, intent });
+    true
+}
+
+/// Consume a matching result and intent once; a canceled action never retargets.
+pub(crate) fn resume_pending_composer_target(app: &mut App, request_id: u64) {
+    if !app
+        .dialog_state
+        .workspace_composer_target_intent
+        .as_ref()
+        .is_some_and(|pending| pending.request_id == request_id)
+    {
+        return;
+    }
+    let Some(outcome) = take_composer_target_completion(app, request_id) else {
+        return;
+    };
+    let Some(pending) = app.dialog_state.workspace_composer_target_intent.take() else {
+        return;
+    };
+    use crate::app::state::workspace_view::PendingComposerTargetIntent as Intent;
+    match (pending.intent, outcome) {
+        (
+            Intent::SessionCreate,
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { .. },
+        ) => {
+            crate::commands::session_seam::start_pending_session_create(app);
+        }
+        (
+            Intent::TestRunHistory { history_request_id },
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { .. },
+        ) => {
+            crate::commands::run_rerun::start_test_run_history_for_target(app, history_request_id);
+        }
+        (
+            Intent::PromptSubmit { prompt },
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { context, tab_id },
+        ) => {
+            app.prompt_state.pending_send = false;
+            let _ = app.prompt_state.restore_prompt_with_stash(&prompt);
+            app.prompt_state.retry_without_message = None;
+            app.send_prompt_with_target(Some((context, tab_id)));
+        }
+        (
+            Intent::TaskSheet { prompt },
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { context, tab_id },
+        ) => {
+            crate::commands::work_orders::open_task_sheet_for_target(app, prompt, context, tab_id);
+        }
+        (
+            Intent::TaskModelPrefetch,
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { context, tab_id },
+        ) => {
+            crate::commands::work_orders::prefetch_task_model_for_target(app, context, tab_id);
+        }
+        (
+            Intent::TaskView { command_id },
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { context, tab_id },
+        ) => {
+            crate::commands::work_orders::open_task_view_for_target(
+                app, context, tab_id, command_id,
+            );
+        }
+        (
+            Intent::ShowChat,
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { context, .. },
+        ) => {
+            if let Some(project_id) = context.project_id.filter(|id| !id.trim().is_empty()) {
+                crate::commands::chat::show_chat_for_project(app, &project_id);
+            } else {
+                app.messages_state.toasts.error("No project is selected.");
+            }
+        }
+        (
+            Intent::ShowCollaborators,
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { .. },
+        ) => {
+            crate::commands::presence::show_collaborators(app);
+        }
+        (
+            Intent::RefreshCollaborators,
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { .. },
+        ) => {
+            crate::commands::presence::refresh_collaborators(app);
+        }
+        (
+            Intent::Observe { session_id },
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { context, .. },
+        ) => {
+            if let Some(project_id) = context
+                .project_id
+                .filter(|project_id| !project_id.is_empty())
+            {
+                crate::commands::observe::start_observe(app, project_id, session_id);
+            } else {
+                app.messages_state.toasts.error("No project is selected.");
+            }
+        }
+        (
+            Intent::ActivateSession { session_id },
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { .. },
+        ) => {
+            crate::commands::sessions::start_activate_session(app, session_id);
+        }
+        (intent, result) => {
+            let error = match result {
+                crate::app::state::workspace_view::ComposerTargetOutcome::Refused(error) => error,
+                crate::app::state::workspace_view::ComposerTargetOutcome::Cancelled => {
+                    "Project selection changed; action canceled".to_string()
+                }
+                crate::app::state::workspace_view::ComposerTargetOutcome::Ready { .. } => {
+                    unreachable!()
+                }
+            };
+            match intent {
+                Intent::SessionCreate => {
+                    crate::commands::session_seam::fail_pending_target_resolution(app, error);
+                }
+                Intent::PromptSubmit { prompt } => {
+                    app.prompt_state.pending_send = false;
+                    let _ = app.prompt_state.restore_prompt_with_stash(&prompt);
+                    app.prompt_state.retry_without_message = None;
+                    app.messages_state.toasts.error(&error);
+                }
+                Intent::TaskModelPrefetch => {}
+                Intent::TestRunHistory { history_request_id } => {
+                    crate::commands::run_rerun::fail_test_run_history_target(
+                        app,
+                        history_request_id,
+                        error,
+                    );
+                }
+                _ => app.messages_state.toasts.error(&error),
+            }
+        }
+    }
+}
+// ── Open / refresh ───────────────────────────────────────────────────
+
+/// Open the non-modal Workspace view, store the return tab, and issue one
+/// bounded refresh without activating, reloading, or cancelling anything.
+pub(crate) fn open_workspace_dashboard(app: &mut App) {
+    // Finish against the old state before replacement drops its only pending
+    // continuation record.
+    cancel_pending_composer_target(app);
     let return_tab = app.project_tabs.active_tab_id().cloned();
     let return_composer_mode = app
         .composer_mode_before_panel_focus
@@ -134,12 +676,13 @@ fn open_workspace_dashboard_inner(app: &mut App, announce: bool) {
     dashboard.view.reset_modes();
     app.dialog_state.workspace_dashboard = Some(dashboard);
     app.workspace_focus = crate::app::state::WorkspaceFocus::default();
+    app.close_space_menu();
     if !matches!(app.ui_state.routes.current(), Route::Workspace) {
         app.ui_state.routes.navigate_to(Route::Workspace);
     }
     start_dashboard_refresh(app);
     sync_workspace_chat_panel(app);
-    // M002: Workspace owns a visible Chat edge (no second chat view).
+    // Workspace owns a visible Chat edge (no second chat view).
     app.panel_host.dock(
         crate::panels::SidePanelId::Chat,
         crate::panels::PanelPlacement::Right,
@@ -150,19 +693,12 @@ fn open_workspace_dashboard_inner(app: &mut App, announce: bool) {
     if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
         dashboard.view.input_focus = crate::app::state::workspace_view::WorkspaceInputFocus::Tree;
     }
-    if announce {
-        app.messages_state
-            .toasts
-            .info("Workspace — j/k move, Enter reveal, n new session, i filter, Shift+X leaves");
-    }
 }
 
-/// Leave the Workspace primary view. Cancels/invalidates only frontend
-/// dashboard requests (Workspace-owned task cancel + generation bump +
-/// request cancel); daemon work is never cancelled and unrelated generic
-/// `TuiTaskKind::Command` tasks keep running. Navigates back through
-/// `Route` history without touching the active tab/session binding.
+/// Leave the view: cancel only frontend dashboard requests and navigate back
+/// through route history without touching the active tab/session binding.
 pub(crate) fn leave_workspace_view(app: &mut App) {
+    cancel_pending_composer_target(app);
     app.task_registry.cancel_kind(TuiTaskKind::Workspace);
     let return_composer_mode = app
         .dialog_state
@@ -174,6 +710,7 @@ pub(crate) fn leave_workspace_view(app: &mut App) {
         dashboard.loading = false;
         dashboard.view.team_loading = false;
         dashboard.request.cancel();
+        dashboard.expand_request.cancel();
     }
     app.dialog_state.workspace_dashboard = None;
     app.workspace_focus = WorkspaceFocus::Composer;
@@ -181,14 +718,15 @@ pub(crate) fn leave_workspace_view(app: &mut App) {
     app.prompt_state.chat_seed = None;
     // Clear the Workspace-driven chat panel binding; per-project drafts
     // stay in `ChatState` and are not deleted. The panel is unbound too —
-    // leaving the view must not leave keys aimed at a project locator that
-    // no longer has a dashboard selection behind it.
+    // leaving the view must not leave keys aimed at a project locator without
+    // a dashboard selection.
     app.chat_panel_project = None;
     crate::commands::panels::blur_panel(app);
     if let Some(mode) = return_composer_mode {
         app.ui_state.input_mode = mode;
     }
     crate::commands::panels::sync_chat_panel_project(app);
+    app.close_space_menu();
     if !app.ui_state.routes.back() {
         app.ui_state.routes.navigate_to(Route::Home);
     }
@@ -202,19 +740,24 @@ pub(crate) fn refresh_workspace_dashboard(app: &mut App) {
     // Re-assert the primary route without pushing history when a modal
     // dialog (e.g. TaskView) is open above the view.
     if app.focus_manager.is_empty() && !matches!(app.ui_state.routes.current(), Route::Workspace) {
+        app.close_space_menu();
         app.ui_state.routes.navigate_to(Route::Workspace);
     }
     start_dashboard_refresh(app);
 }
 
-/// Issue one bounded `WorkspaceDashboard` aggregate request. This is the
-/// only production fan-out point for the dashboard: one request per
-/// refresh, regardless of project count.
+/// Issue one bounded `WorkspaceDashboard` aggregate request per refresh (no N+1).
 fn start_dashboard_refresh(app: &mut App) {
+    cancel_pending_composer_target(app);
+    let reconnect_epoch = app.routing_registry.reconnect_epoch;
     let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() else {
         return;
     };
+    dashboard.reconnect_epoch = reconnect_epoch;
     let generation = dashboard.begin_refresh();
+    dashboard.view.workspace_generations.clear();
+    dashboard.view.project_request_ids.clear();
+    dashboard.view.workspaces_loading.clear();
     let reconnect_epoch = dashboard.reconnect_epoch;
     let request_id = dashboard.request.begin();
     // Non-modal view: no FocusManager dialog to sync. The viewport reads
@@ -308,13 +851,6 @@ fn start_dashboard_refresh(app: &mut App) {
     }
 }
 
-/// M005 compatibility shim: the modal `WorkspaceDashboardDialog` no
-/// longer owns normal Workspace navigation (the primary `Route::Workspace`
-/// view reads state directly during render). Kept as a no-op so legacy
-/// call sites migrate without a second dialog model.
-#[allow(dead_code)]
-fn sync_dashboard_dialog(_app: &mut App) {}
-
 /// Apply one dashboard page with generation + reconnect guards.
 /// Whole-page replacement: revoked projects vanish (fail-closed) and
 /// the inline expansion is dropped rather than shown for a possibly
@@ -339,9 +875,6 @@ pub(crate) fn apply_dashboard_loaded(
         {
             dashboard.loading = false;
             dashboard.error = Some(error.clone());
-            if is_workspace_view_active(app) {
-                app.messages_state.toasts.warning(&error);
-            }
         }
         return;
     }
@@ -358,7 +891,6 @@ pub(crate) fn apply_dashboard_loaded(
     }
     dashboard.apply_loaded(generation, rows, truncated, next_cursor);
     sync_workspace_chat_panel(app);
-    crate::commands::workspace_view::resolve_pending_selector(app);
 }
 
 // ── Selection / expand / descend ─────────────────────────────────────
@@ -403,7 +935,6 @@ pub(crate) fn toggle_dashboard_expand(app: &mut App) {
             row.summary.display_name.clone(),
         ),
         None => {
-            app.messages_state.toasts.info("No project selected");
             return;
         }
     };
@@ -416,6 +947,7 @@ pub(crate) fn toggle_dashboard_expand(app: &mut App) {
         });
     if collapsing {
         if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
+            dashboard.expand_request.cancel();
             dashboard.expanded_project_id = None;
             dashboard.expanded_tasks.clear();
             dashboard.expanded_loading = false;
@@ -430,14 +962,14 @@ pub(crate) fn toggle_dashboard_expand(app: &mut App) {
                 (
                     dashboard.generation,
                     dashboard.reconnect_epoch,
-                    dashboard.request.begin(),
+                    dashboard.expand_request.begin(),
                 )
             }
             None => return,
         };
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The listing is the catalog's
+    // The daemon owns the effect. The listing is the catalog's
     // `tasks` command, and the bound travels as the command's argument.
     let command_scope = crate::command_route::scope_for(app);
     let command_scope = codegg::protocol::core::CommandCatalogScopeDto {
@@ -495,7 +1027,7 @@ pub(crate) fn toggle_dashboard_expand(app: &mut App) {
     if task_id.is_none() {
         if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
             let _ = dashboard
-                .request
+                .expand_request
                 .fail(request_id, "TUI command channel unavailable".to_string());
             dashboard.expanded_loading = false;
             dashboard.expanded_error = Some("TUI command channel unavailable".to_string());
@@ -518,7 +1050,7 @@ pub(crate) fn apply_dashboard_expanded(
         return;
     };
     if let Some(error) = error {
-        if dashboard.request.fail(request_id, error.clone())
+        if dashboard.expand_request.fail(request_id, error.clone())
             && dashboard.generation == generation
             && dashboard.reconnect_epoch == reconnect_epoch
             && dashboard.expanded_project_id.as_deref() == Some(project_id.as_str())
@@ -528,7 +1060,7 @@ pub(crate) fn apply_dashboard_expanded(
         }
         return;
     }
-    if !dashboard.request.finish(request_id) {
+    if !dashboard.expand_request.finish(request_id) {
         return;
     }
     if dashboard.generation != generation
@@ -552,7 +1084,6 @@ pub(crate) fn open_selected_dashboard_project(app: &mut App) {
         .as_ref()
         .and_then(|dashboard| dashboard.selected())
     else {
-        app.messages_state.toasts.info("No project selected");
         return;
     };
     let project_id = row.summary.project_id.clone();
@@ -566,8 +1097,8 @@ pub(crate) fn open_selected_dashboard_project(app: &mut App) {
     );
     // The Task view is the project Task/session summary view: running
     // rows open materialized sessions through canonical routing and
-    // future rows fetch detail (M003 semantics, reused here).
-    crate::commands::work_orders::open_task_view(app, "task");
+    // future rows fetch detail.
+    crate::commands::work_orders::open_task_view(app, "tasks");
 }
 
 // ── Event / reconnect hints ──────────────────────────────────────────
@@ -678,7 +1209,7 @@ pub(crate) fn resync_dashboard_after_reconnect(app: &mut App) {
 
 // ── Chat side-panel sync ─────────────────────────────────────────────
 
-/// M005: keep the Workspace chat side panel bound to the selected
+/// Keep the Workspace chat side panel bound to the selected
 /// project. Uses the existing `ChatState`/daemon `chat.v1` service;
 /// selection only changes the project locator. Refreshes only when
 /// stale (`needs_refresh`); denied/unsupported projects render the
@@ -696,10 +1227,11 @@ pub(crate) fn sync_workspace_chat_panel(app: &mut App) {
     }
 }
 
-/// M005: fail-closed revocation for one project across Workspace + chat.
+/// Fail-closed revocation for one project across Workspace + chat.
 /// Drops the dashboard row/expansion and clears that project's cached
 /// chat window/draft. Never falls back to another project's data.
 pub(crate) fn clear_workspace_revoked(app: &mut App, project_id: &str) {
+    cancel_composer_target_for_project(app, project_id);
     if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
         dashboard.clear_revoked(project_id);
     }
@@ -711,35 +1243,27 @@ pub(crate) fn clear_workspace_revoked(app: &mut App, project_id: &str) {
     sync_workspace_chat_panel(app);
 }
 
-/// Focus the chat side panel for the selected project.
+fn alert_no_workspace_project_selected(app: &mut App) {
+    app.messages_state.toasts.info("No project selected");
+}
+
+/// Open a chat box for the selected Workspace project.
 ///
-/// Selecting the panel and focusing the host are two deliberate steps: this
-/// entry point means "I want to chat here", so it selects Chat rather than
-/// assuming the column already shows it. The ordinary draft-editing helpers
-/// this used to own are gone — the panel now drives the composer through
-/// the same `start_chat_*` seams the `/chat` window uses, so there is one
-/// code path for sending rather than two that could disagree.
+/// The modal owns the keyboard; Workspace keeps Chat as its destination intent
+/// and returns to tree navigation if the box closes without being placed.
 pub(crate) fn focus_workspace_chat(app: &mut App) {
     if app.dialog_state.workspace_dashboard.is_none() {
         return;
     }
-    if workspace_selected_project_id(app).is_none() {
-        app.messages_state
-            .toasts
-            .info("No project selected — select a project before chatting");
+    let Some(project_id) = workspace_selected_project_id(app) else {
+        alert_no_workspace_project_selected(app);
         return;
-    }
-    crate::commands::panels::select_panel(app, crate::panels::SidePanelId::Chat);
-    if !crate::commands::panels::focus_panel(app) {
-        app.messages_state
-            .toasts
-            .info("Chat panel cannot take focus for this project");
-        return;
-    }
+    };
+    crate::commands::chat::show_chat_for_project(app, &project_id);
     app.workspace_focus = WorkspaceFocus::Chat;
     if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
         dashboard.view.mode = crate::app::state::workspace_view::WorkspaceMode::Normal;
-        dashboard.view.input_focus = crate::app::state::workspace_view::WorkspaceInputFocus::Panel;
+        dashboard.view.input_focus = crate::app::state::workspace_view::WorkspaceInputFocus::Tree;
     }
 }
 
@@ -751,9 +1275,7 @@ pub(crate) fn focus_workspace_composer(app: &mut App) {
         return;
     }
     if workspace_selected_project_id(app).is_none() {
-        app.messages_state
-            .toasts
-            .info("No project selected — select a project before chatting");
+        alert_no_workspace_project_selected(app);
         return;
     }
     crate::commands::panels::blur_panel(app);
@@ -768,20 +1290,35 @@ pub(crate) fn focus_workspace_composer(app: &mut App) {
     app.arm_chat_composer(crate::chat_browser::ChatComposeSeed::say());
 }
 
+/// Focus the model composer for the selected project; Enter stays an agent prompt.
+pub(crate) fn focus_workspace_model_composer(app: &mut App) {
+    if app.dialog_state.workspace_dashboard.is_none() {
+        return;
+    }
+    if workspace_selected_project_id(app).is_none() {
+        alert_no_workspace_project_selected(app);
+        return;
+    }
+    crate::commands::panels::blur_panel(app);
+    app.workspace_focus = WorkspaceFocus::Composer;
+    app.cancel_chat_composer();
+    app.ui_state.input_mode = crate::input::InputMode::Insert;
+    if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
+        dashboard.view.mode = crate::app::state::workspace_view::WorkspaceMode::Normal;
+        dashboard.view.input_focus =
+            crate::app::state::workspace_view::WorkspaceInputFocus::Composer;
+    }
+}
+
 // ── Key handling ─────────────────────────────────────────────────────
 
-/// Legacy modal key router. Retained for the obsolete
-/// `Dialog::WorkspaceDashboard` modal path; normal Workspace navigation
-/// uses `handle_workspace_view_key` via the non-modal `Route::Workspace`
-/// view. This shim leaves the view through the route path when no modal
-/// is present.
+/// Compatibility router for the dashboard dialog; normal navigation uses the non-modal view handler.
 pub(crate) fn handle_workspace_dashboard_key(app: &mut App, key: crossterm::event::KeyEvent) {
     use crossterm::event::{KeyCode, KeyModifiers};
     if app.dialog_state.workspace_dashboard.is_none() {
         return;
     }
-    // When the obsolete modal is not on the focus stack, treat keys as
-    // view keys (non-modal semantics below).
+    // Without the dialog on the focus stack, use non-modal view semantics.
     if !app
         .focus_manager
         .has_dialog(crate::components::component::DialogType::WorkspaceDashboard)
@@ -850,7 +1387,7 @@ pub(crate) fn handle_workspace_dashboard_key(app: &mut App, key: crossterm::even
     }
 }
 
-/// M005: non-modal key router for the `Route::Workspace` primary view.
+/// Non-modal key router for the `Route::Workspace` primary view.
 ///
 /// Returns `true` when the key was consumed by Workspace navigation/chat
 /// and must not reach the prompt; `false` when the key should fall
@@ -866,133 +1403,15 @@ pub(crate) fn handle_workspace_dashboard_key(app: &mut App, key: crossterm::even
 /// prompt descends to the Task view; `Esc` blurs chat back to the
 /// composer first and leaves the view only from composer focus.
 pub(crate) fn handle_workspace_view_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
-    // M007: the whole view owns every key on this route. The composer is not
+    // The whole view owns every key on this route. The composer is not
     // painted here, so nothing may fall through to it; the route-owned
     // router in `workspace_view` owns NOR/INS, the tree, the detail and the
     // launch sheet.
     crate::commands::workspace_view::handle_workspace_view_key(app, key)
 }
 
-#[allow(dead_code)]
-fn legacy_workspace_view_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    if app.dialog_state.workspace_dashboard.is_none() {
-        return false;
-    }
-    let actioned = match key.code {
-        KeyCode::Esc => {
-            leave_workspace_view(app);
-            true
-        }
-        KeyCode::Up => {
-            move_dashboard_selection(app, -1);
-            true
-        }
-        KeyCode::Down => {
-            move_dashboard_selection(app, 1);
-            true
-        }
-        KeyCode::PageUp => {
-            move_dashboard_selection(app, -10);
-            true
-        }
-        KeyCode::PageDown => {
-            move_dashboard_selection(app, 10);
-            true
-        }
-        KeyCode::Home => {
-            if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                dashboard.go_top();
-            }
-            sync_workspace_chat_panel(app);
-            true
-        }
-        KeyCode::End => {
-            if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                dashboard.go_bottom();
-            }
-            sync_workspace_chat_panel(app);
-            true
-        }
-        KeyCode::Enter => {
-            // Non-empty prompt submits the composer for the selected
-            // project; empty prompt descends to the Task view.
-            if !app.prompt_state.prompt.get_text().trim().is_empty() {
-                false
-            } else {
-                open_selected_dashboard_project(app);
-                true
-            }
-        }
-        KeyCode::Tab => {
-            // Tab stays composer-mode owned; expansion uses Space.
-            false
-        }
-        KeyCode::Char('k') | KeyCode::Char('j') | KeyCode::Char('g') | KeyCode::Char('G') => {
-            if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT {
-                // Normal-mode list aliases; Insert-mode text must reach
-                // the prompt, so only handle here when not in Insert.
-                if app.ui_state.input_mode != crate::input::InputMode::Insert {
-                    match key.code {
-                        KeyCode::Char('k') => move_dashboard_selection(app, -1),
-                        KeyCode::Char('j') => move_dashboard_selection(app, 1),
-                        KeyCode::Char('g') => {
-                            if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                                dashboard.go_top();
-                            }
-                            sync_workspace_chat_panel(app);
-                        }
-                        KeyCode::Char('G') => {
-                            if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                                dashboard.go_bottom();
-                            }
-                            sync_workspace_chat_panel(app);
-                        }
-                        _ => {}
-                    }
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        }
-        KeyCode::Char(' ') => {
-            if key.modifiers == KeyModifiers::NONE {
-                toggle_dashboard_expand(app);
-                true
-            } else {
-                false
-            }
-        }
-        _ => {
-            if key.modifiers == KeyModifiers::CONTROL
-                && matches!(key.code, KeyCode::Char('r') | KeyCode::Char('R'))
-            {
-                app.process_msg(crate::app::TuiMsg::WorkspaceDashboardRefresh);
-                true
-            } else {
-                false
-            }
-        }
-    };
-    if actioned {
-        return true;
-    }
-    // Non-modal filter: only Normal-mode unbound text reaches the
-    // dashboard query; Insert-mode text stays in the composer. Handled
-    // by `App::on_key` (which owns `input_mode`); nothing to do here.
-    false
-}
-
-pub(crate) fn dispatch_workspace(app: &mut App) {
+pub(crate) fn dispatch_projects(app: &mut App) {
     open_workspace_dashboard(app);
-}
-
-pub(crate) fn dispatch_worktree(app: &mut App, selector: &str) {
-    open_workspace_dashboard_inner(app, false);
-    crate::commands::workspace_view::begin_selector(app, selector);
 }
 
 #[cfg(test)]
@@ -1020,11 +1439,13 @@ mod tests {
         detail_requests: AtomicUsize,
         chat_ensure_projects: Mutex<Vec<String>>,
         chat_history_channels: Mutex<Vec<String>>,
+        chat_sends: Mutex<Vec<(String, String)>>,
         team_scopes: Mutex<Vec<codegg::protocol::core::CommandCatalogScopeDto>>,
         project_gets: Mutex<Vec<String>>,
         project_deletes: AtomicUsize,
         launch_requests: Mutex<Vec<CapturedLaunchRequest>>,
         branch_requests: Mutex<Vec<String>>,
+        run_list_workspaces: Mutex<Vec<String>>,
         launch_transport_failure: AtomicUsize,
     }
 
@@ -1075,6 +1496,13 @@ mod tests {
                 .clone()
         }
 
+        fn run_list_workspaces(&self) -> Vec<String> {
+            self.run_list_workspaces
+                .lock()
+                .expect("run-list capture lock")
+                .clone()
+        }
+
         fn task(id: &str) -> WorkOrderDto {
             WorkOrderDto {
                 work_order_id: id.to_string(),
@@ -1108,7 +1536,7 @@ mod tests {
             &self,
             request: RequestEnvelope<CoreRequest>,
         ) -> Result<CoreResponse, codegg::error::AppError> {
-            // M007-D: the expanded detail fetch is daemon-owned, so it
+            // The expanded detail fetch is daemon-owned, so it
             // arrives as the command execution. The daemon builds the inner
             // request from the scope and the argument, and the fake
             // resolves it with the daemon's own builder — so the request it
@@ -1163,6 +1591,18 @@ mod tests {
                     .lock()
                     .expect("branch request capture lock")
                     .push(request.project_id.clone()),
+                CoreRequest::RunList { workspace_id, .. } => self
+                    .run_list_workspaces
+                    .lock()
+                    .expect("run-list capture lock")
+                    .push(workspace_id.clone()),
+                CoreRequest::ChatSend {
+                    channel_id, body, ..
+                } => self
+                    .chat_sends
+                    .lock()
+                    .expect("chat send capture lock")
+                    .push((channel_id.clone(), body.clone())),
                 _ => {}
             }
             if matches!(&payload, CoreRequest::SessionLaunch { .. })
@@ -1188,6 +1628,10 @@ mod tests {
                 CoreRequest::GitRead { .. } => CoreResponse::Error {
                     code: "branches_unavailable_in_test".to_string(),
                     message: "branch response is not scripted".to_string(),
+                },
+                CoreRequest::RunList { workspace_id, .. } => CoreResponse::RunList {
+                    workspace_id,
+                    runs: Vec::new(),
                 },
                 CoreRequest::WorkspaceDashboard { .. } => {
                     self.dashboard_requests.fetch_add(1, Ordering::SeqCst);
@@ -1289,11 +1733,13 @@ mod tests {
             detail_requests: AtomicUsize::new(0),
             chat_ensure_projects: Mutex::new(Vec::new()),
             chat_history_channels: Mutex::new(Vec::new()),
+            chat_sends: Mutex::new(Vec::new()),
             team_scopes: Mutex::new(Vec::new()),
             project_gets: Mutex::new(Vec::new()),
             project_deletes: AtomicUsize::new(0),
             launch_requests: Mutex::new(Vec::new()),
             branch_requests: Mutex::new(Vec::new()),
+            run_list_workspaces: Mutex::new(Vec::new()),
             launch_transport_failure: AtomicUsize::new(0),
         });
         app.set_core_client(client.clone());
@@ -1324,6 +1770,1339 @@ mod tests {
             None,
             None,
         );
+    }
+
+    fn add_scoped_tab(
+        app: &mut App,
+        project_id: &str,
+        workspace_id: &str,
+        root: &str,
+        label: &str,
+    ) -> crate::app::state::ProjectTabId {
+        let mut tab = ProjectTabState::empty(ProjectTabId::new(), label.to_string());
+        tab.project_id = Some(project_id.to_string());
+        tab.workspace_id = Some(workspace_id.to_string());
+        tab.workspace_root = Some(std::path::PathBuf::from(root));
+        app.project_tabs.add_tab(tab)
+    }
+
+    fn select_cached_workspace(
+        app: &mut App,
+        project_id: &str,
+        workspace_id: &str,
+        root: Option<&str>,
+    ) {
+        let generation = app
+            .dialog_state
+            .workspace_dashboard
+            .as_ref()
+            .expect("dashboard is open")
+            .generation;
+        {
+            let view = &mut app
+                .dialog_state
+                .workspace_dashboard
+                .as_mut()
+                .expect("dashboard is open")
+                .view;
+            view.expanded.insert(project_id.to_string());
+            view.workspaces.insert(
+                project_id.to_string(),
+                vec![codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+                    workspace_id: workspace_id.to_string(),
+                    display_name: format!("{project_id} workspace"),
+                    canonical_root: root.map(str::to_string),
+                }],
+            );
+            view.workspace_generations
+                .insert(project_id.to_string(), generation);
+        }
+        let selected = crate::commands::workspace_view::visible_rows(app)
+            .iter()
+            .position(|row| row.id == workspace_id)
+            .expect("the cached workspace row is visible");
+        app.dialog_state
+            .workspace_dashboard
+            .as_mut()
+            .expect("dashboard is open")
+            .view
+            .selected = selected;
+    }
+
+    fn select_cached_workspaces(
+        app: &mut App,
+        project_id: &str,
+        workspaces: &[(&str, &str, &str)],
+        selected_workspace_id: &str,
+    ) {
+        let generation = app
+            .dialog_state
+            .workspace_dashboard
+            .as_ref()
+            .expect("dashboard is open")
+            .generation;
+        {
+            let view = &mut app
+                .dialog_state
+                .workspace_dashboard
+                .as_mut()
+                .expect("dashboard is open")
+                .view;
+            view.expanded.insert(project_id.to_string());
+            view.workspaces.insert(
+                project_id.to_string(),
+                workspaces
+                    .iter()
+                    .map(|(workspace_id, display_name, root)| {
+                        codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+                            workspace_id: (*workspace_id).to_string(),
+                            display_name: (*display_name).to_string(),
+                            canonical_root: Some((*root).to_string()),
+                        }
+                    })
+                    .collect(),
+            );
+            view.workspace_generations
+                .insert(project_id.to_string(), generation);
+        }
+        let selected = crate::commands::workspace_view::visible_rows(app)
+            .iter()
+            .position(|row| row.id == selected_workspace_id)
+            .expect("the selected workspace row is visible");
+        app.dialog_state
+            .workspace_dashboard
+            .as_mut()
+            .expect("dashboard is open")
+            .view
+            .selected = selected;
+    }
+
+    fn stamp_current_workspace_generation(app: &mut App, project_id: &str) {
+        let dashboard = app
+            .dialog_state
+            .workspace_dashboard
+            .as_mut()
+            .expect("dashboard is open");
+        dashboard
+            .view
+            .workspace_generations
+            .insert(project_id.to_string(), dashboard.generation);
+    }
+
+    fn project_details(project_id: &str) -> Box<codegg::protocol::dto::ProjectDetailsDto> {
+        Box::new(codegg::protocol::dto::ProjectDetailsDto {
+            project: codegg::protocol::dto::ProjectSummaryDto {
+                project_id: project_id.to_string(),
+                display_name: format!("{project_id} display"),
+                lifecycle: "active".to_string(),
+                description: None,
+                tags: Vec::new(),
+                time_last_opened_at: None,
+                registration_source: "test".to_string(),
+                archived_at: None,
+                created_at: 1,
+                updated_at: 1,
+            },
+            workspaces: vec![codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+                workspace_id: format!("{project_id}-workspace"),
+                display_name: "registered workspace".to_string(),
+                canonical_root: Some(format!("/tmp/{project_id}")),
+            }],
+            session_count: 0,
+            health: None,
+        })
+    }
+
+    fn pending_request(start: ComposerTargetStart) -> u64 {
+        match start {
+            ComposerTargetStart::Pending(request_id) => request_id,
+            other => panic!("expected a pending request, got {other:?}"),
+        }
+    }
+
+    async fn dispatch_project_get(
+        app: &mut App,
+        request_id: u64,
+        view_instance_id: uuid::Uuid,
+        generation: u64,
+        reconnect_epoch: u64,
+    ) {
+        crate::runtime::command_dispatch::dispatch_tui_command(
+            app,
+            TuiCommand::WorkspaceProjectLoaded {
+                request_id,
+                view_instance_id,
+                generation,
+                reconnect_epoch,
+                project_id: "project-1".to_string(),
+                project: Some(project_details("project-1")),
+                error: None,
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn uncached_target_materializes_from_a_fresh_project_get() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        assert!(!app
+            .project_tabs
+            .ordered()
+            .iter()
+            .any(|tab| { tab.project_id.as_deref() == Some("project-1") }));
+        let request_id = pending_request(begin_composer_target_resolution(&mut app));
+        let (view_instance_id, generation, reconnect_epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+
+        crate::runtime::command_dispatch::dispatch_tui_command(
+            &mut app,
+            TuiCommand::WorkspaceProjectLoaded {
+                request_id,
+                view_instance_id,
+                generation,
+                reconnect_epoch,
+                project_id: "project-1".to_string(),
+                project: Some(project_details("project-1")),
+                error: None,
+            },
+        )
+        .await;
+
+        let outcome = take_composer_target_completion(&mut app, request_id)
+            .expect("matching ProjectGet completes the continuation");
+        match outcome {
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { context, tab_id } => {
+                assert_eq!(context.project_id.as_deref(), Some("project-1"));
+                assert_eq!(context.workspace_id.as_deref(), Some("project-1-workspace"));
+                assert_eq!(
+                    context.workspace_root,
+                    std::path::PathBuf::from("/tmp/project-1")
+                );
+                assert_eq!(app.project_tabs.active_tab_id(), Some(&tab_id));
+                assert_eq!(
+                    app.project_tabs.get(&tab_id).unwrap().project_id.as_deref(),
+                    Some("project-1")
+                );
+            }
+            other => panic!("expected a ready target, got {other:?}"),
+        }
+        assert!(take_composer_target_completion(&mut app, request_id).is_none());
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert_eq!(
+            dashboard.view.workspace_generations.get("project-1"),
+            Some(&generation)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_run_history_target_resolution_materializes_workspace_then_loads_history() {
+        use crate::app::state::workspace_view::PendingComposerTargetIntent as Intent;
+
+        let (mut app, client) = test_app();
+        open_test_dashboard(&mut app);
+        assert!(!app
+            .project_tabs
+            .ordered()
+            .iter()
+            .any(|tab| tab.project_id.as_deref() == Some("project-1")));
+
+        crate::commands::run_rerun::start_test_run_history(&mut app);
+        let history_request_id = app.dialog_state.test_run_history_request.request_id();
+
+        let (request_id, view_instance_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            let pending = dashboard
+                .view
+                .pending_composer_target
+                .as_ref()
+                .expect("test history waits for the composer project target");
+            assert!(matches!(
+                app.dialog_state
+                    .workspace_composer_target_intent
+                    .as_ref()
+                    .map(|pending| &pending.intent),
+                Some(Intent::TestRunHistory { history_request_id: pending_history })
+                    if *pending_history == history_request_id
+            ));
+            (
+                pending.request_id,
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+
+        dispatch_project_get(&mut app, request_id, view_instance_id, generation, epoch).await;
+
+        let tab = app
+            .project_tabs
+            .find_by_project("project-1")
+            .expect("ProjectGet materializes the history workspace");
+        assert_eq!(tab.workspace_id.as_deref(), Some("project-1-workspace"));
+        assert!(app.dialog_state.workspace_composer_target_intent.is_none());
+        for _ in 0..32 {
+            if !client.run_list_workspaces().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            client.run_list_workspaces(),
+            vec!["project-1-workspace".to_string()]
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn deferred_prompt_submit_materializes_the_selected_workspace_and_captures_route() {
+        use crate::app::state::workspace_view::PendingComposerTargetIntent as Intent;
+
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        assert!(app.project_tabs.find_by_project("project-1").is_none());
+
+        app.on_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::SHIFT));
+        assert_eq!(
+            app.workspace_focus,
+            crate::app::state::WorkspaceFocus::Composer
+        );
+        assert_eq!(app.input_target(), crate::panels::InputTarget::Build);
+        assert!(app.prompt_state.chat_seed.is_none());
+        assert_eq!(
+            app.composer_destination_title(),
+            crate::panels::MAIN_BUFFER_TITLE
+        );
+        for ch in "submit to selected project".chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        let (request_id, view_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            let pending = dashboard.view.pending_composer_target.as_ref().unwrap();
+            assert!(matches!(
+                app.dialog_state
+                    .workspace_composer_target_intent
+                    .as_ref()
+                    .map(|action| &action.intent),
+                Some(Intent::PromptSubmit { prompt }) if prompt == "submit to selected project"
+            ));
+            (
+                pending.request_id,
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+        assert!(app.prompt_state.pending_send);
+        assert!(app.prompt_state.pending_session_submit.is_none());
+
+        dispatch_project_get(&mut app, request_id, view_id, generation, epoch).await;
+
+        let tab = app
+            .project_tabs
+            .active()
+            .expect("materialized project tab is active");
+        assert_eq!(tab.project_id.as_deref(), Some("project-1"));
+        assert_eq!(tab.workspace_id.as_deref(), Some("project-1-workspace"));
+        assert_eq!(
+            tab.workspace_root.as_deref(),
+            Some(std::path::Path::new("/tmp/project-1"))
+        );
+        let pending = app
+            .prompt_state
+            .pending_session_submit
+            .as_ref()
+            .expect("prompt continuation is captured");
+        assert_eq!(pending.prompt, "submit to selected project");
+        assert_eq!(pending.context.project_id.as_deref(), Some("project-1"));
+        assert_eq!(
+            pending.context.workspace_id.as_deref(),
+            Some("project-1-workspace")
+        );
+        assert_eq!(
+            pending.context.workspace_root,
+            std::path::PathBuf::from("/tmp/project-1")
+        );
+        assert_eq!(pending.route.tab_id.as_ref(), Some(&tab.tab_id));
+        assert_eq!(pending.route.project_id.as_deref(), Some("project-1"));
+        assert_eq!(
+            pending.route.workspace_id.as_deref(),
+            Some("project-1-workspace")
+        );
+        assert_eq!(pending.route.request_generation, pending.request_id);
+        assert!(app.prompt_state.pending_send);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn workspace_chat_modal_enter_sends_chat_without_submitting_model_prompt() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let (mut app, client) = test_app();
+        open_test_dashboard(&mut app);
+        app.prompt_state
+            .prompt
+            .set_text("keep this model draft".to_string());
+        focus_workspace_chat(&mut app);
+        assert_eq!(
+            app.focus_manager.active_dialog_type(),
+            crate::components::component::DialogType::ProjectChat
+        );
+
+        for ch in "modal chat message".chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        assert_eq!(
+            app.focus_manager.active_dialog_type(),
+            crate::components::component::DialogType::ProjectChat,
+            "Enter is owned by the Chat modal"
+        );
+        assert_eq!(app.prompt_state.prompt.get_text(), "keep this model draft");
+        assert!(!app.prompt_state.pending_send);
+        assert!(app.dialog_state.workspace_composer_target_intent.is_none());
+        assert_eq!(
+            app.focus_manager
+                .with_dialog::<crate::components::dialogs::chat::ChatDialog, _>(
+                    crate::components::component::DialogType::ProjectChat,
+                    |dialog| dialog.mode(),
+                ),
+            Some(crate::components::dialogs::chat::ChatMode::Normal)
+        );
+
+        for _ in 0..32 {
+            if !client
+                .chat_sends
+                .lock()
+                .expect("chat send capture lock")
+                .is_empty()
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            *client.chat_sends.lock().expect("chat send capture lock"),
+            vec![(
+                "project-1-general".to_string(),
+                "modal chat message".to_string()
+            )]
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn uncached_task_view_action_opens_after_project_materialization() {
+        use crate::app::state::workspace_view::PendingComposerTargetIntent as Intent;
+
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        assert!(app.project_tabs.find_by_project("project-1").is_none());
+
+        crate::commands::work_orders::open_task_view(&mut app, "tasks");
+        let (request_id, view_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            let pending = dashboard.view.pending_composer_target.as_ref().unwrap();
+            assert!(matches!(
+                app.dialog_state
+                    .workspace_composer_target_intent
+                    .as_ref()
+                    .map(|action| &action.intent),
+                Some(Intent::TaskView { command_id }) if *command_id == "tasks"
+            ));
+            (
+                pending.request_id,
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+        assert_ne!(app.ui_state.dialog, crate::app::Dialog::TaskView);
+
+        dispatch_project_get(&mut app, request_id, view_id, generation, epoch).await;
+
+        assert_eq!(app.active_project_id(), Some("project-1"));
+        assert_eq!(app.ui_state.dialog, crate::app::Dialog::TaskView);
+        assert_eq!(
+            app.dialog_state.task_view.project_id.as_deref(),
+            Some("project-1")
+        );
+        assert!(app.dialog_state.workspace_composer_target_intent.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn collaborator_actions_resume_once_for_the_materialized_project() {
+        use crate::app::state::workspace_view::PendingComposerTargetIntent as Intent;
+
+        for refresh in [false, true] {
+            let (mut app, _client) = test_app();
+            open_test_dashboard(&mut app);
+            assert!(app.project_tabs.find_by_project("project-1").is_none());
+
+            if refresh {
+                crate::commands::presence::refresh_collaborators(&mut app);
+            } else {
+                crate::commands::presence::show_collaborators(&mut app);
+            }
+            let (request_id, view_id, generation, epoch) = {
+                let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+                let pending = dashboard.view.pending_composer_target.as_ref().unwrap();
+                (
+                    pending.request_id,
+                    dashboard.view_instance_id,
+                    dashboard.generation,
+                    dashboard.reconnect_epoch,
+                )
+            };
+            assert!(
+                matches!(
+                    app.dialog_state
+                        .workspace_composer_target_intent
+                        .as_ref()
+                        .map(|pending| &pending.intent),
+                    Some(Intent::ShowCollaborators) if !refresh
+                ) || matches!(
+                    app.dialog_state
+                        .workspace_composer_target_intent
+                        .as_ref()
+                        .map(|pending| &pending.intent),
+                    Some(Intent::RefreshCollaborators) if refresh
+                )
+            );
+
+            dispatch_project_get(&mut app, request_id, view_id, generation, epoch).await;
+            assert!(app.dialog_state.workspace_composer_target_intent.is_none());
+            assert!(app
+                .dialog_state
+                .workspace_composer_target_completion
+                .is_none());
+            assert_eq!(app.active_project_id(), Some("project-1"));
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn observe_resumes_against_the_materialized_project() {
+        use crate::app::state::workspace_view::PendingComposerTargetIntent as Intent;
+
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        assert!(app.project_tabs.find_by_project("project-1").is_none());
+        crate::commands::observe::dispatch_observe(&mut app, "session-1");
+        let (request_id, view_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            let pending = dashboard.view.pending_composer_target.as_ref().unwrap();
+            (
+                pending.request_id,
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+        assert!(matches!(
+            app.dialog_state
+                .workspace_composer_target_intent
+                .as_ref()
+                .map(|pending| &pending.intent),
+            Some(Intent::Observe { session_id }) if session_id == "session-1"
+        ));
+
+        dispatch_project_get(&mut app, request_id, view_id, generation, epoch).await;
+        assert_eq!(app.observer.observed_project_id(), Some("project-1"));
+        assert_eq!(app.observer.observed_session_id(), Some("session-1"));
+        assert!(app.dialog_state.workspace_composer_target_intent.is_none());
+        assert!(app
+            .dialog_state
+            .workspace_composer_target_completion
+            .is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_switch_resumes_on_a_tab_for_the_composer_project() {
+        use crate::app::state::workspace_view::PendingComposerTargetIntent as Intent;
+
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        assert!(app.project_tabs.find_by_project("project-1").is_none());
+        let previous_request_id = app.dialog_state.session_activation_request.request_id();
+        crate::commands::sessions::start_activate_session(&mut app, "session-1".to_string());
+        let (request_id, view_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            let pending = dashboard.view.pending_composer_target.as_ref().unwrap();
+            (
+                pending.request_id,
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+        assert!(matches!(
+            app.dialog_state
+                .workspace_composer_target_intent
+                .as_ref()
+                .map(|pending| &pending.intent),
+            Some(Intent::ActivateSession { session_id }) if session_id == "session-1"
+        ));
+
+        dispatch_project_get(&mut app, request_id, view_id, generation, epoch).await;
+        assert_eq!(app.active_project_id(), Some("project-1"));
+        assert_ne!(
+            app.dialog_state.session_activation_request.request_id(),
+            previous_request_id,
+            "the session load starts only after its target tab exists"
+        );
+        assert!(app.dialog_state.workspace_composer_target_intent.is_none());
+        assert!(app
+            .dialog_state
+            .workspace_composer_target_completion
+            .is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closing_workspace_consumes_a_pending_action_cancellation() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        crate::commands::observe::dispatch_observe(&mut app, "session-1");
+        assert!(app.dialog_state.workspace_composer_target_intent.is_some());
+
+        leave_workspace_view(&mut app);
+        assert!(app.dialog_state.workspace_composer_target_intent.is_none());
+        assert!(app
+            .dialog_state
+            .workspace_composer_target_completion
+            .is_none());
+        assert!(app
+            .messages_state
+            .toasts
+            .history()
+            .any(|toast| toast.message.contains("action canceled")));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stale_unrelated_project_get_does_not_finish_current_continuation() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let request_id = pending_request(begin_composer_target_resolution(&mut app));
+        let (view_instance_id, generation, reconnect_epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+        dispatch_project_get(
+            &mut app,
+            request_id.wrapping_add(1),
+            view_instance_id,
+            generation,
+            reconnect_epoch,
+        )
+        .await;
+        assert!(take_composer_target_completion(&mut app, request_id).is_none());
+        assert_eq!(
+            app.dialog_state
+                .workspace_dashboard
+                .as_ref()
+                .unwrap()
+                .view
+                .pending_composer_target
+                .as_ref()
+                .map(|pending| pending.request_id),
+            Some(request_id)
+        );
+
+        dispatch_project_get(
+            &mut app,
+            request_id,
+            view_instance_id,
+            generation,
+            reconnect_epoch,
+        )
+        .await;
+        assert!(matches!(
+            take_composer_target_completion(&mut app, request_id),
+            Some(crate::app::state::workspace_view::ComposerTargetOutcome::Ready { .. })
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stale_view_generation_and_reconnect_complete_as_cancelled() {
+        for stale_token in 0..3 {
+            let (mut app, _client) = test_app();
+            open_test_dashboard(&mut app);
+            let request_id = pending_request(begin_composer_target_resolution(&mut app));
+            let (view_instance_id, generation, reconnect_epoch) = {
+                let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+                (
+                    dashboard.view_instance_id,
+                    dashboard.generation,
+                    dashboard.reconnect_epoch,
+                )
+            };
+            let (stale_view, stale_generation, stale_epoch) = match stale_token {
+                0 => (uuid::Uuid::new_v4(), generation, reconnect_epoch),
+                1 => (
+                    view_instance_id,
+                    generation.wrapping_add(1),
+                    reconnect_epoch,
+                ),
+                _ => (
+                    view_instance_id,
+                    generation,
+                    reconnect_epoch.wrapping_add(1),
+                ),
+            };
+            dispatch_project_get(
+                &mut app,
+                request_id,
+                stale_view,
+                stale_generation,
+                stale_epoch,
+            )
+            .await;
+            assert_eq!(
+                take_composer_target_completion(&mut app, request_id),
+                Some(crate::app::state::workspace_view::ComposerTargetOutcome::Cancelled)
+            );
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            assert!(!dashboard.view.workspaces.contains_key("project-1"));
+            assert!(!dashboard.view.workspaces_loading.contains("project-1"));
+            assert!(!dashboard.view.project_request_ids.contains_key("project-1"));
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn changed_selection_cancels_instead_of_retargeting_materialization() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let request_id = pending_request(begin_composer_target_resolution(&mut app));
+        let (view_instance_id, generation, reconnect_epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_mut().unwrap();
+            dashboard.view.selected = 1;
+            (
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+
+        crate::runtime::command_dispatch::dispatch_tui_command(
+            &mut app,
+            TuiCommand::WorkspaceProjectLoaded {
+                request_id,
+                view_instance_id,
+                generation,
+                reconnect_epoch,
+                project_id: "project-1".to_string(),
+                project: Some(project_details("project-1")),
+                error: None,
+            },
+        )
+        .await;
+
+        assert_eq!(
+            take_composer_target_completion(&mut app, request_id),
+            Some(crate::app::state::workspace_view::ComposerTargetOutcome::Cancelled)
+        );
+        assert!(app.project_tabs.find_by_project("project-1").is_none());
+        assert_eq!(
+            workspace_selected_project_id(&app).as_deref(),
+            Some("project-2")
+        );
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert_eq!(
+            dashboard.view.workspace_generations.get("project-1"),
+            Some(&generation)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn project_get_spawn_failure_clears_tracking_and_never_returns_pending() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        app.tui_cmd_tx = None;
+
+        assert_eq!(
+            begin_composer_target_resolution(&mut app),
+            ComposerTargetStart::Refused(ComposerRefusal::WorkspaceUnavailable)
+        );
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert!(dashboard.view.pending_composer_target.is_none());
+        assert!(dashboard.view.project_request_ids.is_empty());
+        assert!(dashboard.view.workspaces_loading.is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn second_begin_refuses_without_orphaning_first_continuation() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let request_id = pending_request(begin_composer_target_resolution(&mut app));
+        assert_eq!(
+            begin_composer_target_resolution(&mut app),
+            ComposerTargetStart::Refused(ComposerRefusal::ResolutionInProgress)
+        );
+        assert_eq!(
+            app.dialog_state
+                .workspace_dashboard
+                .as_ref()
+                .unwrap()
+                .view
+                .pending_composer_target
+                .as_ref()
+                .map(|pending| pending.request_id),
+            Some(request_id)
+        );
+        let (view_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+        dispatch_project_get(&mut app, request_id, view_id, generation, epoch).await;
+        assert!(matches!(
+            take_composer_target_completion(&mut app, request_id),
+            Some(crate::app::state::workspace_view::ComposerTargetOutcome::Ready { .. })
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn project_get_error_completes_pending_target_with_refusal() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let request_id = pending_request(begin_composer_target_resolution(&mut app));
+        let (view_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+        crate::runtime::command_dispatch::dispatch_tui_command(
+            &mut app,
+            TuiCommand::WorkspaceProjectLoaded {
+                request_id,
+                view_instance_id: view_id,
+                generation,
+                reconnect_epoch: epoch,
+                project_id: "project-1".to_string(),
+                project: None,
+                error: Some("denied by test".to_string()),
+            },
+        )
+        .await;
+        assert_eq!(
+            take_composer_target_completion(&mut app, request_id),
+            Some(
+                crate::app::state::workspace_view::ComposerTargetOutcome::Refused(
+                    "denied by test".to_string()
+                )
+            )
+        );
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert!(!dashboard.view.workspaces.contains_key("project-1"));
+        assert!(!dashboard.view.workspaces_loading.contains("project-1"));
+        assert!(!dashboard.view.project_request_ids.contains_key("project-1"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dashboard_refresh_cancels_superseded_target_and_drops_late_project_get() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let request_id = pending_request(begin_composer_target_resolution(&mut app));
+        let (view_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+
+        start_dashboard_refresh(&mut app);
+        assert_eq!(
+            take_composer_target_completion(&mut app, request_id),
+            Some(crate::app::state::workspace_view::ComposerTargetOutcome::Cancelled)
+        );
+        dispatch_project_get(&mut app, request_id, view_id, generation, epoch).await;
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert!(!dashboard.view.workspaces.contains_key("project-1"));
+        assert!(!dashboard.view.workspaces_loading.contains("project-1"));
+        assert!(take_composer_target_completion(&mut app, request_id).is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn revocation_clears_workspace_cache_cancels_target_and_rejects_late_result() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        {
+            let dashboard = app.dialog_state.workspace_dashboard.as_mut().unwrap();
+            let stale_generation = dashboard.generation.wrapping_sub(1);
+            dashboard.view.workspaces.insert(
+                "project-1".to_string(),
+                vec![codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+                    workspace_id: "revoked-workspace".to_string(),
+                    display_name: "revoked".to_string(),
+                    canonical_root: Some("/tmp/revoked".to_string()),
+                }],
+            );
+            dashboard
+                .view
+                .workspace_generations
+                .insert("project-1".to_string(), stale_generation);
+        }
+        let request_id = pending_request(begin_composer_target_resolution(&mut app));
+        let (view_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+
+        clear_workspace_revoked(&mut app, "project-1");
+        assert_eq!(
+            take_composer_target_completion(&mut app, request_id),
+            Some(crate::app::state::workspace_view::ComposerTargetOutcome::Cancelled)
+        );
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert!(!dashboard.view.workspaces.contains_key("project-1"));
+        assert!(!dashboard
+            .view
+            .workspace_generations
+            .contains_key("project-1"));
+        assert!(!dashboard.view.project_request_ids.contains_key("project-1"));
+        assert!(!dashboard.view.workspaces_loading.contains("project-1"));
+
+        dispatch_project_get(&mut app, request_id, view_id, generation, epoch).await;
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert!(!dashboard.view.workspaces.contains_key("project-1"));
+        assert!(take_composer_target_completion(&mut app, request_id).is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closing_workspace_view_leaves_a_consumable_cancellation() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let request_id = pending_request(begin_composer_target_resolution(&mut app));
+        let (view_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+
+        leave_workspace_view(&mut app);
+        assert!(app.dialog_state.workspace_dashboard.is_none());
+        assert_eq!(
+            take_composer_target_completion(&mut app, request_id),
+            Some(crate::app::state::workspace_view::ComposerTargetOutcome::Cancelled)
+        );
+        dispatch_project_get(&mut app, request_id, view_id, generation, epoch).await;
+        assert!(take_composer_target_completion(&mut app, request_id).is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closing_legacy_workspace_dashboard_dialog_cancels_pending_target() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let request_id = pending_request(begin_composer_target_resolution(&mut app));
+        app.push_dialog(
+            crate::app::Dialog::WorkspaceDashboard,
+            Box::new(
+                crate::components::dialogs::workspace_dashboard::WorkspaceDashboardDialog::new(),
+            ),
+        );
+
+        let _ = app.close_dialog();
+        assert!(app.dialog_state.workspace_dashboard.is_none());
+        assert_eq!(
+            take_composer_target_completion(&mut app, request_id),
+            Some(crate::app::state::workspace_view::ComposerTargetOutcome::Cancelled)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn reopening_workspace_dashboard_cancels_target_before_replacement() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let request_id = pending_request(begin_composer_target_resolution(&mut app));
+        let (old_view_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+
+        open_workspace_dashboard(&mut app);
+        let new_view_id = app
+            .dialog_state
+            .workspace_dashboard
+            .as_ref()
+            .expect("replacement dashboard remains open")
+            .view_instance_id;
+        assert_ne!(new_view_id, old_view_id);
+        assert_eq!(
+            take_composer_target_completion(&mut app, request_id),
+            Some(crate::app::state::workspace_view::ComposerTargetOutcome::Cancelled)
+        );
+
+        dispatch_project_get(&mut app, request_id, old_view_id, generation, epoch).await;
+        assert!(!app
+            .dialog_state
+            .workspace_dashboard
+            .as_ref()
+            .unwrap()
+            .view
+            .workspaces
+            .contains_key("project-1"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolver_rejects_workspace_data_from_an_older_generation() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        select_cached_workspace(&mut app, "project-1", "workspace-1", Some("/tmp/alpha"));
+        let old_generation = app
+            .dialog_state
+            .workspace_dashboard
+            .as_ref()
+            .unwrap()
+            .generation;
+        app.dialog_state
+            .workspace_dashboard
+            .as_mut()
+            .unwrap()
+            .generation = old_generation.wrapping_add(1);
+
+        assert_eq!(
+            resolve_composer_target(&mut app),
+            Err(ComposerRefusal::WorkspaceUnavailable)
+        );
+        assert!(app.project_tabs.find_by_project("project-1").is_none());
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolver_activates_an_existing_project_tab() {
+        let (mut app, _client) = test_app();
+        let mut launch = ProjectTabState::empty(ProjectTabId::new(), "launch".to_string());
+        launch.project_id = Some("launch-project".to_string());
+        launch.workspace_id = Some("launch-workspace".to_string());
+        launch.workspace_root = Some(std::path::PathBuf::from("/tmp/launch"));
+        let launch_id = launch.tab_id.clone();
+        app.project_tabs.add_and_activate(launch);
+        let target = add_scoped_tab(&mut app, "project-1", "workspace-1", "/tmp/alpha", "Alpha");
+        app.agent_state.current_model = "captured-model".to_string();
+        open_test_dashboard(&mut app);
+
+        let (context, tab_id) = resolve_composer_target(&mut app).expect("target tab resolves");
+
+        assert_eq!(tab_id, target);
+        assert_eq!(app.project_tabs.active_tab_id(), Some(&target));
+        assert_eq!(context.project_id.as_deref(), Some("project-1"));
+        assert_eq!(context.workspace_id.as_deref(), Some("workspace-1"));
+        assert_eq!(
+            context.workspace_root,
+            std::path::PathBuf::from("/tmp/alpha")
+        );
+        assert_eq!(
+            app.project_tabs.get(&launch_id).unwrap().model,
+            "captured-model",
+            "switching through the picker coordinator snapshots outgoing tab state"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolver_opens_the_selected_workspace_before_returning_its_route_scope() {
+        let (mut app, _client) = test_app();
+        let launch = add_scoped_tab(
+            &mut app,
+            "launch-project",
+            "launch-workspace",
+            "/tmp/launch",
+            "launch",
+        );
+        app.project_tabs.set_active(&launch);
+        app.agent_state.current_model = "captured-model".to_string();
+        open_test_dashboard(&mut app);
+        select_cached_workspace(&mut app, "project-1", "workspace-1", Some("/tmp/alpha"));
+        let old_len = app.project_tabs.len();
+        let trust_workspace_before = app.dialog_state.project_agent_trust_workspace_id.clone();
+        let trust_read_deferred_before = app.dialog_state.project_agent_trust_read_deferred;
+
+        let (context, tab_id) =
+            resolve_composer_target(&mut app).expect("workspace is materialized");
+
+        let tab = app.project_tabs.get(&tab_id).expect("new tab remains open");
+        assert_eq!(app.project_tabs.len(), old_len + 1);
+        assert_eq!(app.project_tabs.active_tab_id(), Some(&tab_id));
+        assert_eq!(tab.project_id.as_deref(), Some("project-1"));
+        assert_eq!(tab.workspace_id.as_deref(), Some("workspace-1"));
+        assert_eq!(context.project_id.as_deref(), Some("project-1"));
+        assert_eq!(context.workspace_id.as_deref(), Some("workspace-1"));
+        assert_eq!(
+            context.workspace_root,
+            std::path::PathBuf::from("/tmp/alpha")
+        );
+        assert_eq!(
+            app.project_tabs.get(&launch).unwrap().model,
+            "captured-model",
+            "opening a new target snapshots the outgoing tab before switching"
+        );
+        assert!(
+            app.project_tabs.get(&launch).is_some(),
+            "existing tabs are not closed"
+        );
+        assert_eq!(
+            app.dialog_state.project_agent_trust_workspace_id,
+            trust_workspace_before
+        );
+        assert_eq!(
+            app.dialog_state.project_agent_trust_read_deferred, trust_read_deferred_before,
+            "opening a tab must not touch agent trust"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn selected_workspace_identity_wins_over_same_project_tab_and_route() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let workspace_a_tab = add_scoped_tab(
+            &mut app,
+            "project-1",
+            "workspace-a",
+            "/tmp/alpha-a",
+            "Alpha A",
+        );
+        app.project_tabs.set_active(&workspace_a_tab);
+        select_cached_workspaces(
+            &mut app,
+            "project-1",
+            &[
+                ("workspace-a", "Alpha A", "/tmp/alpha-a"),
+                ("workspace-b", "Alpha B", "/tmp/alpha-b"),
+            ],
+            "workspace-b",
+        );
+
+        let (context, tab_id) = match begin_composer_target_resolution(&mut app) {
+            ComposerTargetStart::Ready { context, tab_id } => (context, tab_id),
+            other => panic!("fresh selected workspace should resolve synchronously: {other:?}"),
+        };
+
+        assert_ne!(tab_id, workspace_a_tab);
+        assert_eq!(context.project_id.as_deref(), Some("project-1"));
+        assert_eq!(context.workspace_id.as_deref(), Some("workspace-b"));
+        assert_eq!(
+            context.workspace_root,
+            std::path::PathBuf::from("/tmp/alpha-b")
+        );
+        assert!(app.project_tabs.get(&workspace_a_tab).is_some());
+        assert_eq!(app.project_tabs.active_tab_id(), Some(&tab_id));
+        assert_eq!(composer_tab_id(&app), Some(tab_id.clone()));
+        assert_eq!(
+            workspace_composer_context(&app)
+                .expect("read-only lookup follows the selected workspace")
+                .workspace_id
+                .as_deref(),
+            Some("workspace-b")
+        );
+
+        app.prompt_state
+            .prompt
+            .set_text("submit to selected workspace".to_string());
+        app.send_prompt_with_target(Some((context, tab_id.clone())));
+        let pending = app
+            .prompt_state
+            .pending_session_submit
+            .as_ref()
+            .expect("the first turn captures its resolved route");
+        assert_eq!(pending.route.tab_id.as_ref(), Some(&tab_id));
+        assert_eq!(pending.route.project_id.as_deref(), Some("project-1"));
+        assert_eq!(pending.route.workspace_id.as_deref(), Some("workspace-b"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolver_refuses_ambiguous_workspaces_but_opens_the_selected_one() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let generation = app
+            .dialog_state
+            .workspace_dashboard
+            .as_ref()
+            .expect("dashboard is open")
+            .generation;
+        {
+            let view = &mut app
+                .dialog_state
+                .workspace_dashboard
+                .as_mut()
+                .expect("dashboard is open")
+                .view;
+            view.expanded.insert("project-1".to_string());
+            view.workspaces.insert(
+                "project-1".to_string(),
+                vec![
+                    codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+                        workspace_id: "workspace-a".to_string(),
+                        display_name: "Alpha A".to_string(),
+                        canonical_root: Some("/tmp/alpha-a".to_string()),
+                    },
+                    codegg::protocol::dto::ProjectWorkspaceSummaryDto {
+                        workspace_id: "workspace-b".to_string(),
+                        display_name: "Alpha B".to_string(),
+                        canonical_root: Some("/tmp/alpha-b".to_string()),
+                    },
+                ],
+            );
+            view.workspace_generations
+                .insert("project-1".to_string(), generation);
+        }
+
+        assert_eq!(
+            resolve_composer_target(&mut app),
+            Err(ComposerRefusal::WorkspaceUnavailable),
+            "the project row alone cannot choose between two registered workspaces"
+        );
+        assert!(app.project_tabs.find_by_project("project-1").is_none());
+
+        let selected = crate::commands::workspace_view::visible_rows(&app)
+            .iter()
+            .position(|row| row.id == "workspace-b")
+            .expect("the second workspace row is visible");
+        app.dialog_state
+            .workspace_dashboard
+            .as_mut()
+            .expect("dashboard is open")
+            .view
+            .selected = selected;
+
+        let (context, tab_id) = resolve_composer_target(&mut app)
+            .expect("an explicit workspace row resolves the matching candidate");
+        assert_eq!(context.project_id.as_deref(), Some("project-1"));
+        assert_eq!(context.workspace_id.as_deref(), Some("workspace-b"));
+        assert_eq!(
+            context.workspace_root,
+            std::path::PathBuf::from("/tmp/alpha-b")
+        );
+        let tab = app
+            .project_tabs
+            .get(&tab_id)
+            .expect("resolved tab remains open");
+        assert_eq!(tab.workspace_id.as_deref(), Some("workspace-b"));
+        assert_eq!(
+            tab.workspace_root,
+            Some(std::path::PathBuf::from("/tmp/alpha-b"))
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolver_refuses_tab_capacity_without_closing_any_tab() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let workspace_a_tab = add_scoped_tab(
+            &mut app,
+            "project-1",
+            "workspace-a",
+            "/tmp/alpha-a",
+            "Alpha A",
+        );
+        select_cached_workspaces(
+            &mut app,
+            "project-1",
+            &[
+                ("workspace-a", "Alpha A", "/tmp/alpha-a"),
+                ("workspace-b", "Alpha B", "/tmp/alpha-b"),
+            ],
+            "workspace-b",
+        );
+        while !app.project_tabs.is_at_capacity() {
+            let tab_id = ProjectTabId::new();
+            app.project_tabs
+                .add_tab(ProjectTabState::empty(tab_id, "other".to_string()));
+        }
+        let len_before = app.project_tabs.len();
+        let active_before = app.project_tabs.active_tab_id().cloned();
+        let tabs_before = app
+            .project_tabs
+            .ordered()
+            .into_iter()
+            .map(|tab| tab.tab_id.clone())
+            .collect::<Vec<_>>();
+
+        let refusal = resolve_composer_target(&mut app).expect_err("capacity is a data refusal");
+
+        assert_eq!(refusal, ComposerRefusal::TabCapacity);
+        assert!(refusal
+            .to_string()
+            .contains("Project tab limit reached (16)"));
+        assert_eq!(app.project_tabs.len(), len_before);
+        assert_eq!(app.project_tabs.active_tab_id(), active_before.as_ref());
+        assert!(app.project_tabs.get(&workspace_a_tab).is_some());
+        assert!(tabs_before
+            .iter()
+            .all(|id| app.project_tabs.get(id).is_some()));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolver_refuses_when_no_project_is_available() {
+        let (mut app, _client) = test_app();
+        app.project_tabs.set_active_identities(None, None, None);
+        let len_before = app.project_tabs.len();
+
+        assert_eq!(
+            resolve_composer_target(&mut app),
+            Err(ComposerRefusal::NoProject)
+        );
+        assert_eq!(app.project_tabs.len(), len_before);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closing_the_last_project_tab_keeps_a_no_project_fallback() {
+        let (mut app, _client) = test_app();
+        app.project_tabs = crate::app::state::ProjectTabs::new();
+        app.project_tabs.add_and_activate(ProjectTabState::empty(
+            ProjectTabId::new(),
+            "only project".to_string(),
+        ));
+
+        crate::commands::project_picker::close_active_project_tab(&mut app);
+
+        assert_eq!(app.project_tabs.len(), 1);
+        let fallback = app.project_tabs.active().expect("fallback remains active");
+        assert!(fallback.project_id.is_none());
+        assert_eq!(
+            resolve_composer_target(&mut app),
+            Err(ComposerRefusal::NoProject),
+            "the reachable fallback is a genuine no-project state"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolver_does_not_materialize_a_project_without_workspace_identity() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        let len_before = app.project_tabs.len();
+
+        assert_eq!(
+            resolve_composer_target(&mut app),
+            Err(ComposerRefusal::WorkspaceUnavailable)
+        );
+        assert_eq!(app.project_tabs.len(), len_before);
     }
 
     async fn wait_for_chat_requests(client: &FakeDashboardClient, expected_projects: usize) {
@@ -1382,6 +3161,7 @@ mod tests {
             );
             view.selected = 1;
         }
+        stamp_current_workspace_generation(&mut app, "project-1");
 
         crate::commands::team::start_show_team(&mut app, "project-1".to_string());
         for _ in 0..32 {
@@ -1506,7 +3286,7 @@ mod tests {
     /// Leaving drops the view, so `team_loading` is unobservable afterwards;
     /// the clear in `leave_workspace_view` is by construction. What this pins
     /// is the consequence a user can see: a late completion cannot resurrect
-    /// the route or paint into a view that no longer exists.
+    /// the route or paint into a view absent from current state.
     #[tokio::test(flavor = "current_thread")]
     async fn a_late_team_completion_after_leaving_the_route_changes_nothing() {
         let (mut app, _client) = test_app();
@@ -1562,6 +3342,7 @@ mod tests {
             chat,
             terminal: &mut terminal,
             vim_mode: false,
+            keymap: None,
             chat_project: Some("project-1"),
             area,
             focused: false,
@@ -1670,6 +3451,7 @@ mod tests {
                 }],
             );
         }
+        stamp_current_workspace_generation(&mut app, "project-1");
         assert!(workspace_key(&mut app, KeyCode::Char('i')));
         for ch in "Alpha".chars() {
             assert!(workspace_key(&mut app, KeyCode::Char(ch)));
@@ -1739,8 +3521,8 @@ mod tests {
                     .map(|x| buffer[(x, y)].symbol())
                     .collect::<String>()
             })
-            .find(|row| row.contains(" WORKSPACE "))
-            .expect("Workspace title row is rendered");
+            .find(|row| row.contains(" PROJECTS "))
+            .expect("Projects title row is rendered");
         assert!(
             title.contains("type to filter · Enter reveal · Esc back"),
             "filter title: {title}"
@@ -1753,7 +3535,7 @@ mod tests {
     /// route, preserves the active project tab and session, mounts no
     /// `FocusManager` modal, and leaves the ordinary composer as the focus.
     ///
-    /// The *convergence* of the `/workspace` command with its hotkeys is a
+    /// The *convergence* of the `/projects` command with its hotkeys is a
     /// separate claim owned by `workspace_entry_convergence_tests` in
     /// `app/mod.rs`, which drives both entry points for real. This test calls
     /// the handler directly and only says what the handler itself guarantees.
@@ -1799,6 +3581,40 @@ mod tests {
         );
 
         focus_workspace_chat(&mut app);
+        assert_eq!(app.workspace_focus, crate::app::state::WorkspaceFocus::Chat);
+        assert_eq!(
+            app.focus_manager.active_dialog_type(),
+            crate::components::component::DialogType::ProjectChat,
+            "the Workspace route opens the Chat box, which owns the keyboard"
+        );
+        assert_eq!(app.dock_target(), Some(crate::panels::SidePanelId::Chat));
+        assert_eq!(
+            app.dialog_state
+                .workspace_dashboard
+                .as_ref()
+                .unwrap()
+                .view
+                .input_focus,
+            WorkspaceInputFocus::Tree,
+            "the dashboard does not claim its panel has the keyboard while the box is open"
+        );
+
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
+        assert!(app.focus_manager.is_empty(), "placing unmounts the box");
+        assert_eq!(app.panel_host.active(), crate::panels::SidePanelId::Chat);
+        assert!(app.panel_host.is_focused());
+        assert_eq!(app.workspace_focus, crate::app::state::WorkspaceFocus::Chat);
+        assert_eq!(
+            app.dialog_state
+                .workspace_dashboard
+                .as_ref()
+                .unwrap()
+                .view
+                .input_focus,
+            WorkspaceInputFocus::Panel,
+            "the route focus follows Chat after placement"
+        );
         assert_eq!(app.input_target(), crate::panels::InputTarget::Chat);
         assert_eq!(
             app.composer_destination_title(),
@@ -2003,6 +3819,7 @@ mod tests {
                 }],
             );
         }
+        stamp_current_workspace_generation(&mut app, "project-1");
         // Move with `j`, as the live path does. The move also runs the
         // selection sync, so a resolver that disagrees with the painted row
         // would only surface after it.
@@ -2156,6 +3973,120 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn refresh_completion_survives_expand_started_in_flight() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        start_dashboard_refresh(&mut app);
+        let (refresh_id, generation, reconnect_epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.request.request_id(),
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+        toggle_dashboard_expand(&mut app);
+        let expand_id = app
+            .dialog_state
+            .workspace_dashboard
+            .as_ref()
+            .unwrap()
+            .expand_request
+            .request_id();
+        assert!(
+            app.dialog_state
+                .workspace_dashboard
+                .as_ref()
+                .unwrap()
+                .expanded_loading
+        );
+
+        apply_dashboard_loaded(
+            &mut app,
+            refresh_id,
+            generation,
+            reconnect_epoch,
+            vec![FakeDashboardClient::dashboard_row("project-1", "Alpha")],
+            false,
+            None,
+            None,
+        );
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert!(!dashboard.loading, "refresh completion must clear loading");
+        assert_eq!(dashboard.rows.len(), 1);
+        assert!(dashboard.expanded_project_id.is_none());
+        assert!(!dashboard.expanded_loading);
+
+        apply_dashboard_expanded(
+            &mut app,
+            expand_id,
+            generation,
+            reconnect_epoch,
+            "project-1".to_string(),
+            vec![FakeDashboardClient::task("wo-1")],
+            None,
+        );
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert!(dashboard.expanded_project_id.is_none());
+        assert!(dashboard.expanded_tasks.is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn refresh_start_cancels_in_flight_expansion() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        toggle_dashboard_expand(&mut app);
+        let (expand_id, old_generation, reconnect_epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.expand_request.request_id(),
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+        start_dashboard_refresh(&mut app);
+        let (refresh_id, generation) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            assert!(dashboard.expanded_project_id.is_none());
+            assert!(!dashboard.expanded_loading);
+            (dashboard.request.request_id(), dashboard.generation)
+        };
+        assert_ne!(old_generation, generation);
+
+        apply_dashboard_expanded(
+            &mut app,
+            expand_id,
+            old_generation,
+            reconnect_epoch,
+            "project-1".to_string(),
+            vec![FakeDashboardClient::task("wo-1")],
+            None,
+        );
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert!(dashboard.expanded_project_id.is_none());
+        assert!(dashboard.expanded_tasks.is_empty());
+        assert!(!dashboard.expanded_loading);
+
+        apply_dashboard_loaded(
+            &mut app,
+            refresh_id,
+            generation,
+            reconnect_epoch,
+            vec![FakeDashboardClient::dashboard_row("project-1", "Alpha")],
+            false,
+            None,
+            None,
+        );
+        assert!(
+            !app.dialog_state
+                .workspace_dashboard
+                .as_ref()
+                .unwrap()
+                .loading
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn dashboard_open_does_not_cancel_daemon_work() {
         let (mut app, _client) = test_app();
         open_workspace_dashboard(&mut app);
@@ -2230,15 +4161,16 @@ mod tests {
         assert!(ActionKey::all().contains(&ActionKey::OpenWorkspaceDashboard));
         let entries = default_help_entries();
         assert!(
-            entries.iter().any(
-                |e| e.action == "Open Workspace view (selected-project chat)" && e.key == "Ctrl+O"
-            ),
+            entries
+                .iter()
+                .any(|e| e.action == "Open Project view (selected-project chat)"
+                    && e.key == "Ctrl+O"),
             "Insert/Normal help must document the Workspace hotkey"
         );
         assert!(
             entries
                 .iter()
-                .any(|e| e.action == "Open Workspace view (selected-project chat)" && e.key == "W"),
+                .any(|e| e.action == "Open Project view (selected-project chat)" && e.key == "W"),
             "Vim help must document the Workspace hotkey"
         );
     }
@@ -2254,7 +4186,7 @@ mod tests {
         );
     }
 
-    /// M008: a lifecycle action from the view opens the same picker phase the
+    /// A lifecycle action from the view opens the same picker phase the
     /// catalog's own key does, pinned to the row the user selected rather than
     /// to whichever project happens to hold the active tab.
     #[tokio::test]
@@ -2650,180 +4582,6 @@ mod tests {
         assert!(!app
             .focus_manager
             .has_dialog(crate::components::component::DialogType::Team));
-    }
-
-    fn cache_workspace(
-        app: &mut App,
-        project_id: &str,
-        workspace_id: &str,
-        display_name: &str,
-        worktrees: Vec<codegg::protocol::dto::ManagedWorktreeDto>,
-    ) {
-        let dashboard = app.dialog_state.workspace_dashboard.as_mut().unwrap();
-        dashboard.view.workspaces.insert(
-            project_id.to_string(),
-            vec![codegg::protocol::dto::ProjectWorkspaceSummaryDto {
-                workspace_id: workspace_id.to_string(),
-                display_name: display_name.to_string(),
-                canonical_root: None,
-            }],
-        );
-        dashboard
-            .view
-            .worktrees
-            .insert(workspace_id.to_string(), worktrees);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn blank_worktree_selector_is_a_noop() {
-        let (mut app, _client) = test_app();
-        open_test_dashboard(&mut app);
-        let dashboard = app.dialog_state.workspace_dashboard.as_mut().unwrap();
-        dashboard.view.notice = Some("keep this notice".to_string());
-        let selected = dashboard.view.selected;
-
-        crate::commands::workspace_view::begin_selector(&mut app, " \t ");
-
-        let view = &app.dialog_state.workspace_dashboard.as_ref().unwrap().view;
-        assert_eq!(view.pending_selector, None);
-        assert_eq!(view.notice.as_deref(), Some("keep this notice"));
-        assert_eq!(view.selected, selected);
-        assert_eq!(view.reveal_workspace_id, None);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn worktree_selector_matches_workspace_id() {
-        let (mut app, _client) = test_app();
-        open_test_dashboard(&mut app);
-        cache_workspace(
-            &mut app,
-            "project-1",
-            "workspace-1",
-            "Alpha Workspace",
-            vec![],
-        );
-
-        crate::commands::workspace_view::begin_selector(&mut app, "workspace-1");
-
-        let view = &app.dialog_state.workspace_dashboard.as_ref().unwrap().view;
-        assert_eq!(view.pending_selector, None);
-        assert_eq!(view.reveal_workspace_id.as_deref(), Some("workspace-1"));
-        assert_eq!(view.selected, 1);
-        assert!(view.notice.is_none());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn worktree_selector_accepts_256_but_rejects_257_characters() {
-        let accepted = "x".repeat(256);
-        let (mut app, _client) = test_app();
-        open_test_dashboard(&mut app);
-
-        crate::commands::workspace_view::begin_selector(&mut app, &accepted);
-
-        let view = &app.dialog_state.workspace_dashboard.as_ref().unwrap().view;
-        assert_eq!(view.pending_selector.as_deref(), Some(accepted.as_str()));
-        assert!(!view
-            .notice
-            .as_deref()
-            .is_some_and(|notice| notice == "/worktree selector is limited to 256 characters"));
-
-        let (mut app, _client) = test_app();
-        open_test_dashboard(&mut app);
-        crate::commands::workspace_view::begin_selector(&mut app, &"x".repeat(257));
-
-        let view = &app.dialog_state.workspace_dashboard.as_ref().unwrap().view;
-        assert_eq!(view.pending_selector, None);
-        assert_eq!(
-            view.notice.as_deref(),
-            Some("/worktree selector is limited to 256 characters")
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn worktree_selector_matches_workspace_name_without_case() {
-        let (mut app, _client) = test_app();
-        open_test_dashboard(&mut app);
-        cache_workspace(
-            &mut app,
-            "project-1",
-            "workspace-1",
-            "Alpha Workspace",
-            vec![],
-        );
-
-        crate::commands::workspace_view::begin_selector(&mut app, "alpha workspace");
-
-        let view = &app.dialog_state.workspace_dashboard.as_ref().unwrap().view;
-        assert_eq!(view.pending_selector, None);
-        assert_eq!(view.reveal_workspace_id.as_deref(), Some("workspace-1"));
-        assert_eq!(view.selected, 1);
-        assert!(view.notice.is_none());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn worktree_selector_matches_cached_branch_and_selects_its_row() {
-        let (mut app, _client) = test_app();
-        open_test_dashboard(&mut app);
-        cache_workspace(
-            &mut app,
-            "project-1",
-            "workspace-1",
-            "Alpha Workspace",
-            vec![codegg::protocol::dto::ManagedWorktreeDto {
-                worktree_id: "worktree-1".to_string(),
-                project_id: "project-1".to_string(),
-                repository_id: "repository-1".to_string(),
-                workspace_id: "workspace-1".to_string(),
-                node_id: None,
-                repository_root: "/tmp".to_string(),
-                path: "/tmp/checkout".to_string(),
-                branch: Some("Feature/ABC".to_string()),
-                base_commit: "commit".to_string(),
-                managed: true,
-                state: "ready".to_string(),
-                health: "healthy".to_string(),
-                lease_generation: 1,
-                owner_run_id: None,
-                created_at: 1,
-                updated_at: 1,
-            }],
-        );
-
-        crate::commands::workspace_view::begin_selector(&mut app, "feature/abc");
-
-        let view = &app.dialog_state.workspace_dashboard.as_ref().unwrap().view;
-        assert_eq!(view.pending_selector, None);
-        assert_eq!(view.reveal_workspace_id.as_deref(), Some("workspace-1"));
-        assert_eq!(view.selected, 2);
-        assert!(view.notice.is_none());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn unknown_worktree_selector_stays_as_an_in_panel_notice() {
-        let (mut app, _client) = test_app();
-        open_test_dashboard(&mut app);
-        cache_workspace(
-            &mut app,
-            "project-1",
-            "workspace-1",
-            "Alpha Workspace",
-            vec![],
-        );
-        cache_workspace(
-            &mut app,
-            "project-2",
-            "workspace-2",
-            "Beta Workspace",
-            vec![],
-        );
-
-        crate::commands::workspace_view::begin_selector(&mut app, "not-here");
-
-        let view = &app.dialog_state.workspace_dashboard.as_ref().unwrap().view;
-        assert_eq!(view.pending_selector, None);
-        assert!(view.notice.as_deref().is_some_and(
-            |notice| notice.contains("No workspace or worktree matched /worktree not-here")
-        ));
     }
 
     #[tokio::test(flavor = "current_thread")]

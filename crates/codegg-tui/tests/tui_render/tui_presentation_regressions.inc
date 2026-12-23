@@ -1,6 +1,4 @@
-//! Regression coverage for the TUI presentation fixes in this batch:
-//! streaming lag, dropped approvals, todo visibility, key remapping,
-//! sidebar width, and the live token meter.
+//! TUI presentation contracts for streamed output, tasks, input, layout, and toasts.
 
 use codegg_tui::app::{App, TodoEntry, TuiMsg};
 use codegg_tui::panels::PanelPlacement;
@@ -8,10 +6,7 @@ use ratatui::layout::Rect;
 
 // ---------------------------------------------------------------- streaming
 
-/// The live output meter used to re-run a full `cl100k_base` BPE encode over
-/// the whole accumulated buffer on every delta, which is quadratic per turn
-/// and stalled the single-threaded event loop. It must now accumulate only
-/// the new delta.
+/// Token estimates sum per-delta counts without re-encoding accumulated output.
 #[test]
 fn live_output_token_estimate_accumulates_incrementally() {
     let mut app = App::new_for_testing("/tmp/codegg-regression-live-tokens".to_string());
@@ -231,6 +226,7 @@ fn todo_updates_are_session_scoped_and_revision_monotonic() {
 fn bound_session(id: &str) -> codegg::session::Session {
     codegg::session::Session {
         id: id.into(),
+        origin: codegg::session::SessionOrigin::Explicit,
         project_id: String::new(),
         workspace_id: None,
         parent_id: None,
@@ -357,11 +353,7 @@ fn narrow_terminal_never_reserves_a_starved_sidebar() {
 
 // -------------------------------------------------------------- quit / Esc
 
-/// `Esc` must never terminate the app.
-///
-/// Regression: `cancel()` ended in `self.ui_state.running = false` once the
-/// prompt was empty, so a stray `Esc` in Normal mode tore down the whole
-/// session. Exiting is `q`, `/exit`, or Ctrl+C.
+/// `Esc` changes input mode but never exits the app; exit uses `q`, `/exit`, or Ctrl+C.
 #[test]
 fn esc_never_quits_in_any_mode() {
     use crossterm::event::KeyEvent;
@@ -445,13 +437,7 @@ fn ctrl_c_is_a_separate_exit_action() {
 
 // ------------------------------------------------------------------- theme
 
-/// A theme configured in the config file must survive a fresh launch.
-///
-/// Regression: production startup called `App::new(project_dir)`, which
-/// forwards `None` for the config. `ThemeRegistry::load_with_config(None)`
-/// plus `ThemeResolutionConfig::default()` therefore always resolved to
-/// `cyber-red`, so a theme picked in the UI came back as the default next
-/// session even though `theme.name` had been written correctly.
+/// Startup applies the configured theme id; an omitted id resolves to `DEFAULT_THEME_ID`.
 #[tokio::test]
 async fn configured_theme_is_applied_at_startup() {
     use codegg::config::schema::Config;

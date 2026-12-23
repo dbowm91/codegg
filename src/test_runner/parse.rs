@@ -36,12 +36,16 @@ pub struct TestParseState {
 }
 
 impl TestParseState {
-    /// A3: vacuous-run detector. True when the parser saw zero tests in every
-    /// counter — the run selected nothing, so it is `no_tests`, never a
-    /// pass. Callers thread this through `DelegatedTestRun` to the `test`
-    /// tool marker instead of re-deriving counts.
+    /// True when a recognized test-runner output reports zero tests.
+    /// Unrecognized output is not evidence that no tests were selected.
     pub fn is_no_tests(&self) -> bool {
-        self.tests_seen == 0 && self.tests_passed == 0 && self.tests_failed == 0
+        self.language.is_some()
+            && self.tests_seen == 0
+            && self.tests_passed == 0
+            && self.tests_failed == 0
+            && self.failures.is_empty()
+            && self.compile_errors.is_empty()
+            && !self.collection_error_seen
     }
 }
 
@@ -518,6 +522,16 @@ pub fn failure_class_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_tests_requires_recognized_runner_output() {
+        assert!(!TestParseState::default().is_no_tests());
+        let mut state = TestParseState::default();
+        ingest_stdout_line(&mut state, "running 0 tests");
+        assert!(state.is_no_tests());
+        ingest_stdout_line(&mut state, "error[E0432]: unresolved import `foo`");
+        assert!(!state.is_no_tests());
+    }
 
     #[test]
     fn rust_extracts_failed_test_name() {

@@ -1,0 +1,5 @@
+👁 OBSERVING 3c487566-d776-4203-acd7-… (read-only) · live
+OBSERVED SESSION · READ-ONLY
+Recent turn: completed
+Recent turns: 1 · active subagents: 0
+Pending: 0 permissions · 0 questions

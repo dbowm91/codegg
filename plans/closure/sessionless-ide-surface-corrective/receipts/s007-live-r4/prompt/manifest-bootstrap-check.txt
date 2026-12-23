@@ -1,0 +1,9 @@
+manifest=/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r4/prompt/manifest-bootstrap.json
+mode=target_absent
+target_project_id=5bffb4f3-0c0f-434f-9feb-5fef6d0ddd39
+anchor_project_id=96584f35-c80b-4a8b-9628-08377140d47f
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['96584f35-c80b-4a8b-9628-08377140d47f']
+active_project_id=96584f35-c80b-4a8b-9628-08377140d47f
+active_session_id=None

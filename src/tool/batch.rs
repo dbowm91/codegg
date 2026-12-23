@@ -27,6 +27,10 @@ impl Default for BatchTool {
 
 #[async_trait]
 impl Tool for BatchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::MustRefuse
+    }
+
     fn name(&self) -> &str {
         "batch"
     }

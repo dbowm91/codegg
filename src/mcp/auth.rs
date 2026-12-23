@@ -1279,7 +1279,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn fresh_token_store_bootstraps_managed_key_and_restarts() {
-        // M001: clean profile with no key env writes tokens by
+        // Clean profile with no key env writes tokens by
         // bootstrapping one managed key; restart decrypts with no env.
         let environment = EnvironmentGuard::new();
         let _ = environment;
@@ -1309,7 +1309,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn populated_token_store_without_key_refuses_replacement_key() {
-        // M001 orphan guard: existing v2 material + no usable key must not
+        // Orphan guard: existing v2 material + no usable key must not
         // generate a new managed key.
         let environment = EnvironmentGuard::new();
         environment.set("CODEGG_MASTER_KEY", "synthetic-historical-master");

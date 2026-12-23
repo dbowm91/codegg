@@ -4,12 +4,12 @@
 //! The provider answers with a fixed list of scripted turns and records every
 //! request it receives, so a suite can assert what the agent actually asked
 //! for. It lives in the shared tree because two suites need it — the
-//! agent-loop harness and the M011 composed two-agent race — and a private
+//! agent-loop harness and the composed two-agent race — and a private
 //! copy in each would let the two drift apart.
 //!
 //! The optional barrier is the reason this is shared rather than copied. It
 //! lets two independent providers hold their **first** request until every
-//! participant has arrived, which is how the M011 race makes two agents live
+//! participant has arrived, which is how the race makes two agents live
 //! at the same time instead of running one after the other. A suite that
 //! wants the provider to answer immediately simply does not set one.
 
@@ -25,10 +25,8 @@ use tokio::sync::{Barrier, Mutex};
 
 /// What the provider does when the scripted turns run out.
 ///
-/// The suite that wants an immediate answer — the agent-loop harness and the
-/// M011 race — is the reason the default is [`Exhaustion::Finish`]: a script
-/// that ran one turn short used to end the turn quietly, and changing that
-/// would change what those suites measure.
+/// The agent-loop harness and Race use [`Exhaustion::Finish`] when an extra
+/// request should receive an empty completed turn.
 ///
 /// The replay tier needs the opposite. A recorded scenario declares exactly
 /// the turns it expects, so a loop that asks for one more has left the
@@ -182,6 +180,7 @@ impl Provider for ScriptedProvider {
     async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         Ok(vec![ModelInfo {
             id: "test/model".to_string(),
+            reasoning_capability: None,
             name: "Test Model".to_string(),
             provider: "test".to_string(),
             context_window: 4096,

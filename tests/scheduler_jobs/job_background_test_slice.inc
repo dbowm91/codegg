@@ -1,4 +1,4 @@
-//! Async-background-jobs M001: `test.execution_mode=background` vertical slice.
+//! The `test.execution_mode=background` vertical slice.
 //!
 //! - Background returns a stable `JobHandle` promptly without calling the
 //!   blocking wait, lets the parent do other work, and produces one
@@ -119,7 +119,7 @@ fn ctx_for(session: &str, turn: Option<&str>, invocation: &str) -> ToolExecution
             command_preflight: None,
             scratch_scope: None,
         }),
-        // M005 corrective C005: this fixture is not under the restricted
+        // This fixture is not under the restricted
         // shared-checkout profile, so the launch carries no admission policy.
         process_admission: None,
         plan_mode: false,
@@ -241,7 +241,7 @@ async fn background_test_without_session_fails_without_spawning() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn same_invocation_reuses_handle_different_payload_conflicts() {
-    // Proved at the submission layer (M009 semantics) which the background
+    // Proved at the submission layer which the background
     // test path reuses via SubmissionKey test-bg:<digest>.
     let (submission, _scheduler, _notifications, _store) = harness().await;
     let ws_services = submission.scheduler().workspaces().clone();

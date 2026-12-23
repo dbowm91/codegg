@@ -1,0 +1,1 @@
+Error: Other(cannot safely stop daemon at /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T100957Z-67978/daemon: metadata is missing; refusing to use the legacy PID file without live identity evidence)

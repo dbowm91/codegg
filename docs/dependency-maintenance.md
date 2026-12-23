@@ -31,6 +31,16 @@ review of the resulting API, feature graph, platform support, and security
 posture; do not replace a reviewed revision with a floating branch as routine
 cleanup.
 
+## Pinned dependencies
+
+**`snip-format` (pinned).** `crates/codegg-core/Cargo.toml` consumes `snip-format` as a git
+dependency pinned to `0e44178188be61984a288298ecc092bbc94bbdde` in `eggstack/snip-it`. It is types
+only: `Snippet`, `Snippets` and the serde alias table, with `serde` as its only normal dependency
+(`toml = "1.1"` is a dev-dependency only), `edition = "2021"` and `rust-version = "1.89"`. The
+crate carries no I/O, no TOML call and no id repair, so review the record shape and the alias
+table rather than a dependency graph. Its declared `rust-version = "1.89"` remains declared and
+unproven until a 1.89 toolchain compiles it.
+
 ## YAML compatibility
 
 YAML remains a read-only compatibility format for frontmatter in Markdown-based
@@ -53,3 +63,9 @@ Checked 2026-11-15 against `Cargo.toml`, workspace member manifests under
 - Removed the point-in-time upstream version and branch-head table previously
   checked on 2026-10-23. Those values change independently of the local
   dependency policy and should be checked when reviewing a specific update.
+
+Checked 2026-12-04 for the `snip-format` pin against `crates/codegg-core/Cargo.toml`
+(the git dependency and its revision), `Cargo.lock` (the resolved `snip-format` entry
+and its `serde` dependency), and the pinned snip-it checkout's `snip-format/Cargo.toml`
+and `snip-format/src/lib.rs` (the manifest's `edition`, `rust-version` and dependency
+list, and the crate's types-only surface).

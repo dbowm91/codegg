@@ -1,0 +1,10 @@
+manifest=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/task/task-mode-tab-manifest.json
+mode=target_present
+target_project_id=070b45ce-acad-4bea-b064-af95061be6dc
+anchor_project_id=63e173d4-15d3-472f-9990-389c547c4898
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['63e173d4-15d3-472f-9990-389c547c4898', '070b45ce-acad-4bea-b064-af95061be6dc']
+active_project_id=070b45ce-acad-4bea-b064-af95061be6dc
+active_session_id=None
+target_tab={'project_id': '070b45ce-acad-4bea-b064-af95061be6dc', 'workspace_id': '221c710d-28f9-41d2-9b21-c6f4a4c5de8d', 'session_id': None, 'label_hint': 'target-task', 'selected_model_id': None, 'selected_agent': None, 'order_key': '0001#022f32dd-7cda-42ec-9384-1c8f1bfa0f66'}

@@ -120,8 +120,8 @@ pub fn evaluate_occurrence_gates(
                 }
             }
             GateKind::ExternalTrigger => {
-                // M002 understands the latch field but exposes no network
-                // endpoint (M005). Tests satisfy it through the internal
+                // Understands the latch field but exposes no network
+                // endpoint. Tests satisfy it through the internal
                 // latch service method; an unlatched trigger never
                 // self-satisfies.
                 per_gate_satisfied.push(false);
@@ -292,7 +292,7 @@ pub fn resolve_workspace_action(
                 diagnostic: "shared_mutation_unavailable: the WorkOrder shared/serialized mutation policy is still refused. The checkout-scoped writer permit and the checkout reservation authority exist (corrective C002–C004) and native writers are routed through them, but no production path places a WorkOrder on a group's shared checkout, and the shared profile itself is opt-in and platform-gated (corrective C006). Select auto_isolated, or place the run explicitly with the shared placement on a qualified platform".to_owned(),
             }
         }
-        // Non-Git mutation has no copy/overlay isolation backend in M002:
+        // Non-Git mutation has no copy/overlay isolation backend:
         // fail closed to attention rather than copying directories ad hoc.
         (WorkspacePolicy::AutoIsolated, false, true) => WorkspaceAction::NeedsAttention {
             code: AttentionCode::MaterializationFailed,

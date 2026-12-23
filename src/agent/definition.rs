@@ -1,6 +1,6 @@
 //! Agent definition, resolution, and execution-profile types.
 //!
-//! Physical decomposition of [`super`](crate::agent) module root (M003):
+//! Physical decomposition of [`super`](crate::agent)Physical decomposition of [`super`](crate::agent) module root:
 //! the [`Agent`] nominal type, permission/safety-envelope composition, model
 //! alias and execution-profile resolution, and config-layer agent merging.
 //! File-based loading lives in [`super::file_agents`]; the registry in
@@ -41,6 +41,8 @@ pub enum AgentRuntimeKind {
     Title,
     /// Summary generation runtime.
     Summary,
+    /// Commit-message generation runtime.
+    Commit,
 }
 
 impl fmt::Display for AgentRuntimeKind {
@@ -52,6 +54,7 @@ impl fmt::Display for AgentRuntimeKind {
             Self::Compaction => write!(f, "compaction"),
             Self::Title => write!(f, "title"),
             Self::Summary => write!(f, "summary"),
+            Self::Commit => write!(f, "commit"),
         }
     }
 }
@@ -67,11 +70,22 @@ impl std::str::FromStr for AgentRuntimeKind {
             "compaction" => Ok(Self::Compaction),
             "title" => Ok(Self::Title),
             "summary" => Ok(Self::Summary),
+            "commit" => Ok(Self::Commit),
             other => Err(format!(
-                "unknown runtime kind '{other}' (expected one of: standard, security_review, research, compaction, title, summary)"
+                "unknown runtime kind '{other}' (expected one of: standard, security_review, research, compaction, title, summary, commit)"
             )),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentCapability {
+    Read,
+    Verify,
+    /// Preserve the pre-capability permission path for undeclared agents.
+    #[default]
+    Full,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -90,6 +104,10 @@ pub struct Agent {
     pub steps: Option<usize>,
     pub system_prompt: Option<String>,
     pub permissions: HashMap<String, String>,
+    /// Capability class for unnamed tools. Missing means `Full` to preserve
+    /// the existing permission path for legacy agent definitions.
+    #[serde(default)]
+    pub capability: AgentCapability,
     /// Grant `git` for inspection only: every invocation `codegg-git` does not
     /// classify read-only is refused at the tool boundary.
     ///
@@ -102,10 +120,25 @@ pub struct Agent {
     #[serde(default)]
     pub git_read_only: bool,
     pub hidden: bool,
+    #[serde(default)]
+    pub selectable: bool,
+    #[serde(default)]
+    pub subagent: bool,
+    #[serde(default)]
+    pub default: bool,
     pub thinking_budget: Option<usize>,
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub runtime_kind: Option<AgentRuntimeKind>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedAgentAuthority {
+    pub selectable: bool,
+    pub subagent: bool,
+    pub default: bool,
+    pub capability: AgentCapability,
+    pub permission_ruleset: PermissionRuleset,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -117,14 +150,84 @@ pub enum AgentMode {
     All,
 }
 
+impl AgentMode {
+    pub fn projected_axes(&self) -> (bool, bool) {
+        match self {
+            Self::Primary => (true, false),
+            Self::Subagent => (false, true),
+            Self::All => (true, true),
+        }
+    }
+}
+
 impl Agent {
+    pub fn resolved_axes(&self) -> (bool, bool, bool) {
+        (self.selectable, self.subagent, self.default)
+    }
+
+    /// Whether this agent runs the plan-mode contract.
+    ///
+    /// Derived from the declared role rather than from the agent's name:
+    /// `plan.toml` declares `role = "planner"`, and a project-authored agent
+    /// that declares the same role must get the same behaviour under a name of
+    /// its own.
+    pub fn is_planner(&self) -> bool {
+        self.role.as_deref() == Some("planner")
+    }
+
+    /// Resolve the agent's declared permissions, capability defaults, and roster axes.
+    ///
+    /// Capability defaults only fill execution tools the agent does not name.
+    /// `Full` adds no rules, preserving the ordinary permission path.
+    pub fn resolved_authority(&self) -> ResolvedAgentAuthority {
+        let mut permissions = self.permissions.clone();
+        // `python_script` is withheld from `verify` on purpose. Its execution mode is
+        // model-supplied (`analyze` / `transform` / `verify`), and `transform` writes
+        // workspace files, so admitting the tool would hand a verifier a mutation path
+        // that bypasses every writer denial. ADR-0069 rule 4 admits the tool on the
+        // strength of its executable allow rules, which do not cover the mode axis;
+        // binding the mode to the caller's capability is a recorded decision.
+        let class_defaults: &[(&str, &str)] = match self.capability {
+            AgentCapability::Read => &[
+                ("test", "deny"),
+                ("bash", "deny"),
+                ("job", "deny"),
+                ("python_script", "deny"),
+            ],
+            AgentCapability::Verify => &[
+                ("test", "allow"),
+                ("bash", "allow"),
+                ("job", "allow"),
+                ("python_script", "deny"),
+            ],
+            AgentCapability::Full => &[],
+        };
+        for (tool, level) in class_defaults {
+            permissions
+                .entry((*tool).to_string())
+                .or_insert_with(|| (*level).to_string());
+        }
+
+        ResolvedAgentAuthority {
+            selectable: self.selectable,
+            subagent: self.subagent,
+            default: self.default,
+            capability: self.capability,
+            permission_ruleset: self.permission_ruleset_from(&permissions),
+        }
+    }
+
     pub fn permission_ruleset(&self) -> PermissionRuleset {
+        self.resolved_authority().permission_ruleset
+    }
+
+    fn permission_ruleset_from(&self, permissions: &HashMap<String, String>) -> PermissionRuleset {
         let mut tool_rules = Vec::new();
         let mut path_rules = Vec::new();
         let mut bash_allow_patterns: Vec<String> = Vec::new();
         let mut bash_deny_patterns: Vec<String> = Vec::new();
 
-        for (key, value) in &self.permissions {
+        for (key, value) in permissions {
             // Handle structured bash allow patterns: "bash:allow:<pattern>"
             if let Some(pattern) = key.strip_prefix("bash:allow:") {
                 bash_allow_patterns.push(pattern.to_string());
@@ -253,6 +356,10 @@ impl Agent {
         if overlay.hidden {
             merged.hidden = overlay.hidden;
         }
+        merged.selectable = overlay.selectable;
+        merged.subagent = overlay.subagent;
+        merged.default = overlay.default;
+        merged.capability = overlay.capability;
         if overlay.thinking_budget.is_some() {
             merged.thinking_budget = overlay.thinking_budget;
         }
@@ -554,11 +661,15 @@ pub fn resolve_agents_with_context(
             } else {
                 let mut agent = Agent {
                     git_read_only: false,
+                    capability: AgentCapability::Full,
                     name: key.clone(),
                     role: None,
                     description: mode_cfg.description.clone().unwrap_or_default(),
                     mode: AgentMode::Primary,
                     mode_name: Some(key.clone()),
+                    selectable: true,
+                    subagent: false,
+                    default: false,
                     model: None,
                     variant: None,
                     temperature: None,
@@ -610,19 +721,22 @@ pub fn resolve_agents_with_context(
 }
 
 pub(super) fn merge_agent_config(agent: &Agent, cfg: &AgentConfig) -> Result<Agent, AgentError> {
+    let mode = parse_mode(cfg.mode.as_deref().unwrap_or(match agent.mode {
+        AgentMode::Primary => "primary",
+        AgentMode::Subagent => "subagent",
+        AgentMode::All => "all",
+    }))?;
+    let projected_axes = mode.projected_axes();
     Ok(Agent {
         git_read_only: false,
+        capability: agent.capability,
         name: cfg.name.clone().unwrap_or_else(|| agent.name.clone()),
         role: cfg.role.clone().or_else(|| agent.role.clone()),
         description: cfg
             .description
             .clone()
             .unwrap_or_else(|| agent.description.clone()),
-        mode: parse_mode(cfg.mode.as_deref().unwrap_or(match agent.mode {
-            AgentMode::Primary => "primary",
-            AgentMode::Subagent => "subagent",
-            AgentMode::All => "all",
-        }))?,
+        mode,
         mode_name: None,
         model: cfg.model.clone().or_else(|| agent.model.clone()),
         fallback_model: cfg
@@ -653,6 +767,21 @@ pub(super) fn merge_agent_config(agent: &Agent, cfg: &AgentConfig) -> Result<Age
             perms
         },
         hidden: cfg.hidden.unwrap_or(agent.hidden),
+        selectable: cfg.selectable.unwrap_or_else(|| {
+            if cfg.mode.is_some() {
+                projected_axes.0
+            } else {
+                agent.selectable
+            }
+        }),
+        subagent: cfg.subagent.unwrap_or_else(|| {
+            if cfg.mode.is_some() {
+                projected_axes.1
+            } else {
+                agent.subagent
+            }
+        }),
+        default: cfg.default.unwrap_or(agent.default),
         thinking_budget: None,
         reasoning_effort: None,
         runtime_kind: cfg
@@ -665,6 +794,7 @@ pub(super) fn merge_agent_config(agent: &Agent, cfg: &AgentConfig) -> Result<Age
 
 pub(super) fn agent_from_config(key: &str, cfg: &AgentConfig) -> Result<Agent, AgentError> {
     let mode = parse_mode(cfg.mode.as_deref().unwrap_or("primary"))?;
+    let projected_axes = mode.projected_axes();
     let name = cfg.name.clone().unwrap_or_else(|| key.to_string());
 
     let mut permissions = HashMap::new();
@@ -684,6 +814,7 @@ pub(super) fn agent_from_config(key: &str, cfg: &AgentConfig) -> Result<Agent, A
 
     Ok(Agent {
         git_read_only: false,
+        capability: AgentCapability::Full,
         name,
         role: cfg.role.clone(),
         description: cfg.description.clone().unwrap_or_default(),
@@ -699,6 +830,9 @@ pub(super) fn agent_from_config(key: &str, cfg: &AgentConfig) -> Result<Agent, A
         system_prompt: cfg.prompt.clone(),
         permissions,
         hidden: cfg.hidden.unwrap_or(false),
+        selectable: cfg.selectable.unwrap_or(projected_axes.0),
+        subagent: cfg.subagent.unwrap_or(projected_axes.1),
+        default: cfg.default.unwrap_or(false),
         thinking_budget: None,
         reasoning_effort: None,
         runtime_kind: cfg
@@ -725,9 +859,125 @@ mod tests {
     use crate::config::schema::{AgentConfig, Config, ModeConfig};
     use std::collections::HashMap;
 
+    fn execution_rule_levels(
+        agent: &Agent,
+    ) -> Vec<(&'static str, Option<permission::PermissionLevel>)> {
+        let ruleset = agent.resolved_authority().permission_ruleset;
+        ["test", "bash", "job", "python_script"]
+            .into_iter()
+            .map(|tool| {
+                let level = ruleset
+                    .tool_rules
+                    .iter()
+                    .find(|rule| rule.tool == tool)
+                    .map(|rule| rule.level.clone());
+                (tool, level)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_read_capability_denies_every_execution_tool_it_does_not_name() {
+        let agent = Agent {
+            name: "reader".into(),
+            capability: AgentCapability::Read,
+            ..Default::default()
+        };
+        for (tool, level) in execution_rule_levels(&agent) {
+            assert_eq!(
+                level,
+                Some(permission::PermissionLevel::Deny),
+                "{tool} must be denied under the read capability"
+            );
+        }
+    }
+
+    #[test]
+    fn a_verify_capability_allows_execution_but_withholds_python_script() {
+        let agent = Agent {
+            name: "checker".into(),
+            capability: AgentCapability::Verify,
+            ..Default::default()
+        };
+        for (tool, level) in execution_rule_levels(&agent) {
+            let expected = if tool == "python_script" {
+                // Its mode is model-supplied and `transform` writes workspace files, so
+                // the tool is withheld until that axis is bound to the caller.
+                Some(permission::PermissionLevel::Deny)
+            } else {
+                Some(permission::PermissionLevel::Allow)
+            };
+            assert_eq!(level, expected, "{tool} resolved to the wrong level");
+        }
+    }
+
+    #[test]
+    fn an_explicit_deny_survives_the_verify_capability() {
+        let agent = Agent {
+            name: "checker".into(),
+            capability: AgentCapability::Verify,
+            permissions: HashMap::from([("bash".to_string(), "deny".to_string())]),
+            ..Default::default()
+        };
+        let bash_level = execution_rule_levels(&agent)
+            .into_iter()
+            .find(|(tool, _)| *tool == "bash")
+            .and_then(|(_, level)| level);
+        assert_eq!(
+            bash_level,
+            Some(permission::PermissionLevel::Deny),
+            "an explicit deny must not be widened by the capability class"
+        );
+    }
+
+    #[test]
+    fn an_absent_capability_adds_no_execution_rule() {
+        let agent = Agent {
+            name: "legacy".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            agent.capability,
+            AgentCapability::Full,
+            "an undeclared capability must resolve to today's behaviour"
+        );
+        for (tool, level) in execution_rule_levels(&agent) {
+            assert_eq!(
+                level, None,
+                "{tool} must resolve through the ordinary path when no capability is declared"
+            );
+        }
+    }
+
+    #[test]
+    fn capability_serde_is_lowercase_and_legacy_absence_defaults_to_full() {
+        for (capability, expected) in [
+            (AgentCapability::Read, "read"),
+            (AgentCapability::Verify, "verify"),
+            (AgentCapability::Full, "full"),
+        ] {
+            let encoded = serde_json::to_value(capability).unwrap();
+            assert_eq!(encoded, serde_json::Value::String(expected.into()));
+            assert_eq!(
+                serde_json::from_value::<AgentCapability>(encoded).unwrap(),
+                capability
+            );
+        }
+
+        let mut legacy_agent = serde_json::to_value(Agent::default()).unwrap();
+        assert!(legacy_agent
+            .as_object_mut()
+            .unwrap()
+            .remove("capability")
+            .is_some());
+        let decoded: Agent = serde_json::from_value(legacy_agent).unwrap();
+        assert_eq!(decoded.capability, AgentCapability::Full);
+    }
+
     fn make_test_agent(name: &str) -> Agent {
         Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: name.to_string(),
             role: None,
             description: "Test agent".to_string(),
@@ -742,6 +992,9 @@ mod tests {
             system_prompt: None,
             permissions: HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -752,7 +1005,7 @@ mod tests {
     #[test]
     fn test_builtin_agents_count() {
         let agents = builtin_agents();
-        assert_eq!(agents.len(), 10);
+        assert_eq!(agents.len(), 11);
     }
 
     #[test]
@@ -784,7 +1037,7 @@ mod tests {
     fn test_resolve_agents_empty_config() {
         let config = Config::default();
         let agents = resolve_agents(&config).unwrap();
-        assert_eq!(agents.len(), 10);
+        assert_eq!(agents.len(), 11);
     }
 
     #[test]
@@ -824,7 +1077,7 @@ mod tests {
             ..Default::default()
         };
         let agents = resolve_agents(&config).unwrap();
-        assert_eq!(agents.len(), 11);
+        assert_eq!(agents.len(), 12);
         let reviewer = agents.iter().find(|a| a.name == "Reviewer").unwrap();
         assert_eq!(reviewer.mode, AgentMode::Primary);
     }
@@ -845,7 +1098,7 @@ mod tests {
         };
         let agents = resolve_agents(&config).unwrap();
         let build = agents.iter().find(|a| a.name == "build").unwrap();
-        assert_eq!(build.description, "Default agent with full permissions");
+        assert_eq!(build.description, "Default session agent");
     }
 
     #[test]
@@ -893,6 +1146,7 @@ mod tests {
     fn test_find_default_agent_fallback() {
         let agents = vec![Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "custom".to_string(),
             role: None,
             description: "Custom".to_string(),
@@ -907,6 +1161,9 @@ mod tests {
             system_prompt: None,
             permissions: HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -993,6 +1250,7 @@ mod tests {
         permissions.insert("paths".to_string(), "/tmp/*".to_string());
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
@@ -1007,6 +1265,9 @@ mod tests {
             system_prompt: None,
             permissions,
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -1024,6 +1285,7 @@ mod tests {
         permissions.insert("bash".to_string(), "allow".to_string());
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
@@ -1038,6 +1300,9 @@ mod tests {
             system_prompt: None,
             permissions,
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -1055,6 +1320,43 @@ mod tests {
         };
         let merged = agent.merge_permissions(&config_ruleset);
         assert_eq!(merged.tool_rules.len(), 2);
+    }
+
+    #[test]
+    fn test_agent_axis_projection_for_mode_only_axes_only_and_mixed_documents() {
+        let mode_only = agent_from_config(
+            "mode-only",
+            &AgentConfig {
+                mode: Some("all".to_string()),
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(mode_only.resolved_axes(), (true, true, false));
+
+        let axes_only = agent_from_config(
+            "axes-only",
+            &AgentConfig {
+                selectable: Some(false),
+                subagent: Some(true),
+                default: Some(true),
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(axes_only.resolved_axes(), (false, true, true));
+
+        let mixed = agent_from_config(
+            "mixed",
+            &AgentConfig {
+                mode: Some("all".to_string()),
+                selectable: Some(false),
+                default: Some(true),
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(mixed.resolved_axes(), (false, true, true));
     }
 
     #[test]
@@ -1206,8 +1508,8 @@ mod tests {
     }
 
     #[test]
-    fn test_builtin_count_is_ten() {
-        assert_eq!(builtin_agents().len(), 10);
+    fn test_builtin_count_is_eleven() {
+        assert_eq!(builtin_agents().len(), 11);
     }
 
     #[test]
@@ -1358,11 +1660,34 @@ mod tests {
         }
     }
 
+    /// the plan-mode contract follows the declared role, so a project agent
+    /// that declares `planner` plans, and a name that merely reads like the
+    /// builtin does not.
+    #[test]
+    fn plan_mode_is_derived_from_role_not_name() {
+        let declared = Agent {
+            name: "planner-x".to_string(),
+            role: Some("planner".to_string()),
+            ..Agent::default()
+        };
+        assert!(
+            declared.is_planner(),
+            "an agent declaring the planner role plans, whatever it is called"
+        );
+
+        let named = Agent {
+            name: "plan".to_string(),
+            role: Some("executor".to_string()),
+            ..Agent::default()
+        };
+        assert!(!named.is_planner(), "a name is not a role");
+    }
     #[test]
     fn test_builtin_hidden_agents_have_no_prompt_except_compaction() {
         let agents = builtin_agents();
         for agent in &agents {
-            if agent.hidden && !matches!(agent.name.as_str(), "compaction" | "verifier") {
+            if agent.hidden && !matches!(agent.name.as_str(), "compaction" | "verifier" | "commit")
+            {
                 assert!(
                     agent.system_prompt.is_none(),
                     "hidden agent '{}' should not have a prompt",
@@ -1503,6 +1828,7 @@ mod tests {
             Some(AgentRuntimeKind::Compaction),
             Some(AgentRuntimeKind::Title),
             Some(AgentRuntimeKind::Summary),
+            Some(AgentRuntimeKind::Commit),
             None,
         ];
         for agent in builtin_agents() {
@@ -1522,11 +1848,12 @@ mod tests {
         let agents = builtin_agents();
         assert_eq!(
             agents.len(),
-            10,
+            11,
             "built-in agent count changed — update TOML definitions or this test"
         );
         let expected_names = [
             "build",
+            "commit",
             "compaction",
             "explore",
             "general",
@@ -1569,6 +1896,7 @@ write = "deny"
     fn test_safety_envelope_restricts_permissions() {
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
@@ -1586,6 +1914,9 @@ write = "deny"
                 ("write".to_string(), "allow".to_string()),
             ]),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -1631,6 +1962,7 @@ write = "deny"
         // deny patterns should be listed first (evaluated first in ruleset)
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
@@ -1649,6 +1981,9 @@ write = "deny"
                 ("bash:deny:rm *".to_string(), "deny".to_string()),
             ]),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -1680,6 +2015,7 @@ write = "deny"
     fn test_model_resolution_never_returns_empty() {
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
@@ -1694,6 +2030,9 @@ write = "deny"
             system_prompt: None,
             permissions: HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -1716,6 +2055,7 @@ write = "deny"
     fn test_model_resolution_explicit_model_wins() {
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
@@ -1730,6 +2070,9 @@ write = "deny"
             system_prompt: None,
             permissions: HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -1746,6 +2089,7 @@ write = "deny"
     fn test_model_resolution_parent_model_inherits() {
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
@@ -1760,6 +2104,9 @@ write = "deny"
             system_prompt: None,
             permissions: HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -1778,6 +2125,7 @@ write = "deny"
     fn test_model_resolution_fallback_model_used() {
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
@@ -1792,6 +2140,9 @@ write = "deny"
             system_prompt: None,
             permissions: HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: Some("anthropic/claude-3-sonnet".to_string()),
             reasoning_effort: None,
@@ -1811,6 +2162,7 @@ write = "deny"
         // Agent tries to allow bash, but session denies it
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "custom-agent".to_string(),
             role: None,
             description: "Custom agent".to_string(),
@@ -1829,6 +2181,9 @@ write = "deny"
                 ("edit".to_string(), "allow".to_string()),
             ]),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -1879,6 +2234,7 @@ write = "deny"
         // Agent tries to allow write, but config denies it
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "custom-agent".to_string(),
             role: None,
             description: "Custom agent".to_string(),
@@ -1896,6 +2252,9 @@ write = "deny"
                 ("bash".to_string(), "allow".to_string()),
             ]),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -1937,6 +2296,7 @@ write = "deny"
         // When no session/config/hard rules, agent permissions should be preserved
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "custom-agent".to_string(),
             role: None,
             description: "Custom agent".to_string(),
@@ -1955,6 +2315,9 @@ write = "deny"
                 ("edit".to_string(), "deny".to_string()),
             ]),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -1988,6 +2351,7 @@ write = "deny"
         // (session is more restrictive)
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "custom-agent".to_string(),
             role: None,
             description: "Custom agent".to_string(),
@@ -2002,6 +2366,9 @@ write = "deny"
             system_prompt: None,
             permissions: HashMap::from([("bash".to_string(), "allow".to_string())]),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -2057,6 +2424,7 @@ write = "deny"
     fn test_resolve_profile_explicit_model_no_emergency_fallback() {
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
@@ -2071,6 +2439,9 @@ write = "deny"
             system_prompt: None,
             permissions: HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -2085,6 +2456,7 @@ write = "deny"
     fn test_resolve_profile_no_model_uses_emergency_fallback() {
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
@@ -2099,6 +2471,9 @@ write = "deny"
             system_prompt: None,
             permissions: HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,
@@ -2113,6 +2488,7 @@ write = "deny"
     fn test_resolve_profile_config_model_takes_precedence() {
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
@@ -2127,6 +2503,9 @@ write = "deny"
             system_prompt: None,
             permissions: HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             fallback_model: None,
             reasoning_effort: None,

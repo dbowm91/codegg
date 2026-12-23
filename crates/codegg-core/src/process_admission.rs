@@ -1,8 +1,8 @@
-//! M005 C005 — the authoritative process admission authority.
+//! The authoritative process admission authority.
 //!
 //! # What this module is
 //!
-//! The C003 fence mediates the **model's native writers**, and the C004
+//! The fence mediates the **model's native writers**, and the
 //! checkout gate mediates every **non-broker** writer CodeGG can point at a
 //! checkout. Neither of them covers the surface that neither of them can
 //! contain: an **OS process**.
@@ -22,7 +22,7 @@
 //! that answers that question from durable state:
 //!
 //! 1. The target checkout is resolved to a **canonical checkout identity** —
-//!    the same identity the C004 reservation check uses, so an alias path
+//!    the same identity the reservation check uses, so an alias path
 //!    resolves to the same checkout.
 //! 2. The checkout's worktree record names the **lease owner run**.
 //! 3. The owner run belongs to a **live** (non-terminal) agent-run group.
@@ -79,7 +79,7 @@ pub enum ProcessKind {
     ///
     /// Unknown is not "probably fine". It is refused under a reserved
     /// checkout, exactly like an explicitly unknown effect class in the
-    /// C003 fence.
+    /// Fence.
     Unknown,
 }
 
@@ -352,7 +352,7 @@ impl PersistentProcessRegistry {
     /// The comparison is on canonical identities, so an alias path — a
     /// symlinked parent, a trailing `..` — resolves to the same checkout.
     pub fn live_under(&self, root: &Path) -> Vec<PersistentProcessEntry> {
-        // M005 corrective C008: a relative root has no identity this crate
+        // A relative root has no identity this crate
         // may derive. Resolving it against the process working directory
         // would target an unrelated tree — the daemon's working directory is
         // wherever it was launched — and rooting it at `/` instead would
@@ -411,10 +411,10 @@ pub enum ProcessAdmissionError {
 /// The authoritative process admission service.
 ///
 /// The service is **read-only with respect to durable state**: it consults
-/// the C004 reservation authority and the live process registry, and it
+/// the reservation authority and the live process registry, and it
 /// answers a question. It never takes a permit, never waits on one, and
 /// never holds a lock across an effect. That keeps it free of the
-/// lock-order inversion the C003 closure record warned about.
+/// lock-order inversion the writer permit is designed to avoid.
 pub struct ProcessAdmissionService {
     reservations: Option<Arc<CheckoutReservationService>>,
     processes: Arc<PersistentProcessRegistry>,

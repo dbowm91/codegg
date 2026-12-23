@@ -7,11 +7,9 @@
 //! round-trip through SQL.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use parking_lot::Mutex as SyncMutex;
 use sqlx::{Row, SqlitePool};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -122,8 +120,7 @@ pub fn job_state_transitions(from: JobState) -> &'static [JobState] {
     }
 }
 
-/// Attempt-state transition table. Used to validate attempt-side
-/// transitions before they are persisted.
+/// Attempt-state transition table for validating transitions before persistence.
 pub fn attempt_state_transitions(from: AttemptState) -> &'static [AttemptState] {
     use AttemptState::*;
     match from {
@@ -759,9 +756,6 @@ impl JobStore for InMemoryJobStore {
             updated_at: now,
             ..attempt.clone()
         };
-        guard
-            .attempts
-            .insert(completion.attempt_id.clone(), new_attempt);
 
         let new_job_state = match completion.state {
             AttemptState::Completed => JobState::Completed,
@@ -778,6 +772,9 @@ impl JobStore for InMemoryJobStore {
             }
             e
         })?;
+        guard
+            .attempts
+            .insert(completion.attempt_id.clone(), new_attempt);
         let terminal = new_job_state.is_terminal();
         let updated_job = JobRecord {
             state: new_job_state,
@@ -1059,13 +1056,13 @@ impl JobStore for InMemoryJobStore {
         })
     }
 
-    /// M012-F04/F06: Find all non-terminal direct descendants of a parent job.
+    /// Find all non-terminal direct descendants of a parent job.
     async fn find_descendants(
         &self,
         parent_job_id: &JobId,
     ) -> Result<Vec<JobSummary>, JobStoreError> {
         let guard = self.inner.lock().await;
-        // M014-E1: Recursive descendant enumeration via BFS. Finds all
+        // Recursive descendant enumeration via BFS. Finds all
         // non-terminal descendants (children, grandchildren, etc.) of the
         // given parent job.
         let mut summaries = Vec::new();
@@ -1122,7 +1119,7 @@ impl JobStore for InMemoryJobStore {
         Ok(summaries)
     }
 
-    /// M012-F04/F06: Cancel all non-terminal descendants of a parent job.
+    /// Cancel all non-terminal descendants of a parent job.
     async fn cancel_descendants(
         &self,
         parent_job_id: &JobId,
@@ -2066,6 +2063,34 @@ impl JobStore for SqliteJobStore {
             }
             e
         })?;
+        let new_job_state = match completion.state {
+            AttemptState::Completed => JobState::Completed,
+            AttemptState::Failed => JobState::Failed,
+            AttemptState::Cancelled => JobState::Cancelled,
+            AttemptState::TimedOut => JobState::TimedOut,
+            AttemptState::Interrupted => JobState::Interrupted,
+            _ => {
+                return Err(JobStoreError::InvalidAttemptTransition {
+                    attempt: completion.attempt_id.to_string(),
+                    from: attempt_state,
+                    to: completion.state,
+                })
+            }
+        };
+        let job_state_row = sqlx::query("SELECT state FROM job WHERE id = ?")
+            .bind(&job_id_str)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| JobStoreError::Storage(StorageError::Database(e.to_string())))?
+            .ok_or_else(|| JobStoreError::JobNotFound(job_id_str.clone()))?;
+        let job_state_str: String = job_state_row.get("state");
+        let job_state = JobState::from_str_lossy(&job_state_str);
+        validate_state_transition(job_state, new_job_state).map_err(|mut e| {
+            if let JobStoreError::InvalidTransition { job: ref mut s, .. } = e {
+                *s = job_id_str.clone();
+            }
+            e
+        })?;
         let error_json = serialize_error(&completion.error)?;
         sqlx::query(
             r#"
@@ -2085,20 +2110,6 @@ impl JobStore for SqliteJobStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| JobStoreError::Storage(StorageError::Database(e.to_string())))?;
-        let new_job_state = match completion.state {
-            AttemptState::Completed => JobState::Completed,
-            AttemptState::Failed => JobState::Failed,
-            AttemptState::Cancelled => JobState::Cancelled,
-            AttemptState::TimedOut => JobState::TimedOut,
-            AttemptState::Interrupted => JobState::Interrupted,
-            _ => {
-                return Err(JobStoreError::InvalidAttemptTransition {
-                    attempt: completion.attempt_id.to_string(),
-                    from: attempt_state,
-                    to: completion.state,
-                })
-            }
-        };
         let terminal = new_job_state.is_terminal();
         let query = if terminal {
             sqlx::query(
@@ -2498,7 +2509,7 @@ impl JobStore for SqliteJobStore {
         })
     }
 
-    /// M014-E1: Find all non-terminal descendants of a parent job recursively
+    /// Find all non-terminal descendants of a parent job recursively
     /// (children, grandchildren, etc.) via iterative BFS using the
     /// `parent_job_id` lineage column.
     async fn find_descendants(
@@ -2585,7 +2596,7 @@ impl JobStore for SqliteJobStore {
         Ok(summaries)
     }
 
-    /// M012-F04/F06: Cancel all non-terminal descendants of a parent job.
+    /// Cancel all non-terminal descendants of a parent job.
     async fn cancel_descendants(
         &self,
         parent_job_id: &JobId,
@@ -2812,11 +2823,6 @@ fn row_to_attempt(row: &sqlx::sqlite::SqliteRow) -> Result<JobAttempt, JobStoreE
     })
 }
 
-#[allow(dead_code)]
-fn _ensure_sync_mutex_used<T>(_m: &SyncMutex<T>) {}
-#[allow(dead_code)]
-fn _ensure_arc_used<T>(_a: &Arc<T>) {}
-
 #[cfg(test)]
 mod source_subject_tests {
     use super::*;
@@ -2824,6 +2830,7 @@ mod source_subject_tests {
         ExecutionSubjectKind, ExecutionSubjectRevision, ExecutionSubjectSealKind,
         ExecutionSubjectState,
     };
+    use std::sync::Arc;
 
     fn test_job() -> NewJob {
         NewJob {
@@ -2865,7 +2872,7 @@ mod source_subject_tests {
                 state: ExecutionSubjectState::Clean,
                 dirty_digest: None,
                 // Historical v1 shape: no Eggplan-compatible digest. The
-                // store must keep accepting it (C001 readability).
+                // store must keep accepting it.
                 eggplan_dirty_digest: None,
             }),
             sealed: None,
@@ -2874,6 +2881,105 @@ mod source_subject_tests {
             unavailable_reason: None,
             materialization: None,
         }
+    }
+
+    #[tokio::test]
+    async fn in_memory_invalid_job_completion_leaves_attempt_and_job_unchanged() {
+        let store = InMemoryJobStore::new();
+        let job = store.create_job(test_job()).await.unwrap();
+        let attempt = store
+            .begin_attempt(
+                &job.job_id,
+                &crate::jobs::DaemonGeneration::new_unchecked("generation"),
+            )
+            .await
+            .unwrap();
+        store
+            .mark_attempt_running(&attempt.attempt_id)
+            .await
+            .unwrap();
+        {
+            let mut guard = store.inner.lock().await;
+            guard.jobs.get_mut(&job.job_id).unwrap().state = JobState::Completed;
+        }
+        let job_before = store.get_job(&job.job_id).await.unwrap().unwrap();
+        let attempts_before = store.list_attempts(&job.job_id).await.unwrap();
+
+        let error = store
+            .finish_attempt(AttemptCompletion {
+                attempt_id: attempt.attempt_id,
+                state: AttemptState::Completed,
+                error: None,
+                run_id: None,
+            })
+            .await
+            .expect_err("a stale job completion must be rejected");
+        assert!(matches!(
+            error,
+            JobStoreError::InvalidTransition {
+                from: JobState::Completed,
+                to: JobState::Completed,
+                ..
+            }
+        ));
+        assert_eq!(store.get_job(&job.job_id).await.unwrap(), Some(job_before));
+        assert_eq!(
+            store.list_attempts(&job.job_id).await.unwrap(),
+            attempts_before
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_invalid_job_completion_leaves_attempt_and_job_unchanged() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::session::schema::migrate(&pool).await.unwrap();
+        let store = SqliteJobStore::new(pool);
+        let job = store.create_job(test_job()).await.unwrap();
+        let attempt = store
+            .begin_attempt(
+                &job.job_id,
+                &crate::jobs::DaemonGeneration::new_unchecked("generation"),
+            )
+            .await
+            .unwrap();
+        store
+            .mark_attempt_running(&attempt.attempt_id)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE job SET state = 'completed' WHERE id = ?")
+            .bind(job.job_id.as_str())
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let job_before = store.get_job(&job.job_id).await.unwrap().unwrap();
+        let attempts_before = store.list_attempts(&job.job_id).await.unwrap();
+
+        let error = store
+            .finish_attempt(AttemptCompletion {
+                attempt_id: attempt.attempt_id,
+                state: AttemptState::Completed,
+                error: None,
+                run_id: None,
+            })
+            .await
+            .expect_err("a stale job completion must be rejected");
+        assert!(matches!(
+            error,
+            JobStoreError::InvalidTransition {
+                from: JobState::Completed,
+                to: JobState::Completed,
+                ..
+            }
+        ));
+        assert_eq!(store.get_job(&job.job_id).await.unwrap(), Some(job_before));
+        assert_eq!(
+            store.list_attempts(&job.job_id).await.unwrap(),
+            attempts_before
+        );
     }
 
     #[tokio::test]
@@ -2942,7 +3048,7 @@ mod source_subject_tests {
             .is_err());
     }
 
-    /// C001 §12: the `source_subject_json` roundtrip preserves the nested v2
+    /// The `source_subject_json` roundtrip preserves the nested v2
     /// Eggplan-compatible digest, so daemon restart keeps bound dirty
     /// evidence translatable.
     #[tokio::test]

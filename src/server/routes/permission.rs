@@ -40,8 +40,8 @@ pub struct SubmitPermissionRequest {
 /// The pending item is resolved to its canonical owning session before
 /// any exposure or mutation. Listing requires `session.read` on the
 /// owning session; responding requires mutation authority
-/// (`session.create`) via [`authz::authorize_control_response`] so M004
-/// can narrow to the controller lease without another bypass. Denials
+/// (`session.create`) via [`authz::authorize_control_response`], so the
+/// controller lease narrows it without another bypass. Denials
 /// are privacy-safe and reveal no pending IDs.
 pub async fn submit_permission(
     Extension(principal): Extension<AuthenticatedPrincipal>,
@@ -92,7 +92,7 @@ pub async fn submit_permission(
     if !crate::bus::PermissionRegistry::is_registered_scoped(&owning_session, &simple_perm_id) {
         return Err(authz::denial_not_found());
     }
-    // M004: resolve the pending item's owning turn before the
+    // Resolve the pending item's owning turn before the
     // controller check so opaque IDs cannot bypass it. Unknown turns
     // fail closed with the same privacy-safe shape.
     let pending_turn = crate::bus::PermissionRegistry::get_pending_for_session(&owning_session)

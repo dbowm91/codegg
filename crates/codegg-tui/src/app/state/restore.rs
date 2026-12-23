@@ -144,21 +144,6 @@ pub struct RestoreDiagnostic {
     pub message: String,
 }
 
-impl RestoreDiagnostic {
-    #[allow(dead_code)]
-    fn truncated_message(input: &str) -> String {
-        if input.len() <= 128 {
-            input.to_string()
-        } else {
-            let mut end = 128;
-            while !input.is_char_boundary(end) {
-                end -= 1;
-            }
-            format!("{}…", &input[..end])
-        }
-    }
-}
-
 /// Wire-friendly view of a [`RestorePlan`] suitable for
 /// transferring across the in-process TUI command channel. The
 /// frontend reconstructs lightweight `ProjectTabState` entries from
@@ -284,15 +269,14 @@ pub struct CatalogEntry {
 pub struct ProjectDetailSnapshot {
     pub project_id: String,
     pub archived: bool,
-    /// Workspace ids known to the daemon for this project. Used to
-    /// validate persisted `workspace_id`.
+    /// Workspace ids in the daemon catalog for this project; persisted
+    /// `workspace_id` values must match one.
     pub workspaces: Vec<String>,
     /// Canonical roots keyed by workspace id. Roots are routing data,
     /// not project identity, and are copied only into the live tab.
     pub workspace_roots: HashMap<String, PathBuf>,
-    /// Session ids known to the daemon for this project, each
-    /// tagged with the canonical project binding. Used to detect
-    /// `Rebound` and `Missing`.
+    /// Session ids known to the daemon for this project, each tagged with
+    /// the canonical project binding for detecting `Rebound` and `Missing`.
     pub sessions: Vec<SessionBinding>,
     /// Whether `sessions` is an authoritative enumeration of the
     /// project's sessions, as opposed to "the daemon did not tell
@@ -335,10 +319,7 @@ impl DaemonLookupSnapshot {
             entries.truncate(MAX_PERSISTED_TABS);
         }
 
-        // Choose the active tab: prefer the persisted
-        // active_project_id when it resolves to a valid entry;
-        // otherwise fall back to the first entry that opens a tab;
-        // otherwise leave None.
+        // Prefer the persisted active project when it opens a tab; otherwise use the first that does.
         let mut active_tab_id = None;
         if let Some(active_pid) = manifest.active_project_id.as_deref() {
             if let Some(entry) = entries
@@ -355,8 +336,7 @@ impl DaemonLookupSnapshot {
                 .map(|e| e.tab_id.clone());
         }
 
-        // Heavy view is loaded only for the active tab and only if
-        // it has a validated session.
+        // Only an active tab with a validated session gets a heavy view.
         let pending_heavy_load = active_tab_id
             .as_ref()
             .and_then(|tid| entries.iter().find(|e| &e.tab_id == tid))
@@ -573,7 +553,7 @@ impl DaemonLookupSnapshot {
     }
 }
 
-/// M004: reconcile a restored tab's display-hint model with the
+/// Reconcile a restored tab's display-hint model with the
 /// daemon-owned durable selection.
 ///
 /// The manifest hint is applied first by [`apply_restore_plan`] so the
@@ -658,7 +638,7 @@ pub enum LaunchBindingOutcome {
 ///
 /// Returns the heavy-load target unchanged when the launch binding survived,
 /// and `None` when the active tab changed: the plan's heavy load targets a
-/// session the user is no longer looking at.
+/// session the user is not currently viewing.
 ///
 /// Reporting the disagreement is the caller's job — this function only
 /// decides. Silently correcting would be the opposite mistake (the user may
@@ -733,6 +713,7 @@ pub fn apply_restore_plan(
     plan: &RestorePlan,
 ) -> Option<ProjectTabId> {
     tabs.clear_for_restore();
+    let mut materialized_ids = HashMap::with_capacity(plan.entries.len());
     for entry in &plan.entries {
         if !entry.opens_tab() {
             continue;
@@ -746,8 +727,7 @@ pub fn apply_restore_plan(
             .label_hint
             .clone()
             .unwrap_or_else(|| short_project_label(&project_id));
-        let tab = ProjectTabState::empty(ProjectTabId::new(), label);
-        let mut tab = tab;
+        let mut tab = ProjectTabState::empty(ProjectTabId::new(), label);
         tab.project_id = Some(project_id);
         tab.workspace_id = entry.resolved_workspace_id.clone();
         tab.workspace_root = entry.resolved_workspace_root.clone();
@@ -758,36 +738,17 @@ pub fn apply_restore_plan(
         if let Some(agent) = entry.persisted.selected_agent.as_deref() {
             tab.agent = agent.to_string();
         }
-        tabs.add_tab(tab);
+        materialized_ids.insert(entry.tab_id.clone(), tabs.add_tab(tab));
     }
     if let Some(active) = plan.active_tab_id.as_ref() {
-        // The active id was generated in the plan; map it to the
-        // newly added tab. Plans always add entries in order, and
-        // the active tab is one of the entries, so we look it up by
-        // finding the matching tab index.
-        if let Some(idx) = plan.entries.iter().position(|e| &e.tab_id == active) {
-            // Find the n-th open tab in the container (skipping
-            // skipped entries).
-            let mut open_idx = 0usize;
-            for entry in &plan.entries[..=idx] {
-                if entry.opens_tab() {
-                    if entry.tab_id == *active {
-                        break;
-                    }
-                    open_idx += 1;
-                }
-            }
-            let ordered: Vec<ProjectTabId> = tabs
-                .ordered()
-                .into_iter()
-                .map(|t| t.tab_id.clone())
-                .collect();
-            if let Some(target) = ordered.get(open_idx) {
-                tabs.set_active(target);
-            }
+        if let Some(tab_id) = materialized_ids.get(active) {
+            tabs.set_active(tab_id);
         }
     }
-    plan.pending_heavy_load.clone()
+    plan.pending_heavy_load
+        .as_ref()
+        .and_then(|tab_id| materialized_ids.get(tab_id))
+        .cloned()
 }
 
 /// Strip a UUID-shaped string to a short, label-friendly form.
@@ -1234,7 +1195,6 @@ mod tests {
         m.active_project_id = Some("ghost".into());
         let plan = snap.build_restore_plan(&m);
         assert!(plan.active_tab_id.is_some());
-        // Active should be the first entry that opens a tab (p1).
         assert_eq!(
             plan.entries
                 .iter()
@@ -1262,8 +1222,7 @@ mod tests {
         let mut tabs = crate::app::state::project_tabs::ProjectTabs::new();
         let heavy = apply_restore_plan(&mut tabs, &plan);
         assert_eq!(tabs.len(), 2);
-        // The container should have p2 as the active tab (matches
-        // the persisted active_project_id).
+        // The persisted active_project_id selects p2.
         let active = tabs.active().expect("active tab");
         assert_eq!(active.project_id.as_deref(), Some("p2"));
         assert!(heavy.is_none());

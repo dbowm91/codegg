@@ -1,0 +1,7 @@
+error: unexpected argument '--continue' found
+
+  tip: a similar argument exists: '--continue-session'
+
+Usage: codegg --continue-session
+
+For more information, try '--help'.

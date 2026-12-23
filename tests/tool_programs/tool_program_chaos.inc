@@ -1,4 +1,4 @@
-//! Deterministic chaos/fault-injection tests for Tool Programs (M010).
+//! Deterministic chaos/fault-injection tests for Tool Programs.
 //!
 //! Injects faults at every named boundary from the plan: provider rate
 //! limit, broker transient failure, worker panic, step budget, stall,

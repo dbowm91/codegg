@@ -79,6 +79,8 @@ pub struct AgentRunResult {
     pub run_id: AgentRunId,
     pub status: AgentRunResultStatus,
     pub summary: String,
+    #[serde(default)]
+    pub peer_fenced_response_aborted: bool,
     pub worktree_id: Option<WorktreeId>,
     pub base_commit: Option<String>,
     pub result_commit: Option<String>,
@@ -191,6 +193,7 @@ mod tests {
             run_id: AgentRunId::new(),
             status: AgentRunResultStatus::Succeeded,
             summary: "x".repeat(MAX_RESULT_SUMMARY_BYTES + 10),
+            peer_fenced_response_aborted: false,
             worktree_id: None,
             base_commit: None,
             result_commit: None,

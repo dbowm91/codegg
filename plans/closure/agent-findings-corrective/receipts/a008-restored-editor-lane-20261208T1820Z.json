@@ -1,0 +1,49 @@
+{
+  "milestone": "A008 restored editor state",
+  "lane": "the editor tab survives a client restart at its cursor",
+  "observed_at": "2026-12-08T18:20Z",
+  "tree": "feat/auto-20261128-eff72923, the working tree carrying the A008 change",
+  "binary": "target/debug/codegg built from that tree",
+  "environment": {
+    "HOME": "/private/tmp/a008-lane2-20261208T1810Z/home",
+    "CODEGG_DAEMON_HOME": "/private/tmp/a008-lane2-20261208T1810Z/daemon",
+    "XDG_CONFIG_HOME": "/private/tmp/a008-lane2-20261208T1810Z/xdg-config",
+    "XDG_DATA_HOME": "/private/tmp/a008-lane2-20261208T1810Z/xdg-data",
+    "XDG_CACHE_HOME": "/private/tmp/a008-lane2-20261208T1810Z/xdg-cache",
+    "workspace": "/private/tmp/a008-lane2-20261208T1810Z/workspace, holding hello.txt (7 lines) and other.txt",
+    "provider": "none: no turn was submitted, so the lane needs no model credential",
+    "widths": [
+      "150x45",
+      "240x45"
+    ]
+  },
+  "commands": [
+    "tui-test run --backend xtermjs --cols 150 --rows 45 --cwd <workspace> --env HOME=... --env CODEGG_DAEMON_HOME=... codegg",
+    "tui-test submit --session a008b '/files'",
+    "tui-test key --session a008b press Enter",
+    "tui-test key --session a008b press Down Down Down Down",
+    "tui-test key --session a008b press Ctrl+q   (graceful exit flushes the manifest)",
+    "tui-test run ... (restart, same isolated home and daemon)",
+    "tui-test key --session a008b press i ; press X   (probe: the insertion lands on the restored line)",
+    "tui-test screenshot / text   (150x45 and 240x45)"
+  ],
+  "lane_result": {
+    "status": "observed_pass",
+    "persistence": "the manifest at <home>/Library/Application Support/codegg/tui/tab_manifest.json carries editor = {path: hello.txt, project_id: <the active tab's>, workspace_id: <the active tab's>, cursor_byte: 65, viewport_line: 0, view_scroll: null}. A relative path, no absolute path and no file content.",
+    "restore_150x45": "after a full client restart the hello.txt tab reopened by itself with NOR/synced status, and i then X produced 'Xecho line five' — the restored cursor was on line 5, not line 1.",
+    "restore_240x45": "the same lane at 240 columns reopened the tab and i then Y produced 'Yecho line five'.",
+    "defect_found_and_fixed": "the first two lane attempts restored the document but opened it at line 1 and re-saved cursor_byte 0. An env-gated capture at the setter and at apply_editor_opened showed the pending presentation reached the setter (cursor_byte 65) and was absent at apply. The cause is that open_document_as_tab activates the target center tab, which swaps in that tab's own EditorState; a position stored on EditorState is parked with the outgoing tab. The repair holds the pending on App instead, where no editor-state swap can drop it. The instrumentation was removed before the commit and the check after removal is green.",
+    "evidence": [
+      "plans/closure/agent-findings-corrective/receipts/a008-restored-editor-150x45-20261208T1820Z.png",
+      "plans/closure/agent-findings-corrective/receipts/a008-restored-editor-150x45-20261208T1820Z.txt",
+      "plans/closure/agent-findings-corrective/receipts/a008-restored-editor-240x45-20261208T1825Z.png",
+      "plans/closure/agent-findings-corrective/receipts/a008-restored-editor-240x45-20261208T1825Z.txt",
+      "plans/closure/agent-findings-corrective/receipts/a008-tab-manifest-20261208T1810Z.json"
+    ]
+  },
+  "limits": [
+    "No model turn was submitted, so this lane proves the editor restore only; it says nothing about a restored session's turn.",
+    "The isolated run directory is left on disk and is not committed.",
+    "scripts/verify.sh was not run in this session by the owner's instruction, so no gate is claimed by this receipt."
+  ]
+}

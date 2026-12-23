@@ -255,21 +255,29 @@ impl Harness {
         self.result(json!(1)).await
     }
 
-    async fn open(&mut self, workspace: &Path, session_id: &str, agent: &str) -> Value {
+    /// Open a session; `None` asks for the roster's default agent.
+    ///
+    /// Naming the default explicitly is refused by the selectable axis
+    /// (ADR-0068), so the ordinary path must omit `agent` rather than spell
+    /// the default's name.
+    async fn open(&mut self, workspace: &Path, session_id: &str, agent: Option<&str>) -> Value {
+        let mut params = json!({
+            "workspace": workspace,
+            "model": "fake/test-model",
+            "approval": "yolo",
+            "sandbox": "workspace-write",
+            "sessionId": session_id,
+            "provider": descriptor(SECRET),
+            "futureField": true,
+        });
+        if let Some(agent) = agent {
+            params["agent"] = json!(agent);
+        }
         self.send(json!({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "session/open",
-            "params": {
-                "workspace": workspace,
-                "model": "fake/test-model",
-                "agent": agent,
-                "approval": "yolo",
-                "sandbox": "workspace-write",
-                "sessionId": session_id,
-                "provider": descriptor(SECRET),
-                "futureField": true,
-            },
+            "params": params,
         }))
         .await;
         self.result(json!(2)).await
@@ -329,6 +337,20 @@ fn workspace() -> PathBuf {
     directory
 }
 
+/// The agent `session/open` resolves when the client names none.
+///
+/// Derived from the roster rather than spelled `"build"`: the default is a
+/// declared axis, and a test that hard-codes its name would keep passing after
+/// the roster moved it.
+fn default_agent_name(workspace: &Path) -> String {
+    let agents = crate::agent::resolve_agents_with_context(&Config::default(), Some(workspace))
+        .expect("agents resolve");
+    crate::agent::file_agents::find_default_agent(&agents)
+        .expect("the roster declares a default")
+        .name
+        .clone()
+}
+
 fn turn_done(frame: &Value) -> bool {
     matches!(
         frame["method"].as_str(),
@@ -352,9 +374,9 @@ async fn handshake_open_stream_tools_usage_and_close() {
     );
 
     let directory = workspace();
-    let opened = host.open(&directory, "s-main", "build").await;
+    let opened = host.open(&directory, "s-main", None).await;
     assert_eq!(opened["sessionId"], "s-main");
-    assert_eq!(opened["agent"], "build");
+    assert_eq!(opened["agent"], default_agent_name(&directory));
     assert_eq!(opened["model"], "fake/test-model");
     assert_eq!(
         opened["workspace"],
@@ -456,7 +478,7 @@ async fn a_second_open_is_refused_without_smearing_the_first() {
     let mut host = Harness::new(Some(Box::new(provider)));
     host.initialize().await;
     let directory = workspace();
-    host.open(&directory, "s-one", "build").await;
+    host.open(&directory, "s-one", None).await;
     host.send(json!({
         "jsonrpc": "2.0",
         "id": 5,
@@ -488,7 +510,7 @@ async fn an_invalid_workspace_leaves_no_session_behind() {
     let error = host.error(json!(6)).await;
     assert_eq!(error["data"]["class"], "workspace");
     let directory = workspace();
-    let opened = host.open(&directory, "s-after", "build").await;
+    let opened = host.open(&directory, "s-after", None).await;
     assert_eq!(opened["sessionId"], "s-after");
     assert!(host.finish().await.is_ok());
 }
@@ -517,8 +539,8 @@ async fn an_unknown_agent_is_named_and_refused() {
         .as_str()
         .expect("message")
         .contains("no-such-agent"));
-    let opened = host.open(&directory, "s-agent", "build").await;
-    assert_eq!(opened["agent"], "build");
+    let opened = host.open(&directory, "s-agent", None).await;
+    assert_eq!(opened["agent"], default_agent_name(&directory));
     assert!(host.finish().await.is_ok());
 }
 
@@ -529,7 +551,7 @@ async fn a_busy_turn_is_refused_cancelling_is_bounded_and_the_next_turn_runs() {
     let mut host = Harness::new(Some(Box::new(provider)));
     host.initialize().await;
     let directory = workspace();
-    host.open(&directory, "s-busy", "build").await;
+    host.open(&directory, "s-busy", None).await;
     assert_eq!(host.submit(8, "s-busy", "t-slow").await["turnId"], "t-slow");
     let first = host.notification().await;
     assert_eq!(first["method"], "turn/text");
@@ -598,7 +620,7 @@ async fn a_provider_error_ends_the_turn_and_the_session_stays_usable() {
     let mut host = Harness::new(Some(Box::new(provider)));
     host.initialize().await;
     let directory = workspace();
-    host.open(&directory, "s-error", "build").await;
+    host.open(&directory, "s-error", None).await;
     host.submit(13, "s-error", "t-error").await;
     let mut frame = host.notification().await;
     while !turn_done(&frame) {
@@ -626,7 +648,7 @@ async fn eof_during_a_turn_exits_zero() {
     let mut host = Harness::new(Some(Box::new(provider)));
     host.initialize().await;
     let directory = workspace();
-    host.open(&directory, "s-eof", "build").await;
+    host.open(&directory, "s-eof", None).await;
     host.submit(15, "s-eof", "t-eof").await;
     assert_eq!(host.notification().await["method"], "turn/text");
     assert!(host.finish().await.is_ok());
@@ -638,7 +660,7 @@ async fn session_close_exits_zero() {
     let mut host = Harness::new(Some(Box::new(provider)));
     host.initialize().await;
     let directory = workspace();
-    host.open(&directory, "s-close", "build").await;
+    host.open(&directory, "s-close", None).await;
     host.send(json!({
         "jsonrpc": "2.0",
         "id": 16,
@@ -669,7 +691,7 @@ async fn the_descriptor_secret_never_leaves_the_open_frame() {
     assert_eq!(error["data"]["class"], "invalid_request");
     assert!(!error.to_string().contains(SECRET));
 
-    host.open(&directory, "s-secret", "build").await;
+    host.open(&directory, "s-secret", None).await;
     host.submit(18, "s-secret", "t-secret").await;
     let mut terminal = host.notification().await;
     while !turn_done(&terminal) {

@@ -5,6 +5,7 @@ use crate::error::{AppError, ProviderError, ToolError};
 use crate::permission::PermissionChecker;
 use crate::provider::inline::{register_inline_provider, InlineProviderDescriptor};
 use crate::provider::{ChatEvent, ChatRequest, ContentPart, Message, ProviderRequestContext};
+use codegg_core::session::qualified_model::ModelAddress;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -63,7 +64,7 @@ pub struct ExecMode {
     quiet: bool,
     json_output: bool,
     session_id: Option<String>,
-    /// M007 explicit headless policy. `None` keeps the legacy permissive
+    /// Explicit headless policy. `None` keeps the legacy permissive
     /// exec behavior (documented compatibility alias for autonomous
     /// workspace execution); `Some` selects the same daemon
     /// `ApprovalMode`/`SandboxProfile` contract the TUI selector uses.
@@ -166,19 +167,35 @@ impl ExecMode {
             }
         }
 
+        // The key a string names is not always the key it wrote: a kind with one
+        // active connection registers under the bare kind. A descriptor session has one provider, so
+        // it keeps the descriptor's own id.
+        let provider_id = match &self.provider_descriptor {
+            Some(_) => provider_id,
+            None => crate::core::session_selection::user_resolved_provider_key(&model).await,
+        };
         let provider = registry.get(&provider_id).ok_or_else(|| {
             AppError::Other(anyhow::anyhow!("Provider not found: {}", provider_id))
         })?;
 
         let project_root = std::env::current_dir().ok();
         let all_agents = agent::resolve_agents_with_context(&config, project_root.as_deref())?;
-        let agent_name = input.agent.unwrap_or_else(|| "build".to_string());
-        if !all_agents.iter().any(|a| a.name == agent_name) {
-            return Err(AppError::Other(anyhow::anyhow!(
-                "Agent not found: {}",
-                agent_name
-            )));
-        }
+        let agent_name = if let Some(name) = input.agent {
+            let candidate = all_agents
+                .iter()
+                .find(|candidate| candidate.name == name)
+                .ok_or_else(|| AppError::Other(anyhow::anyhow!("Agent not found: {name}")))?;
+            if !candidate.resolved_axes().0 {
+                return Err(AppError::Other(anyhow::anyhow!(
+                    "Agent '{name}' is not selectable as the active agent"
+                )));
+            }
+            name
+        } else {
+            crate::agent::file_agents::find_default_agent(&all_agents)
+                .map(|agent| agent.name.clone())
+                .ok_or_else(|| AppError::Other(anyhow::anyhow!("No default agent is available")))?
+        };
 
         let permission_checker = PermissionChecker::new(
             Some(&config),
@@ -186,7 +203,7 @@ impl ExecMode {
         )
         .with_exec_mode();
         if let Some(policy) = &self.policy {
-            // M007: explicit headless contract. The legacy permissive
+            // Explicit headless contract. The legacy permissive
             // ruleset above stays (ordinary tools must not block headless
             // runs), but the execution snapshot carries the requested
             // mode/profile so security/sensitive escalations, receipts,
@@ -205,7 +222,7 @@ impl ExecMode {
         }
         // Bootstraps the search backend (eggsearch by default) before the agent
         // loop starts. Idempotent if already bootstrapped. The explicit
-        // runtime context (M005) flows into the registry so wrappers never
+        // runtime context flows into the registry so wrappers never
         // consult the deprecated process-global slots at execution time.
         let exec_workspace_root = project_root.clone().ok_or_else(|| {
             AppError::Other(anyhow::anyhow!("exec mode requires a workspace root"))
@@ -227,7 +244,7 @@ impl ExecMode {
             .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?
             .as_str()
             .to_owned();
-        // M005 C003: exec mode has no managed checkout, so the fence
+        // Exec mode has no managed checkout, so the fence
         // contains native writers inside the project root and mints no
         // permit.
         let writer_fence: Option<crate::tool::writer_fence::SharedWriterFence> =
@@ -250,6 +267,7 @@ impl ExecMode {
             // reservation to violate and processes stay unrestricted.
             None,
         );
+        loop_instance.set_agent(&agent_name)?;
         loop_instance.set_workspace_id(codegg_core::workspace::WorkspaceId::new());
         loop_instance.set_workspace_path_policy(
             codegg_core::workspace_services::WorkspacePathPolicy::for_root(
@@ -333,13 +351,29 @@ impl ExecMode {
         }
     }
 
-    /// Split `provider/model` selection strings. Shared by `exec` and the
-    /// root one-shot path so both spellings resolve models identically.
+    /// Split a model selection string into the provider registration key and
+    /// the model id. Shared by `exec` and the root one-shot path so both
+    /// spellings resolve models identically.
+    ///
+    /// `KIND:NAME/MODEL` names one connection, `KIND/MODEL` keeps its legacy
+    /// meaning, and a bare model id still defaults to `openai`. The split is
+    /// the shared grammar rather than a second one, so this surface cannot
+    /// drift from what `/models` resolves. Invalid qualified input returns an
+    /// empty key so the existing exact registry lookup refuses it.
     pub fn parse_model(model: &str) -> (String, String) {
-        if let Some(pos) = model.find('/') {
-            (model[..pos].to_string(), model[pos + 1..].to_string())
-        } else {
-            ("openai".to_string(), model.to_string())
+        let parsed = ModelAddress::parse(model);
+        if !model.contains('/') {
+            if parsed.is_err() && model.contains(':') {
+                return (String::new(), String::new());
+            }
+            return ("openai".to_string(), model.to_string());
+        }
+        match parsed {
+            Ok(address) => (
+                address.provider_key().to_string(),
+                address.model().to_string(),
+            ),
+            Err(_) => (String::new(), String::new()),
         }
     }
 
@@ -443,5 +477,46 @@ impl ExecMode {
         } else {
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod model_selection_grammar {
+    use super::ExecMode;
+
+    #[test]
+    fn a_named_connection_is_carried_as_the_provider_key() {
+        assert_eq!(
+            ExecMode::parse_model("openai:alpha/gpt-4o"),
+            ("openai:alpha".to_string(), "gpt-4o".to_string())
+        );
+    }
+
+    #[test]
+    fn a_legacy_pair_and_a_bare_model_keep_their_meaning() {
+        assert_eq!(
+            ExecMode::parse_model("openai/gpt-4o"),
+            ("openai".to_string(), "gpt-4o".to_string())
+        );
+        assert_eq!(
+            ExecMode::parse_model("gpt-4o"),
+            ("openai".to_string(), "gpt-4o".to_string())
+        );
+    }
+
+    #[test]
+    fn the_other_storage_form_loses_only_its_prefix() {
+        assert_eq!(
+            ExecMode::parse_model("other:opencode_go/gpt-5"),
+            ("opencode_go".to_string(), "gpt-5".to_string())
+        );
+    }
+
+    #[test]
+    fn a_named_connection_without_a_model_is_refused() {
+        assert_eq!(
+            ExecMode::parse_model("openai:alpha"),
+            (String::new(), String::new())
+        );
     }
 }

@@ -1,6 +1,6 @@
-//! M001: the frame's own per-frame work, counted.
+//! The frame's own per-frame work, counted.
 //!
-//! `tui_render_cost.inc` measures the *content* caches C006 introduced. This
+//! `tui_render_cost.inc` measures the *content* caches. This
 //! member measures the **frame composition** around them: the retained frame
 //! buffer, the sidebar projection and its line model, the subagent tab, the
 //! composer hint, the status summary, the tasks overlay's rows, and the
@@ -25,7 +25,6 @@ use codegg::protocol::projection::replay::{
 };
 use codegg_tui::app::state::subagents::SubagentRow;
 use codegg_tui::app::App;
-use codegg_tui::input::InputMode;
 use codegg_tui::panels::PanelPlacement;
 use codegg_tui::render_cost::{self, RenderCost};
 use codegg_tui::selection::TextSelection;
@@ -297,8 +296,7 @@ fn an_open_subagent_tab_is_not_cloned_per_frame() {
         app.ui_state.subagents.open_task("1"),
         "the fixture must open a tab"
     );
-    // A populated transcript cache is the cost the clone used to copy; the
-    // borrow must render it without one.
+    // Borrowing the populated transcript cache lets the render avoid a copy.
     if let Some(tab) = app.ui_state.subagents.active_tab_mut() {
         let mut cache = codegg_tui::app::state::transcript_cache::TranscriptCache::new(
             "run-1",
@@ -344,56 +342,11 @@ fn the_subagent_view_draws_the_same_buffer_on_every_frame() {
     );
 }
 
-// ── WP5: the composer hint ─────────────────────────────────────────────
-
-/// The hint line is built once per frame, not once for its height and once
-/// for its text — on every branch of the builder's dispatch.
-///
-/// The two branches here are the composer's own row (Insert) and the LLM
-/// buffer's turn keys (Working). The build is made once where the row's
-/// height is decided and the resulting string is carried to the draw site,
-/// so no branch can reintroduce a second build.
-#[test]
-fn the_composer_hint_is_built_once_per_frame() {
-    let mut cases: Vec<(&str, App)> = Vec::new();
-
-    let mut insert = test_app();
-    insert.ui_state.input_mode = InputMode::Insert;
-    cases.push(("insert", insert));
-
-    let mut working = test_app();
-    working.session_state.session_status = codegg_tui::app::SessionStatus::Working;
-    cases.push(("working", working));
-
-    // Resize mode outranks every surface hint, so it is the arm whose text is
-    // built by a different branch than the panel and key hints below it. The
-    // other branches (an armed chat seed, the editor route, an active panel)
-    // are not separately constructed: the build happens at **one** call site
-    // before the dispatch, so the branch cannot change how many builds a frame
-    // performs — only which string is built, and that is the render comparison's
-    // business rather than the counter's.
-    let mut resizing = test_app();
-    resizing.panel_host.set_resizing(true);
-    cases.push(("resize mode", resizing));
-
-    for (branch, mut app) in cases {
-        // Warm the frame so the measurement is of a steady state.
-        render(&mut app);
-
-        let cost = frame_cost(&mut app);
-
-        assert_eq!(
-            cost.composer_hint_builds, 1,
-            "{branch}: the height check and the draw each built the hint line"
-        );
-    }
-}
-
 // ── WP6: the status summary (deferred) ─────────────────────────────────
 
 /// The footer still builds one summary per frame.
 ///
-/// WP6's cache is **deferred** (plan §14: the summary's key cannot be
+/// WP6's cache is **deferred** (plan: the summary's key cannot be
 /// expressed without reading a field that changes every frame or widening
 /// the ownership boundary). This test pins the current, recorded behaviour
 /// so the cost is visible rather than forgotten.
@@ -475,7 +428,7 @@ fn the_tasks_overlay_stays_consistent_across_frames() {
 /// Every fixture state draws the same buffer on a warm frame as on a cold
 /// one.
 ///
-/// The warm frame is the one that reads the caches M001 introduced; a cache
+/// The warm frame is the one that reads the caches; a cache
 /// that changed what is drawn would show up here as a difference between the
 /// two buffers.
 #[test]

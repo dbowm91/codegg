@@ -1,4 +1,4 @@
-//! Project-scoped channels, messages, and synchronization (Collaboration M001).
+//! Project-scoped channels, messages, and synchronization.
 //!
 //! The daemon owns one durable message sequence per project channel plus
 //! idempotent message IDs. Messages carry bounded text and structured
@@ -122,13 +122,13 @@ pub struct CollaborationConfig {
     pub max_idempotency_key_len: usize,
     /// Maximum UTF-8 bytes accepted for an author-agent label.
     pub max_author_agent_len: usize,
-    /// M003: maximum UTF-8 bytes accepted for a chat-action title.
+    /// Maximum UTF-8 bytes accepted for a chat-action title.
     pub max_action_title_bytes: usize,
-    /// M003: maximum UTF-8 bytes accepted for an agent-task prompt.
+    /// Maximum UTF-8 bytes accepted for an agent-task prompt.
     pub max_action_prompt_bytes: usize,
-    /// M003: maximum UTF-8 bytes accepted for an agent name.
+    /// Maximum UTF-8 bytes accepted for an agent name.
     pub max_action_agent_len: usize,
-    /// M003: maximum actions listed in one page.
+    /// Maximum actions listed in one page.
     pub max_action_page_limit: u32,
 }
 
@@ -495,7 +495,7 @@ pub struct SendOutcome {
     pub duplicate: bool,
 }
 
-// ── M003: Separately authorized structured chat actions ─────────────────
+// ── Separately authorized structured chat actions ───────────────────────
 //
 // Free text never executes. A structured action is an explicit typed
 // operation naming a message/channel plus a payload and an idempotency
@@ -1706,7 +1706,7 @@ impl CollaborationService {
         self.composing.clear();
     }
 
-    // ── M003: structured chat actions ────────────────────────────────
+    // ── Structured chat actions ──────────────────────────────────────
 
     fn row_to_action(row: ActionRow) -> Result<ChatAction, CollaborationError> {
         let (
@@ -2700,7 +2700,7 @@ mod tests {
             .is_empty());
     }
 
-    // ── M003: structured chat actions ────────────────────────────────
+    // ── Structured chat actions ──────────────────────────────────────
 
     async fn action_message(
         service: &CollaborationService,

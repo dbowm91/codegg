@@ -64,7 +64,7 @@ pub enum LspDiagnosticFreshness {
 /// should never treat them as high-confidence evidence.
 ///
 /// `server_generation` and `post_restart` carry the per-client
-/// generation metadata introduced in Pass 5 (Phase 17). `None`/`false`
+/// generation metadata. `None`/`false`
 /// for snapshots synthesized manually (e.g. tests) and for
 /// `Unavailable` snapshots where the underlying entry is absent.
 #[derive(Debug, Clone, Serialize, Deserialize)]

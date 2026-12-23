@@ -178,8 +178,7 @@ mod tests {
         run(&["config", "core.fsmonitor", hook.to_str().unwrap()]);
 
         let started = Instant::now();
-        // Short bound so a policy regression fails quickly; production uses
-        // `DEFAULT_READ_TIMEOUT` (30s).
+        // Keep the test bound short; production reads use `DEFAULT_READ_TIMEOUT`.
         let result =
             crate::process::run_with_timeout(&["status".to_string()], root, Duration::from_secs(2))
                 .await;

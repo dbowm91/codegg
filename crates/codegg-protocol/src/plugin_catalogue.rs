@@ -1,4 +1,4 @@
-//! M007-G (ADR-0057): the daemon's published plugin catalogue.
+//! The daemon's published plugin catalogue.
 //!
 //! Two ways the daemon's plugin registry reaches a frontend: the
 //! **catalogue**, carried on the session projection, and the **manage

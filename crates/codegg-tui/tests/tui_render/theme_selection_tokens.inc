@@ -20,18 +20,16 @@
 //! against Halloy upstream, so the token would look correct in review and be
 //! empty in the product.
 //!
-//! [`no_bundled_theme_defines_foreground_selected`] is the regression guard for
-//! that. It exists because the "simplification" is tempting, local, and
-//! compiles: swapping the derivation for the declared slot removes code and
-//! changes no test that does not happen to be this one.
+//! [`no_bundled_theme_defines_foreground_selected`] pins the requirement that
+//! selection rendering works when a theme omits this optional token.
 //!
 //! ## What "no new required key" is proven by
 //!
 //! [`every_bundled_theme_still_ingests_with_no_new_required_key`] parses all 50
 //! bundled themes and checks each one's `id` still derives from its file stem.
 //! A new *required* Halloy key would break the parse outright; one that silently
-//! changed id derivation would break this. Both are the failure this milestone's
-//! hard constraint forbids, and neither is covered by "the sweep passed".
+//! changed id derivation would break this. The parse and identity assertions catch both failures;
+//! a successful dependency sweep alone cannot establish either property.
 
 use codegg::theme::color::Rgb;
 use codegg::theme::halloy::parse_halloy_theme;
@@ -164,8 +162,7 @@ fn no_bundled_theme_defines_foreground_selected() {
     );
 }
 
-/// The hard constraint, in parse form: a theme that ingests today ingests after
-/// this milestone, unchanged.
+/// Every bundled theme still ingests without a new required key.
 #[test]
 fn every_bundled_theme_still_ingests_with_no_new_required_key() {
     for entry in BUILTIN_THEME_FILES {
@@ -327,7 +324,7 @@ fn a_malformed_selection_override_falls_back_to_the_derivation() {
 #[test]
 fn every_static_palette_derives_a_legible_selection_foreground() {
     let themes = codegg_tui::theme::all_themes();
-    // 31, not the 32 the M003 plan recorded. Verified against the literals:
+    // 31, not the 32 the plan recorded. Verified against the literals:
     // `grep -c '^    ThemeData {' crates/codegg-tui/src/theme.rs` is 31, and there are 31
     // `THEMES[n]` accessors. The plan's count was off by one; it changed no
     // work here because the tokens are derived rather than authored per

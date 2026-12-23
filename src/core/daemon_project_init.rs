@@ -1,4 +1,4 @@
-//! M002: daemon authority for bounded `/init` drafts and guarded publication.
+//! Daemon authority for bounded `/init` drafts and guarded publication.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -15,7 +15,7 @@ const MAX_INIT_CONTENT_BYTES: usize = 64 * 1024;
 const MAX_TARGET_BYTES: u64 = 64 * 1024;
 
 impl CoreDaemon {
-    /// M005 corrective C008: `request_id`, `authority` and `authz_decision`
+    /// `Request_id`, `authority` and `authz_decision`
     /// are carried into the handler so the under-lock re-check can record a
     /// refusal with the same durable evidence the pre-dispatch gate records.
     pub(crate) async fn handle_project_init_request(
@@ -26,7 +26,7 @@ impl CoreDaemon {
         authority: codegg_core::transport_auth::RequestAuthorityContext,
         authz_decision: codegg_core::authorization::AuthorizationDecision,
     ) -> Result<CoreResponse, AppError> {
-        // M005 corrective C008: the under-lock re-check records the refusal
+        // The under-lock re-check records the refusal
         // against the request that asked for the write.
         let audit_request = request.clone();
         let refusal_context = crate::core::daemon::CheckoutRefusalContext {
@@ -231,7 +231,7 @@ impl CoreDaemon {
             ));
         };
         let _workspace = services.locks().acquire_repository(&root).await;
-        // M005 corrective C008: the gate's answer is a fast pre-filter; the
+        // The gate's answer is a fast pre-filter; the
         // answer that counts is the one taken with the repository lock held.
         // The window between the gate and the write is the lock wait, not the
         // instruction gap.
@@ -256,16 +256,28 @@ impl CoreDaemon {
             Ok(written) => written,
             Err(error) => return Ok(init_error("project_init_publish_failed", error)),
         };
+        let changed_path = root.join("AGENTS.md").display().to_string();
+        let changed_action = if old_content.is_some() {
+            "Modified"
+        } else {
+            "Created"
+        };
         crate::bus::global::GlobalEventBus::publish(crate::bus::events::AppEvent::FileChanged {
-            path: root.join("AGENTS.md").display().to_string(),
-            action: if old_content.is_some() {
-                "Modified"
-            } else {
-                "Created"
-            }
-            .into(),
+            path: changed_path.clone(),
+            action: changed_action.to_string(),
             old_content,
         });
+        self.event_log
+            .publish(
+                None,
+                None,
+                crate::protocol::core::CoreEvent::FileChanged {
+                    path: changed_path,
+                    action: changed_action.to_string(),
+                    workspace_id: Some(workspace.to_string()),
+                },
+            )
+            .await;
         Ok(CoreResponse::ProjectInitPublished {
             project_id: project.to_string(),
             workspace_id: workspace.to_string(),
@@ -322,6 +334,12 @@ impl CoreDaemon {
                 "Project or workspace not found",
             )));
         };
+        if !workspace_record.target.is_local() {
+            return Err(Box::new(init_error(
+                "workspace_not_local",
+                "Repository initialization requires a local workspace",
+            )));
+        }
         Ok((project, workspace, workspace_record.canonical_root.clone()))
     }
 }

@@ -23,8 +23,12 @@ Exit code 0 on success, 1 on failure.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -103,7 +107,160 @@ def check_tool_batch_wiring() -> list[str]:
     return errors
 
 
+# --- Self-test --------------------------------------------------------------
+
+# The guard's root-anchored paths, so a self-test can point every one of them
+# at a synthetic tree. A path the detector reads but this table omits would
+# leave part of the scan pointed at the real repository, and the case would
+# assert nothing about it.
+_SELF_TEST_PATHS = {
+    "ROOT": "",
+    "REVIEWER": "src/permission/reviewer.rs",
+    "TOOL_BATCH": "src/agent/tool_batch.rs",
+}
+
+_SELF_TEST_SOURCES = (
+    "src/permission/reviewer.rs",
+    "src/agent/tool_batch.rs",
+)
+
+_CLEAN_RESULT = "approval-reviewer guard passed"
+
+
+def _run_at(root: Path) -> tuple[int, str]:
+    """Run the guard's own main() against root, with its output captured.
+
+    Calling main() rather than re-deriving the checks is the point: the
+    self-test proves the entry point the gates run, not a private helper the
+    entry point might no longer reach.
+    """
+    saved = {name: globals()[name] for name in _SELF_TEST_PATHS}
+    saved_argv = sys.argv
+    buffer = io.StringIO()
+    try:
+        for name, rel in _SELF_TEST_PATHS.items():
+            globals()[name] = root if rel == "" else root / rel
+        sys.argv = [saved_argv[0]]
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = main()
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        globals().update(saved)
+        sys.argv = saved_argv
+    return code, buffer.getvalue()
+
+
+def _synthetic_tree(real_root: Path, base: Path) -> Path:
+    """A copy of every file this guard reads, inside a temporary directory."""
+    tree = base / "tree"
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            raise AssertionError(f"self-test source is missing or empty: {rel}")
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    return tree
+
+
+def _self_test() -> int:
+    real_root = ROOT
+    failures: list[str] = []
+
+    def case(name: str, mutate, expect_code: int, needle: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _synthetic_tree(real_root, Path(tmp))
+            mutate(tree)
+            code, output = _run_at(tree)
+        if code != expect_code or needle not in output:
+            failures.append(
+                f"{name}: expected exit {expect_code} and {needle!r}; "
+                f"got exit {code} and {output.strip()!r}"
+            )
+
+    def unchanged(tree: Path) -> None:
+        return None
+
+    def widen_palette(tree: Path) -> None:
+        path = tree / "src/permission/reviewer.rs"
+        text = path.read_text(encoding="utf-8")
+        marker = "pub const REVIEWER_ALLOWED_TOOLS"
+        start = text.index(marker)
+        opening = text.index("= &[", start)
+        closing = text.index("]", opening)
+        text = text[:closing] + ', "bash", ' + text[closing:]
+        path.write_text(text, encoding="utf-8")
+
+    def rename_palette_constant(tree: Path) -> None:
+        path = tree / "src/permission/reviewer.rs"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(
+            text.replace("REVIEWER_ALLOWED_TOOLS", "REVIEWER_TOOLS"), encoding="utf-8"
+        )
+
+    def import_forbidden_tool(tree: Path) -> None:
+        path = tree / "src/permission/reviewer.rs"
+        text = path.read_text(encoding="utf-8")
+        path.write_text("use crate::bus::PermissionPending;\n" + text, encoding="utf-8")
+
+    def unwire_tool_batch(tree: Path) -> None:
+        path = tree / "src/agent/tool_batch.rs"
+        text = path.read_text(encoding="utf-8")
+        patched = text.replace("resolve_automatic_escalation", "review_escalation")
+        if patched == text:
+            raise AssertionError("self-test could not locate resolve_automatic_escalation")
+        path.write_text(patched, encoding="utf-8")
+
+    # The clean fixture must be accepted: a guard that rejects everything would
+    # pass every defect case below while being useless.
+    case("clean tree", unchanged, 0, _CLEAN_RESULT)
+    # A palette that gains a shell tool is the regression the constant exists
+    # to catch.
+    case("reviewer palette widened", widen_palette, 1, "reviewer tool palette is")
+    # A renamed constant must not silently disable the palette check.
+    case(
+        "palette constant renamed",
+        rename_palette_constant,
+        1,
+        "REVIEWER_ALLOWED_TOOLS constant not found",
+    )
+    # The read-only boundary: a bus-registration import is the first step back
+    # toward a second human-wait path.
+    case("forbidden import added", import_forbidden_tool, 1, "PermissionPending publish")
+    # ... and a dropped tool_batch wiring must be reported, not tolerated.
+    case(
+        "automatic reviewer unwired",
+        unwire_tool_batch,
+        1,
+        "Automatic reviewer helper not wired",
+    )
+
+    # Anti-vacuity: the palette detector reads a constant out of a file. If the
+    # file were relocated or emptied the detector would answer "not found",
+    # which this case proves is a failure rather than a silent pass.
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = _synthetic_tree(real_root, Path(tmp))
+        (tree / "src/permission/reviewer.rs").write_text("", encoding="utf-8")
+        code, output = _run_at(tree)
+    if code != 1 or "constant not found" not in output:
+        failures.append(
+            "anti-vacuity: an empty reviewer.rs was not reported as a missing "
+            f"palette constant; got exit {code} and {output.strip()!r}"
+        )
+
+    if failures:
+        for failure in failures:
+            print(f"approval-reviewer self-test failed: {failure}")
+        return 1
+    print("approval-reviewer self-test ok (6 cases)")
+    return 0
+
+
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
     errors: list[str] = []
     try:
         text = REVIEWER.read_text()

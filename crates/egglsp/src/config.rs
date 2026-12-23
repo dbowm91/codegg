@@ -7,7 +7,6 @@ use std::time::Duration;
 use crate::compatibility::{LspRestartMode, LspRestartPolicy};
 
 /// Restart mode as serialized in the config layer.
-///
 /// Maps to [`crate::compatibility::LspRestartMode`].
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -81,7 +80,7 @@ impl LspRestartPolicyConfig {
         }
     }
 
-    /// Pass 8 — Validate and convert to the domain
+    /// Validate and convert to the domain
     /// [`LspRestartPolicy`]. Returns a `LspError::InvalidConfig`
     /// on any of the following conditions:
     ///
@@ -168,7 +167,6 @@ pub enum LspRule {
     },
     Active {
         command: Vec<String>,
-        extensions: Option<Vec<String>>,
         disabled: Option<bool>,
         env: Option<HashMap<String, String>>,
         initialization: Option<HashMap<String, serde_json::Value>>,
@@ -238,7 +236,6 @@ mod tests {
         );
         let rule = LspRule::Active {
             command: vec!["pyright-langserver".into(), "--stdio".into()],
-            extensions: Some(vec!["py".into()]),
             disabled: None,
             env: None,
             initialization: None,
@@ -250,7 +247,7 @@ mod tests {
         assert_eq!(rule, deserialized);
     }
 
-    /// Pass 8 — \`try_to_domain\` rejects a config with
+    /// \`try_to_domain\` rejects a config with
     /// \`mode = OnUnexpectedExit\` and \`max_attempts = 0\`.
     /// The combination is meaningless: an enabled mode with
     /// zero retries does nothing.
@@ -272,7 +269,7 @@ mod tests {
         );
     }
 
-    /// Pass 8 — \`try_to_domain\` rejects a config where
+    /// \`try_to_domain\` rejects a config where
     /// \`initial_backoff_ms > max_backoff_ms\`.
     #[test]
     fn try_to_domain_rejects_initial_greater_than_max() {
@@ -322,7 +319,7 @@ mod tests {
         assert_eq!(policy.max_attempts, 7);
     }
 
-    /// Pass 8 — cold start and restart use the same
+    /// cold start and restart use the same
     /// descriptor. Two calls to \`from_profile\` with the
     /// same inputs produce equal descriptors.
     #[test]

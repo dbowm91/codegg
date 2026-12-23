@@ -1,4 +1,4 @@
-//! M007-M011: the Workspace whole view.
+//! The Workspace whole view.
 //!
 //! One route-owned surface: a project -> workspace -> worktree tree on the
 //! left, a chat viewer on the right, its own NOR/INS mode, an inline detail,
@@ -18,6 +18,8 @@ use crate::async_cmd::spawn_registered_tui_task;
 use crate::commands::project_picker::ProjectLifecycleEntry;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
+
+const WORKSPACE_PROJECT_GET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 // -- The tree ---------------------------------------------------------
 
@@ -53,7 +55,11 @@ pub(crate) fn visible_rows(app: &App) -> Vec<TreeRow> {
         if !expanded {
             continue;
         }
-        let Some(workspaces) = view.workspaces.get(&project_id) else {
+        let Some(workspaces) = view
+            .workspaces
+            .get(&project_id)
+            .filter(|_| view.workspace_generations.get(&project_id) == Some(&dashboard.generation))
+        else {
             rows.push(note_row(
                 TreeKind::Workspace,
                 &project_id,
@@ -302,11 +308,15 @@ fn toggle_expand(app: &mut App, row: &TreeRow) {
                     dashboard.view.expanded.remove(&row.id);
                 }
             } else {
-                let known = app
-                    .dialog_state
-                    .workspace_dashboard
-                    .as_ref()
-                    .is_some_and(|dashboard| dashboard.view.workspaces.contains_key(&row.id));
+                let known =
+                    app.dialog_state
+                        .workspace_dashboard
+                        .as_ref()
+                        .is_some_and(|dashboard| {
+                            dashboard.view.workspaces.contains_key(&row.id)
+                                && dashboard.view.workspace_generations.get(&row.id)
+                                    == Some(&dashboard.generation)
+                        });
                 if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
                     dashboard.view.expanded.insert(row.id.clone());
                 }
@@ -374,7 +384,9 @@ fn open_detail(app: &mut App, row: &TreeRow) {
         dashboard.view.detail = Some(row.project_id.clone());
         dashboard.view.detail_loading = true;
         dashboard.view.detail_error = None;
-        let known = dashboard.view.workspaces.contains_key(&row.project_id);
+        let known = dashboard.view.workspaces.contains_key(&row.project_id)
+            && dashboard.view.workspace_generations.get(&row.project_id)
+                == Some(&dashboard.generation);
         if known {
             dashboard.view.detail_data = None;
         }
@@ -397,22 +409,52 @@ fn open_project(app: &mut App, project_id: &str) {
 // -- Requests ---------------------------------------------------------
 
 fn next_request(app: &mut App) -> u64 {
-    let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() else {
+    if app.dialog_state.workspace_dashboard.is_none() {
         return 0;
-    };
-    let id = dashboard.view.next_request.wrapping_add(1);
-    dashboard.view.next_request = id;
+    }
+    let id = app
+        .dialog_state
+        .workspace_project_request_sequence
+        .wrapping_add(1)
+        .max(1);
+    app.dialog_state.workspace_project_request_sequence = id;
+    if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
+        dashboard.view.next_request = id;
+    }
     id
 }
 
 fn fetch_project_workspaces(app: &mut App, project_id: String) {
-    let request_id = next_request(app);
-    if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-        dashboard.view.workspaces_loading.insert(project_id.clone());
+    let _ = start_project_workspaces_load(app, project_id);
+}
+
+/// Start or reuse this generation's ProjectGet for a project; returns its view-local id.
+pub(crate) fn start_project_workspaces_load(app: &mut App, project_id: String) -> Option<u64> {
+    let dashboard = app.dialog_state.workspace_dashboard.as_ref()?;
+    if dashboard.view.workspaces_loading.contains(&project_id) {
+        if let Some(request_id) = dashboard.view.project_request_ids.get(&project_id) {
+            return Some(*request_id);
+        }
     }
+
+    let request_id = next_request(app);
+    let (view_instance_id, generation, reconnect_epoch) = {
+        let dashboard = app.dialog_state.workspace_dashboard.as_mut()?;
+        dashboard.view.workspaces_loading.insert(project_id.clone());
+        dashboard
+            .view
+            .project_request_ids
+            .insert(project_id.clone(), request_id);
+        (
+            dashboard.view_instance_id,
+            dashboard.generation,
+            dashboard.reconnect_epoch,
+        )
+    };
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    spawn_registered_tui_task(
+    let tracked_project_id = project_id.clone();
+    let task_id = spawn_registered_tui_task(
         tx,
         &mut app.task_registry,
         TuiTaskKind::Workspace,
@@ -421,33 +463,67 @@ fn fetch_project_workspaces(app: &mut App, project_id: String) {
             let Some(core_client) = core_client else {
                 return Some(TuiCommand::WorkspaceProjectLoaded {
                     request_id,
+                    view_instance_id,
+                    generation,
+                    reconnect_epoch,
                     project_id,
                     project: None,
                     error: Some("no daemon connection".to_string()),
                 });
             };
             let request = codegg::core::new_request(
-                format!("workspace-project-{request_id}"),
+                format!("workspace-project-{view_instance_id}-{request_id}"),
                 CoreRequest::ProjectGet {
                     project_id: project_id.clone(),
                 },
             );
-            let (project, error) = match core_client.request(request).await {
-                Ok(CoreResponse::ProjectGet { project }) => (Some(Box::new(project)), None),
-                Ok(CoreResponse::Error { code, message }) => {
+            let (project, error) = match tokio::time::timeout(
+                WORKSPACE_PROJECT_GET_TIMEOUT,
+                core_client.request(request),
+            )
+            .await
+            {
+                Ok(Ok(CoreResponse::ProjectGet { project })) => (Some(Box::new(project)), None),
+                Ok(Ok(CoreResponse::Error { code, message })) => {
                     (None, Some(format!("{code}: {message}")))
                 }
-                Ok(other) => (None, Some(format!("unexpected response: {other:?}"))),
-                Err(error) => (None, Some(error.to_string())),
+                Ok(Ok(other)) => (None, Some(format!("unexpected response: {other:?}"))),
+                Ok(Err(error)) => (None, Some(error.to_string())),
+                Err(_) => (
+                    None,
+                    Some(format!(
+                        "ProjectGet timed out after {} seconds",
+                        WORKSPACE_PROJECT_GET_TIMEOUT.as_secs()
+                    )),
+                ),
             };
             Some(TuiCommand::WorkspaceProjectLoaded {
                 request_id,
+                view_instance_id,
+                generation,
+                reconnect_epoch,
                 project_id,
                 project,
                 error,
             })
         },
     );
+    if task_id.is_none() {
+        if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
+            if dashboard.view.project_request_ids.get(&tracked_project_id) == Some(&request_id) {
+                dashboard
+                    .view
+                    .project_request_ids
+                    .remove(&tracked_project_id);
+                dashboard
+                    .view
+                    .workspaces_loading
+                    .remove(&tracked_project_id);
+            }
+        }
+        return None;
+    }
+    Some(request_id)
 }
 
 fn fetch_worktrees(app: &mut App, workspace_id: String) {
@@ -532,6 +608,7 @@ fn fetch_branches(app: &mut App, project_id: String) {
                         project_id,
                         operation: codegg::protocol::git::GitReadOperationDto::Branches,
                         max_rows: Some(64),
+                        workspace_id: None,
                     },
                 },
             );
@@ -1085,7 +1162,7 @@ pub(crate) fn handle_workspace_view_key(app: &mut App, key: KeyEvent) -> bool {
                 return true;
             }
             KeyCode::Char('H') if key.modifiers == KeyModifiers::SHIFT => {
-                crate::commands::workspace_dashboard::focus_workspace_composer(app);
+                crate::commands::workspace_dashboard::focus_workspace_model_composer(app);
                 return true;
             }
             KeyCode::Char('L') if key.modifiers == KeyModifiers::SHIFT => {
@@ -1292,8 +1369,7 @@ fn begin_lifecycle(
                      picker (Tab shows archived)"
                 ));
             }
-            // This route lists active projects only and refuses its own "x" for
-            // every row; destroy is the picker's "d" on an archived row.
+            // This route lists active projects and refuses its own "x"; destroy is the picker's "d".
             return true;
         }
     }
@@ -1349,256 +1425,81 @@ fn arm_or_run_archive(app: &mut App, row: &TreeRow) {
     }
 }
 
-/// Bounded exact-match `/worktree` selector lookup.
-pub(crate) fn begin_selector(app: &mut App, selector: &str) {
-    let selector = selector.trim();
-    if selector.is_empty() {
-        return;
-    }
-    if selector.chars().count() > 256 {
-        finish_selector(
-            app,
-            Some("/worktree selector is limited to 256 characters".to_string()),
-        );
-        return;
-    }
-    if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-        dashboard.view.pending_selector = Some(selector.to_string());
-        dashboard.view.selector_project_index = 0;
-        dashboard.view.selector_worktree_probes = 0;
-        dashboard.view.notice = Some(format!("Looking for workspace or worktree {selector}…"));
-    }
-    resolve_pending_selector(app);
-}
-
-fn finish_selector(app: &mut App, notice: Option<String>) {
-    if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-        dashboard.view.pending_selector = None;
-        dashboard.view.selector_project_index = 0;
-        dashboard.view.selector_worktree_probes = 0;
-        dashboard.view.notice = notice;
-    }
-}
-
-fn selector_matches(selector: &str, value: &str) -> bool {
-    selector.eq_ignore_ascii_case(value.trim())
-}
-
-fn select_workspace_target(
-    app: &mut App,
-    project_id: &str,
-    workspace_id: &str,
-    worktree_id: Option<&str>,
-) {
-    let workspace = app
-        .dialog_state
-        .workspace_dashboard
-        .as_ref()
-        .and_then(|dashboard| dashboard.view.workspaces.get(project_id))
-        .and_then(|workspaces| {
-            workspaces
-                .iter()
-                .find(|workspace| workspace.workspace_id == workspace_id)
-        })
-        .cloned();
-    let Some(workspace) = workspace else {
-        return;
-    };
-    if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-        dashboard.view.expanded.insert(project_id.to_string());
-        dashboard.view.expanded.insert(workspace_id.to_string());
-    }
-    finish_selector(app, None);
-    let row = TreeRow {
-        kind: TreeKind::Workspace,
-        id: workspace.workspace_id.clone(),
-        project_id: project_id.to_string(),
-        workspace_id: Some(workspace.workspace_id.clone()),
-        depth: 1,
-        label: workspace.display_name,
-        note: workspace.canonical_root.unwrap_or_default(),
-        expandable: true,
-        expanded: true,
-    };
-    reveal_workspace(app, &row);
-    let rows = visible_rows(app);
-    let target = rows.iter().position(|row| {
-        if let Some(worktree_id) = worktree_id {
-            row.kind == TreeKind::Worktree && row.id == worktree_id
-        } else {
-            row.kind == TreeKind::Workspace && row.id == workspace_id
-        }
-    });
-    if let Some(index) = target {
-        if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-            dashboard.view.selected = index;
-        }
-        sync_selected_project(app);
-    }
-}
-
-/// Resolve the pending `/worktree` selector against cached projections.
-pub(crate) fn resolve_pending_selector(app: &mut App) {
-    let Some((selector, mut project_index, project_ids, loading, truncated)) = app
-        .dialog_state
-        .workspace_dashboard
-        .as_ref()
-        .and_then(|dashboard| {
-            dashboard.view.pending_selector.as_ref().map(|selector| {
-                (
-                    selector.clone(),
-                    dashboard.view.selector_project_index,
-                    dashboard
-                        .rows
-                        .iter()
-                        .take(crate::app::state::workspace_dashboard::MAX_DASHBOARD_ROWS)
-                        .map(|row| row.summary.project_id.clone())
-                        .collect::<Vec<_>>(),
-                    dashboard.loading,
-                    dashboard.truncated,
-                )
-            })
-        })
-    else {
-        return;
-    };
-    if project_ids.is_empty() {
-        if loading {
-            return;
-        }
-        finish_selector(
-            app,
-            Some(format!(
-                "No projects are available to resolve /worktree {selector}"
-            )),
-        );
-        return;
-    }
-
-    while project_index < project_ids.len() {
-        let project_id = project_ids[project_index].clone();
-        let workspaces = app
-            .dialog_state
-            .workspace_dashboard
-            .as_ref()
-            .and_then(|dashboard| dashboard.view.workspaces.get(&project_id).cloned());
-        let Some(workspaces) = workspaces else {
-            let loading = app
-                .dialog_state
-                .workspace_dashboard
-                .as_ref()
-                .is_some_and(|dashboard| dashboard.view.workspaces_loading.contains(&project_id));
-            if !loading {
-                if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                    dashboard.view.selector_project_index = project_index;
-                }
-                fetch_project_workspaces(app, project_id);
-            }
-            return;
-        };
-
-        if let Some(workspace) = workspaces.iter().find(|workspace| {
-            selector_matches(&selector, &workspace.workspace_id)
-                || selector_matches(&selector, &workspace.display_name)
-        }) {
-            let workspace_id = workspace.workspace_id.clone();
-            select_workspace_target(app, &project_id, &workspace_id, None);
-            return;
-        }
-
-        for workspace in workspaces.iter().take(MAX_TREE_ROWS) {
-            let worktrees = app
-                .dialog_state
-                .workspace_dashboard
-                .as_ref()
-                .and_then(|dashboard| {
-                    dashboard
-                        .view
-                        .worktrees
-                        .get(&workspace.workspace_id)
-                        .cloned()
-                });
-            let Some(worktrees) = worktrees else {
-                let loading =
-                    app.dialog_state
-                        .workspace_dashboard
-                        .as_ref()
-                        .is_some_and(|dashboard| {
-                            dashboard
-                                .view
-                                .worktrees_loading
-                                .contains(&workspace.workspace_id)
-                        });
-                if loading {
-                    return;
-                }
-                let probes = app
-                    .dialog_state
-                    .workspace_dashboard
-                    .as_ref()
-                    .map(|dashboard| dashboard.view.selector_worktree_probes)
-                    .unwrap_or(MAX_TREE_ROWS);
-                if probes >= MAX_TREE_ROWS {
-                    finish_selector(app, Some(format!(
-                        "Could not resolve /worktree {selector}: search reached the {MAX_TREE_ROWS}-workspace limit"
-                    )));
-                    return;
-                }
-                if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                    dashboard.view.selector_project_index = project_index;
-                    dashboard.view.selector_worktree_probes += 1;
-                }
-                fetch_worktrees(app, workspace.workspace_id.clone());
-                return;
-            };
-            if let Some(worktree) = worktrees.iter().find(|worktree| {
-                selector_matches(&selector, &worktree.worktree_id)
-                    || worktree
-                        .branch
-                        .as_deref()
-                        .is_some_and(|branch| selector_matches(&selector, branch))
-            }) {
-                let workspace_id = workspace.workspace_id.clone();
-                let worktree_id = worktree.worktree_id.clone();
-                select_workspace_target(app, &project_id, &workspace_id, Some(&worktree_id));
-                return;
-            }
-        }
-        project_index += 1;
-        if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-            dashboard.view.selector_project_index = project_index;
-        }
-    }
-
-    let note = if truncated {
-        format!("No match for /worktree {selector} in the loaded project page (more projects are available)")
-    } else {
-        format!("No workspace or worktree matched /worktree {selector}")
-    };
-    finish_selector(app, Some(note));
-}
-
 // -- Completion appliers ----------------------------------------------
 
 pub(crate) fn apply_project_loaded(
     app: &mut App,
+    request_id: u64,
+    view_instance_id: uuid::Uuid,
+    generation: u64,
+    reconnect_epoch: u64,
     project_id: String,
     project: Option<Box<codegg::protocol::dto::ProjectDetailsDto>>,
     error: Option<String>,
 ) {
-    let failed = project.is_none();
-    let error = error.unwrap_or_else(|| "project lookup returned no data".to_string());
+    let current_reconnect_epoch = app.routing_registry.reconnect_epoch;
+    let request_is_current =
+        app.dialog_state
+            .workspace_dashboard
+            .as_ref()
+            .is_some_and(|dashboard| {
+                dashboard.view_instance_id == view_instance_id
+                    && dashboard.generation == generation
+                    && dashboard.reconnect_epoch == reconnect_epoch
+                    && current_reconnect_epoch == reconnect_epoch
+                    && dashboard.view.project_request_ids.get(&project_id) == Some(&request_id)
+                    && dashboard.view.workspaces_loading.contains(&project_id)
+            });
+    if !request_is_current {
+        tracing::debug!(
+            request_id,
+            project_id,
+            "dropping stale workspace ProjectGet completion"
+        );
+        crate::commands::workspace_dashboard::cancel_composer_target_request(app, request_id);
+        return;
+    }
+
+    let (project, error) = match project {
+        Some(project) if project.project.project_id == project_id && error.is_none() => {
+            (Some(project), None)
+        }
+        Some(project) if project.project.project_id != project_id => (
+            None,
+            Some("ProjectGet returned a different project identity".to_string()),
+        ),
+        Some(_) => (None, error),
+        None => (None, error),
+    };
+    let error = error.or_else(|| {
+        project
+            .is_none()
+            .then(|| "project lookup returned no data".to_string())
+    });
+    let pending = app
+        .dialog_state
+        .workspace_dashboard
+        .as_ref()
+        .and_then(|dashboard| dashboard.view.pending_composer_target.as_ref())
+        .filter(|pending| pending.request_id == request_id)
+        .cloned();
+
     {
         let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() else {
             return;
         };
         dashboard.view.workspaces_loading.remove(&project_id);
+        dashboard.view.project_request_ids.remove(&project_id);
         match project {
             Some(project) => {
                 dashboard
                     .view
                     .workspaces
                     .insert(project_id.clone(), project.workspaces.clone());
+                dashboard
+                    .view
+                    .workspace_generations
+                    .insert(project_id.clone(), generation);
                 if dashboard.view.detail.as_deref() == Some(project_id.as_str()) {
                     dashboard.view.detail_data = Some(*project);
                     dashboard.view.detail_loading = false;
@@ -1608,25 +1509,38 @@ pub(crate) fn apply_project_loaded(
             None => {
                 if dashboard.view.detail.as_deref() == Some(project_id.as_str()) {
                     dashboard.view.detail_loading = false;
-                    dashboard.view.detail_error = Some(error.clone());
+                    dashboard.view.detail_error = error.clone();
                 }
-                dashboard.view.notice = Some(error.clone());
+                dashboard.view.notice = error.clone();
             }
         }
     }
-    if failed {
-        let selector_error = app
-            .dialog_state
-            .workspace_dashboard
-            .as_ref()
-            .and_then(|dashboard| dashboard.view.pending_selector.as_ref())
-            .map(|selector| format!("Could not resolve /worktree {selector}: {error}"));
-        if let Some(notice) = selector_error {
-            finish_selector(app, Some(notice));
-        }
+
+    let Some(pending) = pending else {
+        return;
+    };
+    let selection_is_current = pending.view_id == view_instance_id
+        && pending.generation == generation
+        && pending.reconnect_epoch == reconnect_epoch
+        && pending.selection.project_id == project_id
+        && crate::commands::workspace_dashboard::composer_selection_snapshot(app).as_ref()
+            == Some(&pending.selection);
+    let outcome = if !selection_is_current {
+        crate::app::state::workspace_view::ComposerTargetOutcome::Cancelled
+    } else if let Some(error) = error {
+        crate::app::state::workspace_view::ComposerTargetOutcome::Refused(error)
     } else {
-        resolve_pending_selector(app);
-    }
+        match crate::commands::workspace_dashboard::resolve_composer_target(app) {
+            Ok((context, tab_id)) => {
+                crate::app::state::workspace_view::ComposerTargetOutcome::Ready { context, tab_id }
+            }
+            Err(refusal) => crate::app::state::workspace_view::ComposerTargetOutcome::Refused(
+                refusal.to_string(),
+            ),
+        }
+    };
+    let _ =
+        crate::commands::workspace_dashboard::complete_composer_target(app, request_id, outcome);
 }
 
 pub(crate) fn apply_worktrees_loaded(
@@ -1635,7 +1549,6 @@ pub(crate) fn apply_worktrees_loaded(
     worktrees: Vec<codegg::protocol::dto::ManagedWorktreeDto>,
     error: Option<String>,
 ) {
-    let failure = error.clone();
     {
         let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() else {
             return;
@@ -1656,27 +1569,6 @@ pub(crate) fn apply_worktrees_loaded(
             }
             dashboard.view.worktrees.insert(workspace_id, worktrees);
         }
-    }
-    if let Some(error) = failure {
-        if app
-            .dialog_state
-            .workspace_dashboard
-            .as_ref()
-            .is_some_and(|dashboard| dashboard.view.pending_selector.is_some())
-        {
-            let selector = app
-                .dialog_state
-                .workspace_dashboard
-                .as_ref()
-                .and_then(|dashboard| dashboard.view.pending_selector.as_deref())
-                .unwrap_or_default();
-            finish_selector(
-                app,
-                Some(format!("Could not resolve /worktree {selector}: {error}")),
-            );
-        }
-    } else {
-        resolve_pending_selector(app);
     }
 }
 
@@ -1774,4 +1666,122 @@ pub(crate) fn apply_launch_finished(
         dashboard.view.notice = Some(notice);
     }
     crate::commands::sessions::start_activate_session(app, session_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply_project_loaded, start_project_workspaces_load};
+    use crate::app::{App, TuiCommand};
+    use async_trait::async_trait;
+    use codegg::core::CoreClient;
+    use codegg::protocol::core::{
+        CoreEvent, CoreRequest, CoreResponse, EventEnvelope, RequestEnvelope,
+    };
+    use tokio::sync::mpsc;
+
+    struct SilentProjectGetClient(mpsc::UnboundedSender<String>);
+
+    #[async_trait]
+    impl CoreClient for SilentProjectGetClient {
+        async fn request(
+            &self,
+            request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, codegg::error::AppError> {
+            let CoreRequest::ProjectGet { project_id } = request.payload else {
+                return Err(codegg::error::AppError::Tui(
+                    "workspace fixture expected ProjectGet".to_string(),
+                ));
+            };
+            let _ = self.0.send(project_id);
+            std::future::pending().await
+        }
+
+        fn subscribe(&self) -> mpsc::Receiver<EventEnvelope<CoreEvent>> {
+            let (_tx, rx) = mpsc::channel(1);
+            rx
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn workspace_project_get_timeout_clears_loading_and_reports_error() {
+        let (started_tx, mut started_rx) = mpsc::unbounded_channel();
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let return_tab = app.project_tabs.active_tab_id().cloned();
+        app.dialog_state.workspace_dashboard = Some(
+            crate::app::state::workspace_dashboard::WorkspaceDashboardState::new(
+                return_tab,
+                app.routing_registry.reconnect_epoch,
+            ),
+        );
+        app.set_core_client(std::sync::Arc::new(SilentProjectGetClient(started_tx)));
+        let (tx, mut rx) = mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
+
+        let request_id = start_project_workspaces_load(&mut app, "project-timeout".to_string())
+            .expect("dashboard state and command channel start ProjectGet");
+        assert!(app
+            .dialog_state
+            .workspace_dashboard
+            .as_ref()
+            .unwrap()
+            .view
+            .workspaces_loading
+            .contains("project-timeout"));
+        assert_eq!(
+            started_rx.recv().await.expect("ProjectGet request started"),
+            "project-timeout"
+        );
+
+        let command = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the local ProjectGet deadline should win")
+            .expect("the TUI command sender remains open");
+        let TuiCommand::WorkspaceProjectLoaded {
+            request_id: completion_id,
+            view_instance_id,
+            generation,
+            reconnect_epoch,
+            project_id,
+            project,
+            error,
+        } = command
+        else {
+            panic!("silent ProjectGet must complete with WorkspaceProjectLoaded");
+        };
+        assert_eq!(completion_id, request_id);
+        assert_eq!(project_id, "project-timeout");
+        assert!(error
+            .as_deref()
+            .is_some_and(|message| message.contains("ProjectGet timed out")));
+
+        apply_project_loaded(
+            &mut app,
+            completion_id,
+            view_instance_id,
+            generation,
+            reconnect_epoch,
+            project_id,
+            project,
+            error,
+        );
+
+        let dashboard = app
+            .dialog_state
+            .workspace_dashboard
+            .as_ref()
+            .expect("dashboard remains open after failed lookup");
+        assert!(!dashboard
+            .view
+            .workspaces_loading
+            .contains("project-timeout"));
+        assert!(!dashboard
+            .view
+            .project_request_ids
+            .contains_key("project-timeout"));
+        assert!(dashboard
+            .view
+            .notice
+            .as_deref()
+            .is_some_and(|message| message.contains("ProjectGet timed out")));
+    }
 }

@@ -1,4 +1,4 @@
-//! C002 (WP4): the machine-readable host-admission manifest.
+//! The machine-readable host-admission manifest.
 //!
 //! The manifest separates four facts that are easy to conflate:
 //!

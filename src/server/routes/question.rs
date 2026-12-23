@@ -39,7 +39,7 @@ pub async fn submit_question(
     if pending.is_empty() {
         return Err(authz::denial_not_found());
     }
-    // M004: all pending answers must belong to one turn; ambiguous
+    // All pending answers must belong to one turn; ambiguous
     // turns fail closed before the controller check.
     let mut turns: Vec<String> = pending
         .iter()

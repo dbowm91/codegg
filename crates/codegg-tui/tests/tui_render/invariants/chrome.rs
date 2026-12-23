@@ -1,4 +1,4 @@
-//! M002 — one panel chrome: I3b, and the control case that proves adoption
+//! One panel chrome: I3b, and the control case that proves adoption
 //! did not move the two panels whose chrome already matched the policy.
 //!
 //! ## What I3b asserts
@@ -7,29 +7,26 @@
 //! unfocused one, because a `●` was enough to satisfy it. **I3b** asks that the
 //! difference be a **border-style or title-style** change, uniformly, wherever
 //! chrome is drawn — the invariant a glyph-only marker cannot satisfy. The two
-//! halves are separate because they become true at different times: I3a held at
-//! the M001 baseline, I3b could not hold until every panel painted its edge
-//! through `PanelChrome`.
+//! halves became true at different times: I3a held at the baseline, I3b only
+//! once every panel painted its edge through `PanelChrome`.
 //!
 //! The sweep reads the production panel path (`SidePanelHost::render_at`) and
-//! compares two renders of the same surface cell by cell, symbol and style. A
-//! cell on the panel's edge that keeps its symbol and changes its style is the
-//! evidence; a surface that changed only glyphs, or only its body, fails.
+//! compares two renders of the same surface cell by cell, symbol and style. An
+//! edge cell that keeps its symbol and changes its style is the evidence.
 //!
 //! ## Why below the chrome threshold is not asserted
 //!
-//! `PanelChrome::has_chrome` declines below 12×4, where a border and a title
-//! would consume the content they frame. A borderless column has no edge to
-//! style, so the sweep measures the four sizes §10 names, all above it, and
+//! Below 12×4 a border and a title would consume the content they frame, so
+//! the sweep measures the four sizes above and
 //! [`every_panel_below_the_chrome_threshold_paints_no_chrome_border`] checks
 //! the decline separately.
 //!
 //! ## The control case
 //!
-//! Chat and Terminal already implemented this policy by hand. Their frames at
-//! 80×24 and 120×40, focused and unfocused, are therefore recorded as digests
-//! measured at the pre-adoption baseline (`7642b9e38`) and compared on every
-//! run: if adoption moved either panel, the primitive is wrong, not the panel.
+//! Chat and Terminal already implemented this policy by hand, so their frames
+//! at 80×24 and 120×40, focused and unfocused, are recorded as digests and
+//! compared on every run: if a digest moves, the panel body moved. The dates
+//! and reasons each digest was last taken are beside them.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -44,7 +41,7 @@ use ratatui::widgets::{Block, Borders, Widget};
 
 use super::capture::{Cell, Frame};
 
-/// The sizes §10's integration list names. Every one is above the chrome
+/// The sizes integration list names. Every one is above the chrome
 /// threshold, so every panel is expected to carry an edge.
 const CHROME_GRID: &[(u16, u16)] = &[(20, 6), (40, 12), (80, 24), (120, 40)];
 
@@ -182,36 +179,39 @@ fn the_i3b_check_rejects_the_pre_adoption_agents_panel() {
 
 #[test]
 fn chat_and_terminal_corpora_stay_byte_identical_to_the_pre_adoption_baseline() {
-    // Measured at `7642b9e38`, before `PanelChrome` was adopted. These are the
-    // control case: both panels already implemented the policy, so a changed
-    // digest means the shared primitive reproduced something else.
+    // The Chat digests are the pre-adoption baseline (`7642b9e38`); the
+    // Terminal digests were re-measured on 2026-12-10, because the panel's
+    // empty state now describes the project instead of an unattached
+    // workspace. A moved digest still means a moved panel body.
     let expected: &[(SidePanelId, u16, u16, bool, u64)] = &[
         (SidePanelId::Chat, 80, 24, true, 3167304810658960557),
         (SidePanelId::Chat, 80, 24, false, 783957252602921977),
         (SidePanelId::Chat, 120, 40, true, 3754238857442777879),
         (SidePanelId::Chat, 120, 40, false, 6330799720704254993),
-        (SidePanelId::Terminal, 80, 24, true, 15220833477778996678),
-        (SidePanelId::Terminal, 80, 24, false, 10344610211801457318),
-        (SidePanelId::Terminal, 120, 40, true, 4788885108008190873),
-        (SidePanelId::Terminal, 120, 40, false, 15950482605221617052),
+        (SidePanelId::Terminal, 80, 24, true, 16167878493621661205),
+        (SidePanelId::Terminal, 80, 24, false, 7742258598483623672),
+        (SidePanelId::Terminal, 120, 40, true, 17733747930214081340),
+        (SidePanelId::Terminal, 120, 40, false, 8645732941601887511),
     ];
     let theme = theme();
     let mut panels = super::focus::ready_panels(&theme);
-    for (panel, width, height, focused, hash) in expected {
-        panels.host.dock(*panel, PanelPlacement::Right);
-        panels.host.set_visible_at(PanelPlacement::Right, true);
-        let frame = panels.capture(
-            PanelPlacement::Right,
-            Rect::new(0, 0, *width, *height),
-            *focused,
-        );
-        assert_eq!(
-            digest(&frame),
-            *hash,
-            "{panel:?} at {width}x{height} (focused={focused}) moved; the control case says \
-             the primitive is wrong, not the panel"
-        );
-    }
+    let measured: Vec<(SidePanelId, u16, u16, bool, u64)> = expected
+        .iter()
+        .map(|(panel, width, height, focused, _)| {
+            panels.host.dock(*panel, PanelPlacement::Right);
+            panels.host.set_visible_at(PanelPlacement::Right, true);
+            let frame = panels.capture(
+                PanelPlacement::Right,
+                Rect::new(0, 0, *width, *height),
+                *focused,
+            );
+            (*panel, *width, *height, *focused, digest(&frame))
+        })
+        .collect();
+    assert_eq!(
+        measured, expected,
+        "a panel body moved; the control case says the primitive is wrong, not the panel"
+    );
 }
 
 #[test]

@@ -1,0 +1,49 @@
+{
+ "milestone": "A005 provential surface corrections",
+ "lane": "the skills surface: the bare /skill form and the panel skill row",
+ "observed_at": "2026-12-07T21:55Z",
+ "tree": "feat/auto-20261128-eff72923 at 4a4fd9547 (the A005 repair commit)",
+ "binary": "target/debug/codegg built from that tree",
+ "environment": {
+  "HOME": "an isolated home under /private/tmp/a005-skill-lane4-20261207T215511Z/home",
+  "CODEGG_DAEMON_HOME": "an isolated daemon home under the same root",
+  "workspace": "an isolated scratch workspace carrying a copy of the tree .opencode/skills",
+  "provider": "opencode_go/deepseek-v4.1-flash with the key from the acceptance document",
+  "terminal": "150x45"
+ },
+ "commands": [
+  "tui-test run --backend xtermjs --cols 150 --rows 45 --cwd <isolated workspace> <binary>",
+  "expect text 'Type a prompt' --timeout 60000",
+  "submit 'Reply with exactly: LANE-OK'",
+  "expect text 'LANE-OK' --timeout 180000",
+  "expect text 'Skills (' --timeout 60000",
+  "type '/skill'",
+  "key press Enter",
+  "text --full and screenshot: the bare /skill report",
+  "key press Escape",
+  "click text '[project] git'",
+  "text --full and screenshot: the panel skill row activation"
+ ],
+ "lane_result": {
+  "status": "observed_pass",
+  "bare_skill_form": "The bare /skill form ran and answered with the catalogue: the report box reads \"Skills (26 total)\" and lists the skills by name and description. It is not refused with \"accepted args: [name]\".",
+  "panel_skill_row": "The Session panel paints \"Skills (12)\" with the rows \"[project] agent\", \"[project] architecture-review\", ... \"[project] git\". Clicking the git row opened that skill's report in the main buffer: \"\u25b8 git \u00b7 project\" and \"Typed Git operations, risk classification, guarded mutations, and recovery in codegg\", with the footer \"Esc/Enter close \u00b7 j/k scroll\". The focused row carries the tooltip \"Skill: git \u2014 Enter to inspect\".",
+  "a_live_turn_completed": "The transcript holds the prompt \"Reply with exactly: LANE-OK\" and the reply \"LANE-OK\", so the project was bound and the catalogue was authoritative.",
+  "evidence": [
+   "plans/closure/agent-findings-corrective/receipts/a005-skill-bare-command-150x45-20261207T215511Z.png",
+   "plans/closure/agent-findings-corrective/receipts/a005-skill-bare-command-150x45-20261207T215511Z.txt",
+   "plans/closure/agent-findings-corrective/receipts/a005-skill-panel-activation-150x45-20261207T215511Z.png",
+   "plans/closure/agent-findings-corrective/receipts/a005-skill-panel-activation-150x45-20261207T215511Z.txt"
+  ]
+ },
+ "criteria": {
+  "WP-A the bare /skill form runs": "met",
+  "WP-B a panel skill row is reachable and activates the named skill": "met",
+  "WP-D a restored session continues": "not observed here; recorded in plans/closure/agent-findings-corrective/004-status.md"
+ },
+ "limits": [
+  "The lane is 150x45 only; 240x45 was not captured for this lane.",
+  "The provider key is not recorded in this receipt.",
+  "The isolated run directory is left on disk and is not committed."
+ ]
+}

@@ -127,7 +127,7 @@ pub fn project_compact_search_value(
             other => other.clone(),
         }
     }
-    fn find_array(value: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
+    fn find_array(value: &serde_json::Value) -> Option<&[serde_json::Value]> {
         match value {
             serde_json::Value::Array(items) => Some(items),
             serde_json::Value::Object(map) => {
@@ -165,7 +165,7 @@ pub fn project_batch_compact_value(
     value: &serde_json::Value,
     max_items: usize,
 ) -> Option<serde_json::Value> {
-    fn find_items(value: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
+    fn find_items(value: &serde_json::Value) -> Option<&[serde_json::Value]> {
         match value {
             serde_json::Value::Array(items) => Some(items),
             serde_json::Value::Object(map) => {

@@ -1,0 +1,1 @@
+b72c5e59-9120-4999-8c93-be0a4aaa8752|/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/w/target-observe|ff864975-cd97-4cf8-b9cc-4889f1350f8b|tui-launch

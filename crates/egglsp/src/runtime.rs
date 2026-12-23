@@ -85,9 +85,7 @@ impl std::fmt::Debug for LspProcessRuntime {
 }
 
 impl LspProcessRuntime {
-    /// Request a graceful protocol-level shutdown. No-op if the
-    /// intent is no longer `Running` (e.g. a force kill was already
-    /// requested).
+    /// Request graceful protocol shutdown; no-op unless the intent is `Running`.
     pub fn request_graceful_shutdown(&self) {
         let _ = self.intent_tx.send_if_modified(|current| {
             if *current == LspProcessIntent::Running {

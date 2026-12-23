@@ -1,5 +1,4 @@
-//! The recording decorator for the replay tier (harness-practice-adoption
-//! M001, work package D).
+//! The recording decorator for the replay tier.
 //!
 //! A fixture should be **recorded** from a real run rather than invented, so
 //! this module tees a real provider's stream while the shipped loop consumes

@@ -1,4 +1,4 @@
-//! Presence M002 — TUI collaborator and presence surface.
+//! TUI collaborator and presence surface.
 //!
 //! TUI-side projection proof: daemon-owned snapshots render as bounded
 //! per-project collaborator state with stable ordering and stale guards.
@@ -14,7 +14,7 @@ use codegg::protocol::core::{
     EventEnvelope, PresenceActivityDto, PresenceCapabilitiesDto, PresencePrincipalDto,
     PresenceSnapshotDto, RequestEnvelope,
 };
-use codegg_tui::app::TuiCommand;
+use codegg_tui::app::{PresenceSnapshotCompletion, TuiCommand};
 use tokio::sync::mpsc;
 
 #[derive(Default)]
@@ -84,7 +84,7 @@ impl CoreClient for FakePresenceClient {
             CoreRequest::PresenceCapabilities => Ok(CoreResponse::PresenceCapabilities {
                 capabilities: self.capabilities(),
             }),
-            // M007-017: the read is a catalog form now, so the request is
+            // The read is a catalog form now, so the request is a command execution.
             CoreRequest::CommandExecute { request } => {
                 let ctx = codegg::core::daemon_commands::CommandContext {
                     project_id: &request.scope.project_id,
@@ -186,18 +186,18 @@ fn multi_project_routing_keeps_collaborators_separate() {
     let epoch = app.presence.reconnect_epoch;
     let req_a = app.presence.begin_refresh("proj-a");
     let req_b = app.presence.begin_refresh("proj-b");
-    app.apply_presence_snapshot(
-        req_a,
-        "proj-a".to_string(),
-        Some(snapshot(
+    app.apply_presence_snapshot(PresenceSnapshotCompletion {
+        request_id: req_a,
+        project_id: "proj-a".to_string(),
+        snapshot: Some(snapshot(
             "proj-a",
             vec![principal("alice", PresenceActivityDto::Active, &["s1"])],
         )),
-        None,
-        false,
-        false,
-        epoch,
-    );
+        error: None,
+        unauthorized: false,
+        unsupported: false,
+        reconnect_epoch: epoch,
+    });
     // Apply via the reducer directly to keep the test synchronous.
     let _ = app.presence.apply_snapshot(
         req_b,
@@ -422,7 +422,7 @@ async fn refresh_against_old_daemon_marks_unsupported() {
         } => {
             assert_eq!(project_id, "proj-a");
             assert!(unsupported);
-            app.apply_presence_snapshot(
+            app.apply_presence_snapshot(PresenceSnapshotCompletion {
                 request_id,
                 project_id,
                 snapshot,
@@ -430,7 +430,7 @@ async fn refresh_against_old_daemon_marks_unsupported() {
                 unauthorized,
                 unsupported,
                 reconnect_epoch,
-            );
+            });
         }
         other => panic!("unexpected completion: {other:?}"),
     }
@@ -472,7 +472,7 @@ async fn refresh_round_trip_applies_bounded_snapshot() {
             reconnect_epoch,
         } => {
             assert!(!unsupported);
-            app.apply_presence_snapshot(
+            app.apply_presence_snapshot(PresenceSnapshotCompletion {
                 request_id,
                 project_id,
                 snapshot,
@@ -480,7 +480,7 @@ async fn refresh_round_trip_applies_bounded_snapshot() {
                 unauthorized,
                 unsupported,
                 reconnect_epoch,
-            );
+            });
         }
         other => panic!("unexpected completion: {other:?}"),
     }
@@ -529,7 +529,7 @@ fn identical_names_across_projects_do_not_collide() {
     );
 }
 
-// ── Focus / key regression ───────────────────────────────────────────
+// ── Focus and key bindings ───────────────────────────────────────────
 
 #[test]
 fn collaborators_dialog_focus_does_not_mutate_sessions() {

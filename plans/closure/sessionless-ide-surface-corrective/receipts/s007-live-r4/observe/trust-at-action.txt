@@ -1,0 +1,2 @@
+/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/anchor-observe|allowed
+/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/target-observe|allowed

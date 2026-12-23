@@ -1,0 +1,1 @@
+timed out after 1s waiting for 'press ctrl+c again to exit' to be visible

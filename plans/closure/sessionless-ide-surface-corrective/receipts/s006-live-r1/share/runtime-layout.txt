@@ -1,0 +1,5 @@
+surface=share
+home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/share/home
+daemon_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/share/daemon
+workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/share/w/share-project
+before=home empty (marker only); daemon_home empty (marker only); workspace never-seen (marker only; no .codegg)

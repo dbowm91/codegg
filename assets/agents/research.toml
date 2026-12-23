@@ -1,8 +1,12 @@
 [agent]
 name = "research"
 role = "researcher"
+capability = "read"
 description = "Long-horizon research agent. Uses the `research` tool for structured multi-source answers and the `websearch` tool for quick lookups."
 mode = "All"
+selectable = true
+subagent = true
+default = false
 color = "magenta"
 runtime_kind = "research"
 prompt_file = "prompts/agents/research.md"

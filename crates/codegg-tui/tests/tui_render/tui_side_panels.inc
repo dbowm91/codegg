@@ -516,9 +516,8 @@ fn select_chat(app: &mut codegg_tui::app::App) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn ctrl_b_works_repeatedly_while_a_panel_is_focused() {
-    // Regression: the toggle used to work exactly once. The first press
-    // focused a panel, and because a focused panel consumed every key the
-    // second press was swallowed by the panel that press had just focused.
+    // Ctrl+B remains actionable while a panel is focused, so repeated presses
+    // hide and restore the side column.
     let mut app = test_app();
     select_chat(&mut app);
     to_normal(&mut app);
@@ -840,9 +839,22 @@ async fn enter_on_a_session_panel_subagent_row_opens_its_buffer_tab() {
         app.ui_state.subagents.active_tab().is_none(),
         "precondition: no subagent tab is open yet"
     );
-    // Section(Subagents) header, then the row itself.
+    // Focus starts unselected: j lands on the Todos header, then Subagents.
     app.on_key(plain('j'));
+    assert_eq!(
+        app.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Section(SidebarSection::Todos))
+    );
     app.on_key(plain('j'));
+    assert_eq!(
+        app.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Section(SidebarSection::Subagents))
+    );
+    app.on_key(plain('j'));
+    assert_eq!(
+        app.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Subagent("42".to_string()))
+    );
     app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
 
     assert_eq!(
@@ -893,10 +905,17 @@ async fn a_clicked_subagent_row_opens_the_same_tab_as_enter() {
     focus_session(&mut entered);
     entered.on_key(plain('j'));
     entered.on_key(plain('j'));
+    entered.on_key(plain('j'));
+    assert_eq!(
+        entered.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Subagent("42".to_string())),
+        "Enter must start from the subagent row after its section header"
+    );
     entered.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
 
     let mut clicked = test_app();
     seed_subagent(&mut clicked, "42", "Sally", "explore", "running");
+    clicked.sidebar.blur_sidebar();
     let (area, row) = sidebar_row_containing(&mut clicked, "Sally");
     clicked.on_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -905,6 +924,11 @@ async fn a_clicked_subagent_row_opens_the_same_tab_as_enter() {
         modifiers: KeyModifiers::NONE,
     });
 
+    assert_eq!(
+        clicked.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Subagent("42".to_string())),
+        "click must resolve the hovered subagent row"
+    );
     assert_eq!(area.height, 40, "sanity: the synthetic layout has rows");
     assert_eq!(
         entered
@@ -940,10 +964,17 @@ async fn a_job_row_is_read_only_and_never_reaches_the_composer() {
 
     app.on_key(plain('j'));
     app.on_key(plain('j'));
+    app.on_key(plain('j'));
+    assert_eq!(
+        app.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Section(SidebarSection::Jobs)),
+        "the jobs header remains keyboard reachable"
+    );
+    app.on_key(plain('j'));
     assert_eq!(
         app.sidebar.focused_target(),
         Some(&SidebarFocusTarget::Job("j1".to_string())),
-        "the job row is reachable by keyboard"
+        "the job row is reachable by keyboard after its section header"
     );
     app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
 
@@ -997,7 +1028,7 @@ async fn the_session_panel_walk_skips_todo_rows_but_keeps_their_header() {
     // where the panel happened to leave the cursor.
     app.on_key(plain('k'));
     let mut walk = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..8 {
         walk.push(app.sidebar.focused_target().cloned());
         app.on_key(plain('j'));
     }
@@ -1010,17 +1041,19 @@ async fn the_session_panel_walk_skips_todo_rows_but_keeps_their_header() {
             Some(SidebarFocusTarget::Subagent("42".to_string())),
             Some(SidebarFocusTarget::Section(SidebarSection::Jobs)),
             Some(SidebarFocusTarget::Job("j1".to_string())),
+            Some(SidebarFocusTarget::Section(SidebarSection::Mcp)),
+            Some(SidebarFocusTarget::Section(SidebarSection::Skills)),
+            Some(SidebarFocusTarget::Section(SidebarSection::Snippets)),
         ],
-        "the walk skips the two todo rows and keeps the header"
+        "the walk skips the two todo rows and follows the six-section order"
     );
 
-    // And the walk is exhausted: there is no sixth stop for a todo row to
-    // hide behind.
-    app.on_key(plain('j'));
+    // Focus navigation wraps: there is no hidden todo row between the last
+    // section and the first.
     assert_eq!(
         app.sidebar.focused_target(),
-        Some(&SidebarFocusTarget::Job("j1".to_string())),
-        "the walk ran past the last actionable row"
+        Some(&SidebarFocusTarget::Section(SidebarSection::Todos)),
+        "the walk wraps from the last section back to the first"
     );
 }
 
@@ -1065,15 +1098,14 @@ async fn selecting_the_terminal_panel_takes_the_keyboard() {
 
 /// Walking the panel list **loads** the panel it lands on.
 ///
-/// The walk used to change only the slot, so stopping on a hosted panel showed
-/// "Nothing loaded. Open it from the panel manager" and sent the user on the
-/// trip the gesture exists to save. A step must materialize its panel exactly
-/// as a manager commit does.
+/// Walking the panel list loads the panel at the active slot, as a manager
+/// commit does.
 #[tokio::test(flavor = "current_thread")]
 async fn walking_the_panel_list_loads_the_panel_it_lands_on() {
     let mut app = test_app();
     app.ui_state.input_mode = InputMode::Normal;
     // Session -> Chat -> Terminal -> Workspace -> Help -> Tree.
+    // Workspace is a registered panel between Terminal and Help.
     for _ in 0..5 {
         app.on_key(key(KeyCode::Down, KeyModifiers::SHIFT));
     }
@@ -1088,10 +1120,8 @@ async fn walking_the_panel_list_loads_the_panel_it_lands_on() {
 /// A session the daemon created already names its project, and that is what
 /// the Chat panel binds to.
 ///
-/// The tab surface populates `project_id` only once it has been bound, so a
-/// fresh session — nothing sent yet — used to leave Chat permanently
-/// "unavailable". The panel has to work before a turn, so the session's own
-/// project is the fallback.
+/// A fresh session may have no active tab project, so the Chat panel uses its
+/// session project as the fallback before the first turn.
 #[tokio::test(flavor = "current_thread")]
 async fn the_chat_panel_binds_the_session_project_without_an_active_tab_project() {
     let mut app = test_app();
@@ -1117,6 +1147,7 @@ async fn the_chat_panel_binds_the_session_project_without_an_active_tab_project(
 fn session_with_project(id: &str, project: &str) -> codegg::session::Session {
     codegg::session::Session {
         id: id.to_string(),
+        origin: codegg::session::SessionOrigin::Explicit,
         project_id: project.to_string(),
         workspace_id: Some("ws-session".to_string()),
         parent_id: None,

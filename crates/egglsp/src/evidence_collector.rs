@@ -50,7 +50,7 @@ pub enum LspContextError {
 /// Implementors return simplified tuple results so the collector
 /// logic can be exercised with lightweight mocks.
 ///
-/// # Sequential call contract (Pass 3 Phase 5)
+/// # Sequential call contract
 ///
 /// The collector's [`collect_context`] and [`collect_hunk_context`]
 /// functions are the only production callers of this trait. They

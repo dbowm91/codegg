@@ -1,11 +1,10 @@
-//! Generic job terminal notification recovery (async-background-jobs M001/M003).
+//! Generic job terminal notification recovery.
 //!
-//! Mirrors the verified Tool Program M017 recovery loop without mutating its
+//! Mirrors the verified Tool Program recovery loop without mutating its
 //! tables: Pending / Claimed notices are driven to Delivered by appending
 //! the parent-session event, marking injected, and acknowledging.
 //!
-//! M003 adds typed completion dispositions on top of the M001 durable
-//! notice:
+//! Typed completion dispositions sit on top of the durable notice:
 //!
 //! - `notify_only` (default): persist a redacted attention event; the next
 //!   model turn may inspect and consume it. No model tokens are spent by
@@ -422,6 +421,120 @@ mod tests {
             retry_policy: codegg_core::jobs::RetryPolicy::no_retry(),
             idempotency: codegg_core::jobs::IdempotencyClass::SafeRepeat,
         }
+    }
+
+    async fn fresh_pool() -> sqlx::SqlitePool {
+        use codegg_core::session::schema::migrate;
+        use std::str::FromStr;
+        let name = format!("codegg_job_notice_{}", uuid::Uuid::new_v4().simple());
+        let url = format!("file:{name}?mode=memory&cache=shared");
+        let opts = sqlx::sqlite::SqliteConnectOptions::from_str(&url)
+            .expect("valid sqlite connect options")
+            .create_if_missing(true)
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .foreign_keys(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .expect("connect to in-memory sqlite");
+        migrate(&pool).await.expect("run migrations");
+        sqlx::query("INSERT OR IGNORE INTO project (id, worktree, sandboxes, time_created, time_updated) VALUES (?, '{}', '[]', 0, 0)")
+            .bind("project-test")
+            .execute(&pool)
+            .await
+            .expect("seed project");
+        sqlx::query(
+            "INSERT OR IGNORE INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES (?, ?, ?, ?, ?, '1', 0, 0)",
+        )
+        .bind("session-test")
+        .bind("project-test")
+        .bind("test")
+        .bind("/tmp/test")
+        .bind("Test")
+        .execute(&pool)
+        .await
+        .expect("seed session");
+        pool
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_legacy_notice_survives_restart_and_delivers_once() {
+        let pool = fresh_pool().await;
+        let store = EventStore::new(pool.clone());
+        let service = JobNotificationService::with_pool(pool.clone());
+        let job_id = "legacy-subagent-1";
+        service
+            .subscribe(
+                &JobId::new_unchecked(job_id),
+                crate::scheduler::job_notifications::DELEGATED_JOB_KIND,
+                "session-test",
+                None,
+                "legacy-subagent:invoke:legacy-subagent-1",
+            )
+            .await
+            .expect("subscribe legacy subagent notice");
+        for _ in 0..2 {
+            service
+                .record_terminal_for_watch(
+                    job_id,
+                    crate::scheduler::job_notifications::DELEGATED_JOB_KIND,
+                    "session-test",
+                    None,
+                    "failed",
+                    "provider timeout",
+                    None,
+                )
+                .await
+                .expect("record legacy terminal")
+                .expect("the subscription owns a notice");
+        }
+        assert_eq!(
+            service
+                .pending_for_session("session-test")
+                .await
+                .expect("pending notices")
+                .len(),
+            1,
+            "a repeated terminal report must not duplicate the notice"
+        );
+        drop(service);
+
+        let restarted = JobNotificationService::with_pool(pool.clone());
+        let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let received = messages.clone();
+        let report = inject_recoverable_job_notifications(
+            Some(&store),
+            &restarted,
+            "session-test",
+            move |text| received.lock().expect("message lock").push(text),
+        )
+        .await;
+        assert_eq!(report.injected, 1, "errors: {:?}", report.errors);
+        assert_eq!(messages.lock().expect("message lock").len(), 1);
+        let delivered = messages.lock().expect("message lock")[0].clone();
+        assert!(
+            delivered.contains("provider timeout") && delivered.contains("failed"),
+            "the parent must see the child's failure: {delivered}"
+        );
+
+        let second =
+            inject_recoverable_job_notifications(Some(&store), &restarted, "session-test", |_| {
+                panic!("a delivered notice must not inject twice")
+            })
+            .await;
+        assert_eq!(second.injected, 0);
+        assert_eq!(second.considered, 0);
+
+        let after_second_restart = JobNotificationService::with_pool(pool);
+        assert!(
+            after_second_restart
+                .recoverable_for_session("session-test")
+                .await
+                .expect("recoverable notices")
+                .is_empty(),
+            "delivery must be durable across another restart"
+        );
     }
 
     #[tokio::test]

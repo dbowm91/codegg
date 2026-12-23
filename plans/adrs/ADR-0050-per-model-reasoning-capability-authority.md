@@ -237,3 +237,8 @@ The decision is proven by:
 ## Supersession
 
 None. This record is superseded only by a later accepted ADR that changes the capability authority model.
+
+The offer-policy decision recorded for R003 is at
+`plans/closure/provider-reasoning-metadata-truthfulness-corrective/003-status.md`;
+it applies the capability authority above without superseding or amending
+this ADR.

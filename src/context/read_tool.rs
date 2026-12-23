@@ -22,6 +22,10 @@ impl ContextReadTool {
 
 #[async_trait]
 impl crate::tool::Tool for ContextReadTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "context_read"
     }

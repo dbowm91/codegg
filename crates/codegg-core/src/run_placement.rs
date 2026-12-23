@@ -1,8 +1,8 @@
 //! Where a delegated agent run is placed, and whether the CodeGG-mediated
 //! shared-checkout profile is available on this platform.
 //!
-//! M005 C006 adds an **opt-in** placement. The default placement is
-//! unchanged from the M004 era: every delegated run receives its own isolated
+//! The shared-checkout profile is an **opt-in** placement. The default is
+//! unchanged: every delegated run receives its own isolated
 //! managed checkout. Sharing is never inferred from a group, a session or a
 //! model request — it is asked for, and it is then proved against durable
 //! state before the child executes.
@@ -22,7 +22,7 @@ use crate::identity::{AgentRunGroupId, WorktreeId};
 pub enum RunPlacement {
     /// Allocate a fresh isolated managed checkout for the run.
     ///
-    /// This is the pre-M005-C006 behaviour and the default for every payload
+    /// This is the older behaviour and the default for every payload
     /// that does not name a placement.
     #[default]
     Auto,
@@ -38,7 +38,7 @@ pub enum RunPlacement {
     /// The run writes under CodeGG mediation: native file and typed Git
     /// operations take the checkout's writer permit, so exactly one writer
     /// holds the checkout at a time while readers overlap. Every
-    /// process-capable surface is refused for the whole group (M005 C005).
+    /// process-capable surface is refused for the whole group.
     ///
     /// The group named here must exist, must still be live, and must list
     /// the run as a member. The group cannot grant itself membership: the

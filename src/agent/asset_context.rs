@@ -84,6 +84,7 @@ pub enum ProjectIdSource {
 pub struct AssetContext {
     project_id: Option<ProjectId>,
     project_id_source: ProjectIdSource,
+    project_root: Option<PathBuf>,
     workspace_root: PathBuf,
     global_roots: Vec<PathBuf>,
     config_revision: u64,
@@ -98,6 +99,10 @@ impl AssetContext {
 
     pub fn project_id_source(&self) -> ProjectIdSource {
         self.project_id_source
+    }
+
+    pub fn project_root(&self) -> Option<&Path> {
+        self.project_root.as_deref()
     }
 
     pub fn workspace_root(&self) -> &Path {
@@ -144,6 +149,7 @@ impl AssetContext {
 pub struct AssetContextBuilder {
     project_id: Option<ProjectId>,
     project_id_source: ProjectIdSource,
+    project_root: Option<PathBuf>,
     workspace_root: Option<PathBuf>,
     global_roots: Vec<PathBuf>,
     config_revision: u64,
@@ -156,6 +162,7 @@ impl AssetContextBuilder {
         Self {
             project_id: None,
             project_id_source: ProjectIdSource::Unbound,
+            project_root: None,
             workspace_root: None,
             global_roots: Vec::new(),
             config_revision: 0,
@@ -173,6 +180,11 @@ impl AssetContextBuilder {
     pub fn with_synthetic_project_id(mut self, id: ProjectId) -> Self {
         self.project_id = Some(id);
         self.project_id_source = ProjectIdSource::SyntheticEmbedding;
+        self
+    }
+
+    pub fn with_project_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.project_root = Some(root.into());
         self
     }
 
@@ -233,6 +245,7 @@ impl AssetContextBuilder {
         Ok(AssetContext {
             project_id: self.project_id,
             project_id_source: self.project_id_source,
+            project_root: self.project_root,
             workspace_root,
             global_roots: self.global_roots,
             config_revision: self.config_revision,
@@ -332,6 +345,25 @@ mod tests {
         assert_eq!(ctx.project_id_source(), ProjectIdSource::Authoritative);
         assert!(ctx.is_authoritative());
         assert_eq!(ctx.config_revision(), 7);
+    }
+
+    #[test]
+    fn optional_project_root_round_trips() {
+        let root = PathBuf::from("/tmp/codegg-primary-checkout");
+        let ctx = AssetContextBuilder::new()
+            .with_synthetic_project_id(ProjectId::new())
+            .with_project_root(root.clone())
+            .with_workspace_root("/tmp/codegg-worktree")
+            .build()
+            .unwrap();
+        assert_eq!(ctx.project_root(), Some(root.as_path()));
+
+        let without_project_root = AssetContextBuilder::new()
+            .with_synthetic_project_id(ProjectId::new())
+            .with_workspace_root("/tmp/codegg-worktree")
+            .build()
+            .unwrap();
+        assert!(without_project_root.project_root().is_none());
     }
 
     #[test]

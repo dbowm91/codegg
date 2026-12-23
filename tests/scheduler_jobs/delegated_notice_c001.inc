@@ -1,4 +1,4 @@
-//! C001: the orchestrator always hears about its child.
+//! The orchestrator always hears about its child.
 //!
 //! A delegated run (a subagent spawned by an orchestrator turn) has no
 //! durable record of its terminal state unless the delegated job is
@@ -83,6 +83,7 @@ impl JobExecutor for ImmediateDelegatedExecutor {
                         run_id: run_id.clone(),
                         status: codegg_core::run_result::AgentRunResultStatus::Succeeded,
                         summary: summary.clone(),
+                        peer_fenced_response_aborted: false,
                         worktree_id: None,
                         base_commit: None,
                         result_commit: None,
@@ -664,6 +665,7 @@ async fn task_get_returns_the_recorded_result_and_the_result_ref() {
             run_id: run.run_id.clone(),
             status: codegg_core::run_result::AgentRunResultStatus::Succeeded,
             summary: "the child's recorded answer".to_string(),
+            peer_fenced_response_aborted: false,
             worktree_id: None,
             base_commit: None,
             result_commit: None,

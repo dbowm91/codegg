@@ -1,8 +1,7 @@
 //! Canonical principal, project-membership, role, and capability domain.
 //!
-//! Identity, authorization, and audit M001 owns the durable team domain that
-//! later transport authentication (M002) and daemon authorization (M003) bind
-//! to. This module is intentionally infrastructure: it stores who belongs to
+//! This module owns the durable team domain that transport authentication and
+//! daemon authorization bind to. It is intentionally infrastructure: it stores who belongs to
 //! which project and what each role may do, but it does not authenticate
 //! network callers and does not enforce request-time authorization.
 //!
@@ -22,14 +21,14 @@
 //!   a revision bump, and every mutation requires the current revision.
 //! - Records contain no credential secret, token, or key material.
 //!
-//! ## Transport contract (M002, implemented in `crate::transport_auth`)
+//! ## Transport contract (implemented in `crate::transport_auth`)
 //!
-//! M002 authentication adapters resolve transport evidence to a canonical
+//! Authentication adapters resolve transport evidence to a canonical
 //! [`PrincipalId`] plus authentication context and carry that immutable
 //! principal through client/request context. Request DTOs remain locators and
 //! MUST NOT name a principal, role, or capability. The daemon transport
 //! constructs the request authority context; [`CapabilitySet`] values defined
-//! here are the data that the M003 authorization service will evaluate. The
+//! here are the data that the authorization service will evaluate. The
 //! legacy global bearer remains a bootstrap/compatibility seam owned by the
 //! transport layer (maps to `LocalOwner`, never to distinct identities); see
 //! [`crate::transport_auth`] and [`adapt_principal_to_projection_id`].
@@ -186,6 +185,7 @@ impl ProjectRole {
                 Capability::SessionObserve,
                 Capability::FileRead,
                 Capability::GitRead,
+                Capability::DebugRead,
             ]),
             Self::Contributor => CapabilitySet::from_caps([
                 Capability::ProjectRead,
@@ -202,6 +202,8 @@ impl ProjectRole {
                 Capability::JobSubmit,
                 Capability::GitWrite,
                 Capability::WorktreeCreate,
+                Capability::DebugRead,
+                Capability::DebugControl,
             ]),
             Self::Maintainer => CapabilitySet::from_caps([
                 Capability::ProjectRead,
@@ -225,6 +227,8 @@ impl ProjectRole {
                 Capability::AuditRead,
                 Capability::LspControl,
                 Capability::PluginManage,
+                Capability::DebugRead,
+                Capability::DebugControl,
             ]),
             Self::Owner => CapabilitySet::from_caps(Capability::ALL),
         }
@@ -287,17 +291,21 @@ pub enum Capability {
     NodeTarget,
     #[serde(rename = "lsp.control")]
     LspControl,
-    /// M007-G (ADR-0057): the narrow authority to change a plugin's
+    /// The narrow authority to change a plugin's
     /// activation state, install a plugin, or remove one. It is minted
     /// separately from `command.execute`: a role that may run commands is
     /// not thereby allowed to install code.
     #[serde(rename = "plugin.manage")]
     PluginManage,
+    #[serde(rename = "debug.read")]
+    DebugRead,
+    #[serde(rename = "debug.control")]
+    DebugControl,
 }
 
 impl Capability {
     /// Every capability in canonical order.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::ProjectRead,
         Self::ProjectObserve,
         Self::ProjectChat,
@@ -321,6 +329,8 @@ impl Capability {
         Self::NodeTarget,
         Self::LspControl,
         Self::PluginManage,
+        Self::DebugRead,
+        Self::DebugControl,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -348,6 +358,8 @@ impl Capability {
             Self::NodeTarget => "node.target",
             Self::LspControl => "lsp.control",
             Self::PluginManage => "plugin.manage",
+            Self::DebugRead => "debug.read",
+            Self::DebugControl => "debug.control",
         }
     }
 
@@ -377,6 +389,8 @@ impl Capability {
             "node.target" => Self::NodeTarget,
             "lsp.control" => Self::LspControl,
             "plugin.manage" => Self::PluginManage,
+            "debug.read" => Self::DebugRead,
+            "debug.control" => Self::DebugControl,
             _ => return Err(TeamError::UnknownCapability(value.to_owned())),
         })
     }
@@ -976,7 +990,7 @@ pub fn role_capability_rows() -> Vec<(ProjectRole, Capability, bool)> {
 ///
 /// [`crate::projection_replay`] still carries its own opaque
 /// `ProjectionPrincipalId` wrapper with synthetic `"local-user"` and
-/// `"internal-test"` values. Until M003 converges that seam, `LocalOwner`
+/// `"internal-test"` values. Until converges that seam, `LocalOwner`
 /// maps to `"local-user"` and every other principal maps to its canonical
 /// [`PrincipalId`] string. The mapping is one-way and diagnostic-only: it
 /// MUST NOT be parsed back into authority.
@@ -992,8 +1006,8 @@ pub fn adapt_principal_to_projection_id(principal: &PrincipalRecord) -> String {
 ///
 /// `"local-user"`, `"internal-test"`, and `"authenticated-remote"` are
 /// transport/projection placeholders. They MUST NOT be accepted where a
-/// canonical principal is required; M002 replaces them with bound canonical
-/// principals.
+/// canonical principal is required; transport authentication replaces them
+/// with bound canonical principals.
 pub fn is_compatibility_projection(value: &str) -> bool {
     matches!(
         value,
@@ -1127,11 +1141,32 @@ mod tests {
     }
 
     #[test]
+    fn debug_capabilities_are_separate_and_role_scoped() {
+        assert_eq!(
+            Capability::parse("debug.read").unwrap(),
+            Capability::DebugRead
+        );
+        assert_eq!(
+            Capability::parse("debug.control").unwrap(),
+            Capability::DebugControl
+        );
+        assert_eq!(Capability::DebugRead.as_str(), "debug.read");
+        assert_eq!(Capability::DebugControl.as_str(), "debug.control");
+
+        let viewer = ProjectRole::Viewer.capabilities();
+        assert!(viewer.has(Capability::DebugRead));
+        assert!(!viewer.has(Capability::DebugControl));
+        let contributor = ProjectRole::Contributor.capabilities();
+        assert!(contributor.has(Capability::DebugRead));
+        assert!(contributor.has(Capability::DebugControl));
+    }
+
+    #[test]
     fn membership_role_capability_matrix_is_deterministic_and_monotonic() {
         let matrix = role_capability_matrix();
         assert_eq!(matrix.len(), 4);
         let sizes: Vec<usize> = matrix.iter().map(|(_, set)| set.len()).collect();
-        assert_eq!(sizes, vec![6, 14, 21, 23]);
+        assert_eq!(sizes, vec![7, 16, 23, 25]);
         for window in matrix.windows(2) {
             let (_, lower) = &window[0];
             let (_, upper) = &window[1];
@@ -1142,11 +1177,15 @@ mod tests {
         // Spot-check the documented mapping.
         let viewer = ProjectRole::Viewer.capabilities();
         assert!(viewer.has(Capability::FileRead));
+        assert!(viewer.has(Capability::DebugRead));
+        assert!(!viewer.has(Capability::DebugControl));
         assert!(!viewer.has(Capability::FileModify));
         assert!(!viewer.has(Capability::SessionCreate));
         let contributor = ProjectRole::Contributor.capabilities();
         assert!(contributor.has(Capability::FileModify));
         assert!(contributor.has(Capability::GitWrite));
+        assert!(contributor.has(Capability::DebugRead));
+        assert!(contributor.has(Capability::DebugControl));
         assert!(!contributor.has(Capability::ProjectConfigure));
         assert!(!contributor.has(Capability::MemberManage));
         assert!(!contributor.has(Capability::LspControl));

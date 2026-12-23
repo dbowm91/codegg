@@ -1,4 +1,4 @@
-//! Team collaboration M001 — HTTP authorization convergence.
+//! HTTP authorization convergence.
 //!
 //! Adversarial multi-principal suite proving that every authenticated HTTP
 //! compatibility route converges on the canonical authorization service.
@@ -578,7 +578,7 @@ async fn pending_control_ids_do_not_leak_across_projects() {
     let fx = fixture().await;
     let session_a = create_session_as(&fx, &fx.owner_a, &fx.project_a, &fx.workspace_a).await;
 
-    // M004 (ADR-0007, accepted): control responses narrow to the
+    // Control responses narrow to the
     // active-turn controller lease — no lease means no one may respond
     // until an explicit recovery takeover. The pending items below
     // therefore carry their owning turn and the owner holds the matching

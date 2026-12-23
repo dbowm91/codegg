@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use tokio::sync::{mpsc, watch, RwLock};
 
-use codegg_core::workspace::WorkspaceId;
+use codegg_core::workspace::{WorkspaceId, WorkspaceTarget};
 use codegg_protocol::projection::dto::AgentTreeNodeProjection;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,7 +24,11 @@ pub enum RuntimeSessionStatus {
 pub struct SessionRuntime {
     pub session_id: String,
     pub workspace_id: WorkspaceId,
+    /// Local workspace root. Empty for a remote workspace; the remote target
+    /// is carried by `target`.
     pub workspace_root: PathBuf,
+    /// Execution target of the bound workspace.
+    pub target: WorkspaceTarget,
     /// Compatibility projection of the session's stored `project_id`.
     /// Pre-Phase-2 clients and CLI output still read this. New code
     /// should prefer `workspace_id`.
@@ -32,7 +36,7 @@ pub struct SessionRuntime {
     /// Compatibility projection of the session's stored `directory`. This
     /// is always equal to `workspace_root` for sessions created or
     /// rebound through `WorkspaceRegistry`. May differ for legacy
-    /// sessions whose directory no longer exists on disk.
+    /// sessions whose directory is missing from disk.
     pub directory: PathBuf,
     pub status: RwLock<RuntimeSessionStatus>,
     pub selected_model: RwLock<Option<String>>,
@@ -48,7 +52,7 @@ pub struct SessionRuntime {
     /// starts empty after daemon restart, so dead workers cannot reappear live.
     pub subagents: RwLock<std::collections::HashMap<String, AgentTreeNodeProjection>>,
     pub subagent_overflow: AtomicUsize,
-    /// C002 (ADR-0060): a pending compaction request for this session.
+    /// A pending compaction request for this session.
     ///
     /// Shared with the turn's loop, so a request that arrives mid-turn
     /// reaches it; spent when the daemon attempts the compaction.
@@ -84,6 +88,27 @@ pub struct SessionRuntimeSnapshot {
 }
 
 impl SessionRuntime {
+    pub fn is_remote(&self) -> bool {
+        !self.target.is_local()
+    }
+
+    /// Local workspace root when this runtime is bound to a local workspace.
+    /// Remote runtimes return `None` so callers never join or scan a local path.
+    pub fn local_workspace_root(&self) -> Option<&std::path::Path> {
+        self.target
+            .is_local()
+            .then_some(self.workspace_root.as_path())
+    }
+
+    /// Display/compatibility directory text: local root for local runtimes,
+    /// target root text for remote runtimes.
+    pub fn display_directory(&self) -> String {
+        match &self.target {
+            WorkspaceTarget::Local => self.directory.to_string_lossy().into_owned(),
+            WorkspaceTarget::Ssh { root, .. } => root.as_str().to_owned(),
+        }
+    }
+
     /// Capture a best-effort snapshot of the lock-protected runtime fields.
     ///
     /// See [`SessionRuntimeSnapshot`] for the consistency contract.
@@ -120,7 +145,7 @@ pub struct TurnHandle {
     /// Immutable runtime-asset identity captured when this turn started.
     pub asset_pin:
         Option<std::sync::Arc<std::sync::Mutex<crate::agent::asset_snapshot::RuntimeAssetPin>>>,
-    /// M004 controller lease (ADR-0007): principal that submitted the
+    /// Controller lease (ADR-0007): principal that submitted the
     /// turn plus originating client and lease revision. `None` means no
     /// controller is tracked (pool-less legacy path still gates on the
     /// in-memory principal when present; durable daemons always set it).
@@ -161,6 +186,27 @@ impl SessionRuntimeRegistry {
         project_id: String,
         directory: PathBuf,
     ) -> std::sync::Arc<SessionRuntime> {
+        self.get_or_create_with_target(
+            session_id,
+            workspace_id,
+            workspace_root,
+            WorkspaceTarget::Local,
+            project_id,
+            directory,
+        )
+    }
+
+    /// Construct a workspace-bound runtime with an explicit execution target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_or_create_with_target(
+        &self,
+        session_id: &str,
+        workspace_id: WorkspaceId,
+        workspace_root: PathBuf,
+        target: WorkspaceTarget,
+        project_id: String,
+        directory: PathBuf,
+    ) -> std::sync::Arc<SessionRuntime> {
         let key = session_id.to_string();
         if let Some(existing) = self.sessions.get(&key) {
             return existing.clone();
@@ -169,6 +215,7 @@ impl SessionRuntimeRegistry {
             session_id: session_id.to_string(),
             workspace_id,
             workspace_root,
+            target,
             project_id,
             directory,
             status: RwLock::new(RuntimeSessionStatus::Idle),

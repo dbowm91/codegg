@@ -164,10 +164,7 @@ pub struct AgentRunTranscriptPage {
     pub total_entries: i64,
 }
 
-/// The read result for one run. [`AgentRunTranscriptRead::Absent`] is a
-/// **typed** "no transcript recorded", not an empty transcript: a run
-/// recorded before this milestone has no transcript, and a caller must be
-/// able to tell that apart from a transcript that exists and holds nothing.
+/// Distinguishes a run with no recorded transcript from a present, empty transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentRunTranscriptRead {
     /// No transcript was ever recorded for this run.
@@ -1098,6 +1095,7 @@ mod tests {
             run_id: run_id.clone(),
             status: crate::run_result::AgentRunResultStatus::Succeeded,
             summary: "the recorded result".into(),
+            peer_fenced_response_aborted: false,
             worktree_id: None,
             base_commit: None,
             result_commit: None,

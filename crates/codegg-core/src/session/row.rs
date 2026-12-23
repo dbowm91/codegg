@@ -28,6 +28,7 @@ pub struct SessionRow {
     pub selected_model_id: Option<String>,
     pub agent: Option<String>,
     pub model: Option<String>,
+    pub origin: String,
     pub time_created: i64,
     pub time_updated: i64,
     pub time_compacting: Option<i64>,
@@ -90,6 +91,7 @@ impl From<SessionRow> for Session {
             selected_model_id: r.selected_model_id,
             agent: r.agent,
             model: r.model,
+            origin: super::models::SessionOrigin::from_stored(&r.origin),
             time_created: r.time_created,
             time_updated: r.time_updated,
             time_compacting: r.time_compacting,
@@ -150,9 +152,13 @@ impl From<PartRow> for message::Part {
 #[derive(sqlx::FromRow)]
 pub struct TodoRow {
     pub session_id: String,
+    pub id: String,
     pub content: String,
     pub status: String,
     pub priority: String,
+    pub blocker: Option<String>,
+    pub plan_ref_json: Option<String>,
+    pub plan_digest: Option<String>,
     pub position: i64,
     pub time_created: i64,
     pub time_updated: i64,
@@ -162,9 +168,13 @@ impl From<TodoRow> for TodoItem {
     fn from(r: TodoRow) -> Self {
         Self {
             session_id: r.session_id,
+            id: Some(r.id),
             content: r.content,
             status: r.status,
             priority: r.priority,
+            blocker: r.blocker,
+            plan_ref_json: r.plan_ref_json,
+            plan_digest: r.plan_digest,
             position: r.position,
             time_created: r.time_created,
             time_updated: r.time_updated,

@@ -1,29 +1,11 @@
-//! Regression tests for the TUI usability fixes.
-//!
-//! Covers four independent defects that all made the terminal hard to use:
-//!
-//! 1. The main pane had no bottom border, so it read as an open-ended window
-//!    next to the fully-bordered sidebar.
-//! 2. The slash-command completion popup was pinned to 40 columns, clipping
-//!    descriptions, and its selected row resolved its foreground against the
-//!    popup background instead of the selection fill — on themes whose accent
-//!    and selection sit at the same luminance the highlighted row rendered as
-//!    an unreadable block.
-//! 3. Mouse reporting suppressed the terminal's own drag-select, so rendered
-//!    output could not be copied at all.
-//!
-//! The `/sessions` stale-clone regression is covered in-crate in
-//! `crates/codegg-tui/src/commands/sessions.rs`, because the reload entry point is
-//! crate-private.
-//!
-//! Plus: `/connections` accepted destructive lifecycle keys while showing
-//! only the "Loading connections and models…" placeholder.
+//! TUI contracts for rendering, completion, selection, session refresh, and prompt submission.
 
 use codegg_tui::app::state::session::GitSidebarInfo;
 use codegg_tui::app::App;
 use codegg_tui::components::component::Component;
 use codegg_tui::components::dialogs::connection_selection::ConnectionSelectionDialog;
 use codegg_tui::components::messages::MsgPart;
+use codegg_tui::components::session_sections::SessionPanelSelection;
 use codegg_tui::panels::SidePanelId;
 use codegg_tui::selection::{extract, TextSelection};
 use ratatui::backend::TestBackend;
@@ -159,7 +141,7 @@ fn bottom_border_survives_the_tiny_terminal_degrades() {
 fn completion_popup_is_wide_enough_for_descriptions() {
     let mut app = test_app();
     app.ui_state.sidebar_visible = true;
-    // A long description is exactly what used to be clipped away.
+    // The full description remains visible at this terminal width.
     let long = "Show the aggregated token and cost usage breakdown for this session";
     app.prompt_state.file_completions =
         vec![codegg_tui::components::completion_overlay::CompletionItem {
@@ -202,16 +184,15 @@ fn selected_completion_row_is_readable_on_the_selection_fill() {
         secondary: ratatui::style::Color::Rgb(26, 30, 37),
         success: ratatui::style::Color::Rgb(0, 255, 0),
         warning: ratatui::style::Color::Rgb(255, 255, 0),
+        changed: ratatui::style::Color::Rgb(255, 255, 0),
         error: ratatui::style::Color::Rgb(255, 0, 0),
         muted: ratatui::style::Color::Rgb(26, 30, 37),
         border: ratatui::style::Color::Rgb(46, 60, 73),
         selection: ratatui::style::Color::Rgb(26, 30, 37),
         selection_dim: ratatui::style::Color::Rgb(26, 30, 37),
-        // Derived on the same rule the importers use, so this hostile palette
-        // gets the real answer rather than a hand-picked one: `foreground`
-        // (220,220,225) reads on the near-black selection fill. Previously the
-        // row was painted `primary`, which here is the fill itself — this
-        // fixture is the same defect the derived token retires.
+        // Derived by the importer rule, this hostile palette tests the actual
+        // result: `foreground` (220,220,225) contrasts with the near-black
+        // selection fill, unlike `primary`, which matches the fill.
         selection_text: ratatui::style::Color::Rgb(220, 220, 225),
         accent_text: ratatui::style::Color::Rgb(220, 220, 225),
         alternate_bg: ratatui::style::Color::Rgb(13, 15, 20),
@@ -699,9 +680,9 @@ fn connections_legend_documents_delete_and_the_blocked_purge_finish() {
         })
         .collect();
 
-    // The dialog's outer bottom border owns the final row, so the legend is
-    // the row above it and the error row the one above that.
-    let legend = &rows[rows.len() - 2];
+    // The lifecycle legend rides the box's bottom edge, so it is the final
+    // row; the error row sits above it with the box's own interior between.
+    let legend = &rows[rows.len() - 1];
     assert!(
         legend.contains("d delete"),
         "`d` must stay discoverable: {legend}"
@@ -873,22 +854,125 @@ fn completion_popup_scrolls_so_the_selection_stays_visible() {
 
 #[test]
 fn live_activity_line_reports_what_the_model_is_doing() {
+    use codegg_tui::components::messages::ActivityPhase;
+    use codegg_tui::components::spinner::thinking_phrase;
+    use std::time::Duration;
+
     let mut app = app_with_chat();
     app.messages_state
         .messages
-        .begin_activity(codegg_tui::components::messages::ActivityPhase::Thinking);
+        .add_streaming_token("partial streamed reply");
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::Thinking);
+    let first_phrase = thinking_phrase(Duration::ZERO, 0);
+    let next_phrase = thinking_phrase(Duration::ZERO, 1);
+    assert_ne!(
+        first_phrase, next_phrase,
+        "precondition: a phase seed changes the phrase"
+    );
     let buf = render_to_buffer(&mut app, 100, 30);
     let text = buffer_text(&buf);
     assert!(
-        text.contains("thinking"),
+        text.contains(first_phrase),
         "the chat area must show what the model is doing:\n{text}"
+    );
+    let streamed_at = text
+        .find("partial streamed reply")
+        .expect("the streamed assistant text is painted");
+    let spinner_at = text
+        .find(&format!("{first_phrase} 0s"))
+        .expect("the spinner phrase is painted beside its elapsed time");
+    assert!(
+        spinner_at > streamed_at,
+        "the thinking spinner must sit below the streamed text:\n{text}"
+    );
+
+    // A phase transition changes the phrase at once and still draws the glyph
+    // and elapsed seconds at the shared cadence.
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::Writing);
+    let buf = render_to_buffer(&mut app, 100, 30);
+    let text = buffer_text(&buf);
+    assert!(
+        text.contains(next_phrase),
+        "a phase transition must change the thinking phrase:\n{text}"
+    );
+
+    // Phase-accurate states keep their exact labels rather than a mood phrase.
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::WaitingForApproval {
+            tool: "bash".into(),
+        });
+    let wait_text = buffer_text(&render_to_buffer(&mut app, 100, 30));
+    assert!(
+        wait_text.contains("awaiting your approval · bash"),
+        "approval wait keeps its exact label:\n{wait_text}"
+    );
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::Retrying {
+            attempt: 2,
+            total: 3,
+            class: "rate_limit".into(),
+        });
+    let retry_text = buffer_text(&render_to_buffer(&mut app, 100, 30));
+    assert!(
+        retry_text.contains("retrying 2/3 · rate_limit"),
+        "retry backoff keeps its exact label:\n{retry_text}"
+    );
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::RunningTool {
+            name: "bash".into(),
+            summary: String::new(),
+        });
+    let tool_text = buffer_text(&render_to_buffer(&mut app, 100, 30));
+    assert!(
+        tool_text.contains("running bash"),
+        "a running tool keeps its exact label:\n{tool_text}"
+    );
+
+    // A full transcript must not clip the activity line off the bottom row.
+    app.messages_state.messages.end_activity();
+    for index in 0..30 {
+        app.messages_state
+            .messages
+            .add_user_message(format!("filler row {index}"), None);
+    }
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::Thinking);
+    let buf = render_to_buffer(&mut app, 100, 30);
+    let viewport = app.frame_plan.viewport;
+    let last_row: String = (viewport.x..viewport.x + viewport.width)
+        .map(|x| buf[(x, viewport.y + viewport.height - 1)].symbol())
+        .collect::<Vec<_>>()
+        .join("");
+    assert!(
+        last_row.contains(first_phrase),
+        "the activity line must stay visible at the bottom of a full viewport: {last_row:?}"
     );
 
     app.messages_state.messages.end_activity();
     let buf = render_to_buffer(&mut app, 100, 30);
+    let text = buffer_text(&buf);
     assert!(
-        !buffer_text(&buf).contains("thinking 0s"),
-        "the indicator must clear when the agent goes idle"
+        !text.contains("thinking 0s")
+            && !text.contains("awaiting your approval")
+            && !text.contains("running bash"),
+        "the indicator must clear when the agent goes idle:\n{text}"
+    );
+    // A new turn resets the phrase seed to the opening phrase.
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::Thinking);
+    let reset_text = buffer_text(&render_to_buffer(&mut app, 100, 30));
+    assert!(
+        reset_text.contains(first_phrase),
+        "a new turn reopens on the first thinking phrase:\n{reset_text}"
     );
 }
 
@@ -951,12 +1035,10 @@ fn clicking_a_thinking_message_expands_it() {
 
 #[test]
 fn sidebar_distinguishes_loading_failure_and_absence() {
-    // `App::render_sidebar` recomputes the git state from
-    // `session_state.git_sidebar` on every frame, so driving the widget
-    // directly is the only way to assert each of the three states without a
-    // full probe running underneath.
+    // One phase per sentence; the last phase drives the real probe.
     let theme = Arc::new(test_app().ui_state.theme.as_ref().clone());
     let mut sidebar = codegg_tui::components::sidebar::SidebarWidget::new(theme);
+    sidebar.set_sections(SessionPanelSelection::from_ids(&["git".to_string()]));
 
     let render = |s: &codegg_tui::components::sidebar::SidebarWidget| -> String {
         let backend = TestBackend::new(40, 40);
@@ -995,18 +1077,183 @@ fn sidebar_distinguishes_loading_failure_and_absence() {
     sidebar.set_git_status(false, None);
     let text = render(&sidebar);
     assert!(
-        text.contains("not a git repo"),
-        "only a clean probe with no repository may say so:\n{text}"
+        text.contains("git: not checked"),
+        "a probe that has reported nothing must say it has not checked:\n{text}"
+    );
+    assert!(
+        !text.contains("not a git repo"),
+        "no state may claim the repository is absent:\n{text}"
+    );
+
+    sidebar.set_git_repository_absent(true);
+    let text = render(&sidebar);
+    assert!(text.contains("git: not a git repo"), "{text}");
+
+    // Phase 4 drives the probe and reads the painted frame: only it fails if
+    // `populate_session_panel` stops supplying the state (architecture/tui.md).
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime");
+    let (in_flight, repo_dir, after_probe, absent_probe_frame) = runtime.block_on(async {
+        let repo = tempfile::tempdir().expect("a repository directory");
+        let init = std::process::Command::new("git")
+            .args(["init", "--initial-branch=codegg-c002-probe"])
+            .arg(repo.path())
+            .output()
+            .expect("git init must run");
+        assert!(
+            init.status.success(),
+            "git init failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        let canonical_repo = repo
+            .path()
+            .canonicalize()
+            .expect("repository path must canonicalize");
+        let canonical_repo_display = canonical_repo.to_string_lossy().into_owned();
+
+        let mut app = App::new_for_testing(repo.path().display().to_string());
+        // `git` is off by default; select it so the wiring is observable.
+        app.sidebar
+            .set_sections(SessionPanelSelection::from_ids(&["git".to_string()]));
+        app.ensure_tui_cmd_channel();
+        assert!(app.session_state.session.is_none());
+        assert_eq!(
+            app.active_workspace_root().as_deref(),
+            Some(canonical_repo.as_path()),
+            "a sessionless probe must use the active tab workspace root"
+        );
+        assert!(
+            app.session_state.git_sidebar.loading,
+            "a sessionless launch must arm the git probe"
+        );
+        let in_flight = buffer_text(&render_to_buffer(&mut app, 120, 40));
+
+        let mut rx = app.tui_cmd_rx.take().expect("the command channel");
+        // The channel is shared; skip completions that are not the probe's.
+        let (root, branch, error, generation) =
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match rx.recv().await {
+                        Some(codegg_tui::app::TuiCommand::GitSidebarRefreshFinished {
+                            root,
+                            branch,
+                            error,
+                            generation,
+                            ..
+                        }) => break (root, branch, error, generation),
+                        Some(_) => continue,
+                        None => panic!("the command channel closed before the probe finished"),
+                    }
+                }
+            })
+            .await
+            .expect("the git probe must complete");
+        assert!(
+            error.is_none(),
+            "a probe in a real repository must not report a failure: {error:?}"
+        );
+        assert_eq!(
+            generation, app.session_state.git_sidebar.generation,
+            "the completion must be the generation the sidebar is waiting for"
+        );
+        assert_eq!(
+            root.as_deref(),
+            Some(canonical_repo_display.as_str()),
+            "the probe must find the repository it was pointed at"
+        );
+        let applied = app.session_state.git_sidebar.apply_refresh(
+            generation,
+            GitSidebarInfo {
+                root,
+                branch,
+                ..Default::default()
+            },
+        );
+        assert!(applied, "a current completion must apply to the cache");
+        let after_probe = buffer_text(&render_to_buffer(&mut app, 120, 40));
+
+        let absent_dir = tempfile::tempdir().expect("a non-repository directory");
+        let mut absent_app = App::new_for_testing(absent_dir.path().display().to_string());
+        absent_app
+            .sidebar
+            .set_sections(SessionPanelSelection::from_ids(&["git".to_string()]));
+        absent_app.ensure_tui_cmd_channel();
+        assert!(absent_app.session_state.session.is_none());
+        assert!(
+            absent_app.session_state.git_sidebar.loading,
+            "the sessionless launch must probe the non-repository workspace"
+        );
+        let mut absent_rx = absent_app.tui_cmd_rx.take().expect("the command channel");
+        let (absent_root, absent_branch, absent_error, absent_generation) =
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match absent_rx.recv().await {
+                        Some(codegg_tui::app::TuiCommand::GitSidebarRefreshFinished {
+                            root,
+                            branch,
+                            error,
+                            generation,
+                            ..
+                        }) => break (root, branch, error, generation),
+                        Some(_) => continue,
+                        None => panic!("the command channel closed before the probe finished"),
+                    }
+                }
+            })
+            .await
+            .expect("the absent-repository probe must complete");
+        assert!(absent_root.is_none(), "absence has no repository root");
+        assert!(absent_error.is_none(), "absence is not a probe failure");
+        assert_eq!(
+            absent_generation, absent_app.session_state.git_sidebar.generation,
+            "the absence completion must be current"
+        );
+        let applied = absent_app.session_state.git_sidebar.apply_refresh(
+            absent_generation,
+            GitSidebarInfo {
+                root: absent_root,
+                branch: absent_branch,
+                ..Default::default()
+            },
+        );
+        assert!(
+            applied,
+            "a current absence completion must apply to the cache"
+        );
+        absent_app.sidebar.set_git_repository_absent(true);
+        let absent_probe_frame = buffer_text(&render_to_buffer(&mut absent_app, 120, 40));
+        (in_flight, repo, after_probe, absent_probe_frame)
+    });
+    let repo_path = repo_dir.path().to_string_lossy().into_owned();
+    assert!(
+        in_flight.contains("checking git"),
+        "the populator must carry the in-flight probe to the panel:\n{in_flight}"
+    );
+    assert!(
+        !in_flight.contains("not a git repo"),
+        "an in-flight probe must not be painted as an absent repository:\n{in_flight}"
+    );
+    assert!(
+        after_probe.contains("branch: "),
+        "the populator must carry the probed result for {repo_path} to the panel; \
+         an unpopulated panel falls back to 'git: not checked':\n{after_probe}"
+    );
+    assert!(
+        !after_probe.contains("not a git repo"),
+        "a probed repository must never render as an absent one:\n{after_probe}"
+    );
+    assert!(
+        absent_probe_frame.contains("git: not a git repo"),
+        "a successful no-repository probe must render its distinct negative result:\n{absent_probe_frame}"
     );
 }
 
 #[tokio::test]
 async fn a_session_bound_before_the_command_channel_still_refreshes_git() {
-    // Startup order regression: `main` used to call `set_session` (whose tail
-    // is `start_refresh_git_sidebar`) before `ensure_tui_cmd_channel`. The
-    // probe found a `None` sender, `spawn_registered_tui_task` returned `None`,
-    // and the work was dropped with no diagnostic — leaving `branch` at `None`
-    // so the sidebar read "not a git repo" for the life of the process.
+    // Binding the session before the TUI command channel is ready still
+    // schedules the Git sidebar refresh once the channel is available.
     let mut app = test_app();
     app.session_state.session = Some(codegg::session::Session {
         id: "s1".to_string(),
@@ -1026,7 +1273,7 @@ async fn a_session_bound_before_the_command_channel_still_refreshes_git() {
         app.session_state.git_sidebar.loading,
         "installing the command channel must re-issue the git probe that was \
          dropped while no sender existed; otherwise the sidebar is stuck at its \
-         default and renders 'not a git repo'"
+         default and renders 'git: not checked'"
     );
     assert!(
         app.session_state.git_sidebar.error.is_none(),
@@ -1140,9 +1387,8 @@ fn contention_keeps_the_running_turn_and_gives_the_prompt_back() {
     assert!(!app.prompt_state.pending_send);
 }
 
-/// A submit with no core client and no session has no carrier at all. Both
-/// used to `return` silently, leaving the session on `Working` for a turn that
-/// was never attempted.
+/// Without a core client or session, a submit has no carrier and reports the
+/// failure instead of leaving the session marked Working.
 #[test]
 fn a_submit_with_nothing_to_carry_it_reports_instead_of_returning_silently() {
     let mut app = test_app();

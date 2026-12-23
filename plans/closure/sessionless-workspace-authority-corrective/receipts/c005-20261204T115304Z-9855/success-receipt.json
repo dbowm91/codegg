@@ -1,0 +1,64 @@
+{
+  "verdict": "success",
+  "recorded_at": "2026-12-04T12:08:26Z",
+  "run_dir": "plans/closure/sessionless-workspace-authority-corrective/receipts/c005-20261204T115304Z-9855",
+  "identity": {
+    "session_id": "ff013260-7725-499a-98f8-bf9c6ca44de0",
+    "submission_id": "2f4eac1b-57ec-4972-baab-b9c76c585936",
+    "turn_id": "turn-840ea0b5-d0b7-40c2-bd36-75259e45de5c",
+    "turn_status": "completed"
+  },
+  "submitted_turn": {
+    "prompt": "Please reply with the stream content exactly.",
+    "assistant_text": "C005_SAVED_TRANSCRIPT_OK",
+    "durable_messages_before_close": 2,
+    "first_tui_process_exited": true,
+    "graceful_close_arm_observed": true
+  },
+  "first_reopen_capture": {
+    "classification": "invalid_success_capture",
+    "expect_finished_at": "2026-12-04T11:53:07.369879Z",
+    "expect_matched": "sidebar session title, not transcript body",
+    "screenshot_started_at": "2026-12-04T11:53:07.370045Z",
+    "reopened_load_rows_returned_at": "2026-12-04T11:53:07.401379Z",
+    "original_frame": "frame-after-reopen.txt",
+    "original_frame_showed_empty_state": true,
+    "corrected_classification_receipt": "receipt.json"
+  },
+  "verified_reopen": {
+    "tui_test_session": "c005-confirmed-9855",
+    "app_load_request_id": 1,
+    "session_id": "ff013260-7725-499a-98f8-bf9c6ca44de0",
+    "load_started_at": "2026-12-04T12:06:18.587474Z",
+    "daemon_wire_count": 2,
+    "registered_task_finished_at": "2026-12-04T12:06:18.671202Z",
+    "apply_log_at": "2026-12-04T12:06:18.671270Z",
+    "applied_message_count": 2,
+    "wait_assertion": "tui-test --session c005-confirmed-9855 expect text --not 'No messages yet. Type a prompt to begin.' --timeout 45000",
+    "wait_assertion_exit_code": 0,
+    "frame_capture_exit_code": 0,
+    "text_capture_exit_code": 0,
+    "empty_state_visible": false,
+    "transcript_visible": [
+      "Please reply with the stream content exactly.",
+      "C005_SAVED_TRANSCRIPT_OK"
+    ],
+    "visible_marker_locations": [
+      {
+        "region": "main transcript body",
+        "row": 2,
+        "start_column": 1,
+        "end_column": 25
+      },
+      {
+        "region": "sidebar session title",
+        "row": 1,
+        "start_column": 91,
+        "end_column": 115
+      }
+    ],
+    "frame_svg": "frame-after-reopen-confirmed.svg",
+    "frame_text": "frame-after-reopen-confirmed.txt"
+  },
+  "provider": "loopback-only deterministic OpenAI-compatible stub; no external provider or credential"
+}

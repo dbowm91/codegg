@@ -1,6 +1,6 @@
-//! M013 checkpoint restoration and replay fingerprint tests.
+//! Checkpoint restoration and replay fingerprint tests.
 //!
-//! Covers closure criteria related to F06 / F1-F5:
+//! Verifies replay identity and recovery behavior:
 //! - F1: Versioned replay identity binds all safety-gated fields.
 //! - F2: Restore checkpoint — interpreter resumes at correct instruction.
 //! - F3: Deadline authority — original deadline is preserved across restart.
@@ -14,7 +14,7 @@ use codegg_core::tool_program::{
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-/// Helper to build a ReplayFingerprint with all M013-F1 fields populated.
+/// Helper to build a ReplayFingerprint with all fields populated.
 fn make_fingerprint(
     authority_digest: &str,
     source_digest: &str,
@@ -65,7 +65,7 @@ fn compile_one_call_program() -> IrProgram {
 }
 
 /// A broker that counts how many times execute_call is invoked.
-/// Used to prove that replay does not physically re-execute.
+/// Counts broker calls so tests can assert replay does not execute a call again.
 struct CountingBroker {
     call_count: Arc<AtomicUsize>,
 }

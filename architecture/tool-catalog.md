@@ -49,6 +49,8 @@ An ordinary session: `ToolRegistryOptions::default()` with a resolved workspace 
 | `apply_patch` | Mutating | non_idempotent | no | visible |
 | `bash` | ShellExec | non_idempotent | no | visible |
 | `batch_fetch` | ReadOnly | non_idempotent | yes | visible |
+| `browser` | ReadOnly | non_idempotent | no | visible |
+| `browser_act` | Mutating | non_idempotent | no | visible |
 | `ci_watch` | ShellExec | non_idempotent | no | visible |
 | `codesearch` | ReadOnly | non_idempotent | yes | hidden (declared disclosure state is `hidden`) |
 | `command_preflight` | ReadOnly | read_only | no | visible |
@@ -99,6 +101,7 @@ An ordinary session: `ToolRegistryOptions::default()` with a resolved workspace 
 | `text_inspect` | ReadOnly | read_only | yes | visible |
 | `text_replace_check` | ReadOnly | read_only | no | visible |
 | `text_security_inspect` | ReadOnly | read_only | no | visible |
+| `todoread` | ReadOnly | non_idempotent | no | visible |
 | `todowrite` | SafeMutating | non_idempotent | no | visible |
 | `tool_program` | ReadOnly | read_only | yes | visible |
 | `tool_search` | ReadOnly | non_idempotent | no | visible |
@@ -128,6 +131,7 @@ Plan mode's advertised surface: the same registry narrowed to the disclosure own
 | `read` | ReadOnly | read_only | no | visible |
 | `repo_search` | ReadOnly | read_only | no | visible |
 | `skill` | ReadOnly | non_idempotent | no | visible |
+| `todoread` | ReadOnly | non_idempotent | no | visible |
 | `todowrite` | SafeMutating | non_idempotent | no | visible |
 | `tool_search` | ReadOnly | non_idempotent | no | visible |
 | `webfetch` | ReadOnly | non_idempotent | no | visible |
@@ -151,6 +155,8 @@ The same session with the `lsp` and `security` domains configured as `disabled` 
 | `apply_patch` | Mutating | non_idempotent | no | visible |
 | `bash` | ShellExec | non_idempotent | no | visible |
 | `batch_fetch` | ReadOnly | non_idempotent | yes | visible |
+| `browser` | ReadOnly | non_idempotent | no | visible |
+| `browser_act` | Mutating | non_idempotent | no | visible |
 | `ci_watch` | ShellExec | non_idempotent | no | visible |
 | `codesearch` | ReadOnly | non_idempotent | yes | hidden (declared disclosure state is `hidden`) |
 | `command_preflight` | ReadOnly | read_only | no | visible |
@@ -201,6 +207,7 @@ The same session with the `lsp` and `security` domains configured as `disabled` 
 | `text_inspect` | ReadOnly | read_only | yes | visible |
 | `text_replace_check` | ReadOnly | read_only | no | visible |
 | `text_security_inspect` | ReadOnly | read_only | no | visible |
+| `todoread` | ReadOnly | non_idempotent | no | visible |
 | `todowrite` | SafeMutating | non_idempotent | no | visible |
 | `tool_program` | ReadOnly | read_only | yes | visible |
 | `tool_search` | ReadOnly | non_idempotent | no | visible |
@@ -212,7 +219,7 @@ The same session with the `lsp` and `security` domains configured as `disabled` 
 | `websearch` | ReadOnly | non_idempotent | no | visible |
 | `write` | Mutating | non_idempotent | no | visible |
 
-144 rows across 4 surfaces, 12 of them hidden.
+151 rows across 4 surfaces, 12 of them hidden.
 
 ## Non-claims
 

@@ -1,0 +1,669 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ●                                                                                                  │    Keeping AGENTS.md, READ…║
+│Ask anything…                                                                                                          │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ working   workspace  build  default  interactive · workspace-write                                              ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ●                                                                                                  │    Keeping AGENTS.md, READ…║
+│Ask anything…                                                                                                          │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ working   workspace  build  default  interactive · workspace-write                                              ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ●                                                                                                  │    Keeping AGENTS.md, READ…║
+│Ask anything…                                                                                                          │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ working   workspace  build  default  interactive · workspace-write                                              ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ✗                                                                                                  │    Keeping AGENTS.md, READ…║
+│Reply with the marker only./connect                                                                                    │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ error   workspace  build  default  interactive · workspace-write                                                ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ✗                                                                                                  │    Keeping AGENTS.md, READ…║
+│Reply with the marker only./connect                                                                                    │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ error   workspace  build  default  interactive · workspace-write                                                ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ✗                                                                                                  │    Keeping AGENTS.md, READ…║
+│Reply with the marker only./connect                                                                                    │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ error   workspace  build  default  interactive · workspace-write                                                ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ✗                                                                                                  │    Keeping AGENTS.md, READ…║
+│Reply with the marker only./connect                                                                                    │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ error   workspace  build  default  interactive · workspace-write                                                ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ✗                                                                                                  │    Keeping AGENTS.md, READ…║
+│Reply with the marker only./connect                                                                                    │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ error   workspace  build  default  interactive · workspace-write                                                ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ✗                                                                                                  │    Keeping AGENTS.md, READ…║
+│Reply with the marker only./connect                                                                                    │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ error   workspace  build  default  interactive · workspace-write                                                ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ✗                                                                                                  │    Keeping AGENTS.md, READ…║
+│Reply with the marker only./connect                                                                                    │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ error   workspace  build  default  interactive · workspace-write                                                ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ✗                                                                                                  │    Keeping AGENTS.md, READ…║
+│Reply with the marker only./connect                                                                                    │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ error   workspace  build  default  interactive · workspace-write                                                ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ✗                                                                                                  │    Keeping AGENTS.md, READ…║
+│Reply with the marker only./connect                                                                                    │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ error   workspace  build  default  interactive · workspace-write                                                ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ✗                                                                                                  │    Keeping AGENTS.md, READ…║
+│Reply with the marker only./connect                                                                                    │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ error   workspace  build  default  interactive · workspace-write                                                ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first        │Untitled            0ef694cf█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:51406/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                  –█
+│will confirm it                                                                                                        │SPEED (TURN)         – tok/s█
+││ Reply with the marker only.                                                                                          │–                           █
+││ Reply with the marker only./connect                                                                                  │avg – · peak – · out –      █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE        –% hit · idle –█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   █
+│                                                                                                                       │                            █
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[INS] [build][LLM]  ✗                                                                                                  │    Keeping AGENTS.md, READ…║
+│Reply with the marker only./connect                                                                                    │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ error   workspace  build  default  interactive · workspace-write                                                ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║

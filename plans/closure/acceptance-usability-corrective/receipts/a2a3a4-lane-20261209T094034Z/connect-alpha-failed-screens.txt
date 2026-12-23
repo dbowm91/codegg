@@ -1,0 +1,957 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 0s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 0s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Ask anything…                                                                                                          │    Core facade and transpo…║
+│                                                                                                                       │[project] documentation     ║
+│ bg 1   workspace  build  default  interactive · workspace-write  tasks 1                                   ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 0s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 0s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Ask anything…                                                                                                          │    Core facade and transpo…║
+│                                                                                                                       │[project] documentation     ║
+│ bg 1   workspace  build  default  interactive · workspace-write  tasks 1                                   ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with the marker only. tag=warm                                                                                 │LANE_OK_warm        59aba588█
+│LANE_OK_warm                                                                                                           │gpt-4o-mini          default█
+│alpha connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first        │LAST TURN                 1s█
+│request will confirm it                                                                                                │CONTEXT            0% 5/128k█
+│beta connected on http://127.0.0.1:61724/v1 — catalog loaded (1 model); credential not yet verified, the first request │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│will confirm it                                                                                                        │                            █
+││ Reply with the marker only. tag=t1                                                                                   │SPEED (TURN)         – tok/s█
+│LANE_OK_warm                                                                                                           │–                           █
+││ Reply with the marker only. tag=t1/models                                                                            │avg – · peak – · out 2      █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2                                          │CACHE       –% hit · idle 1s█
+│LANE_OK_warm                                                                                                           │────────────────────────────█
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/models                                   │read – · write – · new –    █
+│LANE_OK_warmLANE_OK_warm                                                                                               │                            █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only. tag=t3 │[-]  Todos (0)              █
+│LANE_OK_warm                                                                                                           │  No todos                  █
+││ Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.        │                            █
+││ tag=t3/connect                                                                                                       │[-]  Subagents (0)          █
+│LANE_OK_warm                                                                                                           │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ ✗ agent_error: Provider 'gpt-4o-mini' not found. Please check your configuration. · Esc normal · type               │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ✗                                                                                                  │[project] core              ║
+│Reply with the marker only. tag=t1/modelsReply with the marker only. tag=t2/modelsReply with the marker only.          │    Core facade and transpo…║
+│tag=t3/connect                                                                                                         │[project] documentation     ║
+│ error   workspace  build  default  interactive · workspace-write                                           ↓45 ↑18 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║

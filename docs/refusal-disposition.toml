@@ -1,0 +1,1028 @@
+# Reviewed inventory of session/conversation/project warning and error toast sites.
+# Disposition explains the authority or data state named by each message.
+schema-version = 1
+allowed-constructors = ["toast.add", "toast.alert", "toast.error", "toast.info", "toast.success", "toast.warn", "toast.warning", "open_info_dialog", "show_short_or_info", "InfoDialog::new", "ConfirmDialog::new"]
+
+[[site]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "apply_shell_promotions_loaded"
+subject = "session"
+messages = ["Could not recover staged shell evidence for this session: {error}"]
+disposition = "data-state"
+rule = "Staged shell evidence could not be recovered for its identified session; this reports projection data, not a missing-session prerequisite."
+
+[[site]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "handle_remote_event"
+subject = "session"
+messages = ["Projection replay is missing session identity"]
+disposition = "data-state"
+rule = "Projection replay lacks the session identity needed to route its event; this is a protocol-data failure."
+
+[[site]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "load_initial_session_via_core"
+subject = "session"
+messages = ["Session created but could not be activated: {error}", "Session creation failed: unexpected daemon response", "Session creation failed: {}", "Session creation failed: {}: {}"]
+disposition = "data-state"
+rule = "Initial session creation or activation failed; this is lifecycle status, not a requirement to pre-bind a session."
+
+[[site]]
+path = "crates/codegg-tui/src/app/project_session.rs"
+symbol = "invalidate_pending_session_submit"
+subject = "session"
+messages = ["Session creation was interrupted"]
+disposition = "data-state"
+rule = "The prompt continuation was interrupted and requires an explicit retry; this is operation status, not a missing-session refusal."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "move_agent_file"
+subject = "session"
+messages = ["`{}` has no file this session can read"]
+disposition = "authorization"
+rule = "The file is not readable under the current session’s file-access authority."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/appearance.rs"
+symbol = "commit_session_panel_sections"
+subject = "session"
+messages = ["Session panel sections applied, but failed to save config: {error}"]
+disposition = "data-state"
+rule = "Session panel settings were applied in memory but config persistence failed; this is status, not a missing-session refusal."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/control.rs"
+symbol = "apply_control_loaded"
+subject = "session"
+messages = ["Session control requires a newer daemon (session_control.v1 unsupported)"]
+disposition = "data-state"
+rule = "The daemon lacks the session-control capability version; this is compatibility status, not session absence."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/control.rs"
+symbol = "report_control_unavailable"
+subject = "session"
+messages = ["Session control is unavailable for this session (not found or not authorized)"]
+disposition = "authorization"
+rule = "Not-found and not-authorized outcomes intentionally share one privacy-preserving response."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
+symbol = "apply_terminal_list_finished"
+subject = "project"
+messages = ["No interactive terminals in this project"]
+disposition = "data-state"
+rule = "The terminal list info box reports no interactive terminal processes exist for the selected project."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/observe.rs"
+symbol = "install_observed_snapshot"
+subject = "session"
+messages = ["Session projection snapshot could not be installed"]
+disposition = "removed"
+rule = "Removed: snapshot binding failures now return false and are reported through the observer error state instead of a standalone session-named toast."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/observe.rs"
+symbol = "report_observation_denied"
+subject = "session"
+messages = ["Session not found or not authorized for observation"]
+disposition = "authorization"
+rule = "Not-found and not-authorized observation outcomes intentionally share one response."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/presence.rs"
+symbol = "resolve_collaborator_project"
+subject = "project"
+messages = ["No project is selected."]
+disposition = "data-state"
+rule = "Collaborator lookup has no selected project target."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/presence.rs"
+symbol = "resolve_collaborator_project"
+subject = "project"
+messages = ["No project selected.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
+disposition = "data-state"
+rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/presence.rs"
+symbol = "resolve_collaborator_project"
+subject = "project"
+messages = ["Project tab limit reached ({})."]
+disposition = "TabCapacity"
+rule = "Opening the project tab was refused because the bounded project-tab collection is full."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/prompt.rs"
+symbol = "apply_prompt_session_failure"
+subject = "session"
+messages = ["Session creation failed: {error}"]
+disposition = "data-state"
+rule = "Prompt submission or session creation failed and the prompt is recoverable; this is operation state, not a pre-bind instruction."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "apply_new_session_started"
+subject = "session"
+messages = ["Could not start session: daemon returned no session", "Could not start session: {error}"]
+disposition = "data-state"
+rule = "Starting a session failed with a daemon error or an empty session payload; this reports operation status, not a missing-session prerequisite."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "request_remove_confirmation"
+subject = "session"
+messages = ["Remove repository {label}? Its sessions are archived; files and worktrees are not deleted. Add it again to restore."]
+disposition = "data-state"
+rule = "The confirmation states the consequence of removing a repository: its sessions are archived and can be restored by adding it again; it does not refuse a sessionless action."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "start_new_session"
+subject = "session"
+messages = ["Could not start session: Core unavailable — check daemon status with /doctor"]
+disposition = "data-state"
+rule = "The core client was unavailable so the new-session request could not be sent; this reports daemon availability, not a missing-session prerequisite."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "request_remote_add_confirmation"
+subject = "session"
+messages = ["Add {label} on {host_label} as a remote repository? Sessions start at the remote root."]
+disposition = "data-state"
+rule = "The confirmation states that sessions for a remote repository start at the remote root; it does not refuse a sessionless action."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "apply_new_session_created"
+subject = "session"
+messages = ["Failed to start a new session: {err}"]
+disposition = "data-state"
+rule = "New-session creation failed; this reports the failed operation rather than refusing a sessionless action."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "apply_session_activated"
+subject = "session"
+messages = ["Could not switch sessions: daemon returned no canonical checkout root", "Could not switch sessions: daemon returned no session", "Could not switch sessions: {error}"]
+disposition = "data-state"
+rule = "Activation reports missing canonical session/workspace data or a daemon error; it does not ask for a pre-existing session."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "apply_template_session_created"
+subject = "session"
+messages = ["Failed to create session from template: {}"]
+disposition = "data-state"
+rule = "Template-based session creation failed; this is operation status, not a session prerequisite."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "assign_session_from_dto"
+subject = "session"
+messages = ["Session update failed: {e}"]
+disposition = "data-state"
+rule = "The returned session DTO could not be converted, so the current state is preserved."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "dispatch_share"
+subject = "session"
+messages = ["Session store not available"]
+disposition = "data-state"
+rule = "The session store dependency is unavailable; this is service state, not a request to bind a session."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "start_activate_session"
+subject = "session"
+messages = ["Could not retain the pending session switch"]
+disposition = "data-state"
+rule = "The UI could not retain its async session-switch intent; this is local continuation state, not a session prerequisite."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "start_empty_cleanup"
+subject = "session"
+messages = ["Press C again to delete {count} empty session(s); the active session is kept"]
+disposition = "removed"
+rule = "Retired: the sessions dialog renders its armed empty-cleanup confirmation in place as a persistent surface."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "handle_shell_ask"
+subject = "session"
+messages = ["Observer sessions cannot submit shell output to a model"]
+disposition = "removed"
+rule = "The observer refusal now names the observer mode; the session-named copy is no longer emitted."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "handle_shell_include_inner"
+subject = "session"
+messages = ["Observer sessions cannot promote shell output into model context"]
+disposition = "removed"
+rule = "The refusal now names observer authority without attributing the restriction to session status."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "stage_local_shell_projection"
+subject = "session"
+messages = ["Observer sessions cannot stage shell output for model context"]
+disposition = "removed"
+rule = "The observer refusal now names the observer mode; the session-named copy is no longer emitted."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "submit_shell_ask_standalone"
+subject = "transport"
+messages = ["Cannot submit shell question: TUI command channel is unavailable", "Cannot submit shell question: no daemon connection and no remote channel; evidence remains in the composer"]
+disposition = "transport"
+rule = "The standalone path cannot submit without a daemon connection or remote channel; evidence remains in the composer."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/subagent_steer.rs"
+symbol = "dispatch_addressee_command"
+subject = "session"
+messages = ["No running subagent called {value} in this session."]
+disposition = "data-state"
+rule = "No running subagent matches the requested addressee within this session; this is target data, not sessionless gating."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "apply_task_session_focus"
+subject = "session"
+messages = ["Task session is no longer listed; refreshing tasks"]
+disposition = "data-state"
+rule = "The selected task session is no longer in the listing; the command refreshes task data."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "open_task_sheet_for_prompt"
+subject = "project"
+messages = ["No project selected.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
+disposition = "data-state"
+rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "open_task_sheet_for_prompt"
+subject = "project"
+messages = ["Project tab limit reached ({})."]
+disposition = "TabCapacity"
+rule = "Opening the project tab was refused because the bounded project-tab collection is full."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "open_task_view"
+subject = "project"
+messages = ["No project selected.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
+disposition = "data-state"
+rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "open_task_view"
+subject = "project"
+messages = ["Project tab limit reached ({})."]
+disposition = "TabCapacity"
+rule = "Opening the project tab was refused because the bounded project-tab collection is full."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "start_tasks_command"
+subject = "project"
+messages = ["No project selected.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
+disposition = "data-state"
+rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "start_tasks_command"
+subject = "project"
+messages = ["Project tab limit reached ({})."]
+disposition = "TabCapacity"
+rule = "Opening the project tab was refused because the bounded project-tab collection is full."
+
+[[site]]
+path = "crates/codegg-tui/src/runtime/app_events.rs"
+symbol = "handle_routed_event"
+subject = "session"
+messages = ["A question is waiting on a session that is not open in any tab."]
+disposition = "data-state"
+rule = "A permission event has no open tab route for its session; reopening the session supplies the required routing context."
+
+[[site]]
+path = "crates/codegg-tui/src/app/input.rs"
+symbol = "launch_placement"
+subject = "session"
+messages = ["No project is active — pick one before launching a session"]
+disposition = "data-state"
+rule = "Session launch has no project target; this names the missing project context, not a session requirement."
+
+[[site]]
+path = "crates/codegg-tui/src/app/input.rs"
+symbol = "process_msg"
+subject = "session"
+messages = ["Delete Session", "Delete Sessions", "Delete {} selected sessions? This cannot be undone.", "This session runs in the project's own root — it has no managed checkout to reuse"]
+disposition = "data-state"
+rule = "Confirmation copy identifies the selected rows and checkout reuse state; it is not a missing-session refusal."
+
+[[site]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "apply_shell_promotion_staged"
+subject = "session"
+messages = ["Redacted shell output staged by the session; it will be included once in the next accepted turn"]
+disposition = "data-state"
+rule = "This acknowledges a successful session-owned staging operation and its next-turn lifecycle."
+
+[[site]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "new_session"
+subject = "session"
+messages = ["New session — the first prompt creates it"]
+disposition = "binds-on-demand"
+rule = "The draft has no durable row yet; the first prompt creates the session on demand."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/observe.rs"
+symbol = "dispatch_observe"
+subject = "session"
+messages = ["Usage: /observe <session-id>"]
+disposition = "data-state"
+rule = "This usage line documents the target locator argument for observation; it does not require a pre-bound session."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/observe.rs"
+symbol = "start_observe"
+subject = "session"
+messages = ["Invalid session locator — observation not started", "Usage: /observe <session-id>"]
+disposition = "data-state"
+rule = "The usage message documents the target locator; invalid locators are target data, not a pre-bound session prerequisite."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/observe.rs"
+symbol = "dispatch_observe"
+subject = "project"
+messages = ["No project is selected."]
+disposition = "data-state"
+rule = "Observation has no selected project target; no project identity can be materialized without a selection."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/observe.rs"
+symbol = "dispatch_observe"
+subject = "project"
+messages = ["No project selected.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
+disposition = "data-state"
+rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/observe.rs"
+symbol = "dispatch_observe"
+subject = "project"
+messages = ["Project tab limit reached ({})."]
+disposition = "TabCapacity"
+rule = "Opening the project tab was refused because the bounded project-tab collection is full."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/project_picker.rs"
+symbol = "apply_project_deleted"
+subject = "session"
+messages = ["Project destroyed; {deleted_session_count} session{} permanently deleted"]
+disposition = "data-state"
+rule = "The completion reports the number of sessions removed with the project; it is a deletion result."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "apply_export_session_finished"
+subject = "session"
+messages = ["Session exported to clipboard"]
+disposition = "data-state"
+rule = "This is a success notification after export data was copied to the clipboard."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "dispatch_rename"
+subject = "session"
+messages = ["Use /sessions to rename - select and press Enter"]
+disposition = "data-state"
+rule = "The message documents the session-list selection workflow; it does not refuse an action for lack of a session."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "start_new_session"
+subject = "session"
+messages = ["New session — the first prompt creates it"]
+disposition = "binds-on-demand"
+rule = "The draft has no durable row yet; the first prompt creates the session on demand."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "apply_shell_ask_submitted"
+subject = "session"
+messages = ["Redacted shell output and question accepted for the session"]
+disposition = "data-state"
+rule = "This confirms the shell evidence and question were accepted for the addressed session."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "stage_remote_shell_projection"
+subject = "session"
+messages = ["Remote session cannot stage shell context separately; existing composer text was kept"]
+disposition = "data-state"
+rule = "Remote shell evidence is staged in the composer and awaits explicit submission to the remote target."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "submit_shell_ask_standalone"
+subject = "session"
+messages = ["Redacted shell question sent; remote session acceptance is pending"]
+disposition = "data-state"
+rule = "The standalone path reports a sent question while remote session acceptance remains pending."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "open_workspace_dashboard_inner"
+subject = "session"
+messages = ["Project view — j/k move, Enter reveal, n new session, i filter, Shift+X leaves"]
+disposition = "removed"
+rule = "Retired: the redundant project-view key-guide announcement was removed; the view title renders the key hints in place."
+
+[[site]]
+path = "crates/codegg-tui/src/runtime/command_dispatch.rs"
+symbol = "dispatch_tui_command"
+subject = "session"
+messages = ["No checkpoints for this session"]
+disposition = "data-state"
+rule = "The checkpoint listing completed with no checkpoint data for the addressed session."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agents.rs"
+symbol = "refresh_assets_for_session"
+subject = "session"
+messages = ["Cannot refresh assets without an attached session"]
+disposition = "removed"
+rule = "Asset refresh now uses project/workspace scope and accepts a sessionless trigger."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "start_run_rerun"
+subject = "session"
+messages = ["A bound session is required to rerun this run"]
+disposition = "removed"
+rule = "Rerun now defers through the session seam, which binds a session for the action."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "handle_shell_include"
+subject = "conversation"
+messages = ["Choose an existing conversation before promoting shell output; it remains private until then"]
+disposition = "removed"
+rule = "Shell promotion now routes through the session seam instead of requiring the user to choose an existing conversation first."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "submit_shell_ask_standalone"
+subject = "session"
+messages = ["Cannot submit shell question without a session connection; evidence remains in the composer"]
+disposition = "removed"
+rule = "The standalone refusal now names the missing daemon/remote channel and keeps evidence in the composer."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "dispatch_share"
+subject = "session"
+messages = ["Choose an existing session in /sessions to share"]
+disposition = "removed"
+rule = "With no bound session, the share command opens the session chooser."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "dispatch_unshare"
+subject = "session"
+messages = ["Choose an existing session in /sessions before unsharing"]
+disposition = "removed"
+rule = "With no bound session, the unshare command opens the session chooser."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "dispatch_export"
+subject = "session"
+messages = ["Choose an existing session in /sessions before exporting"]
+disposition = "removed"
+rule = "With no bound session, the export command opens the session chooser."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "start_activate_session"
+subject = "project"
+messages = ["No project selected.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
+disposition = "data-state"
+rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "start_activate_session"
+subject = "project"
+messages = ["Project tab limit reached ({})."]
+disposition = "TabCapacity"
+rule = "Opening the project tab was refused because the bounded project-tab collection is full."
+
+[[site]]
+path = "crates/codegg-tui/src/app/input.rs"
+symbol = "launch_placement"
+subject = "project"
+messages = ["No project is active — pick one before launching a session"]
+disposition = "data-state"
+rule = "No project target is selected for launch; this reports missing project context rather than requiring an existing session."
+
+[[site]]
+path = "crates/codegg-tui/src/app/input.rs"
+symbol = "process_msg"
+subject = "project"
+messages = ["Active project changed; preview cancelled without writing", "Active project unavailable; preview cancelled without writing", "This session runs in the project's own root — it has no managed checkout to reuse"]
+disposition = "data-state"
+rule = "The operation was canceled or unavailable because the project/checkout state changed; this is project state, not a session prerequisite."
+
+[[site]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "arm_chat_composer"
+subject = "project"
+messages = ["Chat has no project bound — not arming the composer"]
+disposition = "data-state"
+rule = "The chat panel has no bound project destination, so its shared composer is not armed against an absent target."
+
+[[site]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "commit_picker_catalog_selection"
+subject = "project"
+messages = ["Project catalog unavailable on this daemon"]
+disposition = "data-state"
+rule = "The project catalog service is unavailable; selection cannot be committed until that state recovers."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "apply_agent_selection"
+subject = "project"
+messages = ["Agent actions need a resolved project and checkout ({error})"]
+disposition = "data-state"
+rule = "The agent operation has no active project-tab context to authorize its target."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agents.rs"
+symbol = "refresh_assets_for_session"
+subject = "project"
+messages = ["/reload requires a registered project and checkout"]
+disposition = "data-state"
+rule = "Asset refresh requires a project/workspace binding; the message reports missing target context, not a session requirement."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/chat.rs"
+symbol = "apply_chat_edit_finished"
+subject = "project"
+messages = ["Chat edit unavailable for this project"]
+disposition = "data-state"
+rule = "The project-scoped chat edit result is unavailable; this reports operation state."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/chat.rs"
+symbol = "apply_chat_redact_finished"
+subject = "project"
+messages = ["Chat redact unavailable for this project"]
+disposition = "data-state"
+rule = "The project-scoped chat redaction result is unavailable; this reports operation state."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/chat.rs"
+symbol = "show_chat"
+subject = "project"
+messages = ["No project selected; choose one in /projects"]
+disposition = "removed"
+rule = "Retired: show_chat records refusals with tracing::info! instead of a toast; no refusal is emitted to the toast surface."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "create_file_in"
+subject = "project"
+messages = ["Cannot write document: the selected project has no bound checkout."]
+disposition = "data-state"
+rule = "Document creation has no canonical active project/workspace binding; the operation refuses without inventing project authority."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "delete_file_in"
+subject = "project"
+messages = ["Cannot delete document: the selected project has no bound checkout."]
+disposition = "data-state"
+rule = "Document deletion has no canonical active project/workspace binding; the operation refuses without inventing project authority."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "move_file_in"
+subject = "project"
+messages = ["Cannot move document: the selected project has no bound checkout."]
+disposition = "data-state"
+rule = "Document movement has no canonical active project/workspace binding; the operation refuses without inventing project authority."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "open_editor_in"
+subject = "project"
+messages = ["Cannot open document: the selected project has no bound checkout."]
+disposition = "data-state"
+rule = "Document navigation has no canonical active project/workspace binding; no project path is inferred."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "open_editor_template_in"
+subject = "project"
+messages = ["Cannot create document: the selected project has no bound checkout."]
+disposition = "data-state"
+rule = "Document creation has no canonical active project/workspace binding; no project authority is inferred."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "open_editor_via_command"
+subject = "project"
+messages = ["Cannot open document: the selected project has no bound checkout."]
+disposition = "data-state"
+rule = "The editor command has no bound project/workspace target."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "start_editor_completion"
+subject = "project"
+messages = ["Completion needs an open project document"]
+disposition = "data-state"
+rule = "Completion requires a project document already open; this reports editor state."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "start_editor_lsp_read"
+subject = "project"
+messages = ["LSP is unavailable: no project document is open"]
+disposition = "data-state"
+rule = "The LSP read requires a project document already open; this reports editor state."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "dispatch_open_document"
+subject = "project"
+messages = ["Usage: /open <project-relative path> (e.g. /open src/lib.rs)"]
+disposition = "data-state"
+rule = "Usage info box for /open when no argument is supplied; the path is named as project-relative."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "rebuild"
+subject = "project"
+messages = ["Cannot list files: the selected project has no canonical checkout binding."]
+disposition = "data-state"
+rule = "File listing has no canonical project/workspace binding; this reports missing target state."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "request_workspace_file_request"
+subject = "project"
+messages = ["Cannot change files: the selected project has no canonical checkout binding."]
+disposition = "data-state"
+rule = "File mutation is unavailable because the selected project has no canonical checkout binding; this reports missing target state."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "confirm_workspace_file_delete"
+subject = "project"
+messages = ["Cannot delete files: the selected project has no canonical checkout binding."]
+disposition = "data-state"
+rule = "The active project has no canonical checkout binding to resolve the selected row against; this reports missing binding state, not a missing-session prerequisite."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/project_init.rs"
+symbol = "start_project_init_draft"
+subject = "project"
+messages = ["/init requires a registered project and checkout"]
+disposition = "data-state"
+rule = "Project initialization requires an already registered project and workspace; this reports registration state."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/project_picker.rs"
+symbol = "apply_project_deleted"
+subject = "project"
+messages = ["Project destroyed; {deleted_session_count} session{} permanently deleted"]
+disposition = "data-state"
+rule = "The project deletion completion reports its project/session result."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/project_picker.rs"
+symbol = "apply_project_get_loaded"
+subject = "project"
+messages = ["Project has no workspaces — using compat fallback"]
+disposition = "data-state"
+rule = "The project has no managed workspace, so the existing compatibility fallback is reported."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/project_picker.rs"
+symbol = "open_or_focus_project"
+subject = "project"
+messages = ["Project tab limit reached ({})."]
+disposition = "TabCapacity"
+rule = "The project tab capacity is full; this reports the distinct project-tab capacity state."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "run_deferred_action"
+subject = "project"
+messages = ["Cannot open the control panel because its project context changed", "Cannot open the goal panel because its project context changed"]
+disposition = "data-state"
+rule = "The deferred control/goal action was canceled because its captured project context changed."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "submit_shell_ask_standalone"
+subject = "project"
+messages = ["Shell evidence remains in the composer until a project/workspace target is selected"]
+disposition = "removed"
+rule = "The standalone refusal now names the missing daemon connection or remote channel; evidence remains in the composer."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/tasks.rs"
+symbol = "start_list_tasks"
+subject = "project"
+messages = ["Task listing requires a project workspace."]
+disposition = "removed"
+rule = "Rewritten to an active-checkout refusal that no longer names the project."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/tasks.rs"
+symbol = "start_task_schedule"
+subject = "project"
+messages = ["Scheduling a task requires a project workspace."]
+disposition = "removed"
+rule = "Rewritten to an active-checkout refusal that no longer names the project."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/team.rs"
+symbol = "apply_team_membership_loaded"
+subject = "project"
+messages = ["Requires project Owner (member.manage); outsiders see no membership detail.", "Team administration unavailable for this project."]
+disposition = "authorization"
+rule = "Project membership details are withheld unless the caller has the required project Owner authority."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/team.rs"
+symbol = "apply_team_mutation_finished"
+subject = "project"
+messages = ["Not authorized for team administration (project Owner or LocalOwner required)"]
+disposition = "authorization"
+rule = "The project team mutation requires project Owner or LocalOwner authority."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/team.rs"
+symbol = "apply_team_token_created"
+subject = "project"
+messages = ["Token {} minted while another project is active; credential withheld"]
+disposition = "authorization"
+rule = "The credential is withheld when its project is not active, avoiding disclosure across project scopes."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "open_task_sheet_for_target"
+subject = "project"
+messages = ["Selected project is unavailable", "Task mode needs a project"]
+disposition = "data-state"
+rule = "The scheduling sheet refuses when the resolved target lacks project identity or its selected project is unavailable."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "open_task_view_for_target"
+subject = "project"
+messages = ["Task view needs a project"]
+disposition = "data-state"
+rule = "The Task view refuses a missing, closed, or mismatched project tab rather than drifting to the composer project."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "start_trigger_create"
+subject = "project"
+messages = ["Trigger creation belongs to a different Task project", "Selected project context is unavailable; trigger setup was not started"]
+disposition = "data-state"
+rule = "Trigger creation refuses a cross-project target or an unavailable captured project execution context."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "alert_no_workspace_project_selected"
+subject = "project"
+messages = ["No project selected"]
+disposition = "data-state"
+rule = "Workspace chat has no selected project target."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "open_workspace_dashboard_inner"
+subject = "project"
+messages = ["Project view — j/k move, Enter reveal, n new session, i filter, Shift+X leaves"]
+disposition = "removed"
+rule = "Retired: the redundant project-view key-guide announcement was removed; the view title renders the key hints in place."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "resume_pending_composer_target"
+subject = "project"
+messages = ["No project is selected.", "Project selection changed; action canceled"]
+disposition = "data-state"
+rule = "The deferred action has no project selection or its captured selection became stale; it is canceled rather than retargeted."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "resume_pending_composer_target"
+subject = "project"
+messages = ["No project selected.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
+disposition = "data-state"
+rule = "A deferred target-resolution refusal reports pending or unavailable project/workspace data and does not infer another project."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "resume_pending_composer_target"
+subject = "project"
+messages = ["Project tab limit reached ({})."]
+disposition = "TabCapacity"
+rule = "The deferred target could not be materialized because the bounded project-tab collection is full."
+
+[[site]]
+path = "crates/codegg-tui/src/runtime/app_events.rs"
+symbol = "handle_routed_event"
+subject = "project"
+messages = ["Permission request in inactive project.", "Question pending in inactive project."]
+disposition = "data-state"
+rule = "The permission/question belongs to an inactive project; switching to that tab is required to respond."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "continue_task_view_action"
+subject = "project"
+messages = ["Task view has no project for trigger creation", "Task view has no project for trigger refresh", "Task view has no project for trigger revoke"]
+disposition = "data-state"
+rule = "A captured Task-view continuation lacks the project identity needed for its trigger operation."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "fetch_task_detail_for_id"
+subject = "project"
+messages = ["Task detail belongs to a different project"]
+disposition = "data-state"
+rule = "Task occurrence detail is rejected when its WorkOrder project does not match the captured Task-view project."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "mutate_task_by_id"
+subject = "project"
+messages = ["Task action no longer matches its project or state"]
+disposition = "data-state"
+rule = "A Task mutation is rejected when the captured WorkOrder project or lifecycle state no longer matches."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "open_task_by_id"
+subject = "project"
+messages = ["Task open belongs to a different project", "Task project has multiple open tabs"]
+disposition = "data-state"
+rule = "A Task open is rejected when the WorkOrder does not belong to the captured Task-view project."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "refresh_trigger_for_work_order"
+subject = "project"
+messages = ["Trigger metadata belongs to a different Task project"]
+disposition = "data-state"
+rule = "Trigger metadata is read only for the Task view's captured project."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "setup_trigger_for_work_order"
+subject = "project"
+messages = ["Task view has no project for trigger setup"]
+disposition = "data-state"
+rule = "Trigger setup requires the Task view's captured project identity."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "start_lane_reorder_for"
+subject = "project"
+messages = ["Task reorder belongs to a different project"]
+disposition = "data-state"
+rule = "Lane order mutation is rejected when the WorkOrder project differs from the captured Task-view project."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "defer_task_view_action_if_needed"
+subject = "project"
+messages = ["Task project has multiple open tabs", "Task project restoration is already in progress; action was not queued", "Task view has no captured project identity"]
+disposition = "data-state"
+rule = "Task actions are refused for missing project identity, ambiguous tabs, workspace mismatch, or an existing restoration in progress."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "report_task_tab_capacity"
+subject = "project"
+messages = ["Cannot restore the Task project tab: tab capacity is full"]
+disposition = "removed"
+rule = "Removed: the capacity refusal now renders the shared ComposerRefusal::TabCapacity message and is recorded by the toast manifest."
+
+[[site]]
+path = "crates/codegg-tui/src/app/prompt_turn.rs"
+symbol = "send_prompt_with_target"
+subject = "session"
+messages = ["The selected session does not match the selected project; prompt not sent"]
+disposition = "data-state"
+rule = "The selected session does not match the selected project and workspace; the prompt is refused from selection state, not by requiring a pre-bound session."
+
+[[site]]
+path = "crates/codegg-tui/src/app/prompt_turn.rs"
+symbol = "send_prompt_with_target"
+subject = "project"
+messages = ["Chat target has no project bound — not sending", "The daemon connection has no project route for this prompt", "The selected session does not match the selected project; prompt not sent"]
+disposition = "data-state"
+rule = "Prompt submission has no usable project route or lost its project before submit; this reports missing or changed target state and does not require a pre-existing session."
+
+[[site]]
+path = "crates/codegg-tui/src/app/prompt_turn.rs"
+symbol = "send_prompt_with_target"
+subject = "project"
+messages = ["No project selected.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
+disposition = "data-state"
+rule = "The action is awaiting project resolution or lacks a selected, unambiguous project/checkout; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
+
+[[site]]
+path = "crates/codegg-tui/src/app/prompt_turn.rs"
+symbol = "send_prompt_with_target"
+subject = "project"
+messages = ["Project tab limit reached ({})."]
+disposition = "TabCapacity"
+rule = "Opening the project tab was refused because the bounded project-tab collection is full."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/chat.rs"
+symbol = "show_chat"
+subject = "project"
+messages = ["No project selected; choose a project first.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
+disposition = "removed"
+rule = "Retired: show_chat records refusals with tracing::info! instead of a toast; no refusal is emitted to the toast surface."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/chat.rs"
+symbol = "show_chat"
+subject = "project"
+messages = ["Project tab limit reached ({}). Close another tab to open this project."]
+disposition = "removed"
+rule = "Retired: show_chat records refusals with tracing::info! instead of a toast; no refusal is emitted to the toast surface."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "with_session"
+subject = "project"
+messages = ["The attached session is not bound to the selected project and checkout"]
+disposition = "data-state"
+rule = "The attached session is not bound to the selected project and workspace; the WebSocket attach path refuses from binding state rather than creating a session on demand."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "with_session"
+subject = "session"
+messages = ["The attached session is not bound to the selected project and checkout"]
+disposition = "data-state"
+rule = "The attached session is not bound to the selected project and workspace; the WebSocket attach path refuses from binding state rather than creating a session on demand."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "start_pending_session_create"
+subject = "project"
+messages = ["No project selected.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
+disposition = "data-state"
+rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "start_pending_session_create"
+subject = "project"
+messages = ["Project tab limit reached ({})."]
+disposition = "TabCapacity"
+rule = "Opening the project tab was refused because the bounded project-tab collection is full."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "confirm_task_schedule_captured"
+subject = "project"
+messages = ["A Workspace project lookup is still awaiting completion.", "No project selected; choose a project first.", "No unambiguous registered workspace and root are available for this project."]
+disposition = "removed"
+rule = "Removed: captured-task confirmation now reports draft and project errors through sync_sheet_error, and Workspace resolution is carried by the shared resolver."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "confirm_task_schedule_captured"
+subject = "project"
+messages = ["Project tab limit reached ({}). Close another tab to open this project."]
+disposition = "removed"
+rule = "Removed: captured-task confirmation now reports tab capacity through sync_sheet_error using ComposerRefusal::TabCapacity rather than a standalone session-named toast."

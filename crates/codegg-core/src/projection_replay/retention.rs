@@ -11,9 +11,6 @@ pub struct RetentionPolicy {
     pub project_max_age_ms: i64,
     pub project_max_bytes: u64,
     pub hard_event_byte_cap: usize,
-    pub checkpoint_event_interval: usize,
-    pub checkpoint_byte_interval: u64,
-    pub checkpoint_min_interval_ms: i64,
     pub max_checkpoints_per_stream: usize,
 }
 
@@ -27,9 +24,6 @@ impl Default for RetentionPolicy {
             project_max_age_ms: 7 * 24 * 60 * 60 * 1000,
             project_max_bytes: 128 * 1024 * 1024,
             hard_event_byte_cap: 64 * 1024,
-            checkpoint_event_interval: 256,
-            checkpoint_byte_interval: 1024 * 1024,
-            checkpoint_min_interval_ms: 5 * 60 * 1000,
             max_checkpoints_per_stream: 4,
         }
     }
@@ -88,18 +82,6 @@ impl RetentionPolicy {
                     .prune_before(desc.stream_id.as_str(), new_floor)
                     .await?;
                 report.events_pruned += pruned;
-            }
-
-            if high_water > 0 {
-                let events_since_checkpoint = if let Some(cp) = desc.latest_checkpoint_seq {
-                    (high_water - cp) as usize
-                } else {
-                    high_water as usize
-                };
-
-                if events_since_checkpoint >= self.checkpoint_event_interval {
-                    report.checkpoints_written += 1;
-                }
             }
 
             store

@@ -1,6 +1,6 @@
 //! Agent definitions and management.
 //!
-//! Module-root responsibility (M003): this file is the declaration,
+//! Module-root responsibility: this file is the declaration,
 //! re-export, and composition surface only. Agent definition/resolution
 //! lives in [`definition`], file-based loading in [`file_agents`], and the
 //! turn orchestrator in [`r#loop`].
@@ -25,7 +25,9 @@ pub mod instructions;
 pub mod job_notification_recovery;
 pub mod r#loop;
 mod loop_output;
+pub mod media;
 pub mod mention;
+pub mod names;
 pub mod policy;
 pub mod processor;
 pub mod progress_recovery;
@@ -59,8 +61,9 @@ use crate::config::schema::Config;
 use crate::error::AgentError;
 pub use definition::{
     builtin_agents, is_model_alias, resolve_agents_with_context, resolve_model_alias, Agent,
-    AgentMode, AgentRuntimeKind, ResolvedAgentExecutionProfile, EMERGENCY_DEFAULT_MODEL,
-    EMERGENCY_DEFAULT_WORKHORSE_MODEL, MODEL_ALIAS_FRONTIER, MODEL_ALIAS_WORKHORSE,
+    AgentCapability, AgentMode, AgentRuntimeKind, ResolvedAgentAuthority,
+    ResolvedAgentExecutionProfile, EMERGENCY_DEFAULT_MODEL, EMERGENCY_DEFAULT_WORKHORSE_MODEL,
+    MODEL_ALIAS_FRONTIER, MODEL_ALIAS_WORKHORSE,
 };
 pub use file_agents::{
     find_agent_by_name, find_default_agent, list_visible_agents, load_agent_from_file,
@@ -70,7 +73,7 @@ pub use file_agents::{
 
 pub fn resolve_agents(config: &Config) -> Result<Vec<Agent>, AgentError> {
     // CLI bootstrap path. Reads cwd exactly once at this boundary so
-    // the registry no longer reads process-global state. Daemon code
+    // the registry does not read process-global state. Daemon code
     // must call `resolve_agents_with_context` with an explicit context.
     let project_root = std::env::current_dir().ok();
     resolve_agents_with_context(config, project_root.as_deref())

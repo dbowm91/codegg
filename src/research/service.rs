@@ -98,7 +98,7 @@ impl ResearchService {
         self
     }
 
-    /// Attach an explicit runtime-owned search/MCP context (M005),
+    /// Attach an explicit runtime-owned search/MCP context,
     /// forwarding to the eggsearch evidence adapter. Consuming builder:
     /// `ResearchTool::with_search_runtime` uses this on its uniquely
     /// owned service so production research runs never consult the
@@ -474,9 +474,9 @@ mod tests {
 
     #[test]
     fn network_policy_reaches_the_built_request() {
-        // Regression: build_request used to hardcode `allow_network: false`,
-        // so every web adapter returned NetworkNotAllowed and was dropped,
-        // making research silently local-only regardless of configuration.
+        // build_request carries the configured network policy: hardcoding
+        // `allow_network: false` would make every web adapter return
+        // NetworkNotAllowed and leave research silently local-only.
         let tmp = tempfile::tempdir().unwrap();
         let service = ResearchService::new(tmp.path().to_path_buf()).with_network(true);
         assert!(service.allow_network());
@@ -540,9 +540,9 @@ mod tests {
 
     #[test]
     fn model_backed_phases_are_off_by_default() {
-        // Regression guard: a plain service must stay on the deterministic
-        // fallback path. If this ever flips, research silently starts
-        // spending tokens with no caller opting in.
+        // A plain service stays on the deterministic fallback path. If this
+        // ever flips, research silently starts spending tokens with no caller
+        // opting in.
         let tmp = tempfile::tempdir().unwrap();
         let service = ResearchService::new(tmp.path().to_path_buf());
         assert!(!service.model_backed_phases_enabled());
@@ -550,9 +550,9 @@ mod tests {
 
     #[test]
     fn with_model_backed_phases_enables_the_model_path() {
-        // Regression: `with_provider` had no production callers, so evidence
-        // extraction, claim construction, and semantic verification never
-        // executed — every run used the deterministic fallbacks.
+        // A provider attached through `with_provider` enables the model path
+        // for evidence extraction, claim construction, and semantic
+        // verification.
         let tmp = tempfile::tempdir().unwrap();
         let service = ResearchService::new(tmp.path().to_path_buf())
             .with_model_backed_phases(Arc::new(crate::research::tests::StubProvider), "m".into());

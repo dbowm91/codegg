@@ -1,11 +1,9 @@
-//! M003 — the delegated tab follows the delegated run's recorded transcript.
+//! The delegated tab follows the delegated run's recorded transcript.
 //!
-//! The tab used to be a boundary read: whatever the session projection
-//! carried when it opened, and nothing after. These tests pin the **live**
-//! behaviour and, just as importantly, the honesty of the states the tab
-//! can be in.
+//! These tests pin live transcript updates and the accuracy of the states the
+//! delegated tab presents.
 //!
-//! Three claims are separated here, because they used to be one:
+//! Three separate claims are checked:
 //!
 //! * the **fetched** rows (read through the authorized page read) are what
 //!   the tab shows, and they win over a stale snapshot preview;

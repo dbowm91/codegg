@@ -1,4 +1,4 @@
-//! Bounded, document-scoped presentation state for the M003 completion read.
+//! Bounded, document-scoped presentation state for the completion read.
 //!
 //! This module stores only typed completion results and presentation
 //! identity. It never owns or caches editor text; edit ranges are resolved
@@ -77,7 +77,7 @@ pub struct EditorCompletionState {
     pub error: Option<String>,
     pub loading: bool,
     pub request_id: u64,
-    /// Lifetime-unique fencing epoch (C003/F2).
+    /// Lifetime-unique fencing epoch.
     ///
     /// Monotonic for the process lifetime and bumped on every path that
     /// resets `request_id` (`clear`, `reset_for_scope`), so a request id

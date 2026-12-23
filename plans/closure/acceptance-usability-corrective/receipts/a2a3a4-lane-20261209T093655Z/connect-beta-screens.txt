@@ -1,0 +1,285 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ INFO ────────────────────────────────────────────────────┐
+│                                                        codegg                           │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                Type a prompt to begin                   │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                  /new new session · Ctrl+L change model · /help help    │preference stored.                                        │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │  No jobs                   │
+│                                                                                         ┌ SUCCESS ─────────────────────────────────────────────────┐
+│                                                                                         │alpha connected on http://127.0.0.1:61472/v1 — catalog    │
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐not yet verified, the first  │
+│                             │                                                                                        │                             │
+│                             │Endpoint override (optional, blank for default):                                        │─────────────────────────────┘
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │Or set OPENAI_API_KEY environment variable                                              ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │Default: https://api.openai.com/v1                                                      ││  No snippets               │
+│                             │                                                                                        ││                            │
+│                             │>                                                             _                         ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ SUCCESS ─────────────────────────────────────────────────┐
+│                                                        codegg                           │alpha connected on http://127.0.0.1:61472/v1 — catalog    │
+│                                                                                         │loaded (1 model); credential not yet verified, the first  │
+│                                                Type a prompt to begin                   │request will confirm it                                   │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │                                                                                        ││                            │
+│                             │API key (masked):                                                                       ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │Or set OPENAI_API_KEY environment variable                                              ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │>                                                             _                         ││  No snippets               │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ SUCCESS ─────────────────────────────────────────────────┐
+│                                                        codegg                           │alpha connected on http://127.0.0.1:61472/v1 — catalog    │
+│                                                                                         │loaded (1 model); credential not yet verified, the first  │
+│                                                Type a prompt to begin                   │request will confirm it                                   │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │                                                                                        ││                            │
+│                             │Display name (optional):                                                                ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │Or set OPENAI_API_KEY environment variable                                              ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │>                                                             _                         ││  No snippets               │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ SUCCESS ─────────────────────────────────────────────────┐
+│                                                        codegg                           │alpha connected on http://127.0.0.1:61472/v1 — catalog    │
+│                                                                                         │loaded (1 model); credential not yet verified, the first  │
+│                                                Type a prompt to begin                   │request will confirm it                                   │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │                                                                                        ││                            │
+│                             │Scope: Personal (project scope requires explicit context)                               ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │Or set OPENAI_API_KEY environment variable                                              ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │> Personal; press Enter                                                                 ││  No snippets               │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ SUCCESS ─────────────────────────────────────────────────┐
+│                                                        codegg                           │alpha connected on http://127.0.0.1:61472/v1 — catalog    │
+│                                                                                         │loaded (1 model); credential not yet verified, the first  │
+│                                                Type a prompt to begin                   │request will confirm it                                   │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │                                                                                        ││                            │
+│                             │Review and press Enter to connect:                                                      ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │Or set OPENAI_API_KEY environment variable                                              ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │Provider: OpenAI                                                                        ││  No snippets               │
+│                             │Endpoint: http://127.0.0.1:61472/v1                                                     ││                            │
+│                             │Credential: API key                                                                     ││                            │
+│                             │Display name: beta                                                                      ││                            │
+│                             │                                                                                        ││                            │
+│                             │> submit                                                                                ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ SUCCESS ─────────────────────────────────────────────────┐
+│                                                        codegg                           │alpha connected on http://127.0.0.1:61472/v1 — catalog    │
+│                                                                                         │loaded (1 model); credential not yet verified, the first  │
+│                                                Type a prompt to begin                   │request will confirm it                                   │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                         ┌ SUCCESS ─────────────────────────────────────────────────┐
+│                                                                                         │beta connected on http://127.0.0.1:61472/v1 — catalog     │
+│                                                                                         │loaded (1 model); credential not yet verified, the first  │
+│                                                                                         │request will confirm it                                   │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │                            │
+│                                                                                                                       │ Skills                     │
+│                                                                                                                       │  Skills unavailable        │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Snippets                   │
+│                                                                                                                       │  No snippets               │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│ ▌ Esc normal · type                                                                                                   │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  interactive · workspace-write                                                 ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

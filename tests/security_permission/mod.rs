@@ -1,5 +1,5 @@
 //! Consolidated permissions, approval, sandbox containment, and the security
-//! review surface integration test family (M004).
+//! review surface integration test family.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
 //! therefore its own Cargo test executable — N executables for N files.

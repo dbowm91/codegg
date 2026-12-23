@@ -1,4 +1,4 @@
-//! Async-background-jobs M001: generic job notification contract.
+//! Generic job notification contract.
 //!
 //! Proves submit/notify/replay atomically or with durable crash
 //! reconciliation, exact-owner security, and bounded terminal semantics:
@@ -383,4 +383,148 @@ async fn sqlite_persistence_survives_service_restart() {
     assert_eq!(pending.len(), 1);
     let sub = svc2.get_subscription("job-sql-1").await.unwrap();
     assert!(sub.is_some(), "subscription must survive restart");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn sqlite_two_services_simultaneous_claim_has_one_winner_and_ack_is_idempotent() {
+    let pool = common::pool::isolated_pool().await;
+    let svc1 = JobNotificationService::with_pool(pool.clone());
+    let svc2 = JobNotificationService::with_pool(pool.clone());
+    svc1.subscribe(
+        &JobId::new_unchecked("job-sql-race"),
+        "test",
+        "s-sql-race",
+        None,
+        "inv-sql-race",
+    )
+    .await
+    .unwrap();
+    let job = job_record("job-sql-race", Some("s-sql-race"), JobState::Completed);
+    svc1.record_terminal(&job, "ok", None).await.unwrap();
+
+    let (a, b) = tokio::join!(
+        svc1.claim_as("job-sql-race", "owner-a"),
+        svc2.claim_as("job-sql-race", "owner-b")
+    );
+    let wins = [a.unwrap(), b.unwrap()].iter().filter(|&&v| v).count();
+    assert_eq!(wins, 1, "exactly one claimant wins the SQLite CAS");
+
+    assert!(svc1.acknowledge("job-sql-race").await.unwrap());
+    assert!(
+        !svc1.acknowledge("job-sql-race").await.unwrap(),
+        "duplicate acknowledge must be idempotent"
+    );
+    assert!(!svc2.acknowledge("job-sql-race").await.unwrap());
+    let row: (String, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT state, claim_owner, delivered_at FROM job_notification WHERE notice_id = ?1",
+    )
+    .bind("job-sql-race")
+    .fetch_one(&pool)
+    .await
+    .expect("read durable notice");
+    assert_eq!(row.0, "delivered");
+    assert!(row.1.is_none());
+    assert!(row.2.is_some());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn sqlite_stale_claim_expires_terminally() {
+    let pool = common::pool::isolated_pool().await;
+    let mut svc = JobNotificationService::with_pool(pool.clone());
+    svc.policy.claim_lease_ms = 50;
+    svc.subscribe(
+        &JobId::new_unchecked("job-sql-expire"),
+        "test",
+        "s-sql-expire",
+        None,
+        "inv-sql-expire",
+    )
+    .await
+    .unwrap();
+    let job = job_record("job-sql-expire", Some("s-sql-expire"), JobState::Failed);
+    svc.record_terminal(&job, "boom", None).await.unwrap();
+    assert!(svc.claim("job-sql-expire").await.unwrap());
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let expired = svc.expire_stale(50).await;
+    assert!(expired.iter().any(|id| id == "job-sql-expire"));
+
+    let row: (String,) = sqlx::query_as("SELECT state FROM job_notification WHERE notice_id = ?1")
+        .bind("job-sql-expire")
+        .fetch_one(&pool)
+        .await
+        .expect("read expired notice");
+    assert_eq!(row.0, "expired");
+    let fresh = JobNotificationService::with_pool(pool.clone());
+    let got = fresh.get("job-sql-expire").await.unwrap().unwrap();
+    assert_eq!(got.state, JobNotificationState::Expired);
+    assert!(!fresh.claim("job-sql-expire").await.unwrap());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn sqlite_claimed_and_delivered_state_survive_restart_without_recreation() {
+    let pool = common::pool::isolated_pool().await;
+    let svc = JobNotificationService::with_pool(pool.clone());
+    svc.subscribe(
+        &JobId::new_unchecked("job-sql-restart"),
+        "test",
+        "s-sql-restart",
+        None,
+        "inv-sql-restart",
+    )
+    .await
+    .unwrap();
+    let job = job_record(
+        "job-sql-restart",
+        Some("s-sql-restart"),
+        JobState::Completed,
+    );
+    svc.record_terminal(&job, "ok", None).await.unwrap();
+    assert!(svc
+        .claim_as("job-sql-restart", "owner-restart")
+        .await
+        .unwrap());
+    let live = svc.get("job-sql-restart").await.unwrap().unwrap();
+    assert_eq!(live.retry_count, 1);
+
+    let claimed_view = JobNotificationService::with_pool(pool.clone());
+    let claimed = claimed_view.get("job-sql-restart").await.unwrap().unwrap();
+    assert_eq!(claimed.state, JobNotificationState::Claimed);
+    assert_eq!(claimed.claim_owner.as_deref(), Some("owner-restart"));
+    assert!(claimed.claim_lease_until.is_some());
+    assert!(claimed_view
+        .pending_for_session("s-sql-restart")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!claimed_view
+        .claim_as("job-sql-restart", "owner-other")
+        .await
+        .unwrap());
+    assert!(claimed_view.acknowledge("job-sql-restart").await.unwrap());
+
+    let delivered_view = JobNotificationService::with_pool(pool.clone());
+    let delivered = delivered_view
+        .get("job-sql-restart")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivered.state, JobNotificationState::Delivered);
+    assert!(delivered.delivered_at.is_some());
+    assert!(delivered_view
+        .pending_for_session("s-sql-restart")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!delivered_view.claim("job-sql-restart").await.unwrap());
+    assert!(!delivered_view.acknowledge("job-sql-restart").await.unwrap());
+    let row: (String, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT state, claim_owner, delivered_at FROM job_notification WHERE notice_id = ?1",
+    )
+    .bind("job-sql-restart")
+    .fetch_one(&pool)
+    .await
+    .expect("read delivered notice after restart");
+    assert_eq!(row.0, "delivered");
+    assert!(row.1.is_none());
+    assert!(row.2.is_some());
 }

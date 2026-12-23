@@ -28,7 +28,7 @@
 //!   key reaches the map in Insert mode.
 
 use codegg_tui::app::state::WorkspaceDashboardState;
-use codegg_tui::app::{App, Dialog, SessionStatus, TuiCommand};
+use codegg_tui::app::{App, Dialog, SessionStatus};
 use codegg_tui::components::component::DialogType;
 use codegg_tui::components::dialogs::help::{HelpDialog, HelpRoute};
 use codegg_tui::composer_claims::{self, ComposerFit, COMPOSER_CLAIMS};
@@ -62,7 +62,6 @@ fn help_is_open(app: &App) -> bool {
     matches!(app.ui_state.dialog, Dialog::Help(_))
 }
 
-/// The composer's text.
 fn prompt_text(app: &App) -> String {
     app.prompt_state.prompt.get_text()
 }
@@ -73,7 +72,7 @@ fn prompt_text(app: &App) -> String {
 
 /// The table is the guard's input, so it must be a table and not a pile of
 /// match arms. It is also the composer's whole key surface, so an empty one
-/// would mean the milestone policed nothing.
+/// would leave the guard checking nothing.
 #[test]
 fn the_claim_table_is_not_empty_and_has_no_duplicate_letters() {
     assert!(
@@ -290,10 +289,7 @@ fn a_claimed_lowercase_letter_is_not_claimed_in_its_shifted_spelling() {
 // The re-spellings
 // ---------------------------------------------------------------------------
 
-/// `d` no longer opens the diff from the main buffer.
-///
-/// ADR-0042's negative test, and the one the terminal panel's dispatch
-/// comment records: an unclaimed `d` would silently become `OpenDiff`.
+/// In the main buffer, `d` is not dispatched as `OpenDiff`.
 #[test]
 fn d_does_not_open_the_diff_in_the_main_buffer() {
     let mut app = test_app();
@@ -313,7 +309,7 @@ fn d_does_not_open_the_diff_in_the_main_buffer() {
     );
 }
 
-/// `x` no longer stops the turn from the main buffer.
+/// In the main buffer, `x` does not stop a turn.
 #[test]
 fn x_does_not_stop_the_turn_in_the_main_buffer() {
     let mut app = test_app();
@@ -328,14 +324,10 @@ fn x_does_not_stop_the_turn_in_the_main_buffer() {
     );
 }
 
-/// `space` still opens help — the ADR's amendment is the whole reason the
-/// claim set has no `space` and no `y`.
-///
-/// This is the app-level assertion, not the map-level one: the claim step
-/// sits in front of the binding map, so "the map still binds space" is not
-/// by itself proof that "space still opens help".
+/// `space` opens the contextual menu and `?` opens help in both maps
+/// (ADR-0100). The composer claims neither key, so both reach the app.
 #[test]
-fn space_still_opens_help_in_the_main_buffer() {
+fn space_opens_the_contextual_menu_and_question_mark_opens_help() {
     for vim_mode in [false, true] {
         let label = if vim_mode { "vim" } else { "default" };
         let mut app = test_app();
@@ -343,15 +335,29 @@ fn space_still_opens_help_in_the_main_buffer() {
         normal_mode(&mut app);
 
         press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+        assert!(
+            app.space_menu_view().is_some(),
+            "space must open the contextual menu in the {label} map"
+        );
+        assert!(
+            !help_is_open(&app),
+            "space must not open help in the {label} map"
+        );
+        press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+        assert!(
+            app.space_menu_view().is_none(),
+            "a second space must close the contextual menu in the {label} map"
+        );
 
+        press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
         assert!(
             help_is_open(&app),
-            "space must still open help in the {label} map"
+            "? must still open help in the {label} map"
         );
     }
 }
 
-/// `i` no longer focuses the prompt from the main buffer.
+/// In the main buffer, `i` does not focus the prompt.
 #[test]
 fn i_does_not_focus_the_prompt_in_the_main_buffer() {
     let mut app = test_app();
@@ -373,11 +379,8 @@ fn i_does_not_focus_the_prompt_in_the_main_buffer() {
 /// `i` is the composer's, and its verb is **live**: the transition to Insert
 /// mode.
 ///
-/// The verb is the app's *existing* gesture — the one that used to live in
-/// the `None` arm of the key chain — moved into the claim table. It has to
-/// be live rather than reserved: `i` is the only route back to Insert mode,
-/// so a reserved `i` would swallow the key and leave the user in Normal mode
-/// with no way to type at all.
+/// The claim table owns the live Insert-mode transition for `i`, giving users
+/// a path back to typing while the composer is in Normal mode.
 #[test]
 fn i_runs_the_insert_transition_in_the_main_buffer() {
     for vim_mode in [false, true] {
@@ -454,7 +457,7 @@ fn the_re_spelled_chords_reach_their_actions_in_both_maps() {
             "Ctrl+Alt+X must stop the turn in the {label} map"
         );
 
-        // Open the diff.
+        // The diff chord is retired: the key reaches no action.
         let mut app = test_app();
         app.ui_state.bindings = build_bindings(None, vim_mode);
         app.ensure_tui_cmd_channel();
@@ -470,8 +473,8 @@ fn the_re_spelled_chords_reach_their_actions_in_both_maps() {
             .expect("the command channel is installed")
             .try_recv();
         assert!(
-            matches!(queued, Ok(TuiCommand::OpenDiffDialog { .. })),
-            "Ctrl+Alt+D must open the diff in the {label} map, got {queued:?}"
+            queued.is_err(),
+            "Ctrl+Alt+D is retired and must open nothing in the {label} map, got {queued:?}"
         );
 
         // Focus the prompt.
@@ -490,7 +493,6 @@ fn the_re_spelled_chords_reach_their_actions_in_both_maps() {
     }
 }
 
-/// The old letters no longer reach the re-spelled actions in **either** map.
 #[test]
 fn the_old_letters_no_longer_reach_the_re_spelled_actions() {
     for vim_mode in [false, true] {
@@ -498,7 +500,6 @@ fn the_old_letters_no_longer_reach_the_re_spelled_actions() {
         let map = build_bindings(None, vim_mode);
         for (code, action) in [
             (KeyCode::Char('x'), InputAction::ToggleAgentRun),
-            (KeyCode::Char('d'), InputAction::OpenDiff),
             (KeyCode::Char('i'), InputAction::FocusPrompt),
         ] {
             assert_eq!(
@@ -530,6 +531,20 @@ fn the_old_letters_no_longer_reach_the_re_spelled_actions() {
                 "the {label} map has no chord for {action:?}"
             );
         }
+
+        // The retired chord's letter is still unbound, and the retired action
+        // has no binding left at all: the capability was removed, not
+        // re-spelled. This is the assertion that keeps a future map edit from
+        // restoring a chord whose action does nothing.
+        assert_eq!(
+            map.get(&(KeyModifiers::NONE, KeyCode::Char('d'))),
+            None,
+            "the {label} map still binds the retired letter d"
+        );
+        assert!(
+            !map.values().any(|bound| *bound == InputAction::OpenDiff),
+            "the {label} map still binds the retired OpenDiff action"
+        );
     }
 }
 
@@ -762,7 +777,6 @@ fn the_claim_is_not_live_before_the_composer_has_been_laid_out() {
 // Insert mode still types
 // ---------------------------------------------------------------------------
 
-/// Every letter in the claim table is ordinary text in Insert mode.
 #[test]
 fn every_claim_table_letter_is_typed_as_text_in_insert_mode() {
     for claim in COMPOSER_CLAIMS {
@@ -924,7 +938,6 @@ fn the_caret_motions_are_bound_the_same_way_in_every_map() {
     }
 }
 
-/// `h` and `l` move the composer caret in Normal mode, in every map.
 ///
 /// The behaviour, not the binding: the point of the premise is that a user
 /// in Normal mode can move the caret with the Helix keys. A binding that

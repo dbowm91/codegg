@@ -1,0 +1,2 @@
+/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/anchor-task|allowed
+/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/target-task|allowed

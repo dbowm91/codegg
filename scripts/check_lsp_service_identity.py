@@ -36,7 +36,7 @@ TEST_ITEM = re.compile(
 # constrained turn. The standalone Lsp wrapper and causal-frontier contract
 # probe are isolated local owners, not turn-registry fallbacks.
 EXPECTED_PRODUCTION = {
-    ("src/lsp/mod.rs", "new_arc_with_process_authority"): ("daemon", 1),
+    ("src/lsp/mod.rs", "new_arc_with_catalog_and_process_authority"): ("daemon", 1),
     ("src/lsp/m004.rs", "new_arc_with_launcher_and_live_process_budget"): ("daemon", 1),
     ("src/lsp/mod.rs", "new_arc"): ("frontend-local-by-design", 1),
     ("src/tool_advisor/causal_frontier.rs", "new_arc"): ("frontend-local-by-design", 1),
@@ -204,7 +204,7 @@ def write_fixture(root: Path) -> None:
     files = {
         "src/lsp/mod.rs": """
 fn daemon_service() {
-    LspService::new_arc_with_process_authority(config, launcher, budget);
+    LspService::new_arc_with_catalog_and_process_authority(config, launcher, budget, catalog);
 }
 impl Lsp {
     pub fn new(config: LspConfig) -> Self {

@@ -291,9 +291,7 @@ impl ProjectionClientController {
         self.snapshots.get(stream_id)
     }
 
-    /// Borrow all currently held snapshots. Used by reference-client
-    /// tests that need to compare controller state to a direct reducer
-    /// consumer.
+    /// Borrow all held snapshots for reference-client tests comparing reducer state.
     pub fn snapshots(
         &self,
     ) -> &std::collections::HashMap<ProjectionStreamId, SessionProjectionSnapshot> {
@@ -317,6 +315,17 @@ impl ProjectionClientController {
             })
     }
 
+    /// Descriptor bound to a subscription for identity validation.
+    pub fn descriptor_for_subscription(
+        &self,
+        id: &ProjectionSubscriptionId,
+    ) -> Option<&ProjectionStreamDescriptor> {
+        self.subscriptions
+            .iter()
+            .find(|record| &record.subscription_id == id)
+            .map(|record| &record.descriptor)
+    }
+
     /// Negotiate capabilities with the daemon side.
     ///
     /// When `daemon` is `None`, the controller stays in
@@ -327,6 +336,8 @@ impl ProjectionClientController {
             self.mode = ProjectionMode::Unsupported;
             self.fallback_reason = Some("no projection capabilities advertised".to_string());
             self.push_diagnostic("unsupported", "daemon capabilities absent");
+            self.subscriptions.clear();
+            self.snapshots.clear();
             return;
         };
         match ProjectionCapabilities::negotiate(&self.capabilities, daemon) {
@@ -348,6 +359,8 @@ impl ProjectionClientController {
                     "version_mismatch",
                     &format!("negotiated version {version} outside supported range"),
                 );
+                self.subscriptions.clear();
+                self.snapshots.clear();
             }
             None => {
                 self.negotiated_version = None;
@@ -357,6 +370,8 @@ impl ProjectionClientController {
                     "version_mismatch",
                     "no overlapping projection version between client and daemon",
                 );
+                self.subscriptions.clear();
+                self.snapshots.clear();
             }
         }
     }
@@ -370,8 +385,7 @@ impl ProjectionClientController {
         self.negotiated_version = None;
     }
 
-    /// Bump the reconnect epoch and drop all subscriptions. The caller
-    /// is expected to re-negotiate and re-subscribe.
+    /// Bump the reconnect epoch and drop subscriptions; the caller re-negotiates.
     pub fn on_reconnect(&mut self) {
         self.reconnect_epoch = self.reconnect_epoch.saturating_add(1);
         self.subscriptions.clear();
@@ -471,21 +485,6 @@ impl ProjectionClientController {
         }
         let stream_id = descriptor.stream_id.clone();
         let mut current = initial;
-        let reducer = self.reducer.clone();
-        for envelope in &events {
-            let input = ReducerEventInput::from(envelope.clone());
-            match reducer.apply(&mut current, input) {
-                ApplyOutcome::Applied | ApplyOutcome::Duplicate | ApplyOutcome::Reconciled => {}
-                ApplyOutcome::ScopeMismatch
-                | ApplyOutcome::ResyncRequired { .. }
-                | ApplyOutcome::Error(_) => {
-                    self.push_diagnostic("replay_reducer_failure", "projection replay rejected");
-                    return ControllerSubscribeOutcome::Failed {
-                        reason: ControllerSubscribeFailure::InvalidRequest,
-                    };
-                }
-            }
-        }
         if let Some(bundle) = snapshot {
             match bundle {
                 ProjectionSnapshotBundle::One { snapshot } => {
@@ -505,6 +504,22 @@ impl ProjectionClientController {
                         "replay_list_bundle_ignored",
                         "BoundedSessionList ignored in install_replay",
                     );
+                }
+            }
+        }
+        // Fold the replay batch onto the snapshot; assigning the snapshot first loses later events.
+        let reducer = self.reducer.clone();
+        for envelope in &events {
+            let input = ReducerEventInput::from(envelope.clone());
+            match reducer.apply(&mut current, input) {
+                ApplyOutcome::Applied | ApplyOutcome::Duplicate | ApplyOutcome::Reconciled => {}
+                ApplyOutcome::ScopeMismatch
+                | ApplyOutcome::ResyncRequired { .. }
+                | ApplyOutcome::Error(_) => {
+                    self.push_diagnostic("replay_reducer_failure", "projection replay rejected");
+                    return ControllerSubscribeOutcome::Failed {
+                        reason: ControllerSubscribeFailure::InvalidRequest,
+                    };
                 }
             }
         }
@@ -754,7 +769,13 @@ impl ProjectionClientController {
             .iter()
             .position(|s| &s.subscription_id == subscription_id)?;
         let record = self.subscriptions.remove(idx);
-        self.snapshots.remove(&record.descriptor.stream_id);
+        if !self
+            .subscriptions
+            .iter()
+            .any(|other| other.descriptor.stream_id == record.descriptor.stream_id)
+        {
+            self.snapshots.remove(&record.descriptor.stream_id);
+        }
         Some(ProjectionSubscriptionStatus {
             id: record.subscription_id,
             scope: record.descriptor.kind,
@@ -924,6 +945,43 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_renegotiation_discards_installed_subscriptions_and_snapshots() {
+        let mut controller = ProjectionClientController::new(ProjectionCapabilities::current());
+        controller.negotiate(Some(&ProjectionCapabilities::default()));
+        let primary = ProjectionSubscriptionId::new("sub-primary");
+        let observer = ProjectionSubscriptionId::new("sub-observer");
+        let primary_descriptor = dummy_descriptor("session-primary");
+        let observer_descriptor = dummy_descriptor("session-observer");
+        let primary_stream = primary_descriptor.stream_id.clone();
+        let observer_stream = observer_descriptor.stream_id.clone();
+        assert!(matches!(
+            controller.install_subscription(
+                primary.clone(),
+                primary_descriptor,
+                empty_snapshot_for("s1"),
+            ),
+            ControllerSubscribeOutcome::Subscribed { .. }
+        ));
+        assert!(matches!(
+            controller.install_subscription(
+                observer.clone(),
+                observer_descriptor,
+                empty_snapshot_for("s1"),
+            ),
+            ControllerSubscribeOutcome::Subscribed { .. }
+        ));
+
+        controller.negotiate(None);
+
+        assert!(controller.mode().is_unsupported());
+        assert_eq!(controller.subscription_count(), 0);
+        assert!(controller.subscription(&primary).is_none());
+        assert!(controller.subscription(&observer).is_none());
+        assert!(controller.snapshot_for(&primary_stream).is_none());
+        assert!(controller.snapshot_for(&observer_stream).is_none());
+    }
+
+    #[test]
     fn raw_compatibility_mode_records_reason() {
         let mut c = ProjectionClientController::new(ProjectionCapabilities::current());
         c.enter_raw_compatibility("no projection version overlap");
@@ -1019,6 +1077,63 @@ mod tests {
             outcome,
             ControllerApplyOutcome::Applied { last_seq: 1 }
         ));
+    }
+
+    #[test]
+    fn replay_events_are_applied_after_the_authoritative_snapshot() {
+        let mut controller = ProjectionClientController::new(ProjectionCapabilities::current());
+        controller.negotiate(Some(&ProjectionCapabilities::default()));
+        let descriptor = dummy_descriptor("session-s1");
+        let stream_id = descriptor.stream_id.clone();
+        let subscription_id = ProjectionSubscriptionId::new("sub-replay");
+        let snapshot = ProjectionSnapshotBundle::One {
+            snapshot: Box::new(empty_snapshot_for("s1")),
+        };
+
+        let _ = controller.install_replay(
+            subscription_id,
+            descriptor,
+            vec![envelope("s1", 1)],
+            Some(snapshot),
+            empty_snapshot_for("s1"),
+        );
+
+        assert_eq!(
+            controller
+                .snapshot_for(&stream_id)
+                .map(|snapshot| snapshot.event_seq),
+            Some(1),
+            "the replay event must be folded on top of its checkpoint"
+        );
+    }
+
+    #[test]
+    fn removing_one_subscription_preserves_a_shared_stream_snapshot() {
+        let mut controller = ProjectionClientController::new(ProjectionCapabilities::current());
+        controller.negotiate(Some(&ProjectionCapabilities::default()));
+        let descriptor = dummy_descriptor("session-s1");
+        let stream_id = descriptor.stream_id.clone();
+        let primary = ProjectionSubscriptionId::new("sub-primary");
+        let observer = ProjectionSubscriptionId::new("sub-observer");
+        let _ = controller.install_subscription(
+            primary.clone(),
+            descriptor.clone(),
+            empty_snapshot_for("s1"),
+        );
+        let _ = controller.install_replay(
+            observer.clone(),
+            descriptor,
+            Vec::new(),
+            None,
+            empty_snapshot_for("s1"),
+        );
+
+        controller
+            .unsubscribe(&observer)
+            .expect("observer subscription");
+
+        assert!(controller.subscription(&primary).is_some());
+        assert!(controller.snapshot_for(&stream_id).is_some());
     }
 
     #[test]

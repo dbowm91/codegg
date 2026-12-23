@@ -1,10 +1,7 @@
-//! M006-E trajectory: an agent change is reviewed before it reaches disk,
+//! Trajectory: an agent change is reviewed before it reaches disk,
 //! and a daemon refusal is surfaced with the daemon's own words.
 //!
-//! This qualifies the boundary the milestone exists to protect: the review
-//! surface shows a change and waits, rejecting costs nothing, and accepting
-//! produces exactly the request the pre-existing `/lsp-preview-apply` path
-//! produces — no second apply semantics.
+//! The review surface waits before applying; rejection has no write effect, and acceptance emits the existing `/lsp-preview-apply` request.
 
 use codegg_tui::app::state::change_review::{ChangeReviewState, ReviewStatus, ReviewVerdict};
 use codegg_tui::components::diff::DiffViewer;

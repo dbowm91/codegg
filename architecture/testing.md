@@ -9,44 +9,65 @@ total; command output at a specific revision is the authoritative count.
 ## Canonical Verification Commands
 
 ```bash
-scripts/verify.sh quick    # cheap sanity for ordinary iteration
-scripts/verify.sh full     # broad verification before handoff or release
+scripts/verify.sh quick    # iteration gate: read-only guards + workspace check
+scripts/verify.sh full     # pre-push gate: every guard, clippy, full suite
 ```
 
 ### `verify.sh quick`
 
-1. `cargo fmt --check --all`
-2. `generate_builtin_agents.py --check`
-3. `check-core-boundary.sh`
-4. `check-client-boundary.sh`
-5. `check-desktop-boundary.sh`
-6. `check_sandbox_contract.py`
-7. `check_execution_ownership.py`
-8. `check_tui_project_authority.py`
-9. `check_tui_editor_text_authority.py`
-10. `check_http_route_disposition.py`
-11. `check_audit_coverage.py`
-12. `check_scheduler_bypass.py`
-13. `check_provider_wire_boundary.py`
-14. `check_provider_wire_cutover.py`
-15. `check_openai_endpoint_composition.py`
-16. `check_provider_catalog_consistency.py`
-17. `check_provider_resilience_ownership.py`
-18. `check_eggwork_target_routing.py`
-19. `check_eggwork_target_routing.py --self-test`
-20. `cargo check --workspace --all-targets --locked`
+The iteration gate, bounded at roughly three minutes on a warm tree:
 
-Quick runs **20** steps (19 checks plus the workspace `cargo check`). The
-boundary and provider-wire guards were added after this list was first
-written; `scripts/verify.sh` is the authority.
+1. **The `plain` guard tier** — read-only, mutually independent guards, run
+   concurrently (`GUARD_JOBS`, default `min(8, cores)`). The tier is not
+   enumerated here:
+   `python3 scripts/run_guards.py --list < <(sed -n "/^run_guards()/,/^}/p"
+   scripts/verify.sh)` reads the recorded set, and a hand-maintained copy of
+   this list drifted twice.
+2. `cargo check --workspace --locked` — the library and binary targets.
+
+Measured on a warm tree: the whole `plain` tier takes ~50 s, and `cargo check`
+costs 1 s with fresh fingerprints or ~13 s after an edit in the root crate. The
+tier's size is not quoted here for the same reason its membership is not: the
+recorded set in `scripts/verify.sh` is the only copy.
 
 ### `verify.sh full`
 
-Runs quick first, then:
+The pre-push gate:
 
-1. `cargo clippy --workspace --all-targets --locked -- -D warnings`
-2. `cargo nextest run --workspace --locked --profile ci`
-3. `cargo nextest run -p codegg --locked --features server,plugins,lsp-test-support --profile ci`
+1. Every guard, in both tiers (`plain` concurrent, `self-test` serial).
+2. `cargo clippy --workspace --all-targets --locked -- -D warnings`. The
+   workspace type-check `quick` performs is not repeated here: clippy covers
+   the same targets, and running both is two full traversals of one graph.
+3. The trusted sandbox helper, built and copied into the profile `deps`
+   directory the sandboxed integration tests load it from.
+4. `cargo nextest run --workspace --locked --profile ci`.
+5. The bounded feature pass, as **two** invocations:
+   - `-p codegg --features server,plugins,lsp-test-support --profile subset
+     --lib --filterset "$feature_pass_selector"` — the library leg, restricted
+     to the exact `test(=…)` terms the scope map derives.
+   - `-p codegg --features server,plugins,lsp-test-support --profile subset
+     --test lsp_test_support --test server_feature` — the two feature-gated
+     integration families, unfiltered. Their targets carry
+     `required-features`, so they exist only in this configuration; a filter
+     over them would select the whole leg or none of it, and `cargo` fails
+     loudly on a `--test` name it cannot build, which is the intended
+     behaviour.
+
+   The split exists because the feature pass was paying for the whole library
+   to run a few dozen functions whose bodies can observe the extra features.
+   `scripts/test_feature_gates.py` derives the scope map from
+   `scripts/rust_test_scan.py` — which functions are gated behind a feature,
+   and which sit beside a `cfg(feature …)` production path without being gated
+   themselves (a *near* gate, which the map records and the filter keeps) —
+   `scripts/test_feature_pass_filter.py` renders it as nextest terms, and
+   `scripts/check_feature_pass_coverage.py` fails when a gated function loses
+   its term, when a term selects more than its own function, or when a family
+   leg disappears from `run_full`.
+
+   It is a configuration gate, not a coverage cut: a function is not re-run in
+   a configuration whose features its body cannot observe. Both invocations
+   still run under the same `subset` profile, and the default-configuration
+   sweep in step 4 still runs every function.
 
 Both modes set `CARGO_BUILD_JOBS=2` by default. Test execution runs
 under nextest profile `ci` (see below); plain `cargo test` broad runs
@@ -71,8 +92,22 @@ newline count exactly. A regex scan is **not** an acceptable substitute: on
 this tree it undercounts `tests/` by 76%, because `&'a T` reads as a
 character literal.
 
-As of **2026-10-21**, after the CI/test-throughput recovery M006 and M007
-milestones:
+The current total is **not quoted here**, because a count restated in a second
+place drifts from the thing it counts. Two files own it:
+
+- `architecture/overview.md`'s *Verified counts* table carries the **Test
+  functions** row, measured by `scripts/measure_test_portfolio.py`.
+- `docs/test-portfolio.toml` carries the banked ceiling, and
+  `scripts/check_test_portfolio.py` fails in **both** directions — when the
+  tree exceeds the ceiling and when the ceiling sits above the tree — so a
+  reduction re-banks the ceiling downward in the same change that retires the
+  tests, and the freed headroom cannot be spent silently later.
+
+The tables below are **history**: each records what the suite measured on its
+own date and is superseded as a current count.
+
+As of **2026-10-21** (superseded), after the CI/test-throughput recovery M006
+and M007 milestones:
 
 | Tree | Test functions | Test attributes |
 |------|---------------|-----------------|
@@ -101,6 +136,41 @@ Two guards enforce the properties these numbers express, and both run in
 - `scripts/check_test_duplication.py` — no two test bodies assert the same
   thing twice, unless `docs/test-duplication.toml` records the survivor.
 
+### Table-driven corpora
+
+A corpus that writes the same helper and the same assertion once per literal
+is one behaviour with N inputs, not N behaviours. It is written as **one
+test with a case table**, and the table is the record:
+
+- Every assertion carries the **case label** (the input and the expected
+  outcome) into the message. A red run prints which literal failed; a table
+  that only reports `cases[7]` has traded failure attribution for count and is
+  not an acceptable collapse.
+- A **boundary representative per class** stays named as its own test. For an
+  adversarial corpus the class boundary is part of the coverage, so the
+  neighbouring-input case does not dissolve into the table.
+- The table is not a fuzz replacement: every case is an explicit input the old
+  test wrote down, and every removed function's distinct literal has to reach
+  the survivor.
+- `docs/test-consolidation.toml` records each collapse — survivor, shape, the
+  case literals, the boundary representative, and the functions removed — and
+  `scripts/check_test_consolidation.py` fails when a recorded case literal is
+  missing from the survivor, when a boundary names no test, when a recorded
+  removal is still present, or when a group records cases without removals.
+
+A collapsed corpus therefore moves no assertion out of the suite; it removes
+the repetition around them.
+
+Applied by milestone M005 on **2026-12-09**: the `command_intent`, `eggsentry`,
+`codegg-git`, adversarial routing and projection, tool-program language and
+parser, LSP and TUI-render corpora now carry labelled case tables, and
+`docs/test-consolidation.toml` records every group's survivor, boundary
+representative and removed functions. The measured total and its re-banked
+ceiling are the *Test functions* row and `docs/test-portfolio.toml`; the
+milestone's measured shortfall against its own target, and the corpora that
+were exempted with their reasons, are recorded in
+`plans/closure/test-suite-portfolio/005-status.md`.
+
 ### Pass and skip accounting
 
 A test that skips **before** any assertion reports *passed* having proved
@@ -108,12 +178,12 @@ nothing. Every such body must be listed in
 `docs/test-assertion-quality.toml` with its class, the condition that
 triggers it, and the workflow that satisfies it — silence is not a reason.
 
-Measured on 2026-10-21 with `scripts/rust_test_scan.py`:
+Re-measured on 2026-12-09 with `scripts/rust_test_scan.py::TestFunction.skips_before_asserting`; matching entries are recorded in `docs/test-assertion-quality.toml`:
 
 | Class | Bodies | Meaning |
 |---|---|---|
-| `opt-in-gated` | 20 | The body runs only under an explicit environment opt-in (`CODEGG_REGENERATE_ASSETS`, `CODEGG_RUN_LINUX_BWRAP_FIRST_HOP`, `CODEGG_RUN_LINUX_CGROUP_V2_PROBE`, and the Linux sandbox opt-ins) |
-| `environment-absent` | 13 | The body runs only when a tool or a kernel capability the machine may not have is present — LSP server binaries, a spawnable helper shell, Landlock |
+| `opt-in-gated` | 27 | The body runs only under a named environment opt-in, including `CODEGG_REGENERATE_ASSETS` and Linux qualification probes |
+| `environment-absent` | 12 | The body runs only when an optional tool, helper process, or kernel capability is unavailable |
 | `unconditional` | **0** | A skip that fires on every machine |
 
 The guard's `--self-test` rejects an entry that names no satisfying
@@ -128,7 +198,7 @@ own reason. A qualification lane that promises a backend sets it to
 `required`, so a host whose `sandbox-exec` was removed, or whose kernel has
 Landlock disabled, fails the member instead of reporting a green skip.
 
-Two of the twenty opt-ins — `CODEGG_RUN_LINUX_BWRAP_FIRST_HOP` and
+Two of the 27 opt-ins — `CODEGG_RUN_LINUX_BWRAP_FIRST_HOP` and
 `CODEGG_RUN_LINUX_CGROUP_V2_PROBE` — are set by **no** workflow. They are
 manual probes, and their entries say so explicitly.
 
@@ -1100,12 +1170,17 @@ replaces the profile setting itself.
 The one place that needs the unstripped binary is the desktop bundle, which
 ships the root daemon: `.github/workflows/desktop-e2e.yml` builds it with
 `--config 'profile.dev.strip="none"'` so crash symbolication is preserved.
-That workflow runs no test suite, so it has no double compile to reclaim.
-**That workflow is manual dispatch only since 2026-10-23** — the desktop
-foundation's development is paused, so the hosted visible-window qualification
-no longer runs on push or on pull requests. See `desktop.md` §"The hosted
-qualification is paused (2026-10-23)" for the evidence and for what restoring
-it costs.
+That workflow builds the root workspace's binary and runs no suite of it, so
+it has no double compile to reclaim. **Since 2026-12-01 it is a
+compile-and-lint gate**, because the desktop line's development is paused: it
+runs the production boundary guard, the renderer build (`tauri.conf.json`'s
+`frontendDist` is embedded at compile time, so the host does not build without
+it), the root daemon build, the daemon staging, `cargo fmt --check` and
+`cargo clippy --all-targets` against `apps/desktop/src-tauri` in the pinned
+1.90.0 toolchain. The host test suite and the built-app visible-window
+trajectory no longer run there; see `desktop.md` §"The hosted lane is reduced
+while the desktop is paused (2026-12-01)" for what the loss is, what the
+reduced lane measured, and how to restore it.
 
 Release artifacts are unaffected: `[profile.release]` already had
 `strip = true`, and it is a separate profile.
@@ -1449,6 +1524,159 @@ ordering test exists rather than a larger golden frame. A reordering is caught
 by the first assertion in `the_carve_order_is_the_order_on_screen` that breaks,
 and that failure names the region that landed on the wrong row.
 
+## Guard catalogue
+
+`scripts/check_*` are the repository's static guards. `scripts/verify.sh`
+records the set inside `run_guards()`, tiered: `quick` runs the read-only
+`plain` tier, `full` runs both tiers, and CI runs a strict subset of `full`.
+Two rules follow from that: a guard nothing runs protects nothing, and a guard that cannot
+fail on an injected defect is not evidence. So a guard whose defect fails
+**silently** is wired into both, carries a `--self-test` that injects the
+defect and proves rejection, and is never weakened to make a tree pass.
+
+### Re-deriving what runs
+
+`AGENTS.md` deliberately states no guard count. Derive the sets instead:
+
+```bash
+diff <(awk '/^run_guards\(\)/,/^}/' scripts/verify.sh | grep -oE 'scripts/check[-_][a-z0-9_.-]+\.(py|sh)' | sort -u) \
+     <(grep -oE 'scripts/check[-_][a-z0-9_.-]+\.(py|sh)' .github/workflows/ci.yml | sort -u)
+```
+
+Every line the first list has and the second lacks is a local-only guard; that
+is expected. A guard in neither list is a guard nothing runs. CI is a strict
+subset by policy, so a green CI run does not imply a green `full`.
+
+### Reading Rust source
+
+**Never scan Rust with a regex.** `scripts/rust_test_scan.py` is the shared
+Rust-aware scanner: it inventories literals and comments, blanks them while
+preserving offsets and newlines, and recovers attributes and test bodies. A
+regex misreads lifetimes as character literals and undercounts `tests/` badly
+— measured at 76% before the scanner existed. Guards that need a comment
+stripper, a manifest loader or the repository root import it rather than
+shipping a private copy.
+
+### Comment and document budgets
+
+`check_comment_budget.py` measures comment mass through the scanner and
+enforces seven rules: a stale path reference (R1), an unresolvable
+`architecture/` pointer (R2), an oversized comment block (R3), the per-file and
+global budget (R4), a comment that cites a milestone id, a planning closure or a
+section symbol (R5), a contract landmark that a guard greps for having been
+removed (R6), and an oversized block that restates a contract the architecture
+document owns (R7). ADR identifiers are deliberately outside R5: the tool cannot
+tell a binding rule from a history, and a judgement the tool cannot make is not
+encoded.
+
+The budget is a **ratchet**. `docs/comment-budget.toml` is written only by
+`python3 scripts/check_comment_budget.py --bank`, never by hand. A reduction
+may lower a ceiling freely; nothing may exceed one. The only way to spend what a
+reduction frees is an edit to the manifest in the same diff as the comment that
+took the lines.
+
+Two details are load-bearing:
+
+- The scanner blanks **string and character literals** as well as comments while
+  keeping newlines. `check_toast_disposition.py` depends on that: 641 of the
+  tree's 1,142 toast calls put `.toasts` and the level call on separate lines, so
+  a single-line grep finds 501 of them and reports success.
+- `docs/comment-budget.toml`'s `[known_stale]` and `[oversized]` tables are
+  exception lists that may only shrink. A recorded stale reference names the
+  owner that will fix it; an oversized block names why its lines are one rule
+  each.
+
+`audit_legibility.py` generalises the same shape to seven metrics — artifact
+comments, history narration, `allow(dead_code)` sites, duplicate render bodies,
+unwired guards, wired guards without a self-test, and the `AGENTS.md` byte
+budget — plus a coverage floor so a metric cannot fall because the scan read
+fewer files. `docs/legibility-baseline.toml` is written only by
+`audit_legibility.py --bank`.
+
+One duplicate render body is deliberately retained and so is named in the
+metric's detail rather than deleted: `ShareDialog` keeps `impl Widget for
+&ShareDialog` beside its `Component` implementation because
+`widget_and_component_render_paths_are_equivalent` draws through both and
+asserts they agree. The duplicate is the subject of a test there, not a second
+behaviour nobody reaches. Any other Widget body beside a live Component body
+fails the metric, which is why the count is gated at one.
+
+`check_doc_budget.py` enforces the other direction of the same file: `AGENTS.md`
+is at most 32768 bytes, its Skills index starts before that offset, and every
+`.opencode/skills/<name>/SKILL.md` has a row inside it. The completeness check is
+the one that used to fail silently — a skill could be added and its row
+forgotten while every other guard stayed green.
+
+### Disposition manifests
+
+A manifest records a decision the code cannot express. The toast manifest is updated only by its
+guard's sanctioned writer from reviewed JSON decisions (`--write --decisions FILE`),
+never hand-edited; removals remain as tombstones:
+
+- `docs/writer-disposition.toml` — every writer surface (a tool that mutates a
+  checkout, a daemon module with a filesystem effect, a managed process
+  launcher) has an explicit disposition. `check_writer_disposition.py` requires
+  it, and its `PROCESS_SURFACE_FILES` list makes a new launcher a deliberate
+  addition rather than a silent omission.
+- `docs/toast-disposition.toml` — every toast-emitting call site in
+  `crates/codegg-tui/src` has a recorded disposition keyed by path, symbol and
+  constructor, never by line number. `check_toast_disposition.py` fails on an
+  unrecorded site **and** on a stale entry, and a `removed` tombstone fails if its
+  call comes back. Its `--write --decisions FILE` writer updates counts and drops
+  stale entries while requiring reviewed decisions for new production sites.
+- `docs/test-assertion-quality.toml` — a test body that asserts nothing checkable
+  is recorded with the reason, or it fails. `docs/test-duplication.toml` records
+  the survivor when two bodies assert the same thing.
+- `docs/execution-ownership.toml` — the owner of each process-spawning surface.
+
+### Test-corpus guards
+
+`check_test_assertion_quality.py` and `check_test_duplication.py` are built on
+`rust_test_scan.py`'s test inventory; `check_test_self_reexec_paths.py` proves
+that a `--exact` argument names a full test path defined in the same file (a
+name that matches nothing selects zero tests and still exits 0, so the child
+does no work and the parent reads an empty success as evidence), and
+`check_test_common_binding.py` proves every binder of the root package's
+`tests/common/` uses `pub mod common;` — a private binding makes the tree's
+`pub` items unreachable and rustc reports them as dead code.
+
+### Generated assets
+
+Three generators own their output outright; never edit a generated file.
+
+| Generator | Owns |
+|---|---|
+| `scripts/generate_builtin_agents.py` | `src/agent/builtins/mod.rs` and `generated.rs` |
+| `scripts/generate_subagent_names.py` | `src/agent/subagent_names/generated.rs` |
+| `scripts/generate_causal_m005_holdout.py` | the causal holdout corpus |
+
+`generate_decision_runtime_fixtures.py` and `generate_tool_advisor_corpus.py`
+own their corpora too. A generator's `--check` must regenerate into a temporary
+directory and write nothing; running it on a clean tree must leave
+`git status --porcelain` empty.
+
+### Provider, projection and transport guards
+
+The provider family (`check_provider_catalog_consistency.py`,
+`check_provider_multi_surface_dispatch.py`, `check_provider_qualification.py`,
+`check_provider_resilience_ownership.py`, `check_provider_wire_boundary.py`,
+`check_provider_wire_cutover.py`, `check_provider_connections_*.sh`) covers one
+lifecycle: discovery, dispatch, qualification, resilience ownership, wire
+boundary and connection teardown. The projection family
+(`check_projection_disclosure.sh`, `check_projection_publication_seam.sh`,
+`check_projection_transport_isolation.py`, `check_projection_transport_lifecycle.py`,
+`check_websocket_bounds.py`) covers one seam: what a projection discloses, where
+it is published, and the bound on the transport.
+
+### Adding or retiring a guard
+
+A new invariant that fails silently gets a guard with a `--self-test`, wired into
+`run_guards()`. A guard whose surface still exists is never retired because it
+is awkward or red: the finding is the work. A guard is retired only with the
+surface that disappeared named in the change, and a caller set (queue delivery's
+three callers, for instance) is widened only as a recorded decision with the
+guard edited deliberately.
+
 ## Related Docs
 
 - `AGENTS.md` — full test command catalog
@@ -1462,6 +1690,14 @@ Verified 2026-10-06 against `scripts/verify.sh`, `.config/nextest.toml`,
 The many dated CI wall-clock/baseline measurements further down this document
 are historical records and were deliberately left untouched.
 
+Re-verified 2026-12-03 for the guard catalogue and the generated budgets: the
+guard set was re-derived from `run_guards()` in `scripts/verify.sh` and from
+`.github/workflows/ci.yml` (128 run by `quick`, 112 by CI, 0 CI-only, 0
+unwired), and `scripts/audit_legibility.py`, `scripts/check_comment_budget.py`,
+`scripts/check_doc_budget.py` and `scripts/check_first_party_skills.py` were
+run. The taxonomy and pool sections were not re-checked and remain as the
+2026-10-06 pass left them.
+
 Corrected:
 - **`verify.sh quick` step list 10 → 19 steps.** Nine guards were added after
   the list was written: `check-client-boundary.sh`,
@@ -1472,6 +1708,17 @@ Corrected:
   `check_provider_resilience_ownership.py`, and
   `check_eggwork_target_routing.py`. Verified against the `==> ` echo order in
   `scripts/verify.sh:50`-`:107`.
+Re-verified 2026-12-08 for the verification tiers: `run_guards()` now records
+each guard as a `<tier> <command>` line and pipes that list to
+`scripts/run_guards.py`, which runs the read-only `plain` tier concurrently
+and the `self-test` tier serially. Re-derived at this revision: 142 `plain`
+and 114 `--self-test` invocations over 143 distinct scripts, 0 unwired, 0
+missing paths, 18 guards in no hosted step. Measured on the maintainer
+machine, warm tree: `plain` 50.4 s, `self-test` 189.2 s, `quick` 53.9 s end
+to end (~67 s after an edit in the root crate). The 2026-10-06 and
+2026-12-03 passes stand for everything they covered; the step list they
+quoted is now read from the recorded tiers instead.
+
 - **CI step list 13 → 14 steps.** Added the TUI editor text-authority guard
   between the TUI project authority and HTTP route disposition guards
   (`.github/workflows/ci.yml:110`).
@@ -1492,3 +1739,129 @@ Confirmed accurate, no change:
   `--profile ci`, not `--all-features`, avoiding `lsp-real-server-tests`.
 - Plain `cargo test` broad runs keep `--test-threads=1`
   (`scripts/verify.sh:43`).
+
+## Guarded source: one scanner, one stripper, no regex over Rust
+
+Every guard that reads Rust source goes through `scripts/rust_test_scan.py`.
+A regular expression over Rust source is not a substitute for it, and the
+reason is measurable rather than stylistic:
+
+- **A lifetime reads as a character literal.** A pattern shaped like
+  `'(?:\\.|[^'\\])'` matches `&'a T` and swallows code up to the next
+  apostrophe. A scanner built that way found 1,204 of the 4,978 test
+  functions in `tests/` -- a 76% undercount.
+- **A brace counter cannot find the end of a block.** Counting `{`/`}` over
+  raw text reads a brace inside a string literal, a format template or a
+  `macro_rules!` body as structural, so the depth never returns to zero. The
+  execution-subject guard used that shape to decide whether a line sat inside
+  a `#[cfg(test)]` module; the counter drifted before the first test module,
+  and the guard reported twenty *test-only* `Command::new("git")` calls as
+  new production owners. Its own rule was correct; its notion of where the
+  module ended was not.
+- **Comments and literals are not code.** A rule about the code must not fire
+  on prose that documents the rule, and must fire on a literal only when the
+  rule is about what the literal says.
+
+### The shared views
+
+`rust_test_scan` exposes four, and a guard picks the one its question needs:
+
+| view | comments | literals | use it for |
+| --- | --- | --- | --- |
+| `scan_source(text).code()` / `strip_comments(text)` | blanked | kept | a rule about the code, where a literal may satisfy it |
+| `mask()` | blanked | blanked | structure: where a brace or block ends |
+| `production_view(text)` | kept | kept | the shipping text, with `#[cfg(test)]` modules removed |
+| `production_mask(text)` | kept | kept | the same, keeping length and line numbers |
+
+All four preserve the original length and newline count, so a line number
+computed on a view is the file's own line. `strip_comments` also keeps every
+line break, which matters for a guard that matches a receiver and its call on
+separate lines -- 641 of the 1,142 toast call sites in the TUI put `.toasts`
+and the level call on different lines, and a stripper that joined them would
+see none of those sites.
+
+`production_view` and `production_mask` decide a module's extent over the
+mask, so a brace spelled inside a fixture string cannot end the module early
+and an unbalanced brace cannot run the removal to end-of-file. The predicate
+is deliberately narrow: only a `mod` **with a body** governed by `cfg(test)`
+is removed, because widening to every `#[cfg(test)]` item would hide a
+test-only helper that production code legitimately calls. A guard that must
+treat a compound gate such as `#[cfg(all(test, unix))]` as test-only passes
+its own `is_gate` predicate instead of widening the default.
+
+A private Rust comment stripper is a defect, not a shortcut. Two of the
+guards this repository retired such a copy from had drifted past their
+targets: one scanned a directory the TUI crate split had deleted and passed
+by scanning nothing, and one carried a brace counter whose depth was already
+wrong at the first test module.
+
+### Proving a guard bites
+
+Every guard in `verify.sh quick` is invoked automatically, and the ones whose
+defects fail silently carry a `--self-test` that injects the defect and
+asserts rejection. Two properties are required of such a test:
+
+- **it rejects the defect**, not merely returns non-zero; and
+- **it is not vacuous** -- disabling the rule it is supposed to protect must
+  make the self-test fail.
+
+The second property is the one that is usually missing. A self-test that
+still passes with its rule deleted has shown that the *scenario* runs, not
+that the *guard* works. It is also why a scan-set assertion belongs in the
+self-test of any guard that discovers its files: a glob that resolves to no
+file turns every rule built on it into a tautology.
+
+### Guards, generators and the unwired set
+
+`scripts/check_*` is the guard surface. A guard file that neither
+`run_guards()` nor `.github/workflows/ci.yml` names protects nothing, so the
+set is derived rather than remembered:
+
+```bash
+ls scripts/ | grep -E '^check[-_]'
+```
+
+Note `check[-_]`: three guards are spelled `check-core-boundary.sh`,
+`check-client-boundary.sh` and `check-desktop-boundary.sh`, and a
+`scripts/check_*` glob cannot see them.
+
+A generator's `--check` regenerates in memory and compares. It must not
+write: a check that repairs what it is checking reports success for a tree
+nobody reviewed. `generate_builtin_agents.py`, `generate_subagent_names.py`,
+`generate_decision_runtime_fixtures.py`, `generate_tool_advisor_corpus.py`
+and `generate_causal_m005_holdout.py` all carry that mode, and `quick` runs
+it for each.
+
+`scripts/check_sdm_compatibility.sh` is the one guard whose product assertion
+cannot run unattended: it needs an external SDM checkout and a pinned
+40-character commit SHA. Its gate is still automatic -- `--self-test` proves
+the usage contract, the SHA-shape check and the revision comparison each
+reject what they must, and that a matching revision passes the gate -- and
+that is what `quick` and CI run.
+
+Re-verified 2026-12-08 for the test-suite portfolio measurement:
+`python3 scripts/measure_test_portfolio.py --format toml` reports **19389**
+test functions at `1a1023fe3a9b13dddeb0f7249cff788c15356f43` (`tests/` 4,185 ·
+`src/` 5,600 · `crates/` 9,604, 0 unattributed), and
+`python3 scripts/check_test_portfolio.py` passes against the banked ceiling in
+`docs/test-portfolio.toml`. The totals section above now points at those two
+places instead of restating a number; the dated tables in it remain as history.
+`scripts/verify.sh` was not re-run for this note; the tier figures it quotes are
+the ones its own 2026-12-08 note records.
+
+### M003 — low-yield integration-target consolidation (2026-12-09)
+
+M003 consolidates `codegg-core` from 18 integration targets to five families,
+`codegg-cli` from six to one, and `codegg-client` from two to one; the CLI
+`bin/codegg` target remains unchanged. This is 19 fewer linked test executables,
+reducing the portfolio baseline from 81 to 62. The required package run listed
+1,547 tests across 10 binaries and passed them all. No before/after linker
+wall-time pair was collected in this implementation; the M005 medians above
+(13.9 s per single-file target, 24.7 s per family) are not an M003 timing
+result, so the five-minute link-time criterion remains unverified.
+
+## Source verification
+
+**2026-12-09** — re-measured pass/skip accounting with `scripts/rust_test_scan.py::TestFunction.skips_before_asserting` and verified the key set with `scripts/check_test_assertion_quality.py`. The scanner and `docs/test-assertion-quality.toml` now match in both directions. The three Landlock functions whose assertions precede their later skip remain in source and are no longer misclassified as skip-before-assertion.
+
+Also on **2026-12-09**: the `verify.sh full` section was rewritten against `scripts/verify.sh::run_full`, which now issues two feature-pass invocations (a filtered `--lib` leg and the two unfiltered `required-features` families); the `plain` tier's size was removed from the `verify.sh quick` section because `scripts/verify.sh::run_guards` is the only copy of that set, and a restated number is what drifted twice before. The scope-map, selector and coverage-guard names were checked against the scripts themselves. The table-driven-corpora section was written against `docs/test-consolidation.toml` and `scripts/check_test_consolidation.py` after M005 landed; its claims are the guard's checks, not a restatement of the manifest.

@@ -1,4 +1,4 @@
-//! M002: `providers` request family for `CoreDaemon`.
+//! `Providers` request family for `CoreDaemon`.
 
 use crate::error::AppError;
 use crate::protocol::core::{CoreEvent, CoreRequest, CoreResponse};
@@ -50,9 +50,83 @@ impl CoreDaemon {
                     }),
                 }
             }
+            CoreRequest::ProviderConnectionImport { dry_run } => {
+                let Some(provisioner) = self.eggpool_provisioner.as_ref() else {
+                    return Ok(CoreResponse::Error {
+                        code: "provider_connections_unavailable".to_string(),
+                        message: "Provider connections require a daemon SQLite catalog".to_string(),
+                    });
+                };
+                match provisioner.import_declarations(dry_run).await {
+                    Ok(report) => Ok(CoreResponse::ProviderConnectionImported {
+                        report: report.to_dto(),
+                    }),
+                    Err(error) => Ok(CoreResponse::Error {
+                        code: eggpool_error_code(&error).to_string(),
+                        message: eggpool_error_message(&error).to_string(),
+                    }),
+                }
+            }
             CoreRequest::ProviderSetupList => Ok(CoreResponse::ProviderSetupList {
                 providers: provider_setup_catalog_dtos(),
             }),
+            CoreRequest::ProviderOAuthBegin {
+                provider_id,
+                display_name,
+                scope,
+                flow_id,
+            } => {
+                let Some(service) = self.oauth_flows.as_ref() else {
+                    return Ok(CoreResponse::Error {
+                        code: "provider_connections_unavailable".to_string(),
+                        message: "OAuth sign-in requires the daemon credential store".to_string(),
+                    });
+                };
+                match erase_future(service.begin(flow_id, &provider_id, display_name, scope)).await
+                {
+                    Ok(flow) => Ok(CoreResponse::ProviderOAuthFlow {
+                        flow: flow.to_dto(),
+                    }),
+                    Err(error) => Ok(CoreResponse::Error {
+                        code: error.code().to_string(),
+                        message: error.message(),
+                    }),
+                }
+            }
+            CoreRequest::ProviderOAuthStatus { flow_id } => {
+                let Some(service) = self.oauth_flows.as_ref() else {
+                    return Ok(CoreResponse::Error {
+                        code: "provider_connections_unavailable".to_string(),
+                        message: "OAuth sign-in requires the daemon credential store".to_string(),
+                    });
+                };
+                match service.status(&flow_id) {
+                    Ok(flow) => Ok(CoreResponse::ProviderOAuthFlow {
+                        flow: flow.to_dto(),
+                    }),
+                    Err(error) => Ok(CoreResponse::Error {
+                        code: error.code().to_string(),
+                        message: error.message(),
+                    }),
+                }
+            }
+            CoreRequest::ProviderOAuthCancel { flow_id } => {
+                let Some(service) = self.oauth_flows.as_ref() else {
+                    return Ok(CoreResponse::Error {
+                        code: "provider_connections_unavailable".to_string(),
+                        message: "OAuth sign-in requires the daemon credential store".to_string(),
+                    });
+                };
+                match service.cancel(&flow_id) {
+                    Ok(flow) => Ok(CoreResponse::ProviderOAuthFlow {
+                        flow: flow.to_dto(),
+                    }),
+                    Err(error) => Ok(CoreResponse::Error {
+                        code: error.code().to_string(),
+                        message: error.message(),
+                    }),
+                }
+            }
             CoreRequest::EggpoolConnectionCancel { operation_id } => {
                 let Some(provisioner) = self.eggpool_provisioner.as_ref() else {
                     return Ok(CoreResponse::Error {
@@ -434,8 +508,16 @@ impl CoreDaemon {
                             .to_string(),
                     });
                 };
+                let secret_context = erase_future(provisioner.connection_secret_context(&id)).await;
                 match provisioner.delete(&id, expected_revision).await {
                     Ok(codegg_core::provider_connections::PurgeOutcome::Purged) => {
+                        if let Some((provider_ref, credentials)) = secret_context {
+                            erase_future(self.cleanup_oauth_connection(
+                                &provider_ref,
+                                credentials.as_ref(),
+                            ))
+                            .await;
+                        }
                         Ok(CoreResponse::Ack)
                     }
                     Ok(codegg_core::provider_connections::PurgeOutcome::Blocked(blockers)) => {
@@ -493,8 +575,15 @@ impl CoreDaemon {
                             .to_string(),
                     });
                 };
+                let secret_context = erase_future(provisioner.connection_secret_context(&id)).await;
                 match provisioner.purge(&id, expected_revision).await {
                     Ok(codegg_core::provider_connections::PurgeOutcome::Purged) => {
+                        if let Some((provider_ref, credentials)) = secret_context {
+                            erase_future(
+                                self.cleanup_oauth_connection(&provider_ref, credentials.as_ref()),
+                            )
+                            .await;
+                        }
                         Ok(CoreResponse::ConnectionPurge {
                             outcome: codegg_protocol::provider::PurgeOutcome::Purged,
                         })
@@ -521,6 +610,30 @@ impl CoreDaemon {
             }
         }
     }
+
+    /// Cancel pending OAuth flows and best-effort revoke any stored OAuth
+    /// credential after a connection's metadata has been purged.
+    async fn cleanup_oauth_connection(
+        &self,
+        provider_id: &str,
+        credentials: Option<&eggpass_auth::Credentials>,
+    ) {
+        let Some(service) = self.oauth_flows.as_ref() else {
+            return;
+        };
+        service.cancel_pending_for_provider(provider_id);
+        if let Some(credentials) = credentials {
+            service.revoke_credentials(provider_id, credentials).await;
+        }
+    }
+}
+
+/// Type-erase one awaited future so the large provider-request future does
+/// not lengthen the compiler's recursive Send obligation chain.
+fn erase_future<'a, T: 'a>(
+    future: impl std::future::Future<Output = T> + Send + 'a,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>> {
+    Box::pin(future)
 }
 
 /// Secret-free daemon-owned setup catalog projection for selection surfaces.
@@ -528,7 +641,10 @@ impl CoreDaemon {
 /// Sourced from the canonical pre-credential definitions in
 /// `codegg-providers`; carries no secrets and grants no authorization.
 fn provider_setup_catalog_dtos() -> Vec<codegg_protocol::provider::ProviderSetupEntryDto> {
-    use codegg_providers::{setup_catalog::SetupEndpointPolicy, CredentialCapability};
+    use codegg_providers::{
+        setup_catalog::{SetupAuthFlow, SetupEndpointPolicy},
+        CredentialCapability,
+    };
 
     codegg_providers::provider_setup_catalog()
         .iter()
@@ -538,6 +654,12 @@ fn provider_setup_catalog_dtos() -> Vec<codegg_protocol::provider::ProviderSetup
                 CredentialCapability::ApiKeyOrBearer => {
                     vec!["api_key".to_string(), "bearer".to_string()]
                 }
+                CredentialCapability::BearerOnly => vec!["bearer".to_string()],
+            };
+            let auth_flow = match definition.auth_flow {
+                SetupAuthFlow::Credential => "credential",
+                SetupAuthFlow::OAuthDevice => "oauth_device",
+                SetupAuthFlow::OAuthLoopback => "oauth_loopback",
             };
             let (endpoint_policy, default_endpoint) = match definition.endpoint_policy {
                 SetupEndpointPolicy::Fixed { base_url } => {
@@ -556,10 +678,12 @@ fn provider_setup_catalog_dtos() -> Vec<codegg_protocol::provider::ProviderSetup
                 description: definition.description.to_string(),
                 connectable: definition.connectable,
                 credential_kinds,
+                auth_flow: auth_flow.to_string(),
                 endpoint_policy,
                 default_endpoint,
                 requires_endpoint: definition.requires_endpoint(),
                 env_var: definition.env_var.map(str::to_string),
+                credential_required: definition.credential_required,
             }
         })
         .collect()

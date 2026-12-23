@@ -57,6 +57,15 @@ records the original migration contract and
 `plans/closure/linux-execution-isolation/012-status.md` records its historical
 evidence. The current canonical mapping is recorded in
 `plans/adrs/linux-command-adr-id-migration.md`.
+
+## Planning-corpus identity migration (2026-11-29)
+
+The merge with `feat/auto-20261126-cae46b00` produced two active records for each of ADR-0067
+through ADR-0070. The upstream lane's allocations are published; this line's were not. Following
+the rule the two migrations above applied, the upstream allocations keep their numbers and this
+line's five records take ADR-0072 through ADR-0076, with their decision, status and acceptance
+dates unchanged. The mapping, the archived originals with their source blobs and SHA-256 digests,
+and the change boundary are recorded in `plans/adrs/planning-corpus-adr-id-migration.md`.
 ## Status lifecycle
 
 ```text
@@ -227,6 +236,111 @@ remains rejected. Accepted ADR-0002 and ADR-0032 are unmodified and the legacy
 isolated behavior is unchanged.
 Check concurrent branch ADR identity allocation before integration.
 
+## ADR-0075 trusted Git staging authority (accepted 2026-11-29)
+
+`ADR-0075-trusted-git-staging-authority-under-a-certified-configuration-surface.md` was **accepted**
+by the repository owner on 2026-11-29, after the P004 implementation landed at
+`plans/implementation/planning-corpus/004-corpus-commit-authority.md`. Acceptance authorizes the
+trusted route's certificate-conditional staging admission and its use by the daemon-owned planning
+corpus: `git add` is admitted only when the bounded configuration-surface report yields no
+capability-bearing surface **and** the caller opted in through `GitEnvPolicy`, the classifier stays
+argv-only, the model-facing `Add` preflight still refuses under the default policy, `add` is the
+only operation discharged, and `GIT_ATTR_NOSYSTEM=1` pins the system-wide attributes file off — a
+separate authority that `GIT_CONFIG_NOSYSTEM` never disabled. It does not amend ADR-0044's private
+object view or contained-execution boundary, ADR-0074's requirement that the corpus commit, or
+ADR-0003.
+
+ADR-0074's section records that ADR-0075 was the next free number at its allocation; that number is
+now spent, and ADR-0076 is the next free number, subject to the same cross-branch check. Other
+branches were not exhaustively searched; if one has already allocated ADR-0075, renumber rather than
+merging two decisions into one file.
+
+## ADR-0076 managed repository creation (accepted 2026-11-29)
+
+`ADR-0076-managed-repository-creation-on-the-trusted-git-route.md` was **accepted** by the
+repository owner on 2026-11-29, in the same direction that accepted ADR-0075, after the P005
+implementation landed at
+`plans/implementation/planning-corpus/005-managed-repository-creation.md`. Acceptance authorizes
+CodeGG to create the managed corpus repository on the trusted route. It answers the
+question ADR-0075 left out of scope — how the corpus repository comes to exist — without reopening
+ADR-0075's staging authority, ADR-0074's decision that the corpus is committed, or ADR-0044's
+contained-execution boundary. The decision: `egggit` owns both the creation argv and the argv
+shape, so no caller can reach `--template`, `--separate-git-dir`, `--bare`, `--object-format` or a
+`<directory>` operand; the `--work-tree` pin stays unconditional for every shape that has a
+repository, so `apply(["git", "init"])` still fails; creation is refused for a symlink, a
+non-directory, any existing `.git` entry, the bare layout, and any root inside another repository,
+which is decided by a bounded filesystem walk because `GIT_CEILING_DIRECTORIES` hides an enclosing
+repository from Git; and a refusal degrades to `Unavailable` rather than an error. The milestone
+closed with this acceptance:
+`plans/closure/planning-corpus/005-status.md` records the evidence, and it did not change the
+decision text.
+
+ADR-0075's section records that ADR-0076 was the next free number at its allocation; that number is
+now spent, and ADR-0077 is the next free number after the identity migration recorded in
+`plans/adrs/planning-corpus-adr-id-migration.md`. Other
+branches were not exhaustively searched; if one has already allocated ADR-0076, renumber rather than
+merging two decisions into one file.
+
+## ADR-0074 planning corpus authority (accepted 2026-11-28)
+
+`ADR-0074-planning-corpus-authority-and-delegated-assignment.md` was **accepted** by the repository
+owner on 2026-11-28, in the same direction that accepted
+`ADR-0072-remote-workspace-target-identity-and-node-execution-boundary.md` and
+`ADR-0073-ssh-transport-trust-and-host-configuration-surface.md`. Acceptance authorizes todo-state
+M001 and milestones P001 and P002 of
+`plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md`; P001 still takes its item
+model and storage number from M001, which lands first. The decision grants a
+read root outside the session workspace for a repository planning corpus, promotes the workstream
+claim store from an advisory board to the delegation channel, and retires the `subagent_todo_access`
+configuration key. It keeps subagents out of the planning tools rather than reversing that denial,
+keeps ADR-0003 binding (the checklist stays a bounded projection and its rejected
+durable-plan-database option is not reopened), and does not amend ADR-0032's ownership of workstream
+coordination. Git is **not** required by the decision: what it requires is a history medium that
+retains prior content, because a digest-only ledger cannot show what changed.
+
+ADR-0072 and ADR-0073 were allocated in the same worktree by the remote-workspace line; all three
+were accepted together, so the acceptance also authorizes R001, R002 and R003a at
+`plans/implementation/remote-workspace/`. This worktree's `plans/adrs/` maximum at allocation was
+ADR-0074, and the next free number was ADR-0075 — now allocated, subject to the cross-branch check ADR-0065's note
+records. Other branches were not exhaustively searched; if one has already allocated ADR-0072,
+ADR-0073 or ADR-0074, renumber rather than merging two decisions into one file.
+
+## ADR-0077 command form argument sources (proposed 2026-12-01, not accepted)
+
+`ADR-0077-command-form-argument-sources.md` is **proposed** and has not been accepted. It exists because
+milestone M004 of `plans/subsystems/command-surface-projects-and-worktree-corrective-addendum.md` cannot
+hand off without it: `/worktree` must list one row per worktree of the current project, and the catalog is
+a compile-time table of static descriptors that, by ADR-0052, every frontend reads as the single statement
+of what commands exist.
+
+The decision: a command form may declare an **argument source**, which names the kind of value the form
+takes. A frontend that implements the source resolves the values from the daemon at render time and
+dispatches the form with the selected value as its argument. A frontend that does not implement it renders
+the form as an ordinary argument-required form and is conformant. The daemon's request handler remains the
+authority for whether a supplied value exists. The catalog never holds runtime data and never changes at
+runtime; a frontend's row list is a convenience over the daemon's store, never an existence proof.
+
+Three alternatives are recorded and rejected in the ADR: a visible `select` subcommand, which is not the
+requested interaction and makes an empty level whose only child is a verb; daemon-published dynamic
+catalog rows, which are a second source of truth for what commands exist and couple catalog version to
+durable data; and a frontend that hardcodes the family, which is a private catalog beside the shared one —
+the exact defect ADR-0052 and `check_command_catalog_ownership.py` exist to prevent.
+
+The schema change is one additively-defaulted field on `CommandForm` — `argument_source:
+Option<ArgumentSource>`, `None` in `DEFAULT` — so no existing descriptor is edited to stay correct.
+`check_command_catalog_ownership.py` must be taught that field, and must fail a declared source on a form
+that does not require an argument, since a source supplying values for a form that takes none is a
+contradiction.
+
+**One question is left to the owner rather than decided here:** whether a second frontend must implement
+`WorktreeNames` before M004 closes. The ADR takes the position that it need not, because a frontend that
+cannot list a source is conformant under its rule 3. The owner may decide otherwise, which would widen M004
+and is not assumed by any plan in that line.
+
+ADR-0076 is spent, and this worktree's next free number was ADR-0077, subject to the cross-branch check
+that ADR-0065's note records. Other branches were not exhaustively searched; if one has already allocated
+ADR-0077, renumber rather than merging two decisions into one file.
+
 ## ADR-0064 root compile-unit ownership (accepted 2026-11-21)
 
 The project maintainer accepted
@@ -269,3 +383,74 @@ to that cross-branch check. Acceptance is recorded by starting M001 of
 `plans/subsystems/tui-editor-ide-presence-roadmap.md`, which implements the
 Decision and no other option. This decision does not amend ADR-0011, ADR-0012,
 ADR-0021, ADR-0034, or ADR-0064.
+
+## ADR-0089 preview handles are project-scoped (accepted 2026-12-11)
+
+`ADR-0089-a-preview-handle-is-project-scoped.md` was **accepted** by the repository owner
+(David Bowman) on 2026-12-11, choosing **Option B**: a preview handle is keyed on the project and
+workspace that minted it, while `LspPreviewApply` stays `ViaSession` + `FileModify` under ADR-0008
+and the frontend's seam binds a session when the operator applies. Option A (keep handles
+session-bound and never read one back) was rejected as the defect merely moved; Option C
+(project-scope the write too) was rejected as a wider decision than the defect requires.
+
+Acceptance authorizes **S004 WP-B** at
+`plans/implementation/sessionless-ide-surface-corrective/004-lsp-project-scope-corrective.md` and
+nothing else. It does not widen `FileRead`, does not make a preview durable across a daemon
+restart, and does not authorize Option C. The ADR's own Acceptance record states the review that
+preceded it, including the corrections it made: the preview id is a process-global counter rather
+than a UUID, the store is a bounded linear list rather than a map, and `lsp_preview_read` becomes a
+**sixth** direct-project descriptor.
+
+ADR-0088 (LSP reads are project-scoped) is accepted on the same date and has no separate entry in
+this index. This worktree's maximum allocation at acceptance was ADR-0089, so the next free number
+is **ADR-0090**, subject to the cross-branch check that ADR-0065's note records. Other branches
+were not exhaustively searched; if one has already allocated ADR-0089 or ADR-0090, renumber rather
+than merging two decisions into one file.
+
+## ADR-0090 Helix-compatible language configuration (accepted 2026-12-11)
+
+`ADR-0090-helix-compatible-language-configuration-contract.md` was **accepted** by the
+repository owner on 2026-12-11, choosing Option A. It exists because a language cannot be added from configuration at all — the
+compiled server definitions and every detection, root and launch path have a `&'static`
+shape — and because `LspRule::Active.extensions` is advertised in `docs/LSP.md`
+and read by no production code.
+
+The decision: language configuration is a Helix-format `languages.toml` in three
+layers — the compiled definitions as the base layer, `<config dir>/codegg/languages.toml`,
+then `.codegg/languages.toml` — merged with Helix's own by-name field-replacement
+semantics, over one catalog that becomes the single authority for detection, server binding
+and root markers. Helix keys CodeGG has no subsystem for are accepted and reported as unused
+rather than rejected, because a grammar that refuses `scope` cannot load a real Helix
+file while still claiming compatibility. A project layer may not state `command`,
+`args`, `environment`, `config`, `timeout` or `required-root-patterns`: such a
+key is refused with a report while the rest of the layer applies. That is narrower than Helix,
+which gates its whole project layer behind workspace trust, and it is stricter because CodeGG
+has no local workspace-trust mechanism today. `extensions` is deleted from both schema
+types rather than revived, because it attaches a file type to a server and would be a second
+declaration place the moment a language file exists.
+
+Three options are recorded and rejected: Helix-shaped keys inside the daemon YAML/JSONC schema,
+whose untagged enums silently discard a whole file on one mistyped field; making `extensions`
+work and adding nothing else, which cannot express a language CodeGG does not know; and a
+shipped TOML asset replacing the compiled table, which the decision defers.
+
+Acceptance on 2026-12-11 authorizes M001 at
+`plans/implementation/config-declared-languages/001-languages-toml-and-the-language-catalog.md`
+and nothing else; M002 and M003 were defined in
+`plans/subsystems/config-declared-languages-roadmap.md`, were not drafted when the
+ADR was accepted, and were drafted on 2026-12-11 at the owner's request as
+`proposed` plans, which is not authorization.
+It does not amend ADR-0056, ADR-0012, ADR-0008, ADR-0034 or ADR-0084, and it moves no
+execution: the node that owns the workspace still runs the server.
+
+ADR-0089 is spent, and this worktree's next free number is **ADR-0091**, subject to the
+cross-branch check that ADR-0065's note records. Other branches were not exhaustively searched;
+if one has already allocated ADR-0090, renumber rather than merging two decisions into one file.
+
+## ADR-0107 human Git panel and editable split diff (accepted 2026-12-20)
+
+`ADR-0107-daemon-owned-human-git-panel-and-editable-split-diff.md` was **accepted** by the repository owner on 2026-12-20 for workorder 7. It extends the daemon Git read model and adds typed human stage/commit/push and commit-message generation requests under an explicit human-attested `GitEnvPolicy` opt-in while leaving the model-facing Git refusals unchanged, adds the built-in `commit` agent and in-memory `DocumentScope::CommitMessage`, and defines the TUI Git panel and editable split diff viewer. Next free number after this allocation is ADR-0108, subject to the cross-branch check ADR-0065 records.
+
+## ADR-0093 historical test reruns use source session authority (accepted 2026-12-14)
+
+`ADR-0093-historical-test-reruns-use-source-session-authority.md` was **accepted** by the repository owner (David Bowman) on 2026-12-14 in "Accept ADR-0093; proceed", choosing Option D: a historical Test rerun authorizes through a same-workspace session locator before manifest lookup, then honors a recorded source session as the effective validator/child identity after canonical binding checks; a no-origin run uses the locator, creating a `SessionOrigin::Action` locator through the separate `SessionCreate` permission when no same-workspace session is bound. On 2026-12-14 the owner answered the temporary Action-session residue question with "Retain and report it": an empty unlisted locator left after a denied rerun or ambiguous create is retained and reported, not deleted or automatically retried. Acceptance authorizes S006 only and does not add direct-project rerun authority, source-owner equality, or durable idempotency. ADR-0091 and ADR-0092 are allocated on the config-declared-languages line; this record follows them as ADR-0093.

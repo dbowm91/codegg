@@ -1,4 +1,4 @@
-//! Performance benchmarks for the LSP semantic cache (Phase 16).
+//! Performance benchmarks for the LSP semantic cache.
 //!
 //! Measures cache key hashing, packet serialization/deserialization,
 //! packet size distribution, memory overhead, file hash collection,
@@ -907,7 +907,7 @@ fn test_workflow_startup_cold_cache() {
     };
     let mut cache = LspSemanticCache::new(config.clone());
 
-    // Phase 1: cold start — insert 5 workflow packets (simulating first
+    // Cold start inserts 5 workflow packets (simulating first
     // session). Each insert involves serialize + cache insert.
     let packets: Vec<(String, LspContextPacket)> = vec![
         ("review".into(), make_review_diff_packet(5, 6)),
@@ -929,7 +929,7 @@ fn test_workflow_startup_cold_cache() {
     }
     let insert_elapsed = start.elapsed();
 
-    // Phase 2: "restart" — new cache, same files. Cold start means
+    // A restart with a new cache and the same files yields misses. Cold start means
     // all lookups miss. Measure the full cold-start cost.
     let mut cache2 = LspSemanticCache::new(config.clone());
     let file_hashes: BTreeMap<PathBuf, String> = (0..16)
@@ -959,7 +959,7 @@ fn test_workflow_startup_cold_cache() {
     }
     let cold_start_elapsed = start.elapsed();
 
-    // Phase 3: warm restart — new cache, but same session. Insert then
+    // Warm restart reuses a new cache for the same session. Insert then
     // lookup to measure warm-hit path.
     let mut cache3 = LspSemanticCache::new(config.clone());
     let module_0_hash = file_hashes

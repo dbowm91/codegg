@@ -63,6 +63,10 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import rust_test_scan  # noqa: E402  (path is set above)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_SRC_DIR = REPO_ROOT / "crates" / "codegg-config" / "src"
 SCHEMA_MODULE = CONFIG_SRC_DIR / "schema.rs"
@@ -74,44 +78,16 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _strip_comments(source: str) -> str:
-    """Remove line and block comments, preserving string literals.
+def _strip_comments(source: str):
+    """Comment-free Rust, through the shared scanner.
 
-    Merge coverage is read from code, so a commented-out arm must not count
-    as coverage and a commented-out field must not count as a field.
+    The private stripper this replaced could not tell a double-slash
+    inside a string literal from a comment, and a hand-rolled scanner
+    cannot decide where a block comment ends. rust_test_scan.strip_comments
+    blanks every comment, keeps the literals, and preserves the newline
+    count so a reported line number stays true.
     """
-    out: list[str] = []
-    i = 0
-    in_string = False
-    while i < len(source):
-        ch = source[i]
-        if in_string:
-            if ch == "\\":
-                out.append(source[i : i + 2])
-                i += 2
-                continue
-            if ch == '"':
-                in_string = False
-            out.append(ch)
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
-            out.append(ch)
-            i += 1
-            continue
-        if source.startswith("//", i):
-            while i < len(source) and source[i] != "\n":
-                i += 1
-            continue
-        if source.startswith("/*", i):
-            end = source.find("*/", i + 2)
-            i = len(source) if end == -1 else end + 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
+    return rust_test_scan.strip_comments(source)
 
 def _braced_block(source: str, header: re.Match[str]) -> str:
     """Return the text inside the braces of a block found by `header`."""
@@ -147,13 +123,31 @@ def _field_type(body: str, start: int) -> str:
 
 
 def config_fields(source: str) -> list[str]:
-    """Field names of the `Config` struct, in declaration order."""
+    """Field names of the Config struct, in declaration order."""
     source = _strip_comments(source)
     header = re.search(r"^pub struct Config\s*\{", source, re.M)
     if not header:
-        raise ValueError("`pub struct Config {` not found")
+        raise ValueError("pub struct Config { not found")
     body = _braced_block(source, header)
     return re.findall(r"^\s*pub\s+(\w+)\s*:", body, re.M)
+
+
+def config_field_for_section(section: str, schema_source: str) -> str:
+    """Resolve a canonical serde key to its Rust Config field name."""
+    section = section[1:] if section.startswith("$") else section
+    source = _strip_comments(schema_source)
+    header = re.search(r"^pub struct Config\s*\{", source, re.M)
+    if not header:
+        raise ValueError("pub struct Config { not found")
+    body = _braced_block(source, header)
+    for match in re.finditer(r"#\[serde\((.*?)\)\]\s*pub\s+(\w+)\s*:", body, re.S):
+        rename = re.search(r'\brename\s*=\s*"([^"]+)"', match.group(1))
+        if rename:
+            serialized = rename.group(1)
+            serialized = serialized[1:] if serialized.startswith("$") else serialized
+            if serialized == section:
+                return match.group(2)
+    return section
 
 
 def merged_fields(source: str) -> set[str]:
@@ -451,18 +445,28 @@ def strategy_problems(
         by_section.setdefault(entry["section"], []).append(entry)
 
     field_set = set(fields)
+    section_fields = {
+        section: config_field_for_section(section, schema_source) for section in by_section
+    }
+    by_field: dict[str, list[str]] = {}
     for section, declared in sorted(by_section.items()):
+        field = section_fields[section]
+        by_field.setdefault(field, []).append(section)
         if len(declared) > 1:
             problems.append(f"`{section}` is declared {len(declared)} times")
-        if section not in field_set:
+        if field not in field_set:
             problems.append(f"`{section}` has a strategy but is not a `Config` field")
+    for field, sections in sorted(by_field.items()):
+        if len(sections) > 1:
+            problems.append(f"{sections} map to the same `Config` field `{field}`")
     for field in fields:
-        if field not in by_section:
+        if field not in by_field:
             problems.append(f"`{field}` is a `Config` field with no declared strategy")
 
     field_types = dict(definitions.get("Config", []))
     for section, declared in sorted(by_section.items()):
-        if section not in field_set:
+        field = section_fields[section]
+        if field not in field_set:
             continue
         entry = declared[0]
         shape = entry["shape"]
@@ -472,10 +476,9 @@ def strategy_problems(
         except ValueError:
             problems.append(f"`{section}` declares a non-numeric combine depth")
             continue
-        arms = _field_arms(_merge_body(paths_source), section)
-        derived = _derived_strategy(section, field_types.get(section, ""), arms, covered_by_macro)
+        arms = _field_arms(_merge_body(paths_source), field)
+        derived = _derived_strategy(field, field_types.get(field, ""), arms, covered_by_macro)
         derived_shape, derived_rule, derived_depth = derived
-
         if shape not in SHAPE_FAMILY:
             problems.append(f"`{section}` declares an unknown shape `{shape}`")
             continue
@@ -500,7 +503,7 @@ def strategy_problems(
                 problems.append(
                     f"`{section}` is whole-value-with-inherit but declares no inherited path"
                 )
-            block = _arm_block_for(paths_source, section, derived_shape, derived_depth)
+            block = _arm_block_for(paths_source, field, derived_shape, derived_depth)
             for path in inherited:
                 leaf = path.rsplit(".", 1)[-1]
                 if leaf not in block:
@@ -729,6 +732,30 @@ def _strategy_self_test() -> int:
         print(f"  [{'PASS' if ok else 'FAIL'}] self-test: {description}{detail}")
         if not ok:
             failures += 1
+
+    renamed_schema = '''pub struct Config {
+    #[serde(rename = "provider_refresh", alias = "provider_connections")]
+    pub provider_connections: Option<String>,
+}
+'''
+    renamed_paths = '''pub fn merge_configs(configs: &[Config]) -> Config {
+    let mut merged = Config::default();
+    for config in configs {
+        merge_option!(merged, config, provider_connections);
+    }
+    merged
+}
+'''
+    renamed_problems = strategy_problems(
+        renamed_schema,
+        renamed_paths,
+        _strategy_source([_strategy_literal("provider_refresh", "WholeValue", "LastContaining", 0)]),
+    )
+    renamed_ok = not renamed_problems
+    print(f"  [{'PASS' if renamed_ok else 'FAIL'}] self-test: serialized key resolves to its renamed Config field")
+    if not renamed_ok:
+        print(f"        - {renamed_problems}")
+        failures += 1
 
     # The real tree's table must be complete and consistent.
     try:

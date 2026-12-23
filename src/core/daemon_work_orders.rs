@@ -1,13 +1,13 @@
-//! Project Work Orders M001: `work_orders` request family for `CoreDaemon`.
+//! `Work_orders` request family for `CoreDaemon`.
 //!
 //! Durable project work orders, occurrences, and sequence lanes over the
 //! daemon-owned [`codegg_core::work_order::WorkOrderService`]. Operates on
 //! the same daemon-owned state as the thin dispatcher; introduces no new
-//! scheduler, executor, worktree allocator, or authority. M001 persists,
-//! validates, and projects waiting work only: no work order executes yet
-//! (release evaluation and materialization arrive in M002).
+//! scheduler, executor, worktree allocator, or authority. This surface
+//! persists, validates, and projects waiting work only: no work order
+//! executes yet (release evaluation and materialization are not part of it).
 //!
-//! The M003 gate has already enforced the project-scoped capability
+//! The gate has already enforced the project-scoped capability
 //! before this runs. ID-only locators resolve to their owning project
 //! server-side through the durable row; unknown or foreign ids report
 //! the privacy-preserving not-found shape, never a project oracle.
@@ -89,12 +89,12 @@ impl CoreDaemon {
         )
     }
 
-    /// Work Orders M001: dedicated work-order request handler.
+    /// Dedicated work-order request handler.
     ///
     /// Principals come from transport authority, never from the payload.
     /// Prompt bodies are author-supplied intent and are stored; trigger
     /// secrets, credentials, and hidden reasoning never enter this path
-    /// (M001 introduces none of them).
+    /// (this surface introduces none of them).
     pub(crate) async fn handle_work_order_request(
         &self,
         _request_id: &str,
@@ -138,7 +138,7 @@ impl CoreDaemon {
                     Err(error) => Ok(work_order_error(error)),
                 }
             }
-            // Eggplan M003: author a one-shot repository Plan binding
+            // Author a one-shot repository Plan binding
             // request for an existing work order. The request stores pinned
             // identities and a structural intent digest; it grants no
             // scheduler authority and accepts no repository path.
@@ -1007,7 +1007,7 @@ impl CoreDaemon {
     }
 
     /// Fire one task-trigger bearer: verify the narrow capability,
-    /// latch the bound gate, and wake the M002 coordinator.
+    /// latch the bound gate, and wake the coordinator.
     ///
     /// This is the only production path that accepts a trigger bearer.
     /// The bearer is verified against the stored verifier and never

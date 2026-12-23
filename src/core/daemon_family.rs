@@ -1,4 +1,4 @@
-//! M002: `CoreDaemon` request-family ownership map.
+//! `CoreDaemon` request-family ownership map.
 //!
 //! `CoreDaemon` remains the single daemon composition/lifecycle authority.
 //! [`DaemonRequestFamily::of`] is the only request-to-owner routing table:
@@ -21,14 +21,14 @@
 //! | `chat` | `daemon.rs::handle_chat_request` (pre-router, boxed) | durable project chat channels/messages/actions |
 //! | `team` | `daemon_team.rs::handle_team_request` (pre-router, boxed) | canonical project membership + LocalOwner principal/device-token administration |
 //! | `interactive` | `daemon.rs::run_interactive_request` (pre-router, spawned task) | bounded attach/resume over the scheduler admission controller |
-//! | `work_orders` | `daemon_work_orders.rs::handle_work_order_request` (pre-router, boxed) | durable project work orders/occurrences/lanes (M001: no execution) |
+//! | `work_orders` | `daemon_work_orders.rs::handle_work_order_request` (pre-router, boxed)| `work_orders` | `daemon_work_orders.rs::handle_work_order_request` (pre-router, boxed) | durable project work orders/occurrences/lanes |
 //! | `documents` | `daemon_documents.rs::handle_document_request` | ephemeral editor documents, writer leases, and changes |
 //! | `project_init` | `daemon_project_init.rs::handle_project_init_request` | bounded project instruction draft and root publication |
-//! | `lsp` | `daemon_lsp.rs::handle_lsp_request` | M006-B: bounded LSP reads and the authoritative diagnostics pull |
-//! | `scratch` | `daemon_scratch.rs::handle_scratch_request` | M006: the read-only scratch usage census |
+//! | `lsp` | `daemon_lsp.rs::handle_lsp_request` | bounded LSP reads and the authoritative diagnostics pull |
+//! | `scratch` | `daemon_scratch.rs::handle_scratch_request` | the read-only scratch usage census |
 //! | `git` | `daemon_reads.rs::handle_git_request` | Phase 3: read-only git facts for a project's bound repository |
 //! | `skills` | `daemon_reads.rs::handle_skill_catalogue_request` | Phase 3: the skill catalogue a project discovers |
-//! | `commands` | `daemon_commands.rs::handle_command_request` | M007-D: the daemon-owned catalog and the daemon-effect executor |
+//! | `commands` | `daemon_commands.rs::handle_command_request` | the daemon-owned catalog and the daemon-effect executor |
 
 use crate::protocol::core::CoreRequest;
 
@@ -51,10 +51,11 @@ pub enum DaemonRequestFamily {
     WorkOrders,
     Documents,
     ProjectInitialization,
-    /// M006-B. Read authority only: `LspPreviewApply` stays in `Goals` so the
+    /// Read authority only: `LspPreviewApply` stays in `Goals` so the
     /// ADR-0008 write path keeps its existing owner and is not disturbed.
     Lsp,
-    /// M006. Measurement only: the scratch census reads the daemon's own
+    Debug,
+    /// Measurement only: the scratch census reads the daemon's own
     /// disposable cache and mutates nothing.
     Scratch,
     /// Phase 3. Read authority only: read-only git facts (status, diff
@@ -63,14 +64,14 @@ pub enum DaemonRequestFamily {
     /// Phase 3. Read authority only: the skill catalogue a project can
     /// discover.
     Skills,
-    /// M007-D. The daemon owns the command catalog and executes the
+    /// The daemon owns the command catalog and executes the
     /// daemon-effect command forms under `command.execute` (ADR-0052).
     Commands,
-    /// M007-G (ADR-0057). The four mutating plugin forms and the
+    /// The four mutating plugin forms and the
     /// daemon's plugin registry, which is the single authority for the
     /// plugin catalogue.
     Plugins,
-    /// M002. The durable delegated-run surface: the session-scoped
+    /// The durable delegated-run surface: the session-scoped
     /// transcript page read. Its authority is the **run's own durable
     /// ownership**, not the session's.
     AgentRuns,
@@ -92,11 +93,15 @@ impl DaemonRequestFamily {
             | CoreRequest::DocumentReload { .. }
             | CoreRequest::DocumentClose { .. }
             | CoreRequest::WorkspaceDirectoryList { .. }
+            | CoreRequest::WorkspaceFileMutation { .. }
+            | CoreRequest::WorkspaceFileUndo { .. }
+            | CoreRequest::WorkspaceFileRedo { .. }
             | CoreRequest::EditorInlineGenerate { .. } => Self::Documents,
             CoreRequest::ProjectInitDraftGet { .. } | CoreRequest::ProjectInitPublish { .. } => {
                 Self::ProjectInitialization
             }
-            // M006-B: LSP reads. The write-side `LspPreviewApply` deliberately
+            CoreRequest::DebugRead { .. } | CoreRequest::DebugControl { .. } => Self::Debug,
+            // LSP reads. The write-side `LspPreviewApply` deliberately
             // stays routed to `Goals` above; splitting read from write authority
             // keeps ADR-0008's mutation path independently readable.
             CoreRequest::LspReadGet { .. }
@@ -106,11 +111,11 @@ impl DaemonRequestFamily {
             | CoreRequest::LspWorkflowExecute { .. }
             | CoreRequest::LspDiagnosticsSubscribe { .. }
             | CoreRequest::LspCompletionGet { .. }
-            // M007-H: a preview read is read authority.
+            // A preview read is read authority.
             | CoreRequest::LspPreviewRead { .. }
             | CoreRequest::SecurityReviewRead { .. } => Self::Lsp,
-            // M006: the scratch census is measurement only. It never mutates
-            // the tree it measures, so it owns no write authority. M007: the
+            // The scratch census is measurement only. It never mutates
+            // the tree it measures, so it owns no write authority. The
             // operator disposition removes one tree, and it owns no project
             // authority either.
             CoreRequest::ScratchUsage { .. } | CoreRequest::ScratchReclaim { .. } => Self::Scratch,
@@ -118,30 +123,35 @@ impl DaemonRequestFamily {
             // reads: the git facts come from the read-only git fact layer,
             // the catalogue from the canonical skill registry.
             //
-            // M007-H (work package C): the daemon's own `/revert` joins the
+            // The daemon's own `/revert` joins the
             // git family. It is the one *write* the family owns, and it is
-            // fenced by the C003 checkout writer fence.
-            CoreRequest::GitRead { .. } | CoreRequest::GitRevert { .. } => Self::Git,
-            // M007-I (work package A): the daemon's own diff read joins the
+            // fenced by the checkout writer fence.
+            CoreRequest::GitRead { .. }
+            | CoreRequest::GitRevert { .. }
+            | CoreRequest::GitStage { .. }
+            | CoreRequest::GitCommit { .. }
+            | CoreRequest::GitPush { .. }
+            | CoreRequest::GitCommitMessageGenerate { .. } => Self::Git,
+            // The daemon's own diff read joins the
             // git family. It is a **read**: the daemon resolves the checkout
             // from its own durable binding and reads the bytes through the
             // read-only git fact layer.
             CoreRequest::GitDiff { .. } => Self::Git,
             CoreRequest::SkillCatalogueList { .. } => Self::Skills,
-            // M007-I (work packages B and C): the daemon owns the promotion
+            // The daemon owns the promotion
             // workflow's durable record and its publication.
             CoreRequest::SkillPromotion { .. } => Self::Skills,
             CoreRequest::HabitCandidateList { .. } | CoreRequest::HabitCandidateDismiss { .. } => {
                 Self::Skills
             }
-            // M007-D: the daemon-owned command catalog and the daemon-effect
+            // The daemon-owned command catalog and the daemon-effect
             // command executor. Both are project-scoped: the scope names the
             // project and the workspace the catalog is read for and the
             // command runs in.
             CoreRequest::CommandCatalog { .. } | CoreRequest::CommandExecute { .. } => {
                 Self::Commands
             }
-            // M007-G: the four mutating plugin forms. The daemon owns the
+            // The four mutating plugin forms. The daemon owns the
             // effect and the registry; the read-only plugin forms are
             // frontend effects and never reach the daemon.
             CoreRequest::PluginManage { .. } => Self::Plugins,
@@ -166,7 +176,11 @@ impl DaemonRequestFamily {
             CoreRequest::EggpoolConnectionCreate { .. } => Self::Providers,
             CoreRequest::EggpoolConnectionStatus { .. } => Self::Providers,
             CoreRequest::ProviderConnectionCreate { .. } => Self::Providers,
+            CoreRequest::ProviderConnectionImport { .. } => Self::Providers,
             CoreRequest::ProviderSetupList => Self::Providers,
+            CoreRequest::ProviderOAuthBegin { .. } => Self::Providers,
+            CoreRequest::ProviderOAuthStatus { .. } => Self::Providers,
+            CoreRequest::ProviderOAuthCancel { .. } => Self::Providers,
             CoreRequest::ProviderConnectionList => Self::Providers,
             CoreRequest::ProviderConnectionModels { .. } => Self::Providers,
             CoreRequest::SessionArchive { .. } => Self::Sessions,
@@ -183,7 +197,7 @@ impl DaemonRequestFamily {
             CoreRequest::SessionList { .. } => Self::Sessions,
             CoreRequest::SessionLoad { .. } => Self::Sessions,
             CoreRequest::SessionMessageCounts { .. } => Self::Sessions,
-            // M002: the delegated-run transcript page read. Its own family:
+            // The delegated-run transcript page read. Its own family:
             // the handler's authority is the run's durable ownership.
             CoreRequest::AgentRunTranscriptRead { .. } => Self::AgentRuns,
             CoreRequest::SessionMessagesLoad { .. } => Self::Sessions,
@@ -208,24 +222,24 @@ impl DaemonRequestFamily {
             CoreRequest::TurnSteer { .. } => Self::Turns,
             CoreRequest::TurnSubmit { .. } => Self::Turns,
             CoreRequest::SessionPromptSubmit { .. } => Self::Turns,
-            // M007-I (work packages D and E): the ask is one request, so
+            CoreRequest::SessionRetry { .. } => Self::Turns,
+            // The ask is one request, so
             // it belongs to the same family as the prompt submit it
             // replaces.
             CoreRequest::SessionPromptSubmitWithHumanShellPromotions { .. } => Self::Turns,
             CoreRequest::HumanShellPromotionStage { .. } => Self::Turns,
             CoreRequest::HumanShellPromotionsGet { .. } => Self::Turns,
             CoreRequest::UserPromptQueueList { .. } => Self::Turns,
-            // M002b (ADR-0037): the queue mutations share the Turns family with
-            // the read and with turn submission. They are not a scheduler or
-            // execution surface — a queued entry becomes a turn only through
-            // ordinary `TurnSubmit` (M003).
+            // The queue mutations share the Turns family with the read and with
+            // turn submission. They are not a scheduler or execution surface —
+            // a queued entry becomes a turn only through ordinary `TurnSubmit`.
             CoreRequest::UserPromptQueueAdd { .. } => Self::Turns,
             CoreRequest::UserPromptQueueEdit { .. } => Self::Turns,
             CoreRequest::UserPromptQueueDelete { .. } => Self::Turns,
             CoreRequest::UserPromptQueueReorder { .. } => Self::Turns,
             CoreRequest::UserPromptQueueAdopt { .. } => Self::Turns,
             CoreRequest::UserPromptQueueTransfer { .. } => Self::Turns,
-            // M006 (ADR-0036): send-now is a steering request in the Turns
+            // Send-now is a steering request in the Turns
             // family, not a queue mutation — ADR-0037 deliberately excludes
             // steering from the owner binding, so it is admitted here on the
             // turn side and its settlement re-checks the queue side in the store.
@@ -237,7 +251,7 @@ impl DaemonRequestFamily {
             CoreRequest::SessionControlTakeover { .. } => Self::Turns,
             CoreRequest::JobAttempts { .. } => Self::Jobs,
             CoreRequest::JobCancel { .. } => Self::Jobs,
-            // C005 (ADR-0031): grant management is ordinary
+            // Grant management is ordinary
             // principal-authorized project mutation on the daemon-owned
             // continuation store; it shares the Jobs owner, store, and
             // audit seams. Dispatch itself is never a wire operation.
@@ -284,6 +298,18 @@ impl DaemonRequestFamily {
             CoreRequest::ProjectRegister { .. } => Self::Projects,
             CoreRequest::ProjectUpdate { .. } => Self::Projects,
             CoreRequest::ProjectRestore { .. } => Self::Projects,
+            CoreRequest::ReposPanelQuery
+            | CoreRequest::ReposPinToggle { .. }
+            | CoreRequest::ReposProjectRemove { .. }
+            | CoreRequest::ReposDirectoryList { .. }
+            | CoreRequest::ReposDirectoryCreate { .. }
+            | CoreRequest::ReposNewSessionOptions { .. }
+            | CoreRequest::ReposNewSessionStart { .. }
+            | CoreRequest::RemoteHostList
+            | CoreRequest::RemoteHostAdd { .. }
+            | CoreRequest::RemoteHostDelete { .. }
+            | CoreRequest::RemoteHostConnect { .. }
+            | CoreRequest::WorkspaceRegisterRemote { .. } => Self::Projects,
             CoreRequest::SnapshotDaemon => Self::Projects,
             CoreRequest::SnapshotWorkspace { .. } => Self::Projects,
             CoreRequest::WorkspaceArchive { .. } => Self::Projects,
@@ -292,6 +318,8 @@ impl DaemonRequestFamily {
             CoreRequest::WorkspaceRegister { .. } => Self::Projects,
             CoreRequest::WorkspaceServicesSnapshot => Self::Projects,
             CoreRequest::WorkspaceSnapshotRequest { .. } => Self::Projects,
+            CoreRequest::ProjectAgentTrustRead { .. } => Self::Projects,
+            CoreRequest::ProjectAgentTrustRecord { .. } => Self::Projects,
             CoreRequest::WorktreeList { .. } => Self::Projects,
             CoreRequest::ActiveGoalLoad { .. } => Self::Goals,
             CoreRequest::EditCheckpointGet { .. } => Self::Goals,
@@ -309,7 +337,7 @@ impl DaemonRequestFamily {
             CoreRequest::GoalSet { .. } => Self::Goals,
             CoreRequest::GoalSetBudget { .. } => Self::Goals,
             CoreRequest::GoalShow { .. } => Self::Goals,
-            // M007-H: the review's start takes ADR-0008's write path.
+            // The review's start takes ADR-0008's write path.
             CoreRequest::LspPreviewApply { .. } | CoreRequest::SecurityReviewStart { .. } => {
                 Self::Goals
             }
@@ -331,6 +359,12 @@ impl DaemonRequestFamily {
             CoreRequest::AuditCapabilities => Self::Ops,
             CoreRequest::AuditExport { .. } => Self::Ops,
             CoreRequest::AuditQuery { .. } => Self::Ops,
+            CoreRequest::McpServersGet => Self::Ops,
+            CoreRequest::SnippetList => Self::Ops,
+            CoreRequest::SnippetUpsert { .. } => Self::Ops,
+            CoreRequest::SnippetDelete { .. } => Self::Ops,
+            CoreRequest::SnippetImport { .. } => Self::Ops,
+            CoreRequest::SnippetExport { .. } => Self::Ops,
             CoreRequest::ApprovalPreferenceGet => Self::Ops,
             CoreRequest::ApprovalModeSet { .. } => Self::Ops,
             CoreRequest::SandboxProfileSet { .. } => Self::Ops,
@@ -340,6 +374,8 @@ impl DaemonRequestFamily {
             CoreRequest::ReasoningPreferenceGet => Self::Ops,
             CoreRequest::ReasoningPreferenceSet { .. } => Self::Ops,
             CoreRequest::ReasoningCapabilities => Self::Ops,
+            CoreRequest::ModelFavoritesGet => Self::Ops,
+            CoreRequest::ModelFavoritesSet { .. } => Self::Ops,
             CoreRequest::ExecutionPolicyGet { .. } => Self::Ops,
             CoreRequest::MemoryForget { .. } => Self::Ops,
             CoreRequest::MemoryList { .. } => Self::Ops,
@@ -418,13 +454,13 @@ impl DaemonRequestFamily {
         }
     }
 
-    /// Owner module path for documentation and closure evidence.
+    /// Owner module path, for documentation and diagnostics.
     pub fn owner_module(&self) -> &'static str {
         match self {
             Self::Assets => "src/core/daemon_assets.rs",
             Self::Providers => "src/core/daemon_providers.rs",
             Self::Sessions => "src/core/daemon_sessions.rs",
-            // M002: the durable delegated-run surface. The transcript page
+            // The durable delegated-run surface. The transcript page
             // read is served from the refresh module, which already owns
             // the delegated-run transcript boundary read.
             Self::AgentRuns => "src/core/daemon_refresh.rs",
@@ -444,6 +480,7 @@ impl DaemonRequestFamily {
                 "src/core/daemon_project_init.rs::handle_project_init_request"
             }
             Self::Lsp => "src/core/daemon_lsp.rs::handle_lsp_request",
+            Self::Debug => "src/core/daemon_debug.rs::handle_debug_request",
             Self::Scratch => "src/core/daemon_scratch.rs::handle_scratch_request",
             Self::Git => "src/core/daemon_git.rs::handle_git_family_request",
             Self::Skills => "src/core/daemon_reads.rs::handle_skill_catalogue_request",
@@ -461,6 +498,28 @@ mod tests {
     #[test]
     fn request_family_routes_each_coherent_family() {
         let cases: Vec<(CoreRequest, DaemonRequestFamily)> = vec![
+            (
+                CoreRequest::DebugRead {
+                    request: codegg_protocol::debug::DebugRequestDto {
+                        project_id: "p".into(),
+                        workspace_id: Some("w".into()),
+                        operation: codegg_protocol::debug::DebugOperationDto::AdapterList,
+                    },
+                },
+                DaemonRequestFamily::Debug,
+            ),
+            (
+                CoreRequest::DebugControl {
+                    request: codegg_protocol::debug::DebugRequestDto {
+                        project_id: "p".into(),
+                        workspace_id: Some("w".into()),
+                        operation: codegg_protocol::debug::DebugOperationDto::SessionStop {
+                            debug_session_id: "s".into(),
+                        },
+                    },
+                },
+                DaemonRequestFamily::Debug,
+            ),
             (
                 CoreRequest::ProjectInitDraftGet {
                     project_id: "p".into(),
@@ -523,6 +582,49 @@ mod tests {
                 DaemonRequestFamily::Projection,
             ),
             (CoreRequest::AuditCapabilities, DaemonRequestFamily::Ops),
+            (CoreRequest::SnippetList, DaemonRequestFamily::Ops),
+            (
+                CoreRequest::SnippetUpsert {
+                    request: codegg_protocol::core::SnippetUpsertDto {
+                        id: None,
+                        description: String::new(),
+                        command: String::new(),
+                        tag: Vec::new(),
+                        output: String::new(),
+                        folders: Vec::new(),
+                        favorite: false,
+                        expected_revision: None,
+                    },
+                },
+                DaemonRequestFamily::Ops,
+            ),
+            (
+                CoreRequest::SnippetDelete {
+                    request: codegg_protocol::core::SnippetDeleteDto {
+                        id: String::new(),
+                        expected_revision: 0,
+                    },
+                },
+                DaemonRequestFamily::Ops,
+            ),
+            (
+                CoreRequest::SnippetImport {
+                    request: codegg_protocol::core::SnippetImportDto {
+                        path: String::new(),
+                        origin_library: String::new(),
+                    },
+                },
+                DaemonRequestFamily::Ops,
+            ),
+            (
+                CoreRequest::SnippetExport {
+                    request: codegg_protocol::core::SnippetExportDto {
+                        path: String::new(),
+                        overwrite: false,
+                    },
+                },
+                DaemonRequestFamily::Ops,
+            ),
             (CoreRequest::ReasoningCapabilities, DaemonRequestFamily::Ops),
             (CoreRequest::ChatCapabilities, DaemonRequestFamily::Chat),
             (
@@ -567,7 +669,7 @@ mod tests {
         }
     }
 
-    /// M006: the scratch census is served from the daemon's own snapshot and
+    /// The scratch census is served from the daemon's own snapshot and
     /// is never reachable on the remote transport.
     #[tokio::test(flavor = "current_thread")]
     async fn scratch_census_answers_from_the_daemon_and_stays_local() {
@@ -597,7 +699,7 @@ mod tests {
         };
         assert!(request.is_local_only());
 
-        // M007: the operator disposition removes one of those trees, so it
+        // The operator disposition removes one of those trees, so it
         // is local-only for the same reason — and it is destructive, so a
         // remote client must never reach it.
         let request = CoreRequest::ScratchReclaim {

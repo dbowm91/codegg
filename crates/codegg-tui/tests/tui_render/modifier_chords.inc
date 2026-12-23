@@ -37,12 +37,9 @@ const LEGACY_SAFE_CHORDS: &[(char, InputAction, &str)] = &[
     ('f', InputAction::ToggleFullscreen, "fullscreen"),
     ('n', InputAction::NextProjectTab, "next project tab"),
     ('b', InputAction::PreviousProjectTab, "previous project tab"),
-    // ADR-0042: the composer claimed the letters `x`, `d` and `i`, so the
-    // actions that owned them moved to chords that are not letters. Each one
-    // is in **both** maps, so the capability does not depend on which map is
-    // active.
+    // ADR-0042: the composer claimed these letters, so their actions moved to
+    // non-letter chords present in **both** maps.
     ('x', InputAction::ToggleAgentRun, "stop / resume the turn"),
-    ('d', InputAction::OpenDiff, "open diff"),
     ('e', InputAction::FocusPrompt, "focus prompt"),
 ];
 
@@ -132,9 +129,8 @@ fn every_advertised_chord_exists_in_the_default_map() {
 
 #[test]
 fn chords_are_disjoint_from_their_bare_ctrl_twin() {
-    // This is the regression that shipped: the chord's letter is owned by a
-    // different action under bare CONTROL, so if the chord ever degrades back
-    // to CONTROL|SHIFT the user triggers the bare action instead.
+    // The chord's letter belongs to a different bare-CONTROL action, so a
+    // chord that degrades to CONTROL|SHIFT would trigger the bare action.
     for (letter, chord_action, what) in LEGACY_SAFE_CHORDS {
         let Some((_, twin_action, twin_name)) =
             BARE_CTRL_TWINS.iter().find(|(l, _, _)| l == letter)
@@ -338,10 +334,7 @@ fn bare_arrows_keep_their_unmodified_meaning() {
 
 #[test]
 fn the_vertical_pair_is_now_bound_rather_than_reserved() {
-    // This pair used to be deliberately left unbound, reserved for a layout
-    // with stacked panels, on the grounds that binding an inert key would
-    // advertise a capability the UI did not have. They are bound now because
-    // they are no longer inert: `↑`/`↓` cycle which panel type is loaded.
+    // Shift+Up and Shift+Down cycle the loaded panel type.
     assert_eq!(
         press(KeyCode::Up, KeyModifiers::SHIFT, InputMode::Normal),
         Some(InputAction::DirectionUp),

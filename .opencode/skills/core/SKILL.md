@@ -40,9 +40,10 @@ implement local affinity caching. See `architecture/agent.md` and
 handling is physically decomposed by family; do not add a new generic
 coordinator, service bus, or DI framework:
 
-`DaemonRequestFamily` has 18 variants; 13 are dispatched by the family
-router in `handle_request_with_client`, and 5 (chat, team, interactive,
-human shell, work orders) return earlier through their own pre-router arms.
+`DaemonRequestFamily` has 23 variants; 18 are dispatched by
+`dispatch_family_request`, and 5 (chat, team, interactive, human shell,
+work orders) return earlier through their own boxed pre-router arms in
+`handle_request_with_client`.
 
 | Family | Handler | Module |
 |---|---|---|
@@ -59,6 +60,11 @@ human shell, work orders) return earlier through their own pre-router arms.
 | project initialization | `handle_project_init_request` | `src/core/daemon_project_init.rs` |
 | lsp | `handle_lsp_request` | `src/core/daemon_lsp.rs` |
 | scratch | `handle_scratch_request` | `src/core/daemon_scratch.rs` |
+| git | `handle_git_family_request` | `src/core/daemon_git.rs` |
+| skills | `handle_skill_catalogue_request` (promotion/habit forms in `handle_skill_promotion` / `handle_habit_request`) | `src/core/daemon_reads.rs` / `src/core/daemon_skills.rs` |
+| commands | `handle_command_request` | `src/core/daemon_commands.rs` |
+| plugins | `handle_plugin_request` | `src/core/daemon_plugins.rs` |
+| agent runs | `handle_agent_run_request` | `src/core/daemon_refresh.rs` |
 | chat | `handle_chat_request` | `src/core/daemon.rs` |
 | team | `handle_team_request` | `src/core/daemon_team.rs` |
 | human shell | `handle_human_shell_request` | `src/core/daemon_human_shell.rs` |
@@ -83,7 +89,7 @@ turns family) and `daemon_workspace_dashboard.rs`
   as `pub(crate)`; lifecycle helpers live canonically in their owning
   lifecycle modules below, not in request handlers.
 - Only `Initialize` is genuinely unhandled: `DaemonRequestFamily::of` maps it
-  to `Turns` (`daemon_family.rs:386`) but `daemon_turns.rs` has no arm for
+  to `Turns` (`src/core/daemon_family.rs`) but `daemon_turns.rs` has no arm for
   it, so it hits the family `_ =>` `unimplemented` response. Everything else,
   including `Subscribe` (a `current_seq` probe) and `Resume` (replay or
   `ResyncRequired`), is really handled.
@@ -108,8 +114,7 @@ service bus, or DI framework:
 - Construction has a single assembly point with no partial publish;
   shutdown aborts projection-maintenance then worktree-reconcile in order
   (scheduler loop stays detached by design).
-- New lifecycle behavior needs explicit ordering tests at the extracted seam,
-  not a line-count gate.
+- Test lifecycle ordering at the seam; disconnect leaves jobs running (`src/core/daemon.rs::CoreDaemon::note_client_disconnected`).
 
 ## Core Client Types
 
@@ -143,7 +148,7 @@ with `CODEGG_DAEMON_HOME`; override only the socket with
 
 ## Protocol Basics
 
-Core requests and responses are defined in the `codegg-protocol` workspace crate (`crates/codegg-protocol`), re-exported as `codegg::protocol` via `src/lib.rs`. The root-level `src/protocol/` directory no longer exists.
+Core requests and responses are defined in the `codegg-protocol` workspace crate (`crates/codegg-protocol`), re-exported as `codegg::protocol` via `src/lib.rs`. There is no root-level protocol source directory; the crate lives only at `crates/codegg-protocol`.
 
 Important points:
 - `protocol_version` is part of every request envelope
@@ -228,16 +233,18 @@ See `architecture/core.md` "Workspace Registry and Execution Context (Phase 2)" 
 
 `CoreRuntimeDeps` (`src/core/runtime_deps.rs`) is the daemon dependency bundle.
 The legacy three-argument constructor is `CoreRuntimeDeps::new(pool,
-subagent_pool, memory_store)`; the struct itself carries far more — 28
+subagent_pool, memory_store)`; the struct itself carries far more — 33
 fields today:
-`pool`, `memory_store`, `legacy_agent`, `agent_run_store`, `run_control`,
-`run_group_service`, `convergence_store`, `turn_runtime`, `lsp_service`,
+`pool`, `memory_store`, `memory_auto_consolidate`, `habit_root`,
+`legacy_agent`, `agent_run_store`, `run_control`, `run_group_service`,
+`convergence_store`, `turn_runtime`, `lsp_service`, `lsp_process_budget`,
 `workspace_services`, `worktree_service`, `writer_permit_service`,
 `session_launch_service`, `workspace_service_policy`, `job_store`,
 `schedule_store`, `recovery_policy`, `daemon_generation`, `scheduler`,
 `submission`, `job_notification_service`, `ci_watch_service`,
 `continuation_service`, `ci_watch_driver`, `scheduler_config`,
-`remote_target_policy`, `connection_manager`, `node_telemetry`.
+`remote_target_policy`, `connection_manager`, `node_telemetry`,
+`run_store`, `search_runtime`.
 `turn_runtime` is always present and defaults to
 `DefaultTurnRuntime`; override via `with_turn_runtime()`.
 
@@ -270,102 +277,4 @@ cargo test -p codegg-core               # domain types, workspace, storage
 
 ## Source verification
 
-Verified 2026-10-06 against `src/core/daemon_family.rs`,
-`src/core/daemon.rs`, `src/core/daemon_construct.rs`,
-`src/core/daemon_bootstrap.rs`, `src/core/daemon_refresh.rs`,
-`src/core/daemon_shutdown.rs`, `src/core/daemon_turns.rs`,
-`src/core/instance.rs`, `src/core/mod.rs`, `src/core/runtime_deps.rs`,
-`src/core/transport/{socket,stdio}.rs`, `src/main.rs`,
-`crates/codegg-client/src/paths.rs`,
-`crates/codegg-core/src/workspace.rs`,
-`crates/codegg-core/src/storage/mod.rs`, and
-`crates/codegg-protocol/src/{core,frames,dto}.rs`. Corrected the
-request-family table, which listed 9 of the 15 `DaemonRequestFamily`
-variants and omitted the `daemon_control` / `daemon_workspace_dashboard`
-sub-handler modules; the router bullet, which omitted the work-order and
-team pre-routers; the `subscribe()` contract, which wrongly called the
-local-socket client event-less; the `ModelSelect` unbound-session claim,
-which does not go through `bind_runtime_for_session`; the `CoreRuntimeDeps`
-field list, which omitted `agent_run_store`, `run_control`,
-`run_group_service`, `convergence_store`, and `worktree_service` and
-mis-stated the legacy constructor arity; and the daemon-home table, which
-gave a Linux default of `${XDG_RUNTIME_DIR:-/tmp}` instead of the actual
-`XDG_RUNTIME_DIR` → `XDG_DATA_HOME` → `$HOME/.local/share` →
-`/tmp` cascade. Claims without a traceable source were removed rather than
-guessed.
-
-Second pass (2026-10-06) against `src/core/daemon.rs`,
-`src/core/daemon_family.rs`, `src/core/daemon_turns.rs`,
-`src/core/session_selection.rs`, `src/core/instance.rs`,
-`crates/codegg-client/src/paths.rs`, `src/main.rs`, and
-`scripts/check_daemon_cwd_usage.py`: confirmed the 15-variant
-`DaemonRequestFamily`, the 11-dispatch / 4-pre-router split, both
-sub-handler modules, all four lifecycle entry-point groups, the
-`CoreRuntimeDeps` 20-field list and 3-arg legacy constructor, the
-`default_user_runtime_root` cascade, the four daemon-root filenames, and
-the hidden-flag contract. Added the `Initialize`-is-unhandled fact, the
-`PROTECTED_GLOBS` scope of the cwd guard, a `## Testing` section, and a
-`## See Also` section. No stale claims were found in the existing body
-of this file.
-
-Third pass (2026-10-21) against `src/core/daemon.rs`,
-`src/core/daemon_family.rs`, `crates/codegg-protocol/src/core.rs`, and the
-`src/core/daemon_*.rs` files, after M006 (the scratch usage census) and M007
-(the scratch retention sweep) landed. The two earlier passes above are left
-as they were written; this pass records what had drifted since. Every count
-was re-measured against the source on this tree rather than copied forward.
-
-- **The family count was stale: 16 variants → 18.** The enum now holds
-  `Assets`, `Providers`, `Sessions`, `Turns`, `Jobs`, `Projects`, `Goals`,
-  `Projection`, `Ops`, `Chat`, `Team`, `Interactive`, `HumanShell`,
-  `WorkOrders`, `Documents`, `ProjectInitialization`, `Lsp`, and `Scratch`.
-  `HumanShell` had been added without updating this file, and M006 added
-  `Scratch`.
-- **The dispatch split was stale: 12 dispatch / 4 pre-router → 13 / 5.** The
-  router dispatches **13** families; **5** return earlier through their own
-  pre-router arms — chat, team, interactive, human shell, and work orders.
-  Verified by reading the match arm in `src/core/daemon.rs`, which routes
-  exactly those five before the family match. The old text named only chat
-  and interactive as pre-router families.
-- **The family table was missing two rows.** Neither `human shell` nor
-  `scratch` appeared, so the table did not list every family the paragraph
-  above it counted. Both rows are added, with the handler and owner module
-  each one actually uses.
-
-Confirmed accurate on this tree: `DaemonRequestFamily::of` and
-`owner_module` remain the only request-to-owner routing table and module
-map; the two sub-handler modules (`daemon_control.rs`,
-`daemon_workspace_dashboard.rs`) remain sub-handlers rather than routed
-families; and the `Box::pin`-per-family discipline are unchanged.
-
-Fourth pass (2026-10-23): re-verified against `src/core/daemon_family.rs`,
-`src/core/daemon.rs`, `src/core/daemon_*.rs`, `src/core/instance.rs`,
-`src/core/runtime_deps.rs`, `src/core/transport/{socket,stdio}.rs`,
-`crates/codegg-client/src/paths.rs`, `crates/codegg-protocol/src/frames.rs`,
-`crates/codegg-core/src/workspace.rs`, and `crates/codegg-core/src/storage/mod.rs`.
-
-Confirmed unchanged: the 18 `DaemonRequestFamily` variants and the
-13-dispatch / 5-pre-router split (chat, team, interactive, human shell, work
-orders); both sub-handler modules; the four lifecycle entry-point groups;
-the `CoreRuntimeDeps::new(pool, subagent_pool, memory_store)` legacy
-three-argument constructor; the daemon-root filenames and the
-`XDG_RUNTIME_DIR` → `XDG_DATA_HOME` → `$HOME/.local/share` → `/tmp` cascade;
-and `STORAGE_LAYOUT_VERSION` living in
-`crates/codegg-core/src/storage/mod.rs`.
-
-Corrected: the `Initialize`-is-unhandled reference was cited at
-`src/core/daemon_family.rs:292` — the `CoreRequest::Initialize => Self::Turns`
-arm is at `:345` (`:292` is the `ChatPolicyList` arm). The
-`CoreRuntimeDeps` field list was 20 of the struct's **28** fields; it now
-lists all 28, adding `writer_permit_service`, `session_launch_service`,
-`job_notification_service`, `ci_watch_service`, `continuation_service`,
-`ci_watch_driver`, `remote_target_policy`, and `node_telemetry`. The
-third pass's closing sentence "the `CoreRuntimeDeps` field list are
-unchanged" was therefore no longer true and has been corrected.
-
-Merged the two `check_daemon_cwd_usage.py` descriptions. The file carried a
-`### Static Guard` subsection under "Workspace Registry and Execution
-Context" and a `## Static Guard` section later; the subsection now
-cross-references the single description, which is the more complete of the
-two. No claim changed.
-
+Checked 2026-12-18: `DaemonRequestFamily` 23 variants and `dispatch_family_request` 18 routed arms (`src/core/daemon_family.rs`, `src/core/daemon.rs`); `CoreRuntimeDeps` 33 fields (`src/core/runtime_deps.rs`); the `codegg-protocol` workspace crate; disconnect previously checked 2026-12-05 at `src/core/daemon.rs::CoreDaemon::note_client_disconnected`.

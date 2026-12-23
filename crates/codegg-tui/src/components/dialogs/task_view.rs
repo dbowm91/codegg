@@ -1,13 +1,10 @@
-//! Project Work Orders M003: project Task view dialog.
+//! Project Task view dialog.
 //!
-//! FocusManager-owned modal rendering the bounded project Task
-//! projection: RUNNING / FUTURE-WAITING / NEEDS-ATTENTION / RECENT.
-//! The component renders a [`TaskViewSnapshot`] synced from
-//! `DialogState.task_view` after every mutation; it owns no daemon
-//! truth. Navigation uses `j`/`k` and arrows; reorder uses Shift+J/K
-//! (a focused move modifier, so bare `j`/`k` never collide with
-//! navigation). Enter opens a materialized session through canonical
-//! routing; future rows fetch detail instead of a fake session.
+//! FocusManager-owned modal rendering a bounded project Task projection.
+//! It renders a [`TaskViewSnapshot`] synced from `DialogState.task_view`,
+//! without owning daemon truth. Navigation uses `j`/`k` and arrows; Shift+J/K
+//! reorder without colliding with navigation. Enter opens materialized
+//! sessions; future rows fetch detail rather than a fake session.
 //! Closing or switching views never cancels daemon-owned work.
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -27,11 +24,6 @@ use crate::components::hint_line::HintLine;
 use crate::components::section::{Section, SectionFrame};
 use crate::theme::Theme;
 
-/// The verbs this box implements, for the panel host to reuse verbatim.
-///
-/// `handle_key` below is the implementation and this is the advertisement.
-/// `Esc`, `q`, `↑`/`↓` and `J`/`K` are deliberately absent even though
-/// `handle_key` answers all of them: `SidePanelHost::handle_key` claims
 /// One rendered Task-view row (bounded, secret-free).
 #[derive(Debug, Clone)]
 pub struct TaskViewLine {
@@ -51,7 +43,7 @@ pub struct TaskViewSnapshot {
     pub loading: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
-    /// C001 trigger status lines per WorkOrder (`work_order_id ->
+    /// Trigger status lines per WorkOrder (`work_order_id ->
     /// human status`, e.g. `trigger active · hook-1 · 2/5 fires` or
     /// `trigger setup incomplete — press t to retry`). Metadata only,
     /// never secrets.
@@ -117,7 +109,7 @@ impl TaskViewSnapshot {
         }
     }
 
-    /// Attach C001 trigger status lines (metadata only, never secrets).
+    /// Attach trigger status lines (metadata only, never secrets).
     pub fn with_trigger_labels(
         mut self,
         labels: std::collections::HashMap<String, String>,
@@ -159,11 +151,11 @@ fn release_hint(row: &crate::app::state::TaskViewRow) -> String {
 pub struct TaskViewDialog {
     project_id: String,
     snapshot: TaskViewSnapshot,
-    /// M010: the view's own live filter.
+    /// The view's own live filter.
     filter: String,
-    /// M010: NOR/INS. Deliberately separate from the composer's mode.
+    /// NOR/INS. Deliberately separate from the composer's mode.
     insert: bool,
-    /// M010: `x` is a destructive action, so the first press arms it and the
+    /// `x` is a destructive action, so the first press arms it and the
     /// second confirms. Any other key disarms.
     cancel_armed: bool,
 }
@@ -228,18 +220,16 @@ impl TaskViewDialog {
         filtered
     }
 
-    /// The verbs this box promises a hosted column, spelled the way it spells
-    /// them.
+    /// The hint follows the view's active mode and lists only a subset of
+    /// the handled keys. In Normal mode, `Esc` closes and `q` is an alias;
+    /// in Insert, `Esc` returns to Normal while retaining the filter. `↑`/`↓`
+    /// also move, and a hosted column uses `Shift+Q` for exit.
     ///
-    /// Two keys it dispatches are absent on purpose: bare uppercase
-    /// `H`/`J`/`K`/`L` are panel directions, so
-    /// `insert_panel_direction_bindings` answers them before this widget is
-    /// consulted (with SHIFT and with NONE — terminals disagree about how a
-    /// shifted letter is encoded). `Esc` is absent because it is the mode
-    /// switch: it means "close" in the modal box and "leave the insert mode"
-    /// in a column, and a hosted hint cannot promise one of the two.
-    /// `Home`/`End`/`PageUp`/`PageDown` *are* panel-safe, so the box still
-    /// answers them; the footer stays short rather than listing every one.
+    /// Bare uppercase `H`/`J`/`K`/`L` are panel directions claimed by
+    /// `insert_panel_direction_bindings` before this widget is consulted
+    /// (with SHIFT and NONE, because terminals encode shifted letters
+    /// differently). `Home`/`End`/`PageUp`/`PageDown` are panel-safe; the
+    /// footer stays short rather than listing every key.
     fn hint_line(&self) -> HintLine {
         let mut hint = HintLine::new();
         if self.insert {
@@ -261,11 +251,19 @@ impl TaskViewDialog {
 }
 
 impl Component for TaskViewDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.insert {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
+
     /// A plain viewer box: no composer, no live filter, no mode of its own,
     /// so the panel host may resolve `Shift+←/→/↑/↓` as the docking gesture
     /// before this dialog sees the key.
     fn docks_as_viewer(&self) -> bool {
-        // M010: the view has its own filter and NOR/INS mode now, so the host
+        // The view has its own filter and NOR/INS mode now, so the host
         // must not resolve Shift gestures for it.
         false
     }
@@ -277,11 +275,7 @@ impl Component for TaskViewDialog {
         if self.insert {
             return match key.code {
                 KeyCode::Esc => {
-                    if self.filter.is_empty() {
-                        self.insert = false;
-                    } else {
-                        self.filter.clear();
-                    }
+                    self.insert = false;
                     None
                 }
                 KeyCode::Char('u') if key.modifiers == crossterm::event::KeyModifiers::CONTROL => {
@@ -323,12 +317,12 @@ impl Component for TaskViewDialog {
             KeyCode::Char('J') => Some(TuiMsg::TaskViewReorder { delta: 1 }),
             KeyCode::Char('K') => Some(TuiMsg::TaskViewReorder { delta: -1 }),
             // h/l move by section: one row at a time is j/k's job.
-            KeyCode::Char('h') => self
-                .section_delta(false)
-                .map(|delta| TuiMsg::TaskViewMove { delta }),
-            KeyCode::Char('l') => self
-                .section_delta(true)
-                .map(|delta| TuiMsg::TaskViewMove { delta }),
+            KeyCode::Char('h') => Some(TuiMsg::TaskViewMove {
+                delta: self.section_delta(false).unwrap_or(0),
+            }),
+            KeyCode::Char('l') => Some(TuiMsg::TaskViewMove {
+                delta: self.section_delta(true).unwrap_or(0),
+            }),
             KeyCode::Enter => Some(TuiMsg::TaskViewOpen),
             KeyCode::Char('r') => Some(TuiMsg::TaskViewRefresh),
             KeyCode::Char('d') => Some(TuiMsg::TaskViewDetail),
@@ -341,7 +335,7 @@ impl Component for TaskViewDialog {
                 }
             }
             KeyCode::Char('u') => Some(TuiMsg::TaskViewResume),
-            // C001 trigger management (metadata only; no secret-read path).
+            // Trigger management (metadata only; no secret-read path).
             KeyCode::Char('t') => Some(TuiMsg::TaskTriggerSetup),
             KeyCode::Char('T') => Some(TuiMsg::TaskTriggerRotate),
             KeyCode::Char('X') => Some(TuiMsg::TaskTriggerRevoke),
@@ -357,7 +351,6 @@ impl Component for TaskViewDialog {
         }
     }
 
-    /// The verbs this box owns, spelled the way this box spells them.
     fn keymap_hint_line(&self) -> Option<HintLine> {
         Some(self.hint_line())
     }
@@ -413,6 +406,7 @@ impl Component for TaskViewDialog {
     }
 }
 
+// Nine distinct render inputs of this private painter; bundling them would not clarify it.
 #[allow(clippy::too_many_arguments)]
 fn render_view(
     frame: &mut Frame,
@@ -428,7 +422,6 @@ fn render_view(
     if area.height < 8 || area.width < 30 {
         return;
     }
-    let width = area.width as usize;
     // Only the modal owns a box. A hosted column already has the host's border
     // and ` Project Tasks ` title in this same rect, so `block.inner` here would
     // inset a second time and the `Block` would repaint over the focus marker.
@@ -441,12 +434,15 @@ fn render_view(
     if inner.height == 0 || inner.width < 10 {
         return;
     }
+    // Every row is measured against the interior it is painted into; hosted
+    // content already arrives inset.
+    let width = inner.width as usize;
     let _ = project_id;
     let mut lines = vec![Line::from(Span::styled(
         truncate(&snapshot.summary_line, width),
         Style::default().fg(theme.muted),
     ))];
-    // M010: the view's own mode and filter, so a typed filter is visible and
+    // The view's own mode and filter, so a typed filter is visible and
     // an empty match is never mistaken for an empty project.
     let mode = if insert { "INS" } else { "NOR" };
     let filter_line = if filter.is_empty() {
@@ -528,7 +524,7 @@ fn render_view(
             }
         }
     }
-    // M010: the selected row's detail is always on screen, not a transient
+    // The selected row's detail is always on screen, not a transient
     // box. This is the same projection's own fields; no new request.
     if let Some(selected) = snapshot.selected_id.as_deref() {
         if let Some(row) = snapshot
@@ -556,10 +552,11 @@ fn render_view(
         )));
     }
     if let Some(error) = snapshot.error.as_deref() {
-        lines.push(Line::from(Span::styled(
-            truncate(&format!("Error: {error}"), width),
+        lines.extend(wrapped_lines(
+            &format!("Error: {error}"),
+            inner.width,
             Style::default().fg(theme.error),
-        )));
+        ));
     }
     if let Some(notice) = snapshot.notice.as_deref() {
         lines.push(Line::from(Span::styled(
@@ -568,30 +565,58 @@ fn render_view(
         )));
     }
     // The footer is the modal's only: a column is told the verbs through
-    // `keymap_hint`, and two of the five keys it used to spell (`J/K`, `Esc`)
-    // are answered by the panel host before this widget is ever consulted.
+    // `keymap_hint`, and the panel host answers `J/K` and `Esc` first.
     if chrome == SectionFrame::Owned {
-        lines.push(Line::from(Span::styled(
+        lines.extend(footer_lines(
             "j/k move · J/K reorder · Enter open · d detail · r refresh · x cancel · u resume · t trigger setup · T rotate · X revoke · e trigger refresh · Esc close",
+            inner.width,
             Style::default().fg(theme.muted),
-        )));
+        ));
     }
     let paragraph = Paragraph::new(lines).style(Style::default().fg(theme.foreground));
     frame.render_widget(paragraph, inner);
 }
 
 fn truncate(text: &str, width: usize) -> String {
-    if width == 0 {
-        return String::new();
+    crate::wrap::ellipsize_to_width(text, width)
+}
+
+/// Pack a verb row by whole items, and let an exit key open the row it lands
+/// on: a wrapped row that began `· T rotate` hid the way out.
+fn footer_lines(text: &str, width: u16, style: Style) -> Vec<Line<'static>> {
+    use crate::components::hint_line::HINT_SEPARATOR;
+    use unicode_width::UnicodeWidthStr;
+    let budget = usize::from(width);
+    let mut rows: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for part in text.split(HINT_SEPARATOR) {
+        let starts_with_exit = part.starts_with("Esc");
+        let candidate = if current.is_empty() {
+            part.to_string()
+        } else {
+            format!("{current}{HINT_SEPARATOR}{part}")
+        };
+        let overflows = UnicodeWidthStr::width(candidate.as_str()) > budget;
+        if !current.is_empty() && (overflows || starts_with_exit) {
+            rows.push(std::mem::take(&mut current));
+            current = part.to_string();
+        } else {
+            current = candidate;
+        }
     }
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= width {
-        return text.to_string();
+    if !current.is_empty() {
+        rows.push(current);
     }
-    if width <= 1 {
-        return chars.into_iter().take(width).collect();
-    }
-    chars.into_iter().take(width - 1).collect::<String>() + "…"
+    rows.into_iter()
+        .map(|row| Line::from(Span::styled(row, style)))
+        .collect()
+}
+
+fn wrapped_lines(text: &str, width: u16, style: Style) -> Vec<Line<'static>> {
+    crate::wrap::wrap_to_strings(text, width)
+        .into_iter()
+        .map(|line| Line::from(Span::styled(line, style)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -625,7 +650,7 @@ mod tests {
         );
         // Tab is consumed (None) — never leaks to composer toggle.
         assert_eq!(dialog.handle_key(key(KeyCode::Tab)), None);
-        // C001 trigger management keys (metadata only, no secret-read).
+        // Trigger management keys (metadata only, no secret-read).
         assert_eq!(
             dialog.handle_key(key(KeyCode::Char('t'))),
             Some(TuiMsg::TaskTriggerSetup)
@@ -641,6 +666,37 @@ mod tests {
         assert_eq!(
             dialog.handle_key(key(KeyCode::Char('e'))),
             Some(TuiMsg::TaskTriggerRefresh)
+        );
+    }
+
+    #[test]
+    fn insert_escape_returns_to_normal_and_preserves_the_filter() {
+        let mut dialog = TaskViewDialog::new("project-1".to_string());
+        let key = |code: KeyCode| KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Char('i'))),
+            None,
+            "i enters filter mode"
+        );
+        assert!(dialog.insert);
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Char('q'))),
+            None,
+            "q is filter text while in Insert"
+        );
+        assert_eq!(dialog.filter, "q");
+        assert_eq!(dialog.handle_key(key(KeyCode::Esc)), None);
+        assert!(!dialog.insert, "Insert Esc returns to Normal");
+        assert_eq!(dialog.filter, "q", "Insert Esc retains the query");
+        assert_eq!(
+            dialog.dialog_esc_disposition(),
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        );
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Esc)),
+            Some(TuiMsg::CloseDialog),
+            "Normal Esc closes without a clear-query step"
         );
     }
 

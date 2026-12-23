@@ -1,4 +1,4 @@
-//! M007 — typed, keyed quota requests.
+//! Typed, keyed quota requests.
 //!
 //! A keyed quota is a *counted* admission bound. It differs from the
 //! scheduler's exclusivity keys in the two ways that matter:

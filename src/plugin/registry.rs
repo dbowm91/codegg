@@ -529,11 +529,9 @@ impl PluginRegistry {
 
     /// Snapshot of currently enabled plugin ids.
     ///
-    /// Acquired under a single read guard on `plugins`, then used to filter
-    /// capability queries without any further lock contention checks. This
-    /// replaces the old `try_read()`-based `is_enabled_sync` helper that
-    /// could silently return `false` under lock contention and produce
-    /// transient false negatives in capability queries.
+    /// Acquired under a single read guard on `plugins` and returned as a
+    /// snapshot, so capability queries filter it with no further lock
+    /// contention checks and cannot produce transient false negatives.
     pub async fn enabled_plugin_ids(&self) -> std::collections::HashSet<String> {
         self.plugins
             .read()
@@ -1144,7 +1142,7 @@ mod tests {
         // Disable plugin
         registry.set_enabled("test:1", false).await.unwrap();
 
-        // Command is no longer visible
+        // Disabled plugin's command is not visible
         assert!(registry.command("test-cmd").await.is_none());
     }
 
@@ -1984,10 +1982,9 @@ mod tests {
         );
     }
 
-    /// Duplicate-command re-enable semantics remain intact after switching
-    /// from `try_read()` to a snapshot: enabling a previously-disabled
-    /// plugin whose command is still owned by another enabled plugin must
-    /// fail. Verifies the new snapshot path preserves this invariant.
+    /// Enabling a disabled plugin whose command is still owned by another
+    /// enabled plugin must fail; the snapshot read path preserves this
+    /// duplicate-command invariant.
     #[tokio::test(flavor = "current_thread")]
     async fn duplicate_command_alias_re_enable_semantics_intact() {
         use crate::plugin::manifest::PluginCommandSpec;
@@ -2069,8 +2066,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn registry_persists_source_metadata_through_unregister() {
-        // Workstream A regression guard: source metadata round-trips through
-        // register/unregister without being lost.
+        // Source metadata round-trips through register/unregister without
+        // being lost.
         let registry = PluginRegistry::new();
         let original = std::path::PathBuf::from("/src/my-plugin");
         let install = std::path::PathBuf::from("/dst/my-plugin");

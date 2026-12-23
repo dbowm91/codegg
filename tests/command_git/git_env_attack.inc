@@ -1,6 +1,6 @@
 //! E2: Environment attack tests for `GitEnvPolicy`.
 //!
-//! Pins the closure plan's contract: every Codegg-owned `git`
+//! Pins the environment boundary: every Codegg-owned `git`
 //! subprocess, regardless of execution origin, MUST NOT observe
 //! command-bearing or sensitive parent env vars unless the policy
 //! explicitly permits them.

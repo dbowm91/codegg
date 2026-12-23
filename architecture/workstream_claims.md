@@ -9,10 +9,9 @@ Git policy, sandbox grants, scheduler admission, or run creation.
 
 - `crates/codegg-core/src/workstream_claim.rs` owns typed claim, actor,
   prerequisite, state, CAS, target-normalization, and SQLite store contracts.
-- `crates/codegg-core/src/session/schema.rs::migrate_v79` owns the additive
-  schema. That migration is **version 79 of the chain**, not the current
-  layout: `STORAGE_LAYOUT_VERSION` is **87**, because the writer permit (v86)
-  and the session launch (v87) landed after it.
+- `crates/codegg-core/src/session/schema.rs::migrate_v79` owns the original
+  claim schema. P002's nullable note and instruction-reference columns are
+  additive in `migrate_v99`; `STORAGE_LAYOUT_VERSION` is **99**.
 - `crates/codegg-protocol/src/projection/workstream.rs` joins authorized
   claim summaries to the existing session projection. It does not access
   storage or authorize a caller.
@@ -45,6 +44,32 @@ junctions and cannot establish filesystem case-fold behavior; such labels stay
 advisory and all actual access remains subject to existing execution
 containment and permission reductions.
 
+## P002 claim lifecycle surface
+
+The `task` tool keeps the existing claim, release, and handoff-request
+actions and adds `complete_claim`, `block_claim`, and `unblock_claim`.
+Each transition is compare-and-swap fenced by the current version and lease
+generation; a stale call returns a typed conflict that names the current
+version. The execution actor comes from the bound orchestration context, not
+from tool input. A group owner may release or adjust a member's claim; a child
+may transition only its own claim.
+
+A new claim defaults to a 3600-second lease and accepts 1–86400 seconds. The
+existing `claim` action accepts up to 32 typed claim/run prerequisites and
+persists them atomically with the claim; idempotent retries must supply the
+same edges. A lease expiry makes a claim replaceable only after its owning run
+is terminal;
+an expired lease is not automatically reaped while the run remains live. The
+parent may explicitly release a live or expired claim through the existing
+CAS action.
+
+Notes are optional status text capped at 512 Unicode scalar values. They are
+not instructions and never become task prose. An optional instruction
+reference stores only a bounded relative document path and anchor; it is
+opaque here and is not resolved. The `board` action's `mine_only` flag
+filters claims, dependency edges, and handoff notices to the calling actor's
+own claims.
+
 ## Transactions and recovery
 
 Claim creation, lifecycle changes, dependency insertion, and corresponding
@@ -60,8 +85,11 @@ available through the bounded group inspection API.
 
 Dependencies reference a claim or an existing group-member run, never both.
 The store rejects self-edges, cross-group/project/workspace references,
-duplicate edges, cycles, and fanout above 32. Adding an edge is revision-CAS
-guarded. These edges do not auto-submit work or assert that a prerequisite's
+duplicate edges, cycles, and fanout above 32. Adding an edge through the
+existing adjustment API is revision-CAS guarded; claim-time prerequisites are
+validated under the claim's creation transaction. The board exposes claim
+states and edges together so a caller can see whether a prerequisite is still
+pending. These edges do not auto-submit work or assert that a prerequisite's
 agent-authored report is true.
 
 ## Projection and audit

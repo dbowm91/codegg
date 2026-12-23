@@ -1,4 +1,4 @@
-//! Installation-owned runfile resolution (self-contained-installation M002).
+//! Installation-owned runfile resolution.
 //!
 //! Contract:
 //! - `current_exe` canonical parent is authoritative. `cwd`, `PATH`, and
@@ -196,11 +196,18 @@ pub fn trusted_sandbox_helper_path() -> Result<PathBuf, String> {
     // that produced it: the candidate path alone cannot distinguish "derived
     // from the wrong executable" from "correctly derived and absent".
     validate_installation_sibling(&dir, &sandbox_helper_name()).map_err(|e| {
-        let running = std::env::current_exe()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|_| "unavailable".to_string());
-        format!("{e} (running executable: {running})")
+        let running = std::env::current_exe().ok();
+        sandbox_helper_resolution_error(e, running.as_deref())
     })
+}
+
+fn sandbox_helper_resolution_error(error: String, running: Option<&Path>) -> String {
+    let running = running
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "unavailable".to_string());
+    format!(
+        "{error} (running executable: {running}); build the helper beside the executable with `cargo build --locked -p codegg-sandbox-helper --bin codegg-sandbox-helper` or run `scripts/verify.sh`"
+    )
 }
 
 /// Resolve the trusted helper for an explicit executable location.
@@ -208,9 +215,10 @@ pub fn trusted_sandbox_helper_path() -> Result<PathBuf, String> {
 pub fn trusted_sandbox_helper_path_for(current_exe: &Path) -> Result<PathBuf, String> {
     let dir = installation_dir_for(current_exe)?;
     validate_installation_sibling(&dir, &sandbox_helper_name())
+        .map_err(|e| sandbox_helper_resolution_error(e, Some(current_exe)))
 }
 
-/// Resolve the eggsearch spawn command per the M002 contract:
+/// Resolve the eggsearch spawn command per the contract:
 ///
 /// 1. explicit `[search.eggsearch].command` wins when set;
 /// 2. otherwise the installation-owned `codegg-eggsearch` sibling wins;
@@ -562,6 +570,16 @@ mod tests {
             profile.canonicalize().expect("canonical profile"),
             "a build-script output must resolve the profile directory that owns deps/"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_sandbox_helper_error_names_build_command() {
+        let dir = make_installation("codegg", false, false);
+        let exe = dir.path().join("codegg");
+        let error = trusted_sandbox_helper_path_for(&exe).expect_err("missing helper");
+        assert!(error.contains("codegg-sandbox-helper"));
+        assert!(error.contains("cargo build --locked -p codegg-sandbox-helper"));
     }
 
     #[test]

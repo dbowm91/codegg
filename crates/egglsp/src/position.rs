@@ -1,11 +1,6 @@
 //! Position encoding conversion helpers shared across LSP operations.
 //!
-//! Rust source code is UTF-8. Converting a UTF-16 offset into
-//! a Rust byte offset requires walking the string one character
-//! at a time and accumulating `len_utf16()` until the requested
-//! unit count is reached. The helper in this module is the
-//! canonical implementation; tests live next to it so a
-//! regression in any branch is surfaced immediately.
+//! UTF-16 offsets are converted to Rust byte offsets by walking characters and accumulating `len_utf16()`.
 
 use serde::{Deserialize, Serialize};
 
@@ -88,15 +83,7 @@ fn lsp_utf8_to_byte_offset(text: &str, units: u32) -> Option<usize> {
     Some(offset)
 }
 
-/// UTF-16 specialization — the common case. Walks the string
-/// one character at a time and accumulates `len_utf16()`
-/// until the requested unit count is reached. This is the
-/// helper that was previously embedded in the
-/// `signature_help` operation module under
-/// `lsp_units_to_byte_offset`; it has been promoted to the
-/// shared `position` module so semantic-token bounds
-/// validation (Pass 7) and signature-label parameter offsets
-/// share a single implementation.
+/// UTF-16 specialization shared by semantic-token bounds and signature-label offsets.
 fn lsp_utf16_to_byte_offset(text: &str, units: u32) -> Option<usize> {
     if units == 0 {
         return Some(0);
@@ -155,7 +142,7 @@ fn lsp_utf32_to_byte_offset(text: &str, units: u32) -> Option<usize> {
 /// - `start_units > end_units` (range would be negative).
 ///
 /// This is the helper that semantic-token bounds validation
-/// uses (Pass 7) and is exposed publicly so the harness can
+/// uses  and is exposed publicly so the harness can
 /// reuse it without duplicating the encoding logic.
 pub fn lsp_range_to_byte_offsets(
     text: &str,

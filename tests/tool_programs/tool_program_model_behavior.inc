@@ -1,4 +1,4 @@
-//! Scripted model behavior validation for Tool Programs (M010).
+//! Scripted model behavior validation for Tool Programs.
 //!
 //! Verifies that the tool-program infrastructure correctly supports
 //! the agent behavior patterns described in the plan: program

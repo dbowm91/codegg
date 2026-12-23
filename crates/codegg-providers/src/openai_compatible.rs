@@ -102,6 +102,24 @@ impl DeclaredHeader {
     }
 }
 
+/// Reviewed provider ids built on the generic OpenAI-compatible transport
+/// whose upstream forwards `reasoning_effort` verbatim.
+///
+/// The generic contract strips generation controls (temperature, top_p,
+/// max_tokens, response_format) for every provider and strips
+/// `reasoning_effort` except for this reviewed allow-list. OpenScale accepts
+/// `reasoning_effort` for its DeepSeek reasoning models (`none`/`low`/
+/// `high`/`max`), and the work-order live proof requires a max-reasoning
+/// request to carry the field. Adding an id here requires evidence that the
+/// upstream accepts the field; `provider_core` tests pin this list against
+/// `ProviderCapabilities::strips_reasoning_effort`.
+pub(crate) const OPENAI_COMPATIBLE_REASONING_EFFORT_PASSTHROUGH_PROVIDERS: &[&str] = &["openscale"];
+
+/// Whether this compatible provider id forwards `reasoning_effort` verbatim.
+pub(crate) fn forwards_reasoning_effort(provider_id: &str) -> bool {
+    OPENAI_COMPATIBLE_REASONING_EFFORT_PASSTHROUGH_PROVIDERS.contains(&provider_id)
+}
+
 #[derive(Clone)]
 pub struct OpenAiCompatibleProvider {
     pub id: String,
@@ -223,11 +241,44 @@ impl OpenAiCompatibleProvider {
         reserved
     }
 
+    /// Resolve the bearer token for this request. OAuth credentials refresh
+    /// through their shared `TokenManager` before the request is built.
+    async fn active_secret(&self) -> Result<String, ProviderError> {
+        let Some(oauth) = self.config.credential.oauth.as_ref() else {
+            return Ok(self.config.credential.secret.clone());
+        };
+        oauth.access_token().await.map_err(|error| {
+            ProviderError::Auth(format!(
+                "OAuth credential for provider '{}' could not be refreshed: {error}",
+                self.id
+            ))
+        })
+    }
+
+    fn models_request(
+        &self,
+        endpoint: &ModelsEndpoint,
+        secret: &str,
+        options: &crate::eggpool::EggpoolProbeOptions,
+    ) -> Result<eggfetch_core::RequestBuilder, ProviderError> {
+        let mut request = self
+            .client
+            .request(endpoint.method.clone(), &endpoint.url)
+            .map_err(ProviderError::from)?
+            .timeout(crate::provider_core::non_streaming_timeout())
+            .max_decoded_body_size(options.response_byte_limit);
+        if !secret.is_empty() {
+            request = request.header(&self.config.auth_header, &format!("Bearer {secret}"));
+        }
+        Ok(request)
+    }
+
     fn request_builder(
         &self,
         request: &ChatRequest,
         url: &str,
         body: &serde_json::Value,
+        auth_secret: &str,
     ) -> Result<eggfetch_core::RequestBuilder, ProviderError> {
         let auth_name =
             HeaderName::from_bytes(self.config.auth_header.as_bytes()).map_err(|_| {
@@ -236,34 +287,30 @@ impl OpenAiCompatibleProvider {
                     "configured authentication header is invalid",
                 )
             })?;
-        let auth_value = HeaderValue::from_str(
-            &self.config.credential.authorization_header_value(),
-        )
-        .map_err(|_| {
-            ProviderError::api(
-                "invalid_header",
-                "configured authentication value is invalid",
-            )
-        })?;
-
         let mut reserved = vec![auth_name.clone(), HeaderName::from_static("content-type")];
         reserved.push(HeaderName::from_static("user-agent"));
         for declared in &self.declared_headers {
             reserved.push(declared.name().clone());
         }
 
-        let auth_value = auth_value.to_str().map_err(|_| {
-            ProviderError::api(
-                "invalid_header",
-                "configured authentication value is invalid",
-            )
-        })?;
-        let mut builder = self
-            .client
-            .post(url)
-            .map_err(ProviderError::from)?
-            .header(auth_name.as_str(), auth_value)
-            .header("content-type", "application/json");
+        let mut builder = self.client.post(url).map_err(ProviderError::from)?;
+        if !auth_secret.is_empty() {
+            let auth_value =
+                HeaderValue::from_str(&format!("Bearer {auth_secret}")).map_err(|_| {
+                    ProviderError::api(
+                        "invalid_header",
+                        "configured authentication value is invalid",
+                    )
+                })?;
+            let auth_value = auth_value.to_str().map_err(|_| {
+                ProviderError::api(
+                    "invalid_header",
+                    "configured authentication value is invalid",
+                )
+            })?;
+            builder = builder.header(auth_name.as_str(), auth_value);
+        }
+        let mut builder = builder.header("content-type", "application/json");
 
         let mut extra_names = Vec::with_capacity(self.config.extra_headers.len());
         for (name, value) in &self.config.extra_headers {
@@ -349,17 +396,14 @@ impl OpenAiCompatibleProvider {
         let mut body =
             crate::wire::encode_openai_chat(request, Some(&self.config.tool_choice), false)?;
         // The generic compatible contract intentionally did not forward
-        // generation controls; preserve that per M001's provider matrix.
-        crate::wire::omit_openai_fields(
-            &mut body,
-            &[
-                "temperature",
-                "top_p",
-                "max_tokens",
-                "response_format",
-                "reasoning_effort",
-            ],
-        );
+        // generation controls; preserve that per the provider matrix. The
+        // reviewed OpenScale adapter is the one exception for
+        // `reasoning_effort`; see `forwards_reasoning_effort`.
+        let mut omitted = vec!["temperature", "top_p", "max_tokens", "response_format"];
+        if !forwards_reasoning_effort(&self.id) {
+            omitted.push("reasoning_effort");
+        }
+        crate::wire::omit_openai_fields(&mut body, &omitted);
         if request.tools.is_none() {
             body["tools"] = serde_json::Value::Null;
         }
@@ -645,6 +689,7 @@ impl Provider for OpenAiCompatibleProvider {
             first_tool_arg_shape
         );
 
+        let auth_secret = self.active_secret().await?;
         let mut resp = {
             tracing::debug!(
                 "OpenAiCompatible({}): sending request to {}, auth_header={}, model={}",
@@ -653,11 +698,33 @@ impl Provider for OpenAiCompatibleProvider {
                 self.config.auth_header,
                 request.model
             );
-            self.request_builder(request, &url, &body)?
+            self.request_builder(request, &url, &body, &auth_secret)?
                 .send()
                 .await
                 .map_err(ProviderError::from)?
         };
+
+        // Bounded 401 refresh-and-retry for OAuth credentials: refresh once
+        // through the coalesced TokenManager and replay the same request.
+        if resp.status() == http::StatusCode::UNAUTHORIZED {
+            if let Some(oauth) = self.config.credential.oauth.as_ref() {
+                let refreshed = oauth.force_refresh(&auth_secret).await.map_err(|error| {
+                    ProviderError::Auth(format!(
+                        "OAuth token refresh failed for provider '{}': {error}",
+                        self.id
+                    ))
+                })?;
+                tracing::debug!(
+                    "OpenAiCompatible({}): retrying once after OAuth 401",
+                    self.name
+                );
+                resp = self
+                    .request_builder(request, &url, &body, &refreshed)?
+                    .send()
+                    .await
+                    .map_err(ProviderError::from)?;
+            }
+        }
 
         if resp.status() == http::StatusCode::TOO_MANY_REQUESTS {
             return Err(ProviderError::rate_limit_from_headers(resp.headers()));
@@ -712,21 +779,16 @@ impl Provider for OpenAiCompatibleProvider {
         // probe).
         let options = crate::eggpool::EggpoolProbeOptions::default();
 
-        let request = self
-            .client
-            .request(endpoint.method.clone(), &endpoint.url)
-            .map_err(ProviderError::from)?
-            .timeout(crate::provider_core::non_streaming_timeout())
-            .max_decoded_body_size(options.response_byte_limit)
-            .header(
-                &self.config.auth_header,
-                &self.config.credential.authorization_header_value(),
-            );
+        let auth_secret = self.active_secret().await?;
 
         if self.id == "opencode_go" {
             crate::request_budget::admit_opencode_go_request(false)?;
         }
-        let mut response = match request.send().await {
+        let mut response = match self
+            .models_request(&endpoint, &auth_secret, &options)?
+            .send()
+            .await
+        {
             Ok(response) => response,
             Err(error) => {
                 tracing::warn!("discovery failed for {}: {}", self.name, error);
@@ -734,7 +796,37 @@ impl Provider for OpenAiCompatibleProvider {
             }
         };
 
+        if response.status() == http::StatusCode::UNAUTHORIZED {
+            if let Some(oauth) = self.config.credential.oauth.as_ref() {
+                let refreshed = oauth.force_refresh(&auth_secret).await.map_err(|error| {
+                    ProviderError::Auth(format!(
+                        "OAuth token refresh failed for provider '{}': {error}",
+                        self.id
+                    ))
+                })?;
+                response = match self
+                    .models_request(&endpoint, &refreshed, &options)?
+                    .send()
+                    .await
+                {
+                    Ok(response) => response,
+                    Err(error) => {
+                        tracing::warn!("discovery retry failed for {}: {}", self.name, error);
+                        return discovery_failed(&self.id, endpoint.required, models);
+                    }
+                };
+            }
+        }
+
         if !response.status().is_success() {
+            if self.config.credential.oauth.is_some()
+                && matches!(response.status().as_u16(), 401 | 403)
+            {
+                return Err(ProviderError::from_http_status(
+                    response.status().as_u16(),
+                    "OAuth access token was rejected",
+                ));
+            }
             tracing::warn!(
                 "discovery for {} returned HTTP {}",
                 self.name,
@@ -755,10 +847,11 @@ impl Provider for OpenAiCompatibleProvider {
             Err(_) => return discovery_failed(&self.id, endpoint.required, models),
         };
 
-        let discovered = match crate::eggpool::parse_compatible_models_response(&body, &options) {
-            Ok(summaries) => summaries,
-            Err(_) => return discovery_failed(&self.id, endpoint.required, models),
-        };
+        let (discovered, capabilities) =
+            match crate::eggpool::parse_compatible_models_response_with_overlays(&body, &options) {
+                Ok(parsed) => parsed,
+                Err(_) => return discovery_failed(&self.id, endpoint.required, models),
+            };
 
         for summary in discovered {
             if !models.iter().any(|m| m.id == summary.id) {
@@ -766,21 +859,19 @@ impl Provider for OpenAiCompatibleProvider {
                     id: summary.id.clone(),
                     name: summary.name,
                     provider: self.id.clone(),
-                    // A `/models` response advertises an id and a display name,
-                    // not capabilities. Every field below therefore means
-                    // "not advertised by discovery" rather than a capability
-                    // CodeGG invented. `ModelInfo` types these as `bool`/`usize`
-                    // rather than `Option`, so "unknown" cannot be expressed
-                    // directly; `false` and `0` are the honest encoding and match
-                    // the existing unknown-model placeholder used by session
-                    // selection. Nothing in the runtime gates tool definitions on
-                    // `supports_tools`, so these fields are display and
-                    // persistence metadata only.
+                    // These mean "not advertised by discovery", never a
+                    // capability CodeGG invented: `ModelInfo` types them as
+                    // `bool`/`usize`, so "unknown" is encoded as `false`/`0`,
+                    // matching the unknown-model placeholder selection uses.
                     context_window: 0,
                     max_output_tokens: None,
                     supports_tools: false,
                     supports_vision: false,
                     variants: Vec::new(),
+                    // Searched by id, so the contract reaches its own model.
+                    reasoning_capability: capabilities
+                        .for_model(&summary.id)
+                        .map(|overlay| overlay.record().clone()),
                 });
             }
         }
@@ -956,7 +1047,7 @@ mod tests {
 
     #[tokio::test]
     async fn stored_bearer_reaches_transport_with_bearer_header() {
-        // M010: representative full-credential path (xai) preserves kind
+        // Representative full-credential path (xai) preserves kind
         // end-to-end. Uses a synthetic sentinel secret; the test inspects
         // the wire header and never logs the secret.
         use crate::Provider as _;
@@ -1245,6 +1336,7 @@ mod tests {
             supports_tools: true,
             supports_vision: false,
             variants: Vec::new(),
+            reasoning_capability: None,
         }
     }
 
@@ -1307,5 +1399,45 @@ mod tests {
 
     fn ids_of(models: &[ModelInfo]) -> Vec<&str> {
         models.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    /// The contract a catalog entry published must reach that entry, or the
+    /// resolution has nothing to narrow with and the live source is dead.
+    #[tokio::test]
+    async fn a_published_contract_rides_the_model_that_declared_it() {
+        use crate::Provider as _;
+        let (url, server) = spawn_models_server(
+            200,
+            r#"{"data":[{"id":"flash","name":"Flash","capabilities":{"reasoning":{"supported":true,"effort":["high","max"]}}},{"id":"plain"}]}"#.to_string(),
+        );
+        let provider = models_provider(&url, Vec::new());
+        let models = provider.models().await.expect("models");
+        server.join().expect("models server joins");
+
+        let flash = models
+            .iter()
+            .find(|m| m.id == "flash")
+            .expect("the published model is listed");
+        let record = flash
+            .reasoning_capability
+            .as_ref()
+            .expect("the published contract is retained");
+        assert_eq!(
+            record.accepted_effort_labels.as_deref(),
+            Some(&["high".to_string(), "max".to_string()][..])
+        );
+        assert_eq!(
+            record.effort_status,
+            codegg_config::schema::ReasoningCapabilityStatus::Supported
+        );
+
+        let plain = models
+            .iter()
+            .find(|m| m.id == "plain")
+            .expect("the silent model is listed");
+        assert!(
+            plain.reasoning_capability.is_none(),
+            "a model that declared no contract retains none"
+        );
     }
 }

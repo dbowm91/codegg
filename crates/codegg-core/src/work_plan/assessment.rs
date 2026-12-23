@@ -1,4 +1,4 @@
-//! Pure WorkPlan completion assessment (long-horizon M003).
+//! Pure WorkPlan completion assessment.
 //!
 //! The assessment is read-only and deterministic: it derives one of five
 //! states from the durable plan/items plus a bounded host-evidence snapshot.

@@ -1,4 +1,4 @@
-//! Identity / audit corrective M003 — scheduler terminal `job_complete`.
+//! Scheduler terminal `job_complete` audit.
 //!
 //! Live audit at the durable terminal attempt transition for success,
 //! failure, cancellation/interruption, and other bounded outcomes:

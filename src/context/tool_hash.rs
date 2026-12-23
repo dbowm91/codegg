@@ -1,6 +1,7 @@
 use crate::provider::{ChatRequest, ContentPart, Message, ToolDefinition};
 
 use super::artifact::stable_hash_hex;
+use super::canonicalize_json;
 
 /// Canonical field framing for every request-identity digest: a decimal byte
 /// length, a colon, the bytes, then a newline. Two different inputs can never
@@ -103,6 +104,23 @@ fn push_parts(buf: &mut String, parts: &[ContentPart]) {
                 buf.push_str("image\n");
                 push_field(buf, &image_url.url);
             }
+            ContentPart::Audio { media_type, .. } => {
+                buf.push_str("audio\n");
+                push_field(buf, media_type);
+            }
+            ContentPart::Document {
+                media_type, name, ..
+            } => {
+                buf.push_str("document\n");
+                push_field(buf, media_type);
+                match name {
+                    Some(name) => {
+                        buf.push_str("name-present\n");
+                        push_field(buf, name);
+                    }
+                    None => buf.push_str("name-absent\n"),
+                }
+            }
             ContentPart::Reasoning { text, .. } => {
                 buf.push_str("reasoning\n");
                 push_field(buf, text);
@@ -171,6 +189,8 @@ fn push_parts_text(out: &mut String, parts: &[ContentPart]) {
         match part {
             ContentPart::Text { text } => out.push_str(text),
             ContentPart::Image { image_url } => out.push_str(&format!("[image {}]", image_url.url)),
+            ContentPart::Audio { .. } => out.push_str("[audio]"),
+            ContentPart::Document { .. } => out.push_str("[document]"),
             ContentPart::Reasoning { text, .. } => out.push_str(text),
         }
         out.push('\n');
@@ -201,25 +221,6 @@ pub fn tool_definitions_hash(defs: &[ToolDefinition]) -> String {
     }
 
     stable_hash_hex(buf)
-}
-
-fn canonicalize_json(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut sorted: Vec<_> = map.iter().collect();
-            sorted.sort_by_key(|(k, _)| (*k).clone());
-            let mut parts = Vec::new();
-            for (k, v) in sorted {
-                parts.push(format!("{}:{}", k, canonicalize_json(v)));
-            }
-            format!("{{{}}}", parts.join(","))
-        }
-        serde_json::Value::Array(arr) => {
-            let inner: Vec<_> = arr.iter().map(canonicalize_json).collect();
-            format!("[{}]", inner.join(","))
-        }
-        other => other.to_string(),
-    }
 }
 
 #[cfg(test)]

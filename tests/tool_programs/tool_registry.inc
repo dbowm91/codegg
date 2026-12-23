@@ -84,6 +84,7 @@ fn session_factory_threads_daemon_lsp_service_into_registry() {
     let root = tempfile::tempdir().expect("workspace root");
     let record = std::sync::Arc::new(codegg_core::workspace::WorkspaceRecord {
         id: codegg_core::workspace::WorkspaceId::new(),
+        target: codegg_core::workspace::WorkspaceTarget::Local,
         canonical_root: root.path().to_path_buf(),
         display_name: "factory-test".to_owned(),
         created_at: chrono::Utc::now(),

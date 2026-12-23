@@ -1,6 +1,6 @@
-//! M012 authority grant and broker verification tests.
+//! Authority grant and broker verification tests.
 //!
-//! Covers closure criteria C-01 through C-06:
+//! Verifies authority grants and broker checks:
 //! - C-01: No production code creates a verified authority grant from a constant.
 //! - C-02: Every submission persists a versioned authority grant.
 //! - C-03: Nested Broker calls verify principal, workspace, caller class, effect class, manifest, policy revision.
@@ -67,6 +67,7 @@ fn make_broker_result(status: ToolTerminalStatus, display: &str) -> BrokerResult
             terminal_status: status,
             truncated: false,
         },
+        attachments: Vec::new(),
         contract: codegg::tool::contract::ToolContract {
             name: "test".into(),
             caller_policy: codegg::tool::contract::ToolCallerPolicy::DirectOnly,

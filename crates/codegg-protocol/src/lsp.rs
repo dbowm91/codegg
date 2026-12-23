@@ -1,4 +1,4 @@
-//! Protocol DTOs for LSP mutation application and the M006-B read surface.
+//! Protocol DTOs for LSP mutation application and the read surface.
 //!
 //! The mutation half (`LspPreviewApply*`) is the ADR-0008 write path and is
 //! unchanged. The read half below is ADR-0012: a bounded, authorized way for
@@ -81,11 +81,15 @@ pub struct LspPreviewApplyRequestDto {
     pub patches: Vec<LspPreviewPatchDto>,
 }
 
-/// Read one reviewable preview candidate the daemon minted.
+/// Read one minted candidate by its project and workspace (ADR-0089).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LspPreviewReadDto {
     pub preview_id: String,
-    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
     pub session_id: String,
 }
 
@@ -103,15 +107,10 @@ pub struct LspPreviewApplyResultDto {
     pub synchronization_errors: Vec<String>,
 }
 
-/// Maximum patches in one reviewable candidate.
-///
-/// Mirrors the apply path's own bound: a candidate with more patches than this
-/// could not be applied, so it is not minted.
+/// Maximum patches in one reviewable candidate — the apply path's own bound.
 pub const MAX_LSP_PREVIEW_CANDIDATE_PATCHES: usize = 100;
 
-/// Maximum bytes in one patch of a reviewable candidate.
-///
-/// Mirrors the apply path's per-patch bound for the same reason.
+/// Maximum bytes in one patch of a reviewable candidate, as the apply path bounds it.
 pub const MAX_LSP_PREVIEW_CANDIDATE_PATCH_BYTES: usize = 50_000;
 
 /// Maximum total patch bytes in one reviewable candidate.
@@ -314,13 +313,14 @@ impl LspPreviewCandidateDto {
 }
 
 // ---------------------------------------------------------------------------
-// M006-B read surface
+// Read surface
 // ---------------------------------------------------------------------------
 
 /// The read operations ADR-0012 exposes.
 ///
-/// `TypeDefinition` is intentionally absent: egglsp does not implement it, so
-/// offering it here would be a promise the daemon cannot keep.
+/// Navigation operations are point reads and remain warm-only through the
+/// daemon. Type-definition navigation has its own capability check and wire
+/// method rather than reusing definition support.
 ///
 /// The **raw** `CodeAction` is absent for a stronger reason — its answers are
 /// edits, and this family is read-only by construction (see
@@ -333,6 +333,7 @@ impl LspPreviewCandidateDto {
 pub enum LspReadOperation {
     Hover,
     Definition,
+    TypeDefinition,
     Declaration,
     Implementation,
     References,
@@ -369,6 +370,7 @@ impl LspReadOperation {
             self,
             Self::Hover
                 | Self::Definition
+                | Self::TypeDefinition
                 | Self::Declaration
                 | Self::Implementation
                 | Self::References
@@ -409,6 +411,7 @@ impl LspReadOperation {
         match self {
             Self::Hover => "hoverProvider",
             Self::Definition => "definitionProvider",
+            Self::TypeDefinition => "typeDefinitionProvider",
             Self::Declaration => "declarationProvider",
             Self::Implementation => "implementationProvider",
             Self::References => "referencesProvider",
@@ -427,7 +430,7 @@ impl LspReadOperation {
 
 /// Why a read could not be answered.
 ///
-/// `NotReady` is not an error. ADR-0012 §3 requires that a read against a
+/// `NotReady` is not an error. ADR-0012 requires that a read against a
 /// cold server report this rather than launch a server, and requires it to be
 /// distinguishable from an empty result.
 ///
@@ -475,6 +478,8 @@ pub enum LspReadInvalid {
     MissingNewName,
     /// The proposed rename exceeded [`MAX_LSP_NEW_NAME_BYTES`].
     NewNameTooLong,
+    /// The request named no locator at all (ADR-0088).
+    InvalidLocator,
 }
 
 /// A zero-based line range for a semantic-token viewport. `end_line` is
@@ -485,15 +490,20 @@ pub struct LspSemanticTokenRangeDto {
     pub end_line: u32,
 }
 
-/// Authorized request for one bounded LSP read.
-///
-/// `session_id` is a locator only. It authorizes through the owning session's
-/// project and carries no authority material of its own, mirroring
-/// `LspPreviewApplyRequestDto`.
+/// Authorized request for one bounded LSP read. The locators carry no
+/// authority of their own (ADR-0088): a read is a project fact, named by
+/// `project_id` and `workspace_id`, or by a session for a turn-scoped caller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspReadRequestDto {
     pub operation: LspReadOperation,
+    #[serde(default)]
     pub session_id: String,
+    /// Direct project locator: the read is authorized against it, with no session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// Exact workspace locator, preferred over the project's catalogue fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     /// Workspace-relative path. Required for point operations.
     pub path: String,
     /// Zero-based line, required for point operations that take a position.
@@ -506,19 +516,9 @@ pub struct LspReadRequestDto {
     #[serde(default)]
     pub query: Option<String>,
     /// Optional server id to select among the warm clients rooted at this
-    /// session's workspace.
-    ///
-    /// Absent (or empty) means "let the daemon resolve it". The daemon tries
-    /// an extension/language match against the target first and falls back to
-    /// the single warm client; when neither is unambiguous it answers
-    /// [`LspReadStatus::Ambiguous`] rather than guessing. An id that is
-    /// present but not warm is [`LspReadStatus::NotReady`]: no server for
-    /// what was asked for.
-    ///
-    /// Additive and `#[serde(default)]`, so an older daemon ignores it and an
-    /// older client omits it. It grants nothing: it only picks *which*
-    /// already-warm server answers, and never authorizes a read that would
-    /// otherwise be refused.
+    /// read's workspace. Absent means "let the daemon resolve it", which
+    /// answers [`LspReadStatus::Ambiguous`] rather than guessing. It grants
+    /// nothing: it only picks *which* already-warm server answers.
     #[serde(default)]
     pub server_id: Option<String>,
     /// The proposed identifier, required for and only for
@@ -537,11 +537,22 @@ pub struct LspReadRequestDto {
 }
 
 impl LspReadRequestDto {
+    /// Whether a direct locator is present; an empty string is absent and
+    /// names no scope.
+    pub fn direct_locator(&self) -> Option<(&str, Option<&str>)> {
+        let project = self.project_id.as_deref().filter(|id| !id.is_empty())?;
+        let workspace = self.workspace_id.as_deref().filter(|id| !id.is_empty());
+        Some((project, workspace))
+    }
+
     /// Whether this request is coherent for its operation.
     ///
-    /// Validation happens before any service call so a malformed request can
-    /// never reach a language server.
+    /// Validation happens before any service call so a malformed request
+    /// can never reach a language server.
     pub fn validate(&self) -> Result<(), LspReadInvalid> {
+        if self.session_id.is_empty() && self.direct_locator().is_none() {
+            return Err(LspReadInvalid::InvalidLocator);
+        }
         if self.operation.is_workspace() {
             if self.line.is_some()
                 || self.column.is_some()
@@ -701,8 +712,7 @@ pub struct LspFormatPreviewDto {
     /// Bounded by [`MAX_LSP_FORMAT_DIFF_CHARS`].
     pub diff: String,
     pub truncated: bool,
-    /// The file changed on disk while the preview was being built, so this
-    /// preview may no longer describe what is on disk.
+    /// The file changed on disk during preview construction, so the preview is stale.
     pub base_stale: bool,
     /// The reviewable candidate, when this preview can become one.
     #[serde(default)]
@@ -996,7 +1006,12 @@ pub struct LspDiagnosticsGetRequestDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspServerStatusGetRequestDto {
+    #[serde(default)]
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     #[serde(default)]
     pub server_id: Option<String>,
 }
@@ -1034,7 +1049,12 @@ pub enum LspControlActionDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspControlRequestDto {
+    #[serde(default)]
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     pub server_id: String,
     pub action: LspControlActionDto,
 }
@@ -1060,7 +1080,12 @@ pub struct LspControlResultDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspWorkflowRequestDto {
+    #[serde(default)]
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     pub workflow: LspWorkflowKindDto,
     #[serde(default)]
     pub primary_path: String,
@@ -1167,7 +1192,7 @@ pub struct LspDiagnosticsResultDto {
 ///
 /// This exists as its own request rather than a flag on `ProjectionSubscribe`
 /// because the generic subscribe is gated at `Opaque + project.observe`, which
-/// cannot express the `file.read` that ADR-0012 §4 requires for
+/// cannot express the `file.read` that ADR-0012 requires for
 /// content-bearing reads. Diagnostics carry source messages, code, and
 /// snippets, so reusing the generic gate would disclose them to a principal
 /// that may only observe.
@@ -1214,7 +1239,7 @@ pub struct LspDiagnosticsProjectionDto {
 }
 
 // ---------------------------------------------------------------------------
-// M003 completion read surface (ADR-0021, Option B)
+// Completion read surface (ADR-0021, Option B)
 // ---------------------------------------------------------------------------
 
 /// Maximum candidates returned for one completion read.
@@ -1237,16 +1262,19 @@ pub const MAX_LSP_COMPLETION_TRIGGER_CHARS: usize = 8;
 
 /// Authorized request for one bounded inert LSP completion read.
 ///
-/// `session_id`, `path` and `document_id` are locators only, mirroring
-/// [`LspReadRequestDto`]: the daemon resolves the session's project and
-/// workspace, then checks the attachment against them. `revision` is a
-/// precondition, not authority: the daemon answers `Ready` only when it
-/// equals the daemon's current revision for the attachment, and `Stale`
-/// otherwise. Positions are zero-based UTF-16 offsets, matching the language
-/// server's view of the document.
+/// The locators mirror [`LspReadRequestDto`] (ADR-0088). `revision` is a
+/// precondition, not authority: the daemon answers `Ready` only when it equals
+/// its current revision for the attachment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspCompletionRequestDto {
+    #[serde(default)]
     pub session_id: String,
+    /// Direct project locator (ADR-0088), exactly as the read DTO carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// Exact workspace locator, preferred over the catalogue fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     /// Workspace-relative path. Must agree with the attachment's path; the
     /// two locators disagreeing is a client bug, rejected outright.
     pub path: String,
@@ -1269,9 +1297,19 @@ pub struct LspCompletionRequestDto {
 }
 
 impl LspCompletionRequestDto {
+    /// Whether a direct project or workspace locator is present.
+    pub fn direct_locator(&self) -> Option<(&str, Option<&str>)> {
+        let project = self.project_id.as_deref().filter(|id| !id.is_empty())?;
+        let workspace = self.workspace_id.as_deref().filter(|id| !id.is_empty());
+        Some((project, workspace))
+    }
+
     /// Validate before any service call so a malformed request can never
     /// reach a language server.
     pub fn validate(&self) -> Result<(), LspReadInvalid> {
+        if self.session_id.is_empty() && self.direct_locator().is_none() {
+            return Err(LspReadInvalid::InvalidLocator);
+        }
         if self.path.is_empty() {
             return Err(LspReadInvalid::InvalidPath);
         }
@@ -1381,7 +1419,7 @@ pub struct LspCompletionCandidateDto {
     /// LSP item kind as a stable lowercase name (`"function"`, …).
     #[serde(default)]
     pub kind: Option<String>,
-    /// Server filter text for the M004 local filter, truncated like a label.
+    /// Server filter text for the local filter, truncated like a label.
     #[serde(default)]
     pub filter_text: Option<String>,
     /// Server sort text, truncated like a label.
@@ -1500,6 +1538,8 @@ mod tests {
         LspReadRequestDto {
             operation,
             session_id: "session-1".to_string(),
+            project_id: None,
+            workspace_id: None,
             path: "src/lib.rs".to_string(),
             line: Some(3),
             column: Some(7),
@@ -1616,10 +1656,31 @@ mod tests {
     }
 
     #[test]
+    fn a_project_locator_alone_validates_with_no_session() {
+        // ADR-0088: the project locator is the scope, with no session.
+        let mut request = point(LspReadOperation::Hover);
+        request.session_id = String::new();
+        request.project_id = Some("project-1".to_string());
+        assert_eq!(request.direct_locator(), Some(("project-1", None)));
+        assert_eq!(request.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_request_with_no_locator_is_rejected() {
+        // Three empty locators name no scope, so no server is reached.
+        let mut request = point(LspReadOperation::Hover);
+        request.session_id = String::new();
+        request.project_id = Some(String::new());
+        request.workspace_id = Some(String::new());
+        assert_eq!(request.validate(), Err(LspReadInvalid::InvalidLocator));
+    }
+
+    #[test]
     fn a_coherent_point_request_validates() {
         for operation in [
             LspReadOperation::Hover,
             LspReadOperation::Definition,
+            LspReadOperation::TypeDefinition,
             LspReadOperation::References,
             LspReadOperation::DocumentSymbols,
             LspReadOperation::SemanticTokens,
@@ -1650,6 +1711,8 @@ mod tests {
         let request = LspReadRequestDto {
             operation: LspReadOperation::WorkspaceSymbols,
             session_id: "session-1".to_string(),
+            project_id: None,
+            workspace_id: None,
             path: String::new(),
             line: Some(1),
             column: Some(1),
@@ -1666,6 +1729,8 @@ mod tests {
         let request = LspReadRequestDto {
             operation: LspReadOperation::WorkspaceSymbols,
             session_id: "session-1".to_string(),
+            project_id: None,
+            workspace_id: None,
             path: String::new(),
             line: None,
             column: None,
@@ -1682,6 +1747,8 @@ mod tests {
         let request = LspReadRequestDto {
             operation: LspReadOperation::WorkspaceSymbols,
             session_id: "session-1".to_string(),
+            project_id: None,
+            workspace_id: None,
             path: String::new(),
             line: None,
             column: None,
@@ -1716,11 +1783,26 @@ mod tests {
         assert!(result.payload.is_none());
     }
 
-    // ---- M003 completion read surface ----
+    // ---- Completion read surface ----
+
+    #[test]
+    fn a_completion_with_a_project_and_no_session_validates() {
+        let mut request = completion_request();
+        request.session_id = String::new();
+        request.project_id = Some("project-1".to_string());
+        request.workspace_id = Some("workspace-1".to_string());
+        assert_eq!(
+            request.direct_locator(),
+            Some(("project-1", Some("workspace-1")))
+        );
+        assert_eq!(request.validate(), Ok(()));
+    }
 
     fn completion_request() -> LspCompletionRequestDto {
         LspCompletionRequestDto {
             session_id: "session-1".to_string(),
+            project_id: None,
+            workspace_id: None,
             path: "src/lib.rs".to_string(),
             document_id: "doc-1".to_string(),
             revision: 4,
@@ -1951,7 +2033,7 @@ mod tests {
         assert_eq!(result.payload, None);
     }
 
-    // ── M013 W3: the read operations the editor could not reach ──────
+    // ── W3: the read operations the editor could not reach ───────────
 
     #[test]
     fn a_format_preview_names_a_file_but_takes_no_position() {
@@ -1967,8 +2049,7 @@ mod tests {
 
     #[test]
     fn document_symbols_are_file_scoped_rather_than_point_anchored() {
-        // This used to ride on `is_point()` with a line exemption bolted on,
-        // so `is_point()` meant two different things at once.
+        // Document symbols are file-scoped and do not require a position.
         let mut request = point(LspReadOperation::DocumentSymbols);
         assert!(!request.operation.is_point());
         assert!(request.operation.is_file_scoped());
@@ -1982,6 +2063,7 @@ mod tests {
         for operation in [
             LspReadOperation::Implementation,
             LspReadOperation::Declaration,
+            LspReadOperation::TypeDefinition,
             LspReadOperation::DocumentHighlight,
             LspReadOperation::SelectionRange,
             LspReadOperation::SignatureHelp,
@@ -2070,6 +2152,7 @@ mod tests {
         let all = [
             LspReadOperation::Hover,
             LspReadOperation::Definition,
+            LspReadOperation::TypeDefinition,
             LspReadOperation::Declaration,
             LspReadOperation::Implementation,
             LspReadOperation::References,
