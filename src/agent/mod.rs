@@ -73,7 +73,7 @@ pub use file_agents::{
 
 pub fn resolve_agents(config: &Config) -> Result<Vec<Agent>, AgentError> {
     // CLI bootstrap path. Reads cwd exactly once at this boundary so
-    // the registry no longer reads process-global state. Daemon code
+    // the registry does not read process-global state. Daemon code
     // must call `resolve_agents_with_context` with an explicit context.
     let project_root = std::env::current_dir().ok();
     resolve_agents_with_context(config, project_root.as_deref())

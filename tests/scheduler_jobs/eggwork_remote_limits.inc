@@ -1,6 +1,6 @@
 //! Remote resource admission and limits.
 //!
-//! Boundary proof for the plan's work packages A and D:
+//! Remote resource-admission boundaries and limits:
 //!
 //! - The operator's configured ceiling is authoritative. A job may narrow
 //!   a limit; it may never widen one, never introduce a dimension the

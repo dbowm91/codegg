@@ -5,7 +5,7 @@ names a path must name one that exists.
 WHAT THIS GUARD DOES
     It measures the comment corpus of the Rust sources in `src/`, `crates/`
     and `tests/` with the shared Rust-aware scanner
-    (`scripts/rust_test_scan.py`), and it enforces four rules against the
+    (`scripts/rust_test_scan.py`), and it enforces these rules against the
     budget recorded in `docs/comment-budget.toml`:
 
     R1  stale path reference — a comment names a repository path that does
@@ -20,6 +20,7 @@ WHAT THIS GUARD DOES
         symbol, or a closure as a planning artifact. An inline comment states
         the rule the code obeys; it does not say which milestone introduced
         it, nor which section of a plan asked for it.
+    R6  lost guard landmark — a comment marker that a guard greps for is gone.
     R7  orphaned contract — an oversized block asserts a contract without
         naming the document that owns it. (Historically this reported
         itself as R5; it took that label before R5 was defined, and two
@@ -34,6 +35,10 @@ WHAT THIS GUARD DOES
     path and a short subject digest of the span — never by line number,
     because a line-keyed allowlist goes stale silently. It starts empty and
     may only shrink.
+
+    R8  planning-path citation — a comment names a `plans/` path. The rule
+        belongs in the code or its owning architecture document; the plan
+        belongs in `plans/`. This rule has no allowlist.
 
 WHY THE BUDGET IS A RATCHET AND NOT A SNAPSHOT
     The recorded ceiling is the corpus size at the last bank. It may be
@@ -132,6 +137,8 @@ CLOSURE_ARTIFACT_RE = re.compile(
     r"|\b(?:record|evidence|status|review)\b[\s-]*\bclosure\b",
     re.IGNORECASE,
 )
+# R8 — a planning document path. A plan belongs in plans/, not in a comment.
+PLAN_PATH_RE = re.compile(r"(?<![\w/.-])plans/[A-Za-z0-9_./-]+\.md")
 
 
 def artifact_patterns() -> tuple:
@@ -311,9 +318,14 @@ def path_exists(root: Path, candidate: str) -> bool:
     return (root / candidate).exists()
 
 
-def check_tree(root: Path, patterns: tuple | None = None) -> list[str]:
+def check_tree(
+    root: Path,
+    patterns: tuple | None = None,
+    plan_pattern: re.Pattern | None = None,
+) -> list[str]:
     rts = load_scanner()
     artifact_patterns_ = artifact_patterns() if patterns is None else patterns
+    plan_pattern_ = PLAN_PATH_RE if plan_pattern is None else plan_pattern
     manifest_path = root / MANIFEST_REL
     if not manifest_path.exists():
         return [f"{MANIFEST_REL} is missing: the budget cannot be checked"]
@@ -359,6 +371,16 @@ def check_tree(root: Path, patterns: tuple | None = None) -> list[str]:
                 f"record the span in {MANIFEST_REL} [allowed_artifact] for {rel!r} "
                 f"with the subject {digest!r}"
             )
+        # R8 — a planning document path in a comment span.
+        for start, end, com in spans:
+            body = scan.text[com.start : com.end]
+            match = plan_pattern_.search(body)
+            if match:
+                violations.append(
+                    f"R8 {rel}:{start + 1}: the comment cites the planning path "
+                    f"{match.group(0)!r}: state the rule in code or cite the owning "
+                    f"architecture document"
+                )
         for start, end, com in spans:
             body = scan.text[com.start : com.end]
             line_no = start + 1
@@ -797,6 +819,40 @@ def _self_test() -> int:
             )
         else:
             print("  rejected nothing with R5's pattern set emptied (anti-vacuity)")
+
+        # R8: a plans/ path is rejected; with the pattern disabled it passes.
+        probe.write_text(
+            original + "\n// see plans/implementation.md for the rule\n",
+            encoding="utf-8",
+        )
+        violations = check_tree(scratch)
+        hit = next((v for v in violations if v.startswith("R8")), None)
+        if hit is None:
+            failures.append("the guard did not reject a comment naming a plans/ path")
+        else:
+            print(f"  rejected a comment naming a plans/ path: {hit}")
+        vacuous = check_tree(scratch, plan_pattern=re.compile(r"(?!)"))
+        if any(v.startswith("R8") for v in vacuous):
+            failures.append(
+                "R8 reported a plans/ path with its pattern disabled: the "
+                "rejection does not depend on the pattern"
+            )
+        else:
+            print("  rejected nothing with R8's pattern disabled (anti-vacuity)")
+        probe.write_text(original, encoding="utf-8")
+
+        # R8 also scans .inc comments.
+        inc = scratch / "src" / "probe.inc"
+        inc.write_text("// See plans/implementation.md.\n", encoding="utf-8")
+        violations = check_tree(scratch)
+        hit = next(
+            (v for v in violations if v.startswith("R8") and "probe.inc" in v), None
+        )
+        if hit is None:
+            failures.append("the guard did not scan an .inc file for plans/ paths")
+        else:
+            print(f"  rejected a plans/ path in an .inc file: {hit}")
+        inc.unlink()
 
         probe.write_text(
             original + "\n// ADR-0045 makes command syntax advisory; the authority\n"

@@ -1,6 +1,6 @@
 //! Multi-workspace contention, fairness, exclusivity, and starvation tests.
 //!
-//! Workstream F of the correctness-contention-and-closure audit.
+//! Checks fairness, exclusivity, and starvation under concurrent workspace load.
 //! These tests prove:
 //!
 //! - **F1**: Three workspaces with different work profiles run concurrently

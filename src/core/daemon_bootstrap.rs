@@ -262,7 +262,7 @@ impl CoreDaemon {
     }
 
     /// Recover daemon state after restart.
-    /// Marks previously active turns as failed and logs stale permissions/questions.
+    /// Marks turns left active by the prior process as failed and logs stale permissions/questions.
     pub async fn recover_state(&self) {
         let Some(ref pool) = self.pool else {
             return;
@@ -343,7 +343,7 @@ impl CoreDaemon {
 
                 // Clear runtime state for this session and release
                 // the controller lease (terminal wins: the failed
-                // turn no longer has a controller).
+                // turn has no controller).
                 self.release_turn_controller(session_id, turn_id).await;
             }
         }
@@ -1003,10 +1003,9 @@ impl CoreDaemon {
 
     /// Canonical in-process bootstrap sequence: hydrate, bridge, recover.
     ///
-    /// Preserves the exact order previously inline in
-    /// `InprocCoreClient::initialize_recovery` (hydrate -> bridge ->
-    /// recover_state -> recover_jobs). Socket/daemon paths keep their
-    /// pre-existing 2-4 shape; this helper does not change them.
+    /// Runs the canonical order (hydrate -> bridge -> recover_state ->
+    /// recover_jobs) for the in-process path. Socket/daemon paths keep
+    /// their existing 2-4 shape; this helper does not change them.
     pub async fn initialize_recovery_sequence(self: &Arc<Self>) -> Result<(), AppError> {
         self.hydrate_workspace_registry()
             .await

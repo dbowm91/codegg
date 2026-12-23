@@ -476,7 +476,7 @@ pub(crate) fn cancel_composer_target_for_project(app: &mut App, project_id: &str
     }
 }
 
-/// Consume the one-shot result for a previously returned pending request id.
+/// Consume the one-shot result matching a pending request id.
 pub(crate) fn take_composer_target_completion(
     app: &mut App,
     request_id: u64,
@@ -717,8 +717,8 @@ pub(crate) fn leave_workspace_view(app: &mut App) {
     app.prompt_state.chat_seed = None;
     // Clear the Workspace-driven chat panel binding; per-project drafts
     // stay in `ChatState` and are not deleted. The panel is unbound too —
-    // leaving the view must not leave keys aimed at a project locator that
-    // no longer has a dashboard selection behind it.
+    // leaving the view must not leave keys aimed at a project locator without
+    // a dashboard selection.
     app.chat_panel_project = None;
     crate::commands::panels::blur_panel(app);
     if let Some(mode) = return_composer_mode {
@@ -1310,18 +1310,13 @@ pub(crate) fn focus_workspace_model_composer(app: &mut App) {
 
 // ── Key handling ─────────────────────────────────────────────────────
 
-/// Legacy modal key router. Retained for the obsolete
-/// `Dialog::WorkspaceDashboard` modal path; normal Workspace navigation
-/// uses `handle_workspace_view_key` via the non-modal `Route::Workspace`
-/// view. This shim leaves the view through the route path when no modal
-/// is present.
+/// Compatibility router for the dashboard dialog; normal navigation uses the non-modal view handler.
 pub(crate) fn handle_workspace_dashboard_key(app: &mut App, key: crossterm::event::KeyEvent) {
     use crossterm::event::{KeyCode, KeyModifiers};
     if app.dialog_state.workspace_dashboard.is_none() {
         return;
     }
-    // When the obsolete modal is not on the focus stack, treat keys as
-    // view keys (non-modal semantics below).
+    // Without the dialog on the focus stack, use non-modal view semantics.
     if !app
         .focus_manager
         .has_dialog(crate::components::component::DialogType::WorkspaceDashboard)
@@ -3289,7 +3284,7 @@ mod tests {
     /// Leaving drops the view, so `team_loading` is unobservable afterwards;
     /// the clear in `leave_workspace_view` is by construction. What this pins
     /// is the consequence a user can see: a late completion cannot resurrect
-    /// the route or paint into a view that no longer exists.
+    /// the route or paint into a view absent from current state.
     #[tokio::test(flavor = "current_thread")]
     async fn a_late_team_completion_after_leaving_the_route_changes_nothing() {
         let (mut app, _client) = test_app();

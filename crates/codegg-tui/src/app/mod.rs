@@ -42,10 +42,8 @@ pub use types::{
     TuiMsg,
 };
 
-/// Resolve the default root directory for TUI-local persisted
-/// state (the manifest). Under the platform config directory,
-/// under `codegg/tui/`. Returns a fresh fallback path when the
-/// platform config dir cannot be resolved (no env, no home).
+/// Resolve the default root for TUI-local persisted state (the manifest) under
+/// `codegg/tui/`, with a fallback when no platform config dir resolves.
 pub fn default_tui_state_root() -> std::path::PathBuf {
     if let Some(dir) = dirs::config_dir() {
         return dir.join("codegg").join("tui");
@@ -56,8 +54,7 @@ pub fn default_tui_state_root() -> std::path::PathBuf {
     std::path::PathBuf::from(".codegg/tui")
 }
 
-/// Build a terminal failed OAuth flow snapshot from a daemon or transport
-/// error, bounded so an oversized message cannot reach the dialog.
+/// Build a terminal failed OAuth flow snapshot, bounded to the dialog limit.
 fn failed_oauth_flow(
     flow_id: &str,
     provider_id: &str,
@@ -141,60 +138,33 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, RwLock};
 
 /// How long a `Working` turn may go without any event before the TUI calls it
-/// stalled.
-///
-/// The TUI enters `Working` optimistically on submit and only a terminal turn
-/// event clears it, so without a bound the spinner runs indefinitely with no
-/// error text. The threshold sits above the core's own silence guards (90s
-/// provider idle, 120s provider setup) so an ordinary slow turn is never
+/// stalled. Sits above the core's own silence guards so a slow turn is not
 /// mistaken for a stall.
 pub const TURN_STALL_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// How long a single in-flight tool call is trusted before the turn is
-/// declared stalled anyway.
-///
-/// This is a backstop, not a working budget: every tool call is bounded by
-/// its own timeout (the `bash` default is 120s and its hard ceiling is one
-/// hour), so the core will always report a tool that overruns. The grace
-/// exists only so a genuinely wedged call cannot suppress the watchdog
-/// forever. It matches the shell ceiling rather than inventing a third
-/// number: any value above the slowest legal tool is indistinguishable
-/// from "never", and any value below it would kill a legal long call.
+/// Backstop for a single in-flight tool call; matches the shell ceiling so a
+/// wedged call cannot suppress the watchdog forever without killing a legal
+/// long call.
 pub const TURN_STALL_TOOL_GRACE: Duration = Duration::from_secs(3600);
 
-/// Capacity of the frontend command channel.
-///
-/// Owned by [`App::ensure_tui_cmd_channel`] so startup can enqueue before the
-/// event loop is running; `run_event_loop` reuses the same channel.
+/// Capacity of the frontend command channel, owned by
+/// [`App::ensure_tui_cmd_channel`] so startup can enqueue before the loop runs.
 pub const TUI_CMD_CHANNEL_CAPACITY: usize = 100;
 
-/// Maximum subagent rows drawn in the working strip above the composer.
-///
-/// Bounded so a wide fan-out cannot crowd out the chat viewport. The strip
-/// adds a `… +N more` row when it truncates, so the count the user sees is
-/// never silently wrong.
+/// Maximum subagent rows drawn in the working strip; truncation is disclosed
+/// with a `… +N more` row.
 pub const MAX_WORKING_STRIP_SUBAGENTS: usize = 6;
 
-/// Tab key used for projection cursors and per-tab summaries when the TUI
-/// has no project tab to attribute a subscription to.
-///
-/// The daemon-attached frontend subscribes per session and never switches a
-/// project tab, so `projection_client.active_tab_id()` is legitimately
-/// `None`. Cursor bookkeeping still needs a stable key; it is never matched
-/// against a stream id, and `active_snapshot` resolves the stream from the
-/// controller directly.
+/// Stable tab key for projection cursors when the TUI has no project tab;
+/// never matched against a stream id.
 pub const DEFAULT_PROJECTION_TAB: &str = "default";
 
-/// Maximum serialized size of a `UiNode` body included in a remote
-/// snapshot. Mirrors [`codegg::protocol::ui::UiLimits::max_snapshot_body_bytes`]
-/// default. Bodies that exceed this limit are omitted so the snapshot
-/// remains bounded under reconnect storms.
+/// Maximum serialized size of a `UiNode` body in a remote snapshot; larger
+/// bodies are omitted so snapshots stay bounded.
 const SNAPSHOT_BODY_LIMIT: usize = 16 * 1024;
 
-/// Return `Some(body.clone())` if the serialized body fits within the
-/// snapshot body limit, otherwise `None`. Caller is expected to send
-/// metadata-only when the body is too large, and the remote client can
-/// request a fresh body on demand via a resync.
+/// Return `Some(body.clone())` when the serialized body fits the snapshot
+/// limit; otherwise the caller sends metadata-only.
 fn snapshot_body_within_limit(
     body: &codegg::protocol::ui::UiNode,
     limit: usize,
@@ -207,14 +177,8 @@ fn snapshot_body_within_limit(
     }
 }
 
-/// Extract the owning plugin id from a plugin-UI surface id, if any.
-///
-/// Canonical surface ids:
-/// - `<plugin_id>:<command>` for installed plugin command outputs
-/// - `command:local:<command>` for project-local commands (no plugin owner)
-///
-/// Returns the first `:`-segment unless the id starts with `command:`,
-/// in which case there is no plugin owner.
+/// Extract the owning plugin id from a plugin-UI surface id, if any. Returns
+/// the first `:`-segment unless the id starts with `command:`.
 fn plugin_id_from_surface_id(id: &str) -> Option<String> {
     if id.starts_with("command:") {
         return None;
@@ -240,30 +204,6 @@ macro_rules! debug_log {
 }
 
 /// Main application state for the TUI.
-///
-/// The `App` struct is organized into several state domains:
-/// `ui_state` (theme, layout, dialogs, routes), `session_state`,
-/// `prompt_state`, `messages_state`, `dialog_state`, `agent_state`, plus
-/// the `sidebar` and `status_bar` widgets and the session and message
-/// stores.
-///
-/// # Event Handling
-///
-/// Events flow through `on_key()` which delegates to:
-/// - `handle_dialog_key` - when a dialog is open
-/// - `handle_command_key` - in command mode
-/// - `handle_completion_key` - when completions shown
-/// - Direct action handling for prompt input
-///
-/// # Rendering
-///
-/// The [`render`](App::render) method draws widgets in layers:
-/// 1. Header, viewport, prompt, footer (main area)
-/// 2. Sidebar (if visible)
-/// 3. Dialog (if open)
-/// 4. Completions overlay
-/// 5. Timeline (if visible)
-/// 6. Toasts (topmost)
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClickTarget {
@@ -276,13 +216,8 @@ pub enum ClickTarget {
         track_y: u16,
         track_height: u16,
     },
-    /// A side-panel column.
-    ///
-    /// Recorded per placement during render so a click can both *focus* the
-    /// column and resolve a text selection inside it — the same two things a
-    /// click in the main buffer does. Without this the panels were keyboard-
-    /// only: a click over one resolved to `None`, and the wheel scrolled the
-    /// transcript behind a column the user was pointing at.
+    /// A side-panel column, recorded per placement during render so a click can
+    /// focus it or resolve a text selection inside it.
     Panel {
         placement: crate::panels::PanelPlacement,
     },
@@ -297,9 +232,6 @@ enum Scroll {
 }
 
 /// Rows one wheel notch moves a panel's content.
-///
-/// Three, not one: a terminal column is narrow and often tall, and a
-/// single-row notch makes the wheel feel like it is not responding.
 const PANEL_WHEEL_LINES: i32 = 3;
 
 #[derive(Debug, Clone, Default)]
@@ -321,24 +253,16 @@ impl RenderPanicInjection {
     }
 }
 
-/// The one projection snapshot a sidebar population was built from.
-///
-/// `NoSnapshot` is a populated state too: the population clears the
-/// projection-derived sections when there is no snapshot, and that clear must
-/// not be repeated every frame for the same absence.
+/// The one projection snapshot a sidebar population was built from;
+/// `NoSnapshot` is a populated state too so an absence is cleared once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SidebarProjectionRevision {
     NoSnapshot,
     Snapshot { stream_id: String, event_seq: u64 },
 }
 
-/// One frame's tasks-overlay rows: the full list and the bounded rows the
-/// overlay draws.
-///
-/// Built once in `render` because the height needs the bounded count and the
-/// painter needs both the bounded rows and the full list (each group header's
-/// "N more" needs its group's total). Two builders meant two full
-/// derivations per frame.
+/// One frame's tasks-overlay rows: the full list and the bounded rows drawn.
+/// Built once in `render` because the height and painter both need them.
 pub(crate) struct FrameTaskRows {
     pub all: Vec<crate::app::state::tasks::TaskRow>,
     pub bounded: Vec<crate::app::state::tasks::TaskRow>,
@@ -371,20 +295,14 @@ pub struct App {
     /// project's explicit workspace root.
     pub command_registry: crate::command::CommandRegistry,
     pub sidebar: SidebarWidget,
-    /// Which panel occupies the side column, whether it holds keyboard
-    /// focus, and the `Shift+S` switcher.
-    ///
-    /// The host is the single focus authority for the side column: both
-    /// panels it owns route every key through it, so a focused panel can
-    /// never leak input to the composer. `sidebar` remains the Session
-    /// panel's projection, not the region's owner.
+    /// Which panel occupies the side column, whether it holds keyboard focus,
+    /// and the `Shift+S` switcher. The host is the single focus authority;
+    /// `sidebar` remains the Session panel's projection.
     pub panel_host: crate::panels::SidePanelHost,
-    /// The panel the walk is filling asynchronously. A box that arrives
-    /// for it is docked into the column instead of mounting over it.
+    /// The panel the walk is filling asynchronously; a box arriving for it
+    /// docks into the column.
     pub(crate) dock_on_open: Option<crate::panels::SidePanelId>,
-    /// A one-shot body view for the next Logs open, set by `/toast` and taken
-    /// (and cleared) by `open_logs_window`, so a filtered view never leaks
-    /// into a later panel selection.
+    /// One-shot body view for the next Logs open, cleared when taken.
     pub(crate) pending_logs_view: Option<LogsView>,
     /// Ordered, bounded actions waiting for a session created by the session seam.
     pub(crate) pending_session_actions:
@@ -396,127 +314,69 @@ pub struct App {
     pub(crate) session_seam_create_route: Option<crate::app::state::UiRouteToken>,
     pub(crate) session_seam_create_context: Option<crate::app::state::ProjectExecutionContext>,
     pub status_bar: StatusBarWidget,
-    /// Frontend-local cache of the daemon-resolved runtime policy
-    /// (approval mode / sandbox profile / enforcement / reviewer
-    /// availability). Display only; authority stays daemon-side.
+    /// Frontend-local cache of the daemon-resolved runtime policy; display
+    /// only, authority stays daemon-side.
     pub policy_ui: crate::commands::policy::PolicyUiState,
     pub session_store: Option<Arc<SessionStore>>,
     pub message_store: Option<Arc<MessageStore>>,
     /// Run store for querying run history. Set externally after App creation.
     pub run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
-    /// User preferences backed by SQLite. Holds the active theme id and
-    /// the last-used model id; both survive a config-file reset. Always
-    /// `Some` in normal operation; `None` is reserved for test fixtures
-    /// that don't open a database.
+    /// User preferences backed by SQLite. Always `Some` in normal operation;
+    /// `None` is reserved for test fixtures without a database.
     pub preferences: Option<codegg::storage::UserPreferences>,
-    /// Where every region of the last frame was.
-    ///
-    /// One value: [`crate::layout::plan_frame`] derives the regions the
-    /// arithmetic decides, the two painters record the two only they can
-    /// resolve, and the mouse reads the same rects the frame painted.
+    /// Where every region of the last frame was; the mouse reads the same rects
+    /// the frame painted.
     pub frame_plan: FramePlan,
     pub dialog_area: Option<Rect>,
-    /// Visible popup rows for the current completion, set by the render
-    /// pass from the *filtered* row list so mouse hit-testing cannot size
-    /// itself from the unfiltered catalog.
+    /// Visible popup rows for the current completion, set from the filtered
+    /// row list so mouse hit-testing matches what was drawn.
     pub completion_visible_rows: usize,
-    /// Index of the first row the completion popup actually drew. The popup
-    /// shows at most 8 rows and scrolls so `completion_sel` stays visible;
-    /// click hit-testing must add this offset or it selects the wrong row.
+    /// Index of the first row the completion popup drew; click hit-testing
+    /// must add this offset.
     pub completion_scroll_offset: usize,
-    /// The session's current todo list, mirroring `sidebar.todos`.
-    ///
-    /// Held on `App` as well because the strip drawn directly above the input
-    /// is rendered by the app, not by the sidebar widget.
+    /// The session's current todo list, mirrored on `App` for the strip above
+    /// the input.
     pub todos: Vec<TodoEntry>,
-    /// Highest `CoreEvent::TodoListUpdated` revision already applied.
-    ///
-    /// The daemon's event stream is ordered per subscriber, but a refresh
-    /// dispatched across the command channel can complete after a newer live
-    /// envelope has landed. Tracking the revision keeps the visible list
-    /// monotonic instead of letting the stale snapshot win.
+    /// Highest `CoreEvent::TodoListUpdated` revision already applied; keeps a
+    /// stale refresh from overwriting a newer live envelope.
     pub todo_revision: u64,
-    /// Whether the unified tasks overlay is expanded. Toggled with `Ctrl+T`.
-    ///
-    /// The above-input todo strip is a separate, always-visible one-line
-    /// summary; it has no expanded form of its own. `Ctrl+T` opens *this*
-    /// block, which carries the full todo list alongside in-flight subagents
-    /// and jobs. Collapsing the two into one key is deliberate: "what is this
-    /// session waiting on" is one question, and answering it in two places
-    /// meant the compact progress line and the full list could disagree about
-    /// which todos exist.
+    /// Whether the unified tasks overlay is expanded. Toggled with `Ctrl+T`;
+    /// the above-input todo strip is a separate always-visible summary.
     pub tasks_expanded: bool,
     /// Row the overlay's selection cursor rests on, as an index into the
-    /// *bounded* row list the overlay actually renders.
-    ///
-    /// `None` until the overlay is opened, because an invisible cursor is not
-    /// a cursor: showing one in a strip nobody is looking at would imply the
-    /// overlay is a focusable surface when nothing has asked to focus it yet.
-    ///
-    /// Indices are resolved against the bounded rows rather than the raw
-    /// `task_rows()`, so the cursor can never point at a row that truncation
-    /// removed — which would make `Enter` open a subagent the user cannot see.
+    /// bounded rendered rows; `None` until the overlay is opened.
     pub tasks_selected: Option<usize>,
-    /// Identity paired with the rendered index so live row removal cannot
-    /// retarget Enter onto a different job or child.
+    /// Identity paired with the rendered index so row removal cannot retarget Enter.
     pub tasks_selected_key: Option<String>,
-    /// Input mode to restore when the overlay closes, when opening it moved
-    /// the app into [`InputMode::Normal`].
-    ///
-    /// `None` when the overlay was opened from Normal mode, or is closed.
-    /// The overlay's own keys (`j`/`k`/`Enter`/`Esc`) are Normal-mode gestures
-    /// on purpose — claiming bare letters while composing would break the
-    /// composer — so opening it from Insert has to take Normal mode with it,
-    /// and closing it has to give the user's mode back. Without the restore,
-    /// peeking at pending work would silently end composition mode.
+    /// Input mode to restore when the overlay closes if opening it moved the
+    /// app into [`InputMode::Normal`]; `None` when opened from Normal or closed.
     tasks_restore_mode: Option<InputMode>,
     pub sidebar_area: Option<Rect>,
-    /// Every panel column painted on the last frame, with the placement that
-    /// owns it.
-    ///
-    /// `sidebar_area` is one special case of this (it marks the Session panel
-    /// for its own hover/scroll handling); the list is what makes *every* other
-    /// column hit-testable, so a click can focus it and a drag can select the
-    /// text inside it. Rebuilt on each render, so a placement that is not on
-    /// screen is not clickable.
+    /// Every panel column painted on the last frame with its owning placement,
+    /// rebuilt each render so off-screen columns are not clickable.
     pub panel_areas: Vec<(crate::panels::PanelPlacement, Rect)>,
     pub last_click_time: Option<Instant>,
     pub last_click_target: Option<ClickTarget>,
     pub hover_target: Option<ClickTarget>,
     pub hover_position: Option<(u16, u16)>,
-    /// Live text selection over rendered output.
-    ///
-    /// `anchor` is where the drag started, `focus` is the current (or
-    /// released) end. Both are `(column, row)` in frame-buffer
-    /// coordinates. `None` when nothing is selected.
+    /// Live text selection over rendered output; `anchor` and `focus` are
+    /// `(column, row)` in frame-buffer coordinates.
     pub selection_anchor: Option<(u16, u16)>,
     pub selection_focus: Option<(u16, u16)>,
-    /// The most recently rendered frame, retained so a selection can be
-    /// resolved to the exact glyphs the user saw. Mouse reporting is on,
-    /// so the terminal's own drag-select is unavailable; this is the
-    /// replacement.
-    ///
-    /// Set only while [`Self::selection_anchor`] and [`Self::selection_focus`]
-    /// are both live; `clear_selection` drops it with them.
+    /// The most recently rendered frame, retained so a selection resolves to the
+    /// exact glyphs shown; set only while selection anchors are live.
     pub last_frame_buffer: Option<ratatui::buffer::Buffer>,
-    /// The projection revision the Session panel's rows were last populated
-    /// from. `None` until the first population.
+    /// Projection revision the Session panel's rows were last populated from.
     sidebar_projection_revision: Option<SidebarProjectionRevision>,
-    /// The tasks overlay's rows, built once for the current frame.
-    ///
-    /// `Some` only between the height reservation and the painter inside
-    /// [`Self::render`], so a reader outside a frame cannot see a stale list.
+    /// The tasks overlay's rows, built once for the current frame and live only
+    /// between height reservation and painting.
     frame_task_rows: Option<FrameTaskRows>,
     /// The snapshot and tab set the transcript watermark scan last ran for.
     watermark_scan_key: Option<WatermarkScanKey>,
     pub event_rx: Option<mpsc::Receiver<ChatEvent>>,
     pub tui_cmd_tx: Option<mpsc::Sender<TuiCommand>>,
-    /// Receiver half of the frontend command channel.
-    ///
-    /// Held so startup work that needs to enqueue [`TuiCommand`]s can run
-    /// *before* the event loop starts. Previously the channel was created
-    /// inside `run_event_loop`, so anything enqueued beforehand — the
-    /// manifest restore, the project catalog refresh — was dropped silently.
+    /// Receiver half of the frontend command channel, held so startup work can
+    /// enqueue before the event loop starts.
     pub tui_cmd_rx: Option<mpsc::Receiver<TuiCommand>>,
     tui_cmd_channel_ready: bool,
     pending_startup_work: bool,
@@ -527,12 +387,8 @@ pub struct App {
     )>,
     pub remote_event_rx: Option<mpsc::Receiver<serde_json::Value>>,
     pub remote_send_tx: Option<mpsc::Sender<RemoteTuiMessage>>,
-    /// Daemon event stream in socket mode.
-    ///
-    /// Without this the TUI performs request/response only: streaming text
-    /// never arrives, and neither turn completion nor turn failure can ever
-    /// clear the optimistic `Working` status, so a failed turn looked like an
-    /// eternal "working" with no error text.
+    /// Daemon event stream in socket mode; without it streaming text and turn
+    /// completion never arrive.
     pub core_event_rx: Option<
         mpsc::Receiver<codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>>,
     >,
@@ -544,17 +400,8 @@ pub struct App {
     pub config_watcher: Option<codegg::config::ConfigWatcher>,
     pub theme_registry: Arc<codegg::theme::ThemeRegistry>,
     /// Whether `persist_theme_selection` may mirror the active theme id into
-    /// the on-disk config file.
-    ///
-    /// The SQLite `theme.active` row is the authoritative store. The config
-    /// mirror exists so external tooling — and the TUI before the DB pool is
-    /// available, as in socket mode — can still read the choice, so it stays
-    /// on in production.
-    ///
-    /// Tests must not enable it: `Config::save()` resolves a real path from
-    /// the working directory and the user's config dir, so an enabled mirror
-    /// would rewrite a developer's actual `codegg.json` as a test side
-    /// effect. `new_for_testing` leaves this `false`.
+    /// the on-disk config file. The SQLite row is authoritative; tests leave
+    /// this `false` so they never rewrite a developer's `codegg.json`.
     pub persist_theme_to_config: bool,
     /// Whether editor-profile switches write the global config. False in tests.
     pub persist_vim_mode_to_config: bool,
@@ -566,73 +413,44 @@ pub struct App {
     pub cross_session_notifications: bool,
     pub focus_manager: crate::components::component::FocusManager,
     pub session_state_derived: codegg::session::state::TuiSessionState,
-    /// Active goal for the current session, kept in sync with the goal
-    /// table via `AppEvent::GoalUpdated` and friends. Used by the
-    /// sidebar, the status bar, and the `/goal show` command.
+    /// Active goal for the current session, synced from goal events.
     pub active_goal: Option<crate::bus::events::GoalSnapshot>,
     pub lsp_tool: Option<Arc<codegg::tool::lsp::LspTool>>,
-    /// Runtime-owned search/MCP context for the `/research` command.
-    ///
-    /// `/research` runs the pipeline in-process, so without this it built a
-    /// `ResearchService` with no `SearchRuntimeContext` — which means
-    /// `allow_network` stayed `false` and every web adapter returned
-    /// `NetworkNotAllowed`. Set once at startup (see `set_search_runtime`);
-    /// `None` keeps `/research` local-only, which is the correct behavior
-    /// for socket/daemon-client mode where the daemon owns the transport.
+    /// Runtime-owned search/MCP context for `/research`; `None` keeps it
+    /// local-only in socket mode.
     pub search_runtime: Option<codegg::search_backend::SearchRuntimeContext>,
     pub lsp_status_cache: Option<String>,
     pub lsp_status_requested_at: Option<std::time::Instant>,
-    /// Reentrancy guard for the `/security-review` slash command.
-    /// `Some(task_state)` while a background review is in flight;
-    /// `None` when idle. Carries the `tokio::task::AbortHandle` so the
-    /// user can cancel via `/security-review cancel`. Cleared on both
-    /// success and failure by the handler in `crates/codegg-tui/src/lib.rs`.
+    /// Reentrancy guard for `/security-review`; carries the abort handle for
+    /// cancellation and is cleared on completion.
     pub security_review_running: Option<crate::task_lifecycle::SecurityReviewTaskState>,
-    /// Latest completed security review receipt, kept in memory so the
-    /// user can reopen the result panel via `/security-review show`.
-    ///
-    /// Persistence is intentionally deferred: the codebase lacks a
-    /// generic session-artifact or message-metadata mechanism that would
-    /// make schema-less storage trivial. A future pass could attach the
-    /// structured receipt as a JSON blob on the assistant message row
-    /// once such a mechanism exists. No schema migration in this pass.
+    /// Latest completed security review receipt, kept in memory for
+    /// `/security-review show`.
     pub latest_security_review: Option<codegg::security::workflow::SecurityReviewReceipt>,
     pub shell_store: codegg::shell::ShellOutputStore,
-    /// Daemon-acknowledged, session-owned shell projections waiting for one
-    /// accepted turn. The projection bytes are already redacted and bounded.
+    /// Daemon-acknowledged shell projections awaiting an accepted turn;
+    /// already redacted and bounded.
     pub pending_shell_promotions: Vec<PendingShellPromotion>,
     /// Retained envelope identity for the last failed/uncertain turn submit.
     /// An identical retry reuses this id so daemon receipts prevent replay.
     pub pending_turn_submission: Option<PendingTurnSubmission>,
-    /// Frontend-side lifecycle guard for the in-flight `turn.submit`.
-    ///
-    /// The daemon's `request_id` in [`PendingTurnSubmission`] is the
-    /// idempotency key and is derived from the request payload; this
-    /// generation is purely local and answers a different question — *is this
-    /// completion still about the submission the user is looking at?* A
-    /// superseded or cancelled submission must change nothing, so the
-    /// completion arm calls [`AsyncUiRequestState::finish`] first and drops
-    /// the completion when it returns `false`.
+    /// Frontend-side lifecycle guard for the in-flight `turn.submit`; a
+    /// superseded or cancelled completion must change nothing.
     pub turn_submit_request: crate::app::state::AsyncUiRequestState,
-    /// Session/workspace authority captured when each human shell process
-    /// starts, used to reject late output after navigation changes context.
+    /// Session/workspace authority captured when a human shell process starts,
+    /// Rejects late output after context changes.
     pub shell_command_bindings: std::collections::HashMap<u64, (Option<String>, Option<String>)>,
-    /// Durable command-run store for the projection pipeline
-    /// (`architecture/human_shell.md`, "CommandOutputStore").
-    /// Populated alongside `shell_store` so the projection seam has raw
-    /// stdout/stderr available without rerunning commands.
+    /// Durable command-run store for the projection pipeline; see
+    /// `architecture/human_shell.md`.
     pub command_run_store: codegg::shell::CommandOutputStore,
-    /// Sidecar accumulator that feeds `ShellEvent`s into
-    /// `command_run_store`. Holds in-flight stdout/stderr buffers until
-    /// each command reaches a terminal state.
+    /// Sidecar accumulator feeding `ShellEvent`s into `command_run_store`.
     pub command_run_bridge: codegg::shell::ShellCommandRunBridge,
     pub shell_handles: std::collections::HashMap<u64, codegg::shell::runtime::ShellHandle>,
     /// Daemon-owned finite shell runs keyed by the local display id.
     pub remote_shell_runs:
         std::collections::HashMap<u64, codegg::shell::daemon::RemoteShellRunBinding>,
-    /// Interactive terminal views: projection of daemon
-    /// handles/output. Owns no PTY/process state; every mutation goes
-    /// through `CoreRequest::InteractiveProcess*` operations.
+    /// Interactive terminal views; owns no PTY state, mutations go through the
+    /// daemon.
     pub interactive_terminals: crate::interactive_terminal::InteractiveTerminalController,
     /// Cached human-shell confirmation policy from `[human_shell]`.
     /// Loaded at construction (or config reload) so the UI thread never
@@ -694,10 +512,9 @@ pub struct App {
     /// debounced local persistence of the TUI tab manifest. See
     /// `crate::app::state::persistence::ManifestPersistence`.
     pub manifest_persistence: crate::app::state::persistence::ManifestPersistence,
-    /// Last persisted daemon instance hint. Used to
-    /// surface a non-blocking diagnostic when the loaded manifest
-    /// was written by a different daemon instance. Diagnostic only;
-    /// never authoritative.
+    /// Last persisted daemon instance hint, surfaced as a non-blocking
+    /// diagnostic when the manifest was written by a different daemon
+    /// instance. Diagnostic only; never authoritative.
     pub manifest_daemon_hint: Option<String>,
     /// Per-project detail snapshots accumulated during the manifest
     /// restore, keyed by `project_id`.
@@ -743,20 +560,10 @@ pub struct App {
     /// `ChatDialog` resolve against this project, and completions push a
     /// fresh snapshot into the window without a new fetch.
     pub chat_panel_project: Option<String>,
-    /// What the open panel picker was routing, if one is open.
-    ///
-    /// `TuiMsg::SelectPanel` means "show me this panel" to the manager and
-    /// "put this content in this panel" to the picker, and the message cannot
-    /// tell them apart — so the picker records its intent here and the message
-    /// handler spends it. Cleared on every commit, so a picker the user
-    /// abandoned cannot load its content into the next panel they pick.
-    /// User-saved `Ctrl+digit` panel bindings, loaded from `codegg.json`
-    /// and written back when the manager changes one.
-    ///
-    /// Kept out of the static binding table on purpose — these are assigned
-    /// at runtime by digit, which no `ActionKey` can express. See
-    /// [`panel_hotkeys`](crate::app::state::panel_hotkeys) for why
-    /// `Ctrl` and not `Cmd`.
+    /// User-saved `Ctrl+digit` panel bindings, loaded from `codegg.json` and
+    /// written back when changed. Runtime-assigned by digit, which no
+    /// `ActionKey` can express; see
+    /// [`panel_hotkeys`](crate::app::state::panel_hotkeys) for why `Ctrl`.
     pub panel_hotkeys: crate::app::state::panel_hotkeys::PanelHotkeys,
     /// Where a terminal created for the **side panel** should land.
     ///
@@ -978,11 +785,9 @@ impl App {
         let current_agent = codegg::agent::file_agents::find_default_agent(&agents)
             .and_then(|default| agents.iter().position(|agent| agent.name == default.name))
             .unwrap_or(0);
-        // No shipped model defaults. The model list starts empty and is
-        // populated only by real discovery (or by models the operator
-        // declares in config). Seeding it with a compiled-in catalog
-        // meant a failed discovery silently presented fiction as the
-        // user's available models.
+        // No shipped model defaults. The list starts empty and is populated
+        // only by real discovery or operator config; a failed discovery must
+        // not present a compiled-in catalog as available.
         let models: Vec<String> = Vec::new();
         let current_model = String::new();
         let command_registry = crate::command::CommandRegistry::new_for_workspace_root(
@@ -1210,9 +1015,7 @@ impl App {
                 last_edited_file: None,
                 changed_files: Vec::new(),
                 context_tokens: 0,
-                // 0 means "unresolved". The footer degrades a zero limit to
-                // `0%`; seeding 128_000 would show a confident percentage
-                // against a window this model may not have.
+                // 0 means "unresolved"; the footer degrades a zero limit to `0%`.
                 context_limit: 0,
                 compaction_count: 0,
                 rpm_limit: None,
@@ -1222,8 +1025,6 @@ impl App {
                 permission_pending: false,
                 subagent_count: 0,
                 git_sidebar: crate::app::state::session::GitSidebarState::default(),
-                // M002a: the queue projection is daemon-derived and seeded
-                // empty. Nothing can enqueue an entry until M002b.
                 user_prompt_queue: Vec::new(),
             },
             prompt_state: PromptState {
@@ -1495,7 +1296,7 @@ impl App {
             task_registry: crate::task_lifecycle::TuiTaskRegistry::new(),
             file_tree_coordinator: crate::file_tree_coordinator::FileTreeScanCoordinator::new(),
             render_panic_injection: RenderPanicInjection::all_false(),
-            plugin_manager: None, // initialized lazily after construction
+            plugin_manager: None,
             project_tabs,
             project_catalog: crate::app::state::ProjectCatalogState::new(),
             view_switch: crate::app::state::ViewSwitchCoordinator::new(),
@@ -2006,7 +1807,7 @@ impl App {
                 dialog: Dialog::None,
                 command_mode: false,
                 input_mode: InputMode::Insert,
-                shutdown_tx: None, // No shutdown channel for tests
+                shutdown_tx: None,
                 help_lines,
                 panel_bindings: bindings.clone(),
                 bindings,
@@ -2067,9 +1868,7 @@ impl App {
                 last_edited_file: None,
                 changed_files: Vec::new(),
                 context_tokens: 0,
-                // 0 means "unresolved". The footer degrades a zero limit to
-                // `0%`; seeding 128_000 would show a confident percentage
-                // against a window this model may not have.
+                // 0 means "unresolved"; the footer degrades a zero limit to `0%`.
                 context_limit: 0,
                 compaction_count: 0,
                 rpm_limit: None,
@@ -2079,8 +1878,6 @@ impl App {
                 permission_pending: false,
                 subagent_count: 0,
                 git_sidebar: crate::app::state::session::GitSidebarState::default(),
-                // M002a: the queue projection is daemon-derived and seeded
-                // empty. Nothing can enqueue an entry until M002b.
                 user_prompt_queue: Vec::new(),
             },
             prompt_state: PromptState {
@@ -2276,9 +2073,8 @@ impl App {
             lsp_request_coordinator: codegg_client::LspRequestCoordinator::default(),
             lsp_diagnostics_stream_cancel: None,
             run_store: None,
-            config_watcher: None, // No config watcher for tests
+            config_watcher: None,
             theme_registry: Arc::new(codegg::theme::ThemeRegistry::load_builtins()),
-            // Never let a test write a real codegg.json. See the field doc.
             persist_theme_to_config: false,
             persist_vim_mode_to_config: false,
             preferences: None,
@@ -2319,7 +2115,7 @@ impl App {
             file_tree_coordinator: crate::file_tree_coordinator::FileTreeScanCoordinator::new(),
             render_panic_injection: RenderPanicInjection::all_false(),
             remote_sequence: 0,
-            plugin_manager: None, // initialized lazily after construction
+            plugin_manager: None,
             project_tabs,
             project_catalog: crate::app::state::ProjectCatalogState::new(),
             view_switch: crate::app::state::ViewSwitchCoordinator::new(),
@@ -2354,12 +2150,8 @@ impl App {
         }
     }
 
-    /// Initialize the plugin manager with builtins registered.
-    ///
-    /// A daemon is the single authority for the plugin
-    /// catalogue, so the TUI builds no manager of its own while a daemon is
-    /// attached. Should be called once at startup after the App is
-    /// constructed. Safe to call multiple times — later calls are no-ops.
+    /// Initialize the plugin manager with builtins registered. A daemon is the
+    /// single authority while attached; later calls are no-ops.
     pub async fn init_plugin_manager(&mut self) {
         if self.plugin_manager.is_some() {
             return;
@@ -2391,11 +2183,8 @@ impl App {
         self.core_event_rx = Some(rx);
     }
 
-    /// Set the session status, arming or disarming the stall watchdog.
-    ///
-    /// `Working` is entered optimistically on submit and is only cleared by a
-    /// terminal turn event, so every production writer goes through here rather
-    /// than assigning `session_status` directly.
+    /// Set the session status, arming or disarming the stall watchdog; every
+    /// production writer goes through here rather than assigning directly.
     pub fn set_session_status(&mut self, status: SessionStatus) {
         if status == SessionStatus::Working {
             if !matches!(self.session_state.session_status, SessionStatus::Working) {
@@ -2407,33 +2196,16 @@ impl App {
         self.session_state.session_status = status;
     }
 
-    /// Latch a turn failure so the main buffer can keep saying what went wrong.
-    ///
-    /// `last_error` retains the reason until the next `TurnStarted`, so a
-    /// toast would duplicate what remains on screen.
-    ///
-    /// Only genuine turn failures route here. Shell staging, clipboard, and
-    /// `/theme` errors are transient command feedback; they do not belong in the
-    /// turn-failure row.
+    /// Latch a turn failure until the next `TurnStarted`; only genuine turn
+    /// failures belong here, not transient command feedback.
     pub fn report_turn_error(&mut self, message: impl Into<String>) {
         self.session_state.last_error = Some(message.into());
     }
 
-    /// Release a turn that never started, with a reason the user can act on.
-    ///
-    /// `send_prompt` optimistically moves the session to `Working`, adds the
-    /// message to the transcript, and clears the composer *before* the daemon
-    /// has accepted anything. Every way that acceptance can fail — a refused
-    /// `turn.submit`, a dead socket, no core client, no session bound — must
-    /// therefore undo that optimistic state explicitly. Otherwise the composer
-    /// sits on a spinner for a turn that does not exist, and the only thing the
-    /// user ever learns is the stall watchdog's generic five-minute message.
-    ///
-    /// `restore_prompt` hands the submitted text back to the composer. The
-    /// optimistic clear destroyed it and the user's only copy is now in the
-    /// transcript, where editing it is not possible. Pass the prompt that was
-    /// actually submitted — not the current composer contents, which the user
-    /// may have kept typing into.
+    /// Release a turn that never started, undoing `send_prompt`'s optimistic
+    /// `Working` state. `restore_prompt` hands the submitted text back to the
+    /// composer; pass the prompt that was actually submitted, not current
+    /// composer contents.
     pub fn fail_unstarted_turn(&mut self, reason: &str, restore_prompt: Option<&str>) {
         self.session_state.working_since = None;
         self.session_state.active_turn_id = None;
@@ -2441,9 +2213,7 @@ impl App {
         self.status_bar.set_thinking(false, None);
         self.messages_state.messages.finalize_streaming();
         self.messages_state.messages.end_activity();
-        // A refused submit must not block the next one: `pending_send` is the
-        // guard that refuses a second prompt while the first is in flight, and
-        // there is no in-flight turn to guard.
+        // A refused submit must not block the next one; no turn is in flight.
         self.prompt_state.pending_send = false;
         self.prompt_state.prompt.set_waiting(false);
         if let Some(prompt) = restore_prompt {
@@ -2452,27 +2222,10 @@ impl App {
         self.report_turn_error(reason);
     }
 
-    /// Release a submit the daemon refused **because a turn is already
-    /// running**, leaving that turn completely alone.
-    ///
-    /// This is not `fail_unstarted_turn`. No turn was unstarted here: a turn is
-    /// running on the daemon right now, and the optimistic teardown used for
-    /// every other failure actively lied about it. It cleared `active_turn_id`
-    /// and `working_since` — discarding the identity and elapsed age of a live
-    /// turn — stopped the thinking indicator, finalized the activity stream of
-    /// a turn that is still producing events, and set `Error` on a session that
-    /// is actively working.
-    ///
-    /// So this path releases only what the submit itself owns: the composer
-    /// guard, and the text the optimistic clear took away. The running turn's
-    /// state is untouched, and the refusal is reported as a toast rather than
-    /// latched through [`App::report_turn_error`] — the row above the
-    /// composer gives `last_error` absolute precedence, so latching would
-    /// replace the live turn's status with a stale `✗` line, which is the
-    /// same state corruption wearing a different hat.
-    ///
-    /// Contention is not a turn failure: the turn continues, so there is no
-    /// dead turn for a latched reason to explain.
+    /// Release a submit the daemon refused because a turn is already running,
+    /// leaving that turn untouched. Releases only the composer guard and restores
+    /// the submitted text; the refusal is reported as a toast rather than
+    /// latched through [`App::report_turn_error`].
     pub fn fail_contended_turn(&mut self, reason: &str, submitted_prompt: Option<&str>) {
         self.prompt_state.pending_send = false;
         self.prompt_state.prompt.set_waiting(false);
@@ -2486,13 +2239,8 @@ impl App {
         );
     }
 
-    /// Invalidate an in-flight `turn.submit` completion.
-    ///
-    /// The daemon turn is not undone — it keeps running and its events still
-    /// arrive — but a completion that lands after a tab switch, reconnect, or
-    /// project change must not act on state the user has moved past. Returns
-    /// the submitted prompt so a caller that is discarding the submission can
-    /// hand the user's text back; `None` when nothing was in flight.
+    /// Invalidate an in-flight `turn.submit` completion without undoing the
+    /// daemon turn. Returns the submitted prompt for restoration.
     pub fn cancel_turn_submit(&mut self) -> Option<String> {
         if self.turn_submit_request.is_loading() {
             self.turn_submit_request.cancel();
@@ -2502,39 +2250,30 @@ impl App {
             .map(|pending| pending.prompt)
     }
 
-    /// Apply one `turn.submit` completion.
-    ///
-    /// Returns `false` without mutation when superseded or cancelled. The shared
-    /// [`AsyncUiRequestState`] rejects stale completions before they clear a live
-    /// turn's identity.
+    /// Apply one `turn.submit` completion; returns `false` without mutation
+    /// when superseded or cancelled.
     pub fn apply_turn_submission_finished(
         &mut self,
         request_id: &str,
         generation: u64,
         outcome: crate::app::turn_submit::TurnSubmitOutcome,
     ) -> bool {
-        // Local staleness first: a cancelled or superseded submission changes
-        // nothing at all, including the pending record.
+        // Local staleness first: a cancelled or superseded submission changes nothing.
         if !self.turn_submit_request.finish(generation) {
             return false;
         }
-        // Then the daemon identity. This is the idempotency key, not a
-        // UI-generation marker, so it is still checked: a completion whose
-        // request id does not match the retained submission is not about the
-        // prompt this frontend is holding.
+        // Then the daemon idempotency key: a mismatched completion is not about
+        // the prompt this frontend is holding.
         let submitted_prompt = match self.pending_turn_submission.as_ref() {
             Some(pending) if pending.request_id == request_id => pending.prompt.clone(),
             Some(_) => {
-                // A completion for a different submission's idempotency key is
-                // not about the prompt this frontend is holding. Drop it whole:
-                // clearing the retained record here would destroy the identity
-                // an identical retry needs to stay idempotent.
+                // Drop a mismatched completion whole; clearing the record would
+                // destroy the identity an identical retry needs.
                 return false;
             }
             None => {
-                // No pending submission at all. An accepted-late completion is
-                // harmless; a failure with nowhere to restore from is reported
-                // but changes no state.
+                // No pending submission: a failure with nowhere to restore from
+                // is reported but changes no state.
                 if let Some(reason) = outcome.failure_text() {
                     self.report_turn_error(&reason);
                 }
@@ -2555,10 +2294,8 @@ impl App {
                 if outcome.preserves_active_turn() {
                     self.fail_contended_turn(&reason, prompt);
                 } else if outcome.reports_as_turn_failure() {
-                    // `Unexpected` reaches here too: it started no turn that
-                    // this frontend can prove, but it must not claim one is
-                    // running either, so it takes the unstarted-turn teardown
-                    // with no prompt to restore.
+                    // `Unexpected` takes the unstarted-turn teardown with no
+                    // prompt to restore.
                     self.fail_unstarted_turn(&reason, prompt);
                 }
                 true
@@ -2566,11 +2303,8 @@ impl App {
         }
     }
 
-    /// Fail a turn that has produced no event for [`TURN_STALL_TIMEOUT`].
-    ///
-    /// Returns `true` when the watchdog fired and the caller should redraw. The
-    /// turn is reported as failed and the status leaves `Working`, so a stalled
-    /// turn surfaces as an error instead of an indefinite spinner.
+    /// Fail a turn that has produced no event for [`TURN_STALL_TIMEOUT`];
+    /// returns `true` when the watchdog fired and the caller should redraw.
     pub fn check_turn_stall(&mut self) -> bool {
         if !matches!(self.session_state.session_status, SessionStatus::Working) {
             return false;
@@ -2582,12 +2316,8 @@ impl App {
         if since.elapsed() < TURN_STALL_TIMEOUT {
             return false;
         }
-        // A tool call in flight means the turn is demonstrably still alive.
-        // `bash` in particular delivers its output only on completion, so a
-        // legitimate multi-minute build produces no events at all and the
-        // silence this watchdog measures is not evidence of a wedge. Re-arm
-        // and keep waiting while the call stays inside its grace; a call that
-        // outlives the grace falls through and is still failed.
+        // A tool call in flight means the turn is still alive; re-arm while the
+        // call stays inside its grace, then fail when it outlives the grace.
         if let Some(running) = &self.session_state.running_tool {
             if running.elapsed() < TURN_STALL_TOOL_GRACE {
                 self.session_state.working_since = Some(Instant::now());
@@ -2604,15 +2334,8 @@ impl App {
         true
     }
 
-    /// Apply one daemon `CoreEvent`.
-    ///
-    /// This is the socket-mode counterpart of the in-process `AppEvent` path.
-    /// Only turn-lifecycle and content events are handled here; everything
-    /// else is deliberately ignored rather than treated as an error, so a new
-    /// daemon event cannot break an older TUI.
-    ///
-    /// Returns `true` when the event changed visible state, so the caller can
-    /// request a redraw.
+    /// Apply one daemon `CoreEvent`; unknown events are ignored so a newer
+    /// daemon cannot break an older TUI. Returns `true` when visible state changed.
     pub fn apply_config_notifications(&mut self, config: &codegg::config::schema::Config) {
         self.cross_session_notifications = config
             .notifications
@@ -2672,7 +2395,6 @@ impl App {
 
     pub fn apply_core_event(&mut self, event: codegg::protocol::core::CoreEvent) -> bool {
         use codegg::protocol::core::CoreEvent as E;
-        // Any turn event is proof the turn is alive, so it rearms the watchdog.
         if !matches!(&event, E::AttentionNotification { .. })
             && matches!(self.session_state.session_status, SessionStatus::Working)
         {
@@ -2684,11 +2406,8 @@ impl App {
                 stream_id,
                 envelope,
             } => {
-                // The daemon forwards live projection envelopes on this
-                // event. It had no arm here, so every one fell through to
-                // `_ => false` and was discarded: the projection controller
-                // only ever learned what happened before it attached, which
-                // is why subagent and job status never appeared live.
+                // The daemon forwards live projection envelopes on this event.
+
                 let subscription_known = self
                     .projection_client
                     .controller()
@@ -2759,11 +2478,8 @@ impl App {
                         &subscription_id,
                         outcome,
                     );
-                    // A delegated run's recorded transcript advanced.
-                    // The watermark is body-free and advisory: it says the
-                    // run reached an ordinal, never what it recorded. The
-                    // rows come from the authorized page read that this
-                    // schedules for the focused tab.
+                    // A delegated run's transcript advanced; the watermark is
+                    // advisory and rows come from the authorized page read.
                     crate::commands::transcript_follow::on_snapshot_watermarks(self);
                 }
                 true
@@ -2786,38 +2502,23 @@ impl App {
                         });
                 }
                 self.messages_state.messages.finalize_streaming();
-                // The daemon mints this id and `TurnCancel` rejects a
-                // mismatch, so it is the only thing that can stop the turn it
-                // just announced. It was discarded here, which is why nothing
-                // in the TUI could interrupt a running agent.
+                // The daemon mints this id and `TurnCancel` rejects a mismatch;
+                // keep it so the running turn can be interrupted.
                 self.session_state.active_turn_id = Some(turn_id.clone());
                 self.session_state.failed_turn_id = None;
-                // A subagent addressee belongs to the turn it was armed
-                // under. A subagent dispatched by the *previous* turn is not
-                // one this turn's agent is running, so keeping the address
-                // would let a reply written about it ride along into a turn
-                // that never owned it. Cleared silently — a turn starting is
-                // its own visible event, and a toast here would talk over it.
+                // A subagent addressee belongs to the turn it was armed under;
+                // clear it silently when a new turn starts.
                 self.prompt_state.subagent_addressee = None;
-                // A fresh turn supersedes any earlier stop.
                 self.session_state.stopped_turn = false;
-                // The agent is running again, so the reason the last turn died
-                // has been acted on. Latched, not timed — this is the only
-                // place it clears, so a user reading it is never interrupted
-                // mid-sentence and a user who has moved on has moved on.
+                // The agent is running again; clear the last turn's failure.
                 self.session_state.last_error = None;
-                // Announce the turn in the chat tail. Everything below
-                // re-arms this on the next event, so the one-line
-                // indicator follows the agent's actual phase
-                // (queued -> thinking -> running <tool> -> writing -> ...).
+                // Announce the turn in the chat tail; later events re-arm the indicator.
                 self.messages_state
                     .messages
                     .begin_activity(crate::components::messages::ActivityPhase::Queued);
                 self.messages_state.messages.begin_reasoning();
-                // The daemon resolves a turn's model from the durable
-                // selection, so turn start is a convergence point: re-apply
-                // what we know and refresh the authoritative selection so
-                // the display cannot drift from what is running.
+                // Re-apply the known model selection and refresh the
+                // authoritative selection at turn start.
                 if self
                     .active_session_id()
                     .is_some_and(|active| active == session_id.as_str())
@@ -2846,12 +2547,9 @@ impl App {
                 self.messages_state
                     .messages
                     .begin_activity(crate::components::messages::ActivityPhase::Thinking);
-                // Route raw deltas through `add_reasoning`; `add_assistant_text` parses only
-                // literal `<think>` tags, so a delta would render as plain prose
-                // without a collapsible reasoning block. Keep both transports
-                // consistent, and do not set `streaming_active`: no daemon arm clears it,
-                // so the 16ms render interval would stay latched (the 80ms
-                // `Working` pump is sufficient).
+                // Route raw deltas through `add_reasoning` so they render as a
+                // collapsible block; leave `streaming_active` unset because no
+                // daemon arm clears it.
                 self.messages_state.messages.add_reasoning(delta);
                 true
             }
@@ -2861,9 +2559,8 @@ impl App {
                 arguments,
                 ..
             } => {
-                // A tool call means the reasoning block is over; close it
-                // so its header reports the real duration instead of
-                // staying "Thinking" for the rest of the turn.
+                // A tool call ends the reasoning block so its header reports
+                // the real duration.
                 self.messages_state.messages.end_reasoning();
                 self.messages_state
                     .messages
@@ -2896,10 +2593,8 @@ impl App {
                     codegg::session::message::ToolStatus::Error
                 };
                 self.messages_state.messages.end_activity();
-                // Clear only on a match: tool results can arrive out of
-                // order under parallel dispatch, and a late result for an
-                // earlier call must not un-track the call that is genuinely
-                // still running.
+                // Clear only on a match: parallel tool results can arrive out
+                // of order.
                 if self
                     .session_state
                     .running_tool
@@ -2927,11 +2622,8 @@ impl App {
                 self.messages_state.messages.end_reasoning();
                 self.messages_state.messages.end_activity();
                 self.messages_state.messages.finalize_streaming();
-                // The turn is over either way, so it can no longer be
-                // cancelled. `stopped_turn` deliberately survives: the user
-                // asked to stop, and the stopped badge plus `/resume` are
-                // still what they should see until they resume or send a new
-                // prompt.
+                // The turn has stopped; `stopped_turn` survives until the user
+                // resumes or sends a new prompt.
                 self.session_state.active_turn_id = None;
                 self.session_state.session_status = if stop_reason == "error" {
                     SessionStatus::Error
@@ -2976,23 +2668,17 @@ impl App {
                         });
                 }
                 // Usage arrives on the completion event because
-                // `AppEvent::AgentFinished` is intentionally not mapped
-                // across the daemon boundary (see
-                // `core::map_app_event_to_core_event`), so this is the only
-                // way the footer can show real numbers in daemon mode.
+                // `AppEvent::AgentFinished` is not mapped across the daemon boundary.
                 if let (Some(in_tok), Some(out_tok)) = (input_tokens, output_tokens) {
                     self.set_tokens(in_tok as u64, out_tok as u64);
                     if let Some(ct) = cached_tokens {
                         self.session_state.cached_tokens = ct as u64;
                     }
-                    // The provider's input count IS the prompt size for this
-                    // turn, which is the quantity the context meter measures.
+                    // The provider's input count is the prompt size the meter measures.
                     self.session_state.context_tokens = in_tok;
                 }
-                // The limit is the window the agent actually resolved for
-                // this turn - the same number that gates compaction - so the
-                // meter cannot disagree with the behaviour it describes.
-                // `None` leaves the previous value rather than inventing one.
+                // The resolved context window for this turn; `None` keeps the
+                // previous value rather than inventing one.
                 if let Some(limit) = context_limit {
                     self.session_state.context_limit = limit;
                 }
@@ -3004,11 +2690,8 @@ impl App {
             E::SessionUpdated {
                 session_id, title, ..
             } => {
-                // The daemon auto-titler writes the new title and carries
-                // it on the event when it knows it — apply directly with
-                // no round trip. Id-only events (agent/model selection,
-                // legacy publishers) fall back to a bounded refetch, which
-                // is what kept the UI on "Untitled" until a manual reload.
+                // Apply a carried title directly; id-only events fall back to
+                // a bounded refetch.
                 match title.filter(|t| !t.trim().is_empty()) {
                     Some(title) => {
                         let request_id = self.dialog_state.session_refresh_request.begin();
@@ -3029,8 +2712,7 @@ impl App {
             E::TurnFailed {
                 turn_id, message, ..
             } => {
-                // The single most important arm: without it a failed turn
-                // left the status pinned on "working" with no explanation.
+                // Without this arm a failed turn leaves the status pinned on working.
                 self.messages_state.messages.finalize_streaming();
                 self.messages_state.messages.end_activity();
                 self.session_state.active_turn_id = None;
@@ -3052,11 +2734,7 @@ impl App {
                 revision,
                 items,
             } => {
-                // Session-scope it. The daemon broadcasts to every attached
-                // frontend, so without this an update for a different session
-                // overwrote the list of the session actually on screen. The
-                // in-process handler (`runtime/app_events.rs`) already made
-                // this check; the core-event arm had to match it.
+                // Session-scope it: the daemon broadcasts to every attached frontend.
                 if let Some(active_id) = self.session_state.session.as_ref().map(|s| &s.id) {
                     if active_id != &session_id {
                         return false;
@@ -3068,9 +2746,8 @@ impl App {
                     return false;
                 }
                 self.todo_revision = revision;
-                // Items cross the wire as opaque JSON, so decode defensively:
-                // a malformed entry is skipped rather than discarding the
-                // whole list.
+                // Decode opaque JSON defensively; skip a malformed entry rather
+                // than discarding the whole list.
                 let entries: Vec<TodoEntry> = items
                     .iter()
                     .filter_map(|item| {
@@ -3093,11 +2770,8 @@ impl App {
                 self.set_todos(entries);
                 true
             }
-            // The daemon publishes the supervised test run, so
-            // the derived state carries the run the daemon actually
-            // performed. Nothing filled this before, so `/tests` reported
-            // "unknown (no tests run yet)" about a run the daemon had
-            // already finished.
+            // The daemon publishes the supervised test run so derived state
+            // carries the run it actually performed.
             E::TestRunStarted {
                 session_id,
                 command,
@@ -3123,10 +2797,8 @@ impl App {
                         return false;
                     }
                 }
-                // The completion names the outcome, not the command; the
-                // command is the one the start event carried. It is read
-                // from whichever state holds it, because the projection and
-                // this event stream carry the same run.
+                // The completion names the outcome; the command comes from the
+                // start event carried by the same state.
                 let command = match &self.session_state_derived.test_state {
                     codegg::session::state::TestState::Running { command }
                     | codegg::session::state::TestState::Passed { command, .. }
@@ -3148,10 +2820,7 @@ impl App {
                 true
             }
             E::PermissionPending { id, tool, path, .. } => {
-                // The turn is blocked on a human, not on the model. Saying so
-                // is the difference between "it is stuck" and "it is waiting on
-                // me" — and this is the state a user is most likely to be
-                // staring at, because it does not resolve without them.
+                // The turn is blocked on a human, not the model.
                 self.messages_state.messages.begin_activity(
                     crate::components::messages::ActivityPhase::WaitingForApproval {
                         tool: tool.clone(),
@@ -3168,10 +2837,8 @@ impl App {
                 true
             }
             E::QuestionPending { id, questions, .. } => {
-                // `questions` is opaque on the wire; decode into the same spec
-                // type the dialog consumes. An undecodable payload must not
-                // strand the session in a pending-question state, so fall back
-                // to a single question carrying the raw payload.
+                // Decode opaque questions into the dialog's spec; an undecodable
+                // payload falls back to one question carrying the raw payload.
                 let questions: Vec<QuestionSpec> = serde_json::from_value(questions)
                     .unwrap_or_else(|_| {
                         vec![QuestionSpec {
@@ -3190,15 +2857,8 @@ impl App {
                 summary,
                 ..
             } => {
-                // Session-scope it like `TodoListUpdated`: the daemon
-                // broadcasts to every attached frontend, and this screen
-                // renders exactly one session. A foreign session's
-                // completion stays in the daemon router history; only the
-                // visible session toasts. The toast names kind/status plus
-                // the bounded redacted summary — the actionable handle is
-                // the existing `job.status` / CI-watch surface, not a new
-                // control (ADR-0031: no new authority in the frontend
-                // slice).
+                // Session-scope it like `TodoListUpdated`; only the visible
+                // session toasts, and the toast adds no new authority (ADR-0031).
                 if let Some(active_id) = self.session_state.session.as_ref().map(|s| &s.id) {
                     if active_id != &session_id {
                         return false;
@@ -3237,24 +2897,18 @@ impl App {
                 self.refresh_project_catalog();
                 true
             }
-            // The daemon pushes a fresh queue projection after
-            // it delivers — or fails to deliver — an entry. Before this arm the
-            // queue was read only on the session-change edge, which a delivery
-            // never produces, so an entry the user had queued would sit displayed
-            // as `pending` while its turn ran and nothing on screen would ever
-            // say it was no longer waiting.
+            // The daemon pushes a fresh queue projection after delivery or
+            // failure; adopt it through the shared applier.
             E::UserPromptQueue {
                 session_id,
                 entries,
             } => {
-                // Adopted through the same applier the load path uses, so a
-                // pushed projection and a read projection cannot diverge in how
-                // they are filtered — the superseded-session guard included.
+                // Adopt through the same applier as the load path so pushed and
+                // read projections filter identically.
                 self.apply_user_prompt_queue_loaded(session_id, entries, None);
                 true
             }
-            // The daemon names the workspace it resolved; a change from any
-            // other workspace is refused before it records a row.
+            // Refuse a workspace change before recording a row.
             E::FileChanged {
                 path,
                 action,
@@ -3321,12 +2975,8 @@ impl App {
         }
     }
 
-    /// Whether this frontend is served remotely over the `/tui` WebSocket.
-    ///
-    /// Only `/tui` attach submits through `remote_send_tx` and owns its session
-    /// lifecycle; it must not create sessions locally. `AppMode::RemoteCore`
-    /// alone is insufficient because the socket-daemon frontend also uses that
-    /// mode while owning `core_client` and creating sessions locally.
+    /// Whether this frontend is served remotely over the `/tui` WebSocket; only
+    /// this transport submits through `remote_send_tx` and owns session lifecycle.
     pub fn is_ws_attach_transport(&self) -> bool {
         matches!(
             self.ui_state.mode,
@@ -3334,16 +2984,9 @@ impl App {
         ) && self.remote_send_tx.is_some()
     }
 
-    /// Whether the provider backing the selected model removes
-    /// `reasoning_effort` from the outgoing body.
-    ///
-    /// The selected model is carried as `provider/model` (see the model
-    /// dialog's `format!("{}/{}", provider, name)`), so the provider kind is
-    /// the first segment — the same split `session::legacy_resolution` uses
-    /// to resolve a legacy model string.
-    ///
-    /// An empty or bare model has no known provider, so it reports `false`
-    /// rather than warning speculatively about a provider we cannot name.
+    /// Whether the provider backing the selected `provider/model` removes
+    /// `reasoning_effort` from the outgoing body. An unknown provider reports
+    /// `false`.
     pub fn selected_provider_strips_reasoning(&self) -> bool {
         let model = self.agent_state.current_model.as_str();
         let Some(provider) = model.split('/').next().filter(|s| !s.is_empty()) else {
@@ -3352,17 +2995,9 @@ impl App {
         codegg::provider::ProviderCapabilities::for_provider(provider).strips_reasoning_effort
     }
 
-    /// The reasoning capability the daemon published for the current model.
-    ///
-    /// The daemon's model-resolution response is the only source. A model
-    /// with no published capability has **no entry**, which reads as "not
-    /// established" — the frontend falls back to the known-label ladder and
-    /// says that it is a fallback. It never reads as "this model accepts
-    /// nothing".
-    ///
-    /// The capability is keyed by model id: the selected model is carried as
-    /// `provider/model`, and the durable session selection names the same
-    /// model by id, so the model segment is what identifies it.
+    /// The reasoning capability the daemon published for the current model,
+    /// keyed by model id. A missing entry means "not established", never "this
+    /// model accepts nothing".
     pub fn current_reasoning_capability(
         &self,
     ) -> Option<&codegg::protocol::provider::ReasoningCapabilityDto> {
@@ -3375,11 +3010,8 @@ impl App {
         self.ui_state.reasoning_capabilities.get(model_id)
     }
 
-    /// Record the capability the daemon published for one model.
-    ///
-    /// A repeated model-resolution response updates the entry
-    /// idempotently, and a model that publishes no capability leaves the
-    /// entry absent rather than recording an empty one.
+    /// Record the capability published for one model; a model with no
+    /// capability stays absent.
     pub fn record_reasoning_capability(
         &mut self,
         model_id: &str,
@@ -3400,9 +3032,8 @@ impl App {
         }
     }
 
-    /// Ask for the catalog when the current model's capability is unknown,
-    /// once per model: `/reasoning` must not need `/models` opened first,
-    /// and one that publishes nothing would be asked forever.
+    /// Ask for the catalog when the current model's capability is unknown, once
+    /// per model.
     pub fn ensure_current_model_capability(&mut self) {
         let model_id = crate::components::dialogs::model::bare_model_id(
             self.agent_state.current_model.as_str(),
@@ -3460,13 +3091,8 @@ impl App {
         crate::commands::agent_trust::retry_deferred_project_agent_trust_read(self);
     }
 
-    /// Create the frontend command channel if it does not exist yet.
-    ///
-    /// Call this before enqueuing startup work: `run_event_loop` installs the
-    /// channel only once running, so earlier work would be dropped.
-    ///
-    /// Reissues the git-sidebar probe if `set_session` attempted it before
-    /// the channel existed.
+    /// Create the frontend command channel if absent; call before enqueuing
+    /// startup work. Reissues any probe attempted before the channel existed.
     pub fn ensure_tui_cmd_channel(&mut self) {
         if self.tui_cmd_tx.is_some() {
             return;
@@ -3503,14 +3129,8 @@ impl App {
         self.mark_tui_cmd_channel_ready();
     }
 
-    /// Attach the core client together with its event stream.
-    ///
-    /// The TUI learns turn outcomes *only* through `core_event_rx`. Reading the
-    /// client back off the app after storing it silently skips the
-    /// subscription, because the field is still `None` at that point — the
-    /// frontend then stays pinned on `Working` after the turn has already
-    /// finished in the daemon. Binding both together makes that ordering
-    /// unrepresentable.
+    /// Attach the core client together with its event stream so the subscription
+    /// cannot be skipped and turn outcomes are always learned.
     pub fn attach_core_client(&mut self, client: Arc<dyn CoreClient>) {
         if let Some(cancel) = self.lsp_diagnostics_stream_cancel.take() {
             cancel.cancel();
@@ -3530,12 +3150,8 @@ impl App {
         }
     }
 
-    /// Ensure this connection has a session filter and resume after its last
+    /// Ensure this connection has a session filter and resumes after its last
     /// applied event when the same session is subscribed again.
-    ///
-    /// The handshake subscription is global-only, so it does not deliver
-    /// session events. The daemon replaces a repeated session filter, and this
-    /// cursor is discarded when the connection or session view changes.
     pub fn ensure_session_event_stream(&self, session_id: &str) {
         if self
             .session_state
@@ -3548,8 +3164,7 @@ impl App {
         let Some(client) = self.core_client.clone() else {
             return;
         };
-        // Session binding is exercised by synchronous tests that have no
-        // runtime; the socket frame can only be written from inside one.
+        // Session binding is exercised by synchronous tests with no runtime.
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
@@ -3626,17 +3241,8 @@ impl App {
             });
     }
 
-    /// M002a (ADR-0035): refresh the daemon's prompt-queue projection for one
-    /// session.
-    ///
-    /// Follows the `load_human_shell_promotions` shape: build the request, hand
-    /// the work to the shared guarded task registry, match the typed response,
-    /// and return a typed completion command. No raw `tokio::spawn` — a
-    /// completion for a superseded session must be droppable.
-    ///
-    /// The queue reads empty until M002b lands; this exists so the projection is
-    /// already derived from the daemon rather than guessed locally when it does
-    /// not.
+    /// Refresh the daemon's prompt-queue projection for one session through the
+    /// shared guarded task registry so a superseded completion is droppable.
     pub(crate) fn load_user_prompt_queue(&mut self, session_id: String) {
         let Some(client) = self.core_client.clone() else {
             return;
@@ -3654,10 +3260,8 @@ impl App {
             .spawn(TuiTaskKind::Command, "load_user_prompt_queue", async move {
                 let (entries, error) = match client.request(request).await {
                     Ok(CoreResponse::UserPromptQueue { entries, .. }) => (entries, None),
-                    // An older daemon that does not know this request answers
-                    // with some other shape. Treat that as an absent
-                    // projection — an empty queue — not as a failure the user
-                    // needs to see.
+                    // An older daemon's other response shape means an absent
+                    // projection, not a user-visible failure.
                     Ok(CoreResponse::Error { code, message }) => {
                         (Vec::new(), Some(format!("{code}: {message}")))
                     }
@@ -3675,12 +3279,8 @@ impl App {
             });
     }
 
-    /// M002a: apply the daemon's prompt-queue projection.
-    ///
-    /// A failure leaves the previous projection intact. Clearing it would make
-    /// a dead socket indistinguishable from a genuinely empty queue, and the
-    /// user has no way to repopulate it locally — the difference is exactly
-    /// what a transient transport error should not erase.
+    /// Apply the daemon's prompt-queue projection; a failure leaves the previous
+    /// projection intact so a dead socket is not mistaken for an empty queue.
     pub fn apply_user_prompt_queue_loaded(
         &mut self,
         session_id: String,
@@ -3698,16 +3298,12 @@ impl App {
                 .map(|session| session.id.as_str())
         });
         if Some(session_id.as_str()) != current_session_id {
-            // A completion for a superseded session must not write into
-            // current state.
+            // A completion for a superseded session must not write current state.
             return;
         }
         self.session_state.user_prompt_queue = entries;
-        // The mounted `/queue` box is a view over exactly this vector,
-        // so it is updated here rather than at each call site. Routing the
-        // read, the push, and the delete response through one applier is
-        // what makes it impossible for the row-0 count and the open box to
-        // disagree about how many prompts are waiting.
+        // Update the mounted `/queue` box here so the row-0 count and the open
+        // box cannot disagree.
         let projection = self.session_state.user_prompt_queue.clone();
         self.focus_manager
             .with_dialog_mut::<crate::components::dialogs::queue::QueueDialog, _>(
@@ -3716,9 +3312,8 @@ impl App {
             );
     }
 
-    /// Store the latest completed security review receipt. Subsequent
-    /// calls overwrite the previous one. The user can reopen the result
-    /// panel via `/security-review show`.
+    /// Store the latest completed security review receipt; `/security-review show`
+    /// can reopen it.
     pub fn set_latest_security_review(
         &mut self,
         receipt: codegg::security::workflow::SecurityReviewReceipt,
@@ -3732,18 +3327,13 @@ impl App {
         self.latest_security_review = Some(receipt);
     }
 
-    /// Returns the current security review run id (if a review is
-    /// running) without exposing the `AbortHandle`. Used to check id
-    /// matches without needing to clone the handle.
+    /// Returns the current security review run id without exposing the abort handle.
     pub fn security_review_run_id(&self) -> Option<&str> {
         self.security_review_running.as_ref().map(|s| s.id.as_str())
     }
 
-    /// Cancel the currently running security review, if any. Returns
-    /// `true` if a review was cancelled, `false` if no review is
-    /// running. After this call the guard is cleared; a stale
-    /// completion arriving later (matching the cancelled id) is
-    /// ignored by the handler in `crates/codegg-tui/src/lib.rs`.
+    /// Cancel the running security review if any and clear the guard; a stale
+    /// completion matching the cancelled id is ignored.
     pub fn cancel_security_review(&mut self) -> bool {
         if let Some(state) = self.security_review_running.take() {
             self.task_registry.cancel(state.task_id);
@@ -3766,19 +3356,13 @@ impl App {
         false
     }
 
-    /// Re-apply any persisted user preferences (theme id, last-used
-    /// model) on top of the config-file defaults. Should be called once
-    /// at startup, after `set_preferences` and after the model
-    /// discovery has populated `agent_state.models`. CLI flags continue
-    /// to win: if the user passed `--model`, the persisted value is
-    /// only used when no CLI override is recorded.
+    /// Re-apply persisted preferences on top of config defaults; CLI flags win.
     pub fn apply_persisted_preferences(&mut self) {
         if let Some(saved) = self.read_persisted_theme_id() {
             if self.theme_registry.get(&saved).is_some() {
                 self.apply_theme(&saved);
             }
         }
-        // Status line: the same synchronous read as the theme's, before the first frame.
         crate::commands::appearance::restore_status_line(self);
         crate::commands::appearance::restore_session_panel_sections(self);
         if let Some(saved) = self.read_persisted_model_id() {
@@ -3843,7 +3427,7 @@ impl App {
 
     /// Synchronously read the persisted theme id (if any) and resolve it
     /// through the registry. Returns `None` if the user has no saved
-    /// theme or the saved id is no longer in the registry.
+    /// theme or the saved id is absent from the registry.
     ///
     /// Requires a `multi_thread` runtime (`crates/codegg-cli/src/main.rs` guarantees this).
     /// Must not be called from a `current_thread` runtime or outside a
@@ -3887,8 +3471,8 @@ impl App {
 
     fn send_remote_message(&self, msg: RemoteTuiMessage) {
         let Some(ref tx) = self.remote_send_tx else {
-            // Previously a silent no-op that dropped the prompt on the floor
-            // and left the session spinning. Never let this fail quietly.
+            // Dropping the prompt silently leaves the session spinning; never
+            // fail quietly.
             tracing::warn!("remote TUI outbound channel is not configured; dropping message");
             return;
         };
@@ -3902,15 +3486,11 @@ impl App {
     /// Returns `false` when nothing was sent — no core client, no bound
     /// session, or a payload that could not be prepared. The caller must not
     /// then stamp `Working`: `send_prompt` ends by optimistically marking the
-    /// session busy, and that stamp used to land *after* the failure release
-    /// below, overwriting `SessionStatus::Error` and pinning the session on
-    /// `Working` for a turn that was never attempted. The optimistic teardown
-    /// was correct and its result was simply thrown away one line later.
+    /// session busy, and that stamp must not overwrite the failure release.
     pub fn dispatch_turn_submit_request(&mut self, text: String) -> bool {
         let Some(client) = self.core_client.clone() else {
-            // No core client means nothing can carry this prompt. Returning
-            // silently left the session pinned on `Working` for a turn that
-            // was never even attempted.
+            // No core client means nothing can carry this prompt; report it
+            // rather than leaving the session pinned on `Working`.
             self.fail_unstarted_turn(
                 "No connection to the core daemon; the prompt was not submitted",
                 Some(&text),
@@ -3967,11 +3547,9 @@ impl App {
                     Default::default()
                 }),
             // The selection is **daemon-owned**: `/reasoning` writes it
-            // through `ReasoningPreferenceSet`, and the daemon resolves it
-            // at every turn-admission path. Sending the frontend's copy as
-            // an explicit override made the local value beat the persisted
-            // one — the opposite of what the daemon promises — so the turn
-            // carries no override and inherits the daemon's selection.
+            // through `ReasoningPreferenceSet`, and the daemon resolves it at
+            // every turn-admission path. The turn carries no override and
+            // inherits the daemon's selection.
             reasoning: None,
             human_shell_promotion_ids: promotion_ids,
         };
@@ -4001,19 +3579,15 @@ impl App {
         // the "no command sender" case; the returned `None` is deliberate.
         let tui_tx = self.tui_cmd_tx.clone();
         crate::async_cmd::spawn_tui_task(tui_tx.clone(), "turn_submit", async move {
-            // Classification happens here, once, at the only point that knows
-            // how the daemon answered. The completion arm receives a typed
-            // outcome instead of a pre-formatted string, so it can never guess
-            // from message text.
+            // Classify once here; the completion arm receives a typed outcome.
             let outcome = crate::app::turn_submit::submit(client, request).await;
             let error = outcome.failure_text();
             if let Some(reason) = &error {
                 tracing::warn!("core facade turn.submit failed: {}", reason);
             }
             if let Some(tx) = &tui_tx {
-                // Order matters: the submit result explains the refusal, and
-                // the staged-evidence disposition explains what happened to the
-                // shell output that was riding along with it.
+                // Order matters: the submit result explains the refusal, and the
+                // disposition explains the staged shell output.
                 let _ = send_tui(
                     tx,
                     TuiCommand::TurnSubmissionFinished {
@@ -4211,9 +3785,8 @@ impl App {
                         && promotion.projection == m.text_content()
                 }));
             if is_daemon_staged_promotion {
-                // The daemon appends the durable projection after atomically
-                // claiming its identity with the accepted turn. Do not also
-                // send the UI transcript copy from this frontend.
+                // The daemon appends the durable projection; do not also send a
+                // UI transcript copy.
                 continue;
             }
             let mut content: Vec<codegg::provider::ContentPart> = Vec::new();
@@ -4267,9 +3840,8 @@ impl App {
                             .into(),
                         });
                     }
-                    // Shell cells are a human-only display surface. Their
-                    // command and output previews never enter model context;
-                    // explicit promotion adds a separate redacted user message.
+                    // Shell cells are human-only; explicit promotion adds a
+                    // separate redacted user message.
                     MsgPart::ShellCell { .. } => {}
                     MsgPart::RunCell {
                         title,
@@ -4502,9 +4074,8 @@ impl App {
                 }
             }
             Ok(RemoteTuiMessage::PluginUiEffect { envelope }) => {
-                // Delegate to the envelope-aware handler so the session
-                // guard, validation, and ownership check are applied
-                // uniformly for both local and remote transports.
+                // Delegate so session guard, validation, and ownership checks
+                // apply uniformly to local and remote transports.
                 match self.apply_plugin_ui_envelope(envelope) {
                     crate::app::state::PluginUiApplyResult::Unsupported(error)
                     | crate::app::state::PluginUiApplyResult::Error(error) => {
@@ -4551,9 +4122,7 @@ impl App {
                         .toasts
                         .error("Projection subscription failed");
                 }
-                // The snapshot the daemon published is the
-                // session's plan and test state, so the derived state takes
-                // them from here rather than from a local default.
+                // The daemon's snapshot is authoritative for plan and test state.
                 crate::commands::primary_projection::sync_derived_from_projection(self);
             }
             Ok(RemoteTuiMessage::ProjectionReplay {
@@ -4643,19 +4212,10 @@ impl App {
         }
     }
 
-    /// Prepare for TUI shutdown.
-    ///
-    /// Cancels all registered background tasks, kills running shell
-    /// commands, and clears command senders.  Call this before leaving
-    /// the event loop to ensure clean shutdown.  The
-    /// [`TerminalGuard`](super::terminal::TerminalGuard) still restores
-    /// terminal state even if this method encounters errors.
-    /// Schedule a debounced save of the TUI tab manifest (Milestone 4).
-    ///
-    /// Callers should invoke this after every mutating operation on
-    /// `ProjectTabs` (open tab, switch tab, close tab, set session,
-    /// set model, set agent, etc.). The persistence service
-    /// debounces, deduplicates, and writes atomically.
+    /// Prepare for TUI shutdown: cancel background tasks, kill shell commands,
+    /// and flush state before leaving the event loop.
+    /// Schedule a debounced save of the TUI tab manifest after mutating
+    /// `ProjectTabs`.
     pub fn schedule_manifest_save(&mut self) {
         use crate::app::state::snapshot::snapshot_from_tabs_with_sidebar_and_editor;
         let snap = snapshot_from_tabs_with_sidebar_and_editor(
@@ -4667,17 +4227,13 @@ impl App {
         self.manifest_persistence.schedule_save(snap);
     }
 
-    /// Force-flush the manifest to disk (Milestone 4).
-    ///
-    /// Used during shutdown to ensure the latest state lands before
-    /// the TUI exits. Bounded by a tight deadline so shutdown
-    /// cannot hang on a slow disk.
+    /// Force-flush the manifest to disk during shutdown, bounded so a slow disk
+    /// cannot hang exit.
     pub fn flush_manifest(
         &mut self,
     ) -> Result<bool, crate::app::state::persistence::PersistenceError> {
         use crate::app::state::snapshot::snapshot_from_tabs_with_sidebar_and_editor;
-        // Refresh the snapshot first so the on-disk file matches
-        // the in-memory state at flush time.
+        // Refresh the snapshot so the on-disk file matches memory at flush time.
         let snap = snapshot_from_tabs_with_sidebar_and_editor(
             &self.project_tabs,
             Some(self.ui_state.sidebar_visible),
@@ -4688,16 +4244,12 @@ impl App {
         self.manifest_persistence.flush()
     }
 
-    /// Load the persisted manifest and return the outcome. The TUI
-    /// uses this at startup to attempt restoration. The caller is
-    /// responsible for turning the loaded manifest into a
-    /// `RestorePlan` after fetching the daemon snapshot.
+    /// Load the persisted manifest; the caller turns it into a `RestorePlan`.
     pub fn load_manifest(&mut self) -> crate::app::state::manifest::ManifestLoadOutcome {
         self.manifest_persistence.load_manifest()
     }
 
-    /// Disable persistence (operator control). Pending snapshots
-    /// are dropped.
+    /// Disable persistence and drop pending snapshots.
     pub fn disable_manifest_persistence(&mut self) {
         self.manifest_persistence.disable();
     }
@@ -4707,8 +4259,7 @@ impl App {
         self.manifest_persistence.enable();
     }
 
-    /// Reset persistence: delete the manifest file (best-effort)
-    /// and clear pending state.
+    /// Reset persistence: delete the manifest file best-effort and clear state.
     pub fn reset_manifest_persistence(&mut self) -> std::io::Result<()> {
         self.manifest_persistence.reset()
     }
@@ -4718,8 +4269,7 @@ impl App {
         self.manifest_persistence.metrics()
     }
 
-    /// Whether the manifest service has a pending snapshot awaiting
-    /// flush. Used by the event loop tick.
+    /// Whether the manifest service has a pending snapshot awaiting flush.
     pub fn manifest_has_pending(&self) -> bool {
         self.manifest_persistence.has_pending() && self.manifest_persistence.pending_is_due()
     }
@@ -4728,19 +4278,13 @@ impl App {
         self.invalidate_pending_session_submit(false);
         self.change_review_state.reject();
         self.workspace_changes_state.reset();
-        // Bounded shutdown policy: signal the in-flight blocking scan
-        // cooperatively (it exits at its next entry, within the examined
-        // budget), drop any queued latest intent, and abort waiters. A worker
-        // stuck inside a kernel `read_dir` syscall cannot be joined on a
-        // bounded deadline — the shutdown does not wait for it and never
-        // claims it was joined. The worker's `RunningGuard` still releases
-        // its instrumentation count on exit; its late completion (if any)
-        // mismatches the cleared admission and is discarded.
+        // Signal the in-flight blocking scan cooperatively, drop queued intents,
+        // and abort waiters. A worker stuck in a kernel `read_dir` is not joined;
+        // its late completion mismatches the cleared admission and is discarded.
         self.file_tree_state.cancel_in_flight();
         self.file_tree_coordinator.clear_pending();
         tracing::debug!("{}", self.file_tree_coordinator.diagnostics());
         self.file_tree_coordinator.force_clear_for_shutdown();
-        // Cancel all registered background tasks
         let active = self.task_registry.active_count();
         if active > 0 {
             tracing::info!(
@@ -4750,18 +4294,15 @@ impl App {
             self.task_registry.cancel_all();
         }
 
-        // Kill running shell commands
         for (id, handle) in self.shell_handles.drain() {
             tracing::debug!(shell_id = id, "killing shell command on shutdown");
             handle.kill();
-            // Mark as killed in the store if the entry exists
             let cmd_id = codegg::shell::types::ShellCommandId(id);
             self.shell_store
                 .mark_killed(cmd_id, std::time::Duration::ZERO);
         }
 
-        // Flush the TUI tab manifest so the next session can
-        // restore it. Best-effort: a flush failure must not block
+        // Flush the tab manifest best-effort so a failure cannot block
         // terminal restoration.
         if let Err(e) = self.flush_manifest() {
             tracing::warn!(
@@ -4808,11 +4349,8 @@ impl App {
             key.modifiers
         );
 
-        // Ctrl+C copies a live text selection. The terminal's own
-        // Cmd/Ctrl+C copy never reaches us because the TUI owns the TTY in
-        // raw mode, so this is the only way to move selected output off
-        // the screen once a selection exists. With nothing selected the key
-        // falls through to its existing meaning.
+        // Ctrl+C copies a live text selection; with nothing selected it falls
+        // through to its existing meaning.
         if key.code == KeyCode::Char('c')
             && key.modifiers == KeyModifiers::CONTROL
             && self.try_copy_selection()
@@ -4820,12 +4358,8 @@ impl App {
             return;
         }
 
-        // The panel manager answers its own toggle while it is up, so the key that
-        // opened it can close it. This has to happen *before* the modal
-        // short-circuit below: the manager is a dialog, and a dialog would
-        // swallow the toggle and leave a second copy stacked behind the
-        // first. Scoped to the manager being open so `Shift+S` from some
-        // unrelated dialog still behaves as it did.
+        // Let the panel manager answer its own toggle before the modal
+        // short-circuit, scoped to the manager being open.
         if self.focus_manager.active_dialog_type() == DialogType::PanelManager
             && crate::input::handle_key_with_bindings(
                 key,
@@ -4853,26 +4387,14 @@ impl App {
             return;
         }
 
-        // An open space menu is the top-most transient overlay: Esc closes it
-        // before any other Escape handling (ADR-0100).
+        // The open space menu is the top-most transient overlay (ADR-0100).
         if self.ui_state.space_menu.is_open() && key.code == KeyCode::Esc {
             self.close_space_menu();
             return;
         }
 
-        // The expanded tasks overlay sits *above* the main buffer, so it gets first
-        // refusal on the keys that drive it. Ordered ahead of the subagent-tab
-        // Esc below because the overlay is the topmost thing on screen: Esc
-        // closes what you are looking at, and what you are looking at is the
-        // overlay.
-        //
-        // Normal mode only, and that gate is load-bearing rather than
-        // cosmetic. `Ctrl+T` opens the overlay from either mode and takes
-        // Normal mode with it, but the user can press `i` and go back to
-        // composing while it stays up — the composer is the thing they are
-        // actually doing. Claiming `j`/`k`/`Enter` there would break it
-        // outright, so these keys are the overlay's only while nothing is
-        // being typed.
+        // The expanded tasks overlay is topmost and claims its keys first, in
+        // Normal mode only so composer typing is never intercepted.
         if self.tasks_expanded && self.ui_state.input_mode == InputMode::Normal {
             let action = crate::input::handle_key_with_bindings(
                 key,
@@ -4899,12 +4421,8 @@ impl App {
             }
         }
 
-        // An open subagent buffer is a view *over* the main buffer, so Esc
-        // returns to the transcript without closing the tab: the run and its
-        // tab stay open and reselectable, and only Shift+X removes the tab.
-        // It sits below the modal short-circuit so Esc still closes a dialog
-        // in front of it, and above everything else so no later handler can
-        // consume the key that returns to the main buffer.
+        // Esc returns from a subagent buffer to the transcript without closing
+        // the tab; it sits below modals and above other handlers.
         if self.ui_state.subagents.active_tab().is_some() {
             if let Some(InputAction::Cancel) = crate::input::handle_key_with_bindings(
                 key,
@@ -4937,11 +4455,8 @@ impl App {
             return;
         }
 
-        // The composer's mode is pushed here, at **dispatch**, and not at
-        // render: the rule that gives a movement its meaning has to hold
-        // when the key is dispatched, and a mode written during the render
-        // pass would be a frame behind the keystroke it is meant to
-        // explain.
+        // Push the composer's mode at dispatch, not render, so a movement's
+        // meaning matches the keystroke.
         self.sync_composer_mode();
 
         if self.prompt_state.show_completions && self.handle_completion_key(key) {
@@ -4951,40 +4466,19 @@ impl App {
             return;
         }
 
-        // The host takes keys when its overlay is up, or when a panel holds focus.
-        // The mode gate is load-bearing for the ordinary case: the host
-        // claims `Shift+Q` as the focus-exit key, so consulting a panel in
-        // Insert mode would make `Shift+Q` untypable into a PTY. For a panel
-        // that renders its own text field the composer really is the right
-        // Insert target, which is
-        // what lets one bottom composer deliver to either target because
-        // `send_prompt` reads the same `[BUILD]`/`[CHAT]` value the badge
-        // renders.
-        //
-        // A panel that fronts something other than itself opts in through
-        // `claims_insert_keys`. The Terminal panel does: after `Shift+L`
-        // docks it, Insert has to mean "type into the PTY". Without the
-        // opt-in the keystrokes went to a composer the user was not looking
-        // at, and the terminal appeared to be frozen.
+        // The host takes keys when its overlay is up or a panel holds focus;
+        // the mode gate keeps `Shift+Q` typable into a PTY in Insert. A panel
+        // fronting something other than itself opts in via `claims_insert_keys`.
         let panel_active = self.panel_owns_keyboard();
-        // Resize mode (`Ctrl+N`) is answered here — ahead of the panel recall,
-        // ahead of the focused panel, and ahead of the binding map. It has to
-        // be ahead of the panel because `h/j/k/l` are the panel's own cursor
-        // movements, and ahead of the map because `Ctrl+N` is deliberately no
-        // longer an `InputAction`: the frame is not a composable action, and
-        // giving it a configurable binding would let someone bind it to a key
-        // a panel already owns. Normal mode only, so a chord typed into the
-        // composer stays text.
+        // Resize mode (`Ctrl+N`) is answered before panels and bindings;
+        // Normal mode only so a chord typed into the composer stays text.
         if self.ui_state.input_mode == InputMode::Normal
             && crate::commands::panels::handle_panel_resize_key(self, key)
         {
             return;
         }
-        // A saved `Ctrl+digit` panel binding. Claimed *before* the focused
-        // panel, because a panel that swallows it would trap the user in
-        // whichever panel they last selected — the only key that leaves is
-        // the one that cannot be reached. Unbound slots are consumed too, so
-        // the digit range stays the manager's and never leaks elsewhere.
+        // A saved `Ctrl+digit` panel binding is claimed before the focused
+        // panel; unbound slots are consumed too.
         if let Some(digit) = crate::app::state::panel_hotkeys::digit_slot(key) {
             crate::commands::panels::recall_panel_hotkey(self, digit);
             return;
@@ -4997,11 +4491,8 @@ impl App {
         {
             return;
         }
-        // The Workspace whole view owns every key on its route, ahead of
-        // the focused panel. The view paints no panel column and its chat pane
-        // is a viewer (D11), so a panel left focused must not swallow the
-        // tree's `i`, `n`, `d` or `Space`. `Shift+L`/ `Shift+H` are the
-        // deliberate steps that move between the tree and the pane.
+        // The Workspace view owns every key on its route; its chat pane is a
+        // viewer (D11) and `Shift+L`/`Shift+H` move between tree and pane.
         let workspace_active = matches!(
             self.ui_state.routes.current(),
             crate::route::Route::Workspace
@@ -5071,10 +4562,8 @@ impl App {
                 return;
             }
         }
-        // A focused side panel owns every key it is shown, and is consulted
-        // before the non-modal primary views. Ordering matters: those views
-        // also claim printable keys, and a chat panel in Compose mode needs
-        // to see them as text rather than as dashboard navigation.
+        // A focused side panel owns every key it is shown, before non-modal
+        // primary views that also claim printable keys.
         if panel_active
             && crate::commands::panels::handle_panel_key(
                 self,
@@ -5088,18 +4577,11 @@ impl App {
         {
             return;
         }
-        // The editor primary view claims keys only when it owns
-        // them. With the buffer unfocused every unclaimed key falls
-        // through to the ordinary composer, so opening the editor does
-        // not disturb session composition.
+        // The editor claims keys only when it owns them; unfocused, unclaimed
+        // keys fall through to the composer.
         if matches!(self.ui_state.routes.current(), crate::route::Route::Editor) {
-            // The center tab chords are app-level, not buffer verbs, and the
-            // editor's Normal mode claims P for paste-after. The editor branch
-            // runs before the global binding map, so without this the chord
-            // would paste into the document instead of leaving it.
-            // VIM owns Normal *and* Visual keys; Visual keeps the editor
-            // presentation in Select while the App's input mode stays Normal,
-            // so only Insert hands a key back to the global map.
+            // The editor branch runs before the global binding map, so center
+            // tab chords must be handled here; only Insert hands keys back.
             let vim_normal = self.ui_state.vim_mode
                 && self.ui_state.input_mode == InputMode::Normal
                 && self.editor_state.is_open()
@@ -5135,24 +4617,9 @@ impl App {
                 return;
             }
         }
-        // The composer's Normal-mode claim table. Consulted **before**
-        // the global binding map, because a claimed letter belongs to the
-        // composer and must never reach an app-level action — not even when
-        // the composer's own verb is not implemented yet. That is the
-        // fallthrough rule, and it is the whole point of the table: a
-        // reserved claim is consumed, so `d` cannot silently become
-        // `OpenDiff` while delete-selection is still pending.
-        //
-        // The step sits here, after the modal, panel, Workspace and editor
-        // branches, so a higher-priority surface still wins: with a dialog
-        // open, a claimed letter reaches the dialog, not the composer.
-        //
-        // The gate is the *resolved* mode and the derived ownership, never
-        // the raw `UiState::input_mode` field, which is forced to Normal
-        // whenever a side panel takes focus. The Workspace view is excluded
-        // for the same reason it owns its own Normal-mode keys: its
-        // dashboard filter is a different surface with a different composer,
-        // and a claimed letter there would stop the filter accepting it.
+        // The composer's Normal-mode claim table is consulted before global
+        // bindings: a reserved claim is consumed even while its verb is pending.
+        // Gated on resolved mode and derived ownership, excluding Workspace.
         if !workspace_active
             && self.composer_holds_keyboard()
             && self.composer_input_mode() == InputMode::Normal
@@ -5181,20 +4648,9 @@ impl App {
                 );
                 return;
             }
-            // The fit is the **cached** measurement the layout pass took: the
-            // wrapped row count against the visible row count. It is read, not
-            // recomputed — a second computation of the same fact is a second
-            // answer to it, and the gate and the box must not be able to
-            // disagree. A composer that has never been laid out has no
-            // measurement, and an unmeasured fit holds no conditional claim:
-            // the key falls through rather than being swallowed in a state the
-            // user cannot see.
-            // Pinned-session quick-switch: a bare slot label (the 24 labels
-            // the daemon assigns to pinned sessions) jumps to that session from
-            // the main composer in Normal mode. A key with an explicit non-text
-            // binding keeps its binding; an absent slot is a no-op, never a
-            // character inserted into anything and never leaked out of the
-            // composer Normal context.
+            // Use the cached fit measurement; an unmeasured composer holds no
+            // claim. A bare pinned-session slot label jumps to that session in
+            // Normal mode; explicit bindings win and absent slots are no-ops.
             if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT {
                 if let KeyCode::Char(ch) = key.code {
                     if crate::commands::repos::is_quick_switch_label(ch) {
@@ -5214,12 +4670,7 @@ impl App {
             let fit = self.prompt_state.prompt.content_fit();
             if let Some(claim) = crate::composer_claims::claim_for(key.modifiers, key.code) {
                 if claim.condition.holds(fit) {
-                    // The claim is consumed here. A reserved verb does
-                    // nothing, and that is the point: the letter is the
-                    // composer's, so the app's action for it is not
-                    // reachable from the main buffer any more — not even
-                    // while the verb is pending. The one live verb runs
-                    // before the key is dropped.
+                    // A reserved claim is consumed even when its verb does nothing.
                     self.run_composer_claim(claim);
                     return;
                 }
@@ -5228,8 +4679,7 @@ impl App {
         let action = handle_event_with_bindings_moded(
             crossterm::event::Event::Key(key),
             Some(&self.ui_state.bindings),
-            // A focused panel already returned above, so this is always the
-            // ordinary composer mode here.
+            // A focused panel returned above; this is ordinary composer mode.
             self.ui_state.input_mode,
         );
         debug_log!("action from bindings: {:?}", action);
@@ -5248,10 +4698,7 @@ impl App {
                 } else if self.prompt_state.chat_seed.is_some()
                     && self.ui_state.input_mode == InputMode::Normal
                 {
-                    // An armed reply/edit context is the shallowest thing to
-                    // leave, and Esc is where a user goes to back out of one.
-                    // The typed text is kept; only its meaning is dropped, so
-                    // the composer retargets from panel focus again.
+                    // Esc leaves an armed reply/edit context, keeping the typed text.
                     self.cancel_chat_composer();
                 } else {
                     self.cancel()
@@ -5283,15 +4730,8 @@ impl App {
                 crate::commands::turn_control::toggle_stop_or_resume(self);
             }
             Some(InputAction::ToggleSidebar) => self.process_msg(TuiMsg::ToggleSidebar),
-            // Every direction shares one contextual dispatcher: it docks the
-            // open box when there is one, and selects a pane when there is
-            // not. Resolved here rather than in the binding table because the
-            // meaning depends on what is on screen, which the table cannot see.
-            //
-            // The five arms below are thin: each names its gesture and hands
-            // it to `handle_normal_only_action`, the same entry point the
-            // editor buffer uses, so `Shift+L` means the same thing whether
-            // the keyboard is in the composer or in the buffer.
+            // One contextual dispatcher docks an open box or selects a pane,
+            // resolved here because the meaning depends on what is on screen.
             Some(InputAction::DirectionLeft) => {
                 crate::commands::panels::handle_normal_only_action(
                     self,
@@ -5355,10 +4795,8 @@ impl App {
             Some(InputAction::CloseSession) => self.process_msg(TuiMsg::CloseSession),
             Some(InputAction::Help) => self.process_msg(TuiMsg::OpenHelpDialog),
             Some(InputAction::FocusPrompt) => {
-                // The composer's keyboard ownership is derived, not stored, so
-                // there is no "focus the prompt" flag to set. The only effect
-                // of this action is the command palette it opens at the start
-                // of the buffer.
+                // Keyboard ownership is derived; this action only opens the
+                // command palette.
                 if self.prompt_state.prompt.cursor_pos() == 0 {
                     self.ui_state.command_mode = true;
                     self.prompt_state.prompt.insert_char('/');
@@ -5388,10 +4826,8 @@ impl App {
                 }
             }
             Some(InputAction::OpenDiff) => {}
-            // `q` quits from Normal mode, and it is destructive: the exit is
-            // gated behind a second press of the same key inside the arm
-            // window, exactly like `Ctrl+C`. The first press arms and says so
-            // on the row above the input.
+            // `q` quits from Normal mode and needs a second press within the
+            // arm window, like `Ctrl+C`.
             Some(InputAction::Quit) => {
                 if crate::commands::exit_control::request_exit(
                     self,
@@ -5403,11 +4839,8 @@ impl App {
             Some(InputAction::ForceQuit) => self.force_quit(),
             Some(InputAction::ExternalEditor) => self.process_msg(TuiMsg::ExternalEditor),
             Some(InputAction::Char(c)) => {
-                // With the editor open it has taken the place of the
-                // main buffer, so the composer only accepts text armed with
-                // `:`. Gated at the one arm where a character enters the
-                // prompt, so every path that would type a character is
-                // covered by one rule rather than by the keymap alone.
+                // With the editor open the composer accepts only text armed
+                // with `:`; gate at the single character-entry arm.
                 if self.composer_refuses_bare_text() && !self.ui_state.command_mode {
                     self.ui_state.command_mode = true;
                     self.prompt_state.prompt.insert_char(':');
@@ -5430,10 +4863,8 @@ impl App {
                 if workspace_tree_owns_keys {
                     crate::commands::workspace_dashboard::move_dashboard_selection(self, -10);
                 } else if self.prompt_state.prompt.is_multiline() {
-                    // The innermost surface first: the composer's content spans
-                    // more than one row, so the page is the composer's. The
-                    // transcript's page is unchanged when the composer holds a
-                    // single row.
+                    // The composer's content spans rows, so page the composer
+                    // before the transcript.
                     self.prompt_state.prompt.page_up();
                 } else {
                     self.scroll_page_up()
@@ -5509,15 +4940,9 @@ impl App {
                 self.dialog_state.command_palette.set_query(":");
             }
             None => {
-                // In Normal mode, only 'i' switches to Insert mode.
-                //
-                // In the main buffer this arm is no longer the route: the
-                // composer claims `i` and runs the transition itself (see
-                // `run_composer_claim`), so the gesture is reached only on
-                // the surfaces the composer does not own — the editor route
-                // with its buffer unfocused, a focused panel, the Workspace
-                // view's chat pane. All other keys pass through to their
-                // bindings (j/k for navigate, etc.).
+                // In Normal mode, only 'i' switches to Insert; the composer
+                // claims it in the main buffer, so this arm covers surfaces the
+                // composer does not own.
                 if self.ui_state.input_mode == InputMode::Normal {
                     if let crossterm::event::KeyCode::Char('i') = key.code {
                         if key.modifiers == crossterm::event::KeyModifiers::NONE {
@@ -5551,32 +4976,9 @@ impl App {
     /// return an application message, but unhandled keys are consumed while
     /// a modal is open and can never reach the prompt.
     fn handle_dialog_key(&mut self, key: KeyEvent) {
-        // One docking gesture for every box-capable modal, resolved before
-        // the component sees the key.
-        //
-        // A modal short-circuits key routing, so a box that wants to dock
-        // itself into the side panel has to recognise `Shift+L` in its own
-        // handler — which is 28 near-identical edits and 28 chances to drift.
-        // Instead the gesture is resolved here, once, for the whole set: if
-        // the open box is dockable *and* is a viewer, the directional means
-        // "move me into the column" and never reaches the widget.
-        //
-        // The viewer gate is what keeps this safe. A box that owns a filter
-        // buffer is not a viewer, so `Shift+L` stays the letter `L` there and
-        // those four dialogs keep their own Normal/Insert split — the same
-        // contract `HelpDialog` already follows. Without the gate this would
-        // silently break typing an uppercase letter into a filter.
-        // While a terminal box owns the keyboard in INS mode the PTY owns it,
-        // not the docking gesture. `direction_of` matches bare uppercase
-        // `H`/`J`/`K`/`L` without a SHIFT qualifier, and those are ordinary
-        // characters in a shell command (`ls`, `git`, `grep`, env vars). A
-        // command containing one of them would be swallowed here and dock the
-        // box instead of typing — the character never reaches the process and
-        // the surface the user opened disappears mid-command. The viewer gate
-        // above does not cover this: it asks whether the box owns a *filter
-        // buffer*, and a live terminal owns neither a filter buffer nor the
-        // keyboard. Focus is the real question, and the terminal's own reader
-        // path already handles the gesture in viewing mode.
+        // Resolve the docking gesture once for dockable viewer boxes before
+        // the component sees the key. Filter-buffer boxes keep their own
+        // Normal/Insert split, and a focused terminal in INS keeps the PTY.
         if !self.terminal_box_owns_keyboard()
             && self.focus_manager.top_docks_as_viewer()
             && self.dock_target().is_some()
@@ -5761,13 +5163,8 @@ impl App {
                 self.prompt_state.show_completions = false;
                 true
             }
-            // Editing while completions are open must mutate the prompt itself, not the
-            // `completion_filter` mirror. `completion_filter` is derived state
-            // recomputed by `update_completions()`; mutating it directly left
-            // the prompt frozen (characters never reached the widget) and
-            // desynced the filter from the text after the first trigger
-            // character. Routing through `on_char`/`backspace` + a recompute
-            // keeps both sides derived from the single source of truth.
+            // Mutate the prompt itself, not the derived `completion_filter`;
+            // recompute completions after the edit.
             Some(InputAction::Char(c)) => {
                 self.on_char(c);
                 true
@@ -5782,8 +5179,7 @@ impl App {
                 self.update_completions();
                 true
             }
-            // Cursor movement changes which text precedes the cursor, which is
-            // exactly what the trigger scan in `update_completions()` reads.
+            // Cursor movement changes the text before the cursor, so recompute completions.
             Some(InputAction::Left) => {
                 self.prompt_state.prompt.cursor_left();
                 self.update_completions();
@@ -5819,14 +5215,10 @@ impl App {
                 self.prompt_state.prompt.clear();
                 self.prompt_state.show_completions = false;
             }
-            // Navigation and acceptance both run off `completion_rows()` —
-            // the same ordering the popup renders. Driving
-            // `CommandPalette::cursor` here instead left two independent
-            // orderings free to disagree (fuzzy-score over names here vs.
-            // fuzzy-score over names+description+domain+keywords there),
-            // which is how the second, differently-ordered popup appeared in
-            // the first place. The highlighted row is now always the row
-            // Enter executes.
+            // Navigation and acceptance both run off `completion_rows()` — the
+            // same ordering the popup renders — so the highlighted row is
+            // always the row Enter executes; a separate `CommandPalette::cursor`
+            // ordering can disagree with the popup's filter.
             Some(InputAction::NavigateUp) => self.move_completion(-1),
             Some(InputAction::NavigateDown) => self.move_completion(1),
             Some(InputAction::Send) => {
@@ -5837,12 +5229,9 @@ impl App {
                     return;
                 }
                 // Resolve from the popup when it has a row, so the executed
-                // command is always the highlighted one. The popup's filter is
-                // the whole query including its argument text, so
-                // `completion_rows()` cannot match `/agent build` — there is
-                // no way to fuzzy the longer query into the shorter label.
-                // Fall back to the leading token, which is how an argument
-                // form like `/agent build` or `/theme dark` is meant to read.
+                // command is the highlighted one. The popup filters the whole
+                // query including argument text, so `completion_rows()` cannot
+                // match `/agent build`; fall back to the leading token.
                 let query = self.prompt_state.prompt.get_text();
                 let label = self
                     .completion_rows()
@@ -5997,12 +5386,8 @@ impl App {
                 );
             }
             crate::command::CommandAction::Builtin(builtin) => {
-                // The single extraction point: the typed line is resolved to
-                // a registry entry here, and the entry hands back the
-                // argument the user typed. The spelling the user typed is
-                // removed — the entry's canonical name or one of its
-                // aliases — so no handler ever sees the command's name
-                // inside its own argument.
+                // The single extraction point: resolve the typed line to its
+                // registry entry and remove the command spelling from the argument.
                 let argument = cmd.argument_from_typed_line(raw_input.unwrap_or_default());
                 self.dispatch_builtin_command(builtin, Some(argument));
             }
@@ -6010,18 +5395,8 @@ impl App {
     }
 
     /// Adopt a freshly arrived set of subagent rows and re-check the composer
-    /// addressee against them.
-    ///
-    /// The single funnel for "the projection spoke". Both the sidebar path and
-    /// the strip path route through here rather than calling
-    /// [`SubagentState::set_rows`] themselves, because the addressee rule —
-    /// drop an address whose run is no longer live — has to run on *every*
-    /// snapshot, and a second call site that forgot to call it would leave a
-    /// composer armed to a run that had left the tree.
-    ///
-    /// A snapshot that has not arrived is not evidence of emptiness and never
-    /// reaches this method, so a hiccup in the stream cannot silently disarm a
-    /// user mid-reply.
+    /// addressee against them. Every projection update routes through here so
+    /// an addressee whose run left the tree is disarmed.
     pub fn apply_subagent_rows(&mut self, rows: Vec<crate::app::state::SubagentRow>) {
         let cleared = crate::app::state::reconcile_addressee(
             &mut self.prompt_state.subagent_addressee,
@@ -6033,39 +5408,17 @@ impl App {
                 .toasts
                 .warning("That subagent finished; the addressee was cleared.");
         }
-        // The snapshot is also where a delegated run's transcript
-        // watermark and its lifecycle status arrive. Both feed the live
-        // follow, so the funnel that every "the projection spoke" path goes
-        // through is also where the follow is told to look.
+        // The snapshot also carries delegated transcript watermarks and status
+        // for the live follow.
         crate::commands::transcript_follow::on_snapshot_watermarks(self);
     }
 
-    /// Dispatch one built-in slash command.
-    ///
-    /// `argument` is the argument the user typed after the command
-    /// spelling. It is extracted **once**, where the typed line is resolved
-    /// to a registry entry (see [`crate::command::Command::
-    /// argument_from_typed_line`]), so an arm never sees the typed line and
-    /// never has to strip the command's name — or one of its aliases — out
-    /// of it a second time.
-    ///
-    /// Crate-visible so the reasoning command's own tests can drive the
-    /// command the way the dispatcher does, rather than through a
-    /// test-only shim that could drift from the real path.
-    ///
-    /// Every arm is **one delegation**: the handler lives in the family module
-    /// under `crate::commands/`, receives the normalised `argument`, and
-    /// owns the whole body — including the command-mode teardown. The match is
-    /// deliberately still a match, not a table: a new `BuiltinSlashAction`
-    /// variant must fail to compile until it has an arm here, where a runtime
-    /// lookup would silently do nothing.
-    /// Dispatch a reclassified frontend-effect form to the handler it names.
-    ///
-    /// ADR-0052 gives a frontend-effect form exactly one declared action, and
-    /// this is where that action names its handler: the arms below delegate
-    /// here for the forms reclassified, so the declaration and the
-    /// execution cannot drift. The wildcard covers actions whose form still
-    /// dispatches from its own arm and so never reaches this match.
+    /// Dispatch one built-in slash command. `argument` is extracted once at
+    /// resolution, and every arm delegates to its family handler under
+    /// `crate::commands/`. The match stays exhaustive so a new action cannot
+    /// silently do nothing.
+    /// Dispatch a reclassified frontend-effect form to the handler it names
+    /// (ADR-0052), so the declaration and execution cannot drift.
     pub(crate) fn dispatch_frontend_action(
         &mut self,
         action: codegg_core::frontend_action::FrontendAction,
@@ -6265,8 +5618,7 @@ impl App {
             B::Reasoning => reasoning::dispatch_reasoning(self),
             B::Models => {
                 // One identity, two kinds: the bare form is the frontend picker
-                // and the refresh form is the daemon effect, so the row has to
-                // read the form rather than assume one.
+                // and the refresh form is the daemon effect.
                 let (form, rest) = crate::command_route::split_form("models", argument);
                 match (form, rest.is_empty()) {
                     ("", true) => self.dispatch_frontend_action(
@@ -6500,12 +5852,8 @@ impl App {
 
     pub fn on_resize(&mut self) {
         self.ui_state.auto_scroll = true;
-        // Snap to bottom on resize — after a width/height change, the
-        // layout cache, scroll offsets, and visible range all change.
-        // Following the bottom avoids leaving the user stuck on a stale
-        // scroll offset that no longer maps to a valid line once the
-        // content has been re-wrapped. `set_width` already invalidates
-        // the layout cache, so this scroll reset is independent of that.
+        // Snap to bottom on resize so a stale scroll offset cannot survive
+        // re-wrapping.
         self.messages_state.messages.scroll_to_bottom();
         if self.is_ws_attach_transport() {
             let (w, h) = crossterm::terminal::size().unwrap_or((0, 0));
@@ -6518,31 +5866,12 @@ impl App {
 
         let target = self.clickable_area_at(event.column, event.row);
 
-        // Text selection and click-to-act share the message viewport, and the
-        // only thing that distinguishes them is whether the pointer moved
-        // between press and release. So the viewport defers its press: `Down`
-        // only arms a potential selection, `Drag` extends it, and `Up` decides
-        // — a release on the anchor cell is a click and reaches the click
-        // handler (which is what expands reasoning and tool output), and a
-        // release elsewhere is a drag that copies. Resolving on `Down` instead
-        // made every click a selection and left click-to-expand unreachable.
-        // Mouse reporting suppresses the terminal's own drag-select, so
-        // without this arm the output of a tool call cannot be copied at all.
-        // Any other surface (sidebar, scrollbar, dialogs, completion popup,
-        // prompt) keeps its immediate press behaviour.
-        //
-        // Panel columns join the viewport here. They are the same *kind* of
-        // region — text the user is reading and may want copied — and they are
-        // the densest output in the app when a terminal is docked. Excluding
-        // them is what made panels look unselectable next to a buffer that
-        // was not.
+        // The viewport defers its press: `Down` arms a selection, `Drag`
+        // extends it, and `Up` chooses between click-to-act on the anchor cell
+        // and drag-to-copy. Panel columns join the viewport as selectable text.
         let selectable = matches!(target, ClickTarget::Viewport | ClickTarget::Panel { .. });
-        // The viewport's rect already excludes the TUI's outer border strips,
-        // so its rows start at or below 1 and the guard below can simply be
-        // skipped for it. A panel column is the *whole* frame height including
-        // its own block border, so its rect legitimately begins at row 0 —
-        // applying the viewport's guard to it refused the top row of every
-        // docked panel while still reporting that cell as the panel's own.
+        // The viewport's rect excludes the outer border strips; a panel column
+        // includes its own block border and legitimately begins at row 0.
         let inside_target = match target {
             ClickTarget::Panel { .. } => true,
             _ => event.column >= 1 && event.row >= 1,
@@ -6567,9 +5896,7 @@ impl App {
                 MouseEventKind::Up(MouseButton::Left) if self.selection_anchor.is_some() => {
                     self.selection_focus = Some((event.column, event.row));
                     if self.selection_anchor == self.selection_focus {
-                        // Press and release on the same cell: a click, not a
-                        // one-character selection. Drop the highlight and let
-                        // the click handler run.
+                        // Press and release on the same cell is a click.
                         self.clear_selection();
                         self.dispatch_click(&target, event.column, event.row);
                     } else {
@@ -6605,31 +5932,24 @@ impl App {
                     self.sidebar.clear_hover();
                 }
             }
-            MouseEventKind::Drag(btn) => {
-                match btn {
-                    MouseButton::Left => {
-                        // Handle text selection or drag operations in prompt/viewport
-                        if target == ClickTarget::Prompt {
-                            // Could start/extend text selection
-                        } else if let Some(ClickTarget::Scrollbar {
+            MouseEventKind::Drag(btn) => match btn {
+                MouseButton::Left => {
+                    if target == ClickTarget::Prompt {
+                    } else if let Some(ClickTarget::Scrollbar {
+                        track_y,
+                        track_height,
+                    }) = self.last_click_target.clone()
+                    {
+                        let drag_target = ClickTarget::Scrollbar {
                             track_y,
                             track_height,
-                        }) = self.last_click_target.clone()
-                        {
-                            // Continue a scrollbar drag with the original track dims.
-                            let drag_target = ClickTarget::Scrollbar {
-                                track_y,
-                                track_height,
-                            };
-                            self.on_click(&drag_target, event.column, event.row);
-                        }
+                        };
+                        self.on_click(&drag_target, event.column, event.row);
                     }
-                    MouseButton::Right => {
-                        // Right drag - could be context menu or other action
-                    }
-                    _ => {}
                 }
-            }
+                MouseButton::Right => {}
+                _ => {}
+            },
             MouseEventKind::ScrollUp => {
                 self.on_scroll_up(&target);
             }
@@ -6645,16 +5965,8 @@ impl App {
         }
     }
 
-    /// Resolve the live selection against the last rendered frame and put
-    /// it on the system clipboard.
-    ///
-    /// The text is read back out of the frame buffer rather than
-    /// reconstructed from the message model, so what lands on the clipboard
-    /// is exactly what was on screen — including the wrapping and styling
-    /// decisions the renderer already made. A drag that ended on the same
-    /// cell it started on is treated as a cancelled selection, not as a
-    /// one-character copy, and any subsequent click elsewhere clears the
-    /// highlight.
+    /// Copy the live selection from the last rendered frame, so the clipboard
+    /// matches exactly what was on screen.
     pub fn copy_selection_to_clipboard(&mut self) {
         let (Some(anchor), Some(focus)) = (self.selection_anchor, self.selection_focus) else {
             return;
@@ -6685,16 +5997,11 @@ impl App {
     pub fn clear_selection(&mut self) {
         self.selection_anchor = None;
         self.selection_focus = None;
-        // The retained frame existed to resolve a drag. With no selection
-        // there is no reader for it (`copy_selection_to_clipboard` returns
-        // early), so keeping it would retain a full terminal buffer for an
-        // interaction that has ended.
+        // With no selection the retained frame has no reader, so drop it.
         self.last_frame_buffer = None;
     }
 
-    /// Copy the current selection if there is one. Returns whether a copy
-    /// was attempted, so a keybinding can fall through to its normal action
-    /// when nothing is selected.
+    /// Copy the current selection if any; returns whether a copy was attempted.
     pub fn try_copy_selection(&mut self) -> bool {
         if self.selection_anchor.is_none() || self.selection_focus.is_none() {
             return false;
@@ -6734,9 +6041,7 @@ impl App {
                 return ClickTarget::Sidebar;
             }
         }
-        // Panel columns, tested after the Session panel so its existing
-        // hover/collapse/scroll behaviour is untouched. The rects come from
-        // the last render, so this cannot name a column that is not painted.
+        // Panel columns are tested after the Session panel, from last render's rects.
         for (placement, rect) in &self.panel_areas {
             if Self::in_rect(x, y, *rect) {
                 return ClickTarget::Panel {
@@ -6751,11 +6056,7 @@ impl App {
         x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
     }
 
-    /// Run one press as a click: record it for double-click detection, then
-    /// dispatch to the single- or double-click handler.
-    ///
-    /// Shared by the immediate path (every surface but the viewport) and by
-    /// the viewport's deferred release, so both resolve a click the same way.
+    /// Run one press as a click, shared by the immediate and deferred paths.
     fn dispatch_click(&mut self, target: &ClickTarget, x: u16, y: u16) {
         let is_double_click = self
             .last_click_target
@@ -6809,16 +6110,10 @@ impl App {
             ClickTarget::Viewport => {
                 let viewport = self.frame_plan.viewport;
                 let row = y.saturating_sub(viewport.y) as usize;
-                // The row's owner, not the message, is the unit of
-                // disclosure. Resolving the message first made the
-                // reasoning arm win every time: in a message carrying
-                // both a reasoning block and a tool call, the tool call
-                // could never be reached by clicking.
+                // The row's owner, not the message, is the unit of disclosure.
                 let owner = self.messages_state.messages.part_at_viewport_line(row);
                 if let Some(idx) = self.messages_state.messages.select_at_viewport_line(row) {
-                    // A row waiting on an approval is an action, not a
-                    // disclosure. Answering is otherwise only reachable
-                    // while the dialog is up, and the dialog can be gone.
+                    // A row waiting on an approval is an action, not a disclosure.
                     if self.open_pending_permission_for_message(idx) {
                         return;
                     }
@@ -6833,11 +6128,7 @@ impl App {
                                 .messages
                                 .toggle_reasoning_part(idx, part_idx);
                         }
-                        // A row that holds nothing expandable changes
-                        // nothing. This is an explicit no-op: falling
-                        // back to the message-level toggle would
-                        // reintroduce exactly the defect this path
-                        // exists to fix.
+                        // A row holding nothing expandable is an explicit no-op.
                         None => {}
                     }
                 } else {
@@ -6854,11 +6145,8 @@ impl App {
             ClickTarget::Completion => {
                 if let Some(area) = self.frame_plan.completion {
                     let rel_y = y.saturating_sub(area.y);
-                    // Row 0 is the top border, so the first entry is at
-                    // `rel_y == 1`. The popup scrolls to keep the selection
-                    // visible, so the drawn window starts at
-                    // `completion_scroll_offset`, not at row 0 of the
-                    // filtered set.
+                    // Row 0 is the top border; the drawn window starts at
+                    // `completion_scroll_offset`.
                     let idx = self.completion_scroll_offset + rel_y.saturating_sub(1) as usize;
                     if idx < self.completion_visible_rows {
                         self.prompt_state.completion_sel = idx;
@@ -6907,12 +6195,7 @@ impl App {
                 }
             }
             ClickTarget::Panel { placement } => {
-                // Clicking a column focuses it — the same answer `Shift+H/J/K/L`
-                // gives — so the pointer and the keyboard agree on which panel
-                // owns the keyboard. Deliberately *focus only*: the selection
-                // that a drag builds is resolved on release above, and a click
-                // must not also fire a panel's row activation, which would
-                // make one press open something the user only pointed at.
+                // Clicking a column focuses it only; row activation is not fired.
                 self.process_msg(TuiMsg::FocusPanelAt {
                     placement: *placement,
                 });
@@ -6996,16 +6279,9 @@ impl App {
         }
     }
 
-    /// Scroll the panel docked to `placement`.
-    ///
-    /// The wheel over a column has to scroll *that column*. Falling through to
-    /// the transcript — which is what an unhandled target did — moved a buffer
-    /// the user was not pointing at, so scrolling a terminal column looked like
-    /// scrolling the conversation.
-    ///
-    /// Only the Terminal panel has its own scrollback today; for the rest this
-    /// is a no-op rather than a fallback, because the wrong surface moving is
-    /// worse than nothing moving.
+    /// Scroll the panel docked to `placement`. Only the Terminal panel has its
+    /// own scrollback; for the rest this is a no-op rather than scrolling the
+    /// transcript.
     fn scroll_panel(&mut self, placement: crate::panels::PanelPlacement, dir: Scroll) {
         if self.panel_host.panel_at(placement) != crate::panels::SidePanelId::Terminal {
             return;
@@ -7044,14 +6320,12 @@ impl App {
         }
         let rel_y_usize = rel_y as usize;
 
-        // First, get the index from hit_test (shared borrow of focus_manager)
         let idx = if let Some(active) = self.focus_manager.top() {
             active.hit_test(rel_y_usize)
         } else {
             None
         };
 
-        // Now the shared borrow is dropped, we can have mutable borrows
         if let Some(idx) = idx {
             match &mut self.ui_state.dialog {
                 Dialog::Model => {
@@ -7097,7 +6371,6 @@ impl App {
                 _ => {}
             }
 
-            // Sync the selection to the focused clone in FocusManager
             if let Some(top) = self.focus_manager.top_mut() {
                 top.set_selected(idx);
             }
@@ -7105,7 +6378,6 @@ impl App {
             return;
         }
 
-        // Fallback: legacy handling (should not be reached with FocusManager)
         let idx = rel_y_usize.saturating_sub(1);
         match &mut self.ui_state.dialog {
             Dialog::Model => {
@@ -7148,9 +6420,7 @@ impl App {
             }
             Dialog::Connect => {
                 if let Some(cd) = self.dialog_state.connect_dialog.as_mut() {
-                    // Legacy fallback uses raw rows; the component hit-test
-                    // already accounts for borders/scroll, so this path only
-                    // needs a bounded index guard.
+                    // Legacy fallback uses raw rows; only a bounded index guard is needed.
                     if idx < cd.providers.len() {
                         cd.selected = idx;
                         cd.list_state.select(Some(idx));
@@ -7249,10 +6519,8 @@ impl App {
             return false;
         }
 
-        // Typed input path: raw slash text → registry name/alias
-        // resolution → typed command action. Sync the palette query so
-        // built-in handlers that read the query observe the same args
-        // whether invoked from the palette or from direct typed input.
+        // Typed input resolves through the registry; sync the palette query so
+        // handlers observe the same args from both paths.
         let command_name = trimmed
             .split_whitespace()
             .next()
@@ -7271,13 +6539,8 @@ impl App {
         false
     }
 
-    /// `Esc`: back out of whatever is on screen, one layer at a time.
-    ///
-    /// This never exits the application. `Esc` is the reflexive "get me out"
-    /// key, and binding it to quit meant one stray press in Normal mode
-    /// ended the session — losing an in-flight turn's scrollback and any
-    /// half-written prompt. Exiting is `q` in Normal mode, `/exit`, or
-    /// `Ctrl+C`; see [`Self::force_quit`].
+    /// `Esc`: back out of whatever is on screen, one layer at a time. Never
+    /// exits; exiting is `q` in Normal mode, `/exit`, or `Ctrl+C`.
     fn cancel(&mut self) {
         if self.ui_state.dialog.is_open() {
             self.close_dialog();
@@ -7292,14 +6555,13 @@ impl App {
             return;
         }
 
-        // If in Insert mode, switch to Normal mode instead of clearing.
+        // In Insert mode, switch to Normal instead of clearing.
         if self.ui_state.input_mode == InputMode::Insert {
             self.ui_state.input_mode = InputMode::Normal;
             return;
         }
 
-        // Nothing is layered over the prompt: discard a draft rather than
-        // acting on it. Stop here — the app keeps running.
+        // Nothing is layered over the prompt; discard a draft and keep running.
         let text = self.prompt_state.prompt.get_text();
         if !text.trim().is_empty() {
             self.prompt_state.prompt.clear();
@@ -7307,22 +6569,9 @@ impl App {
         }
     }
 
-    /// `Ctrl+C`: clear the input, then arm the exit.
-    ///
-    /// The explicit-exit path, kept separate from [`Self::cancel`] so the
-    /// back-out key and the terminate key can never drift into the same
-    /// behavior again.
-    ///
-    /// Leaving the program is destructive and `Ctrl+C` is one keystroke away
-    /// from a stray press, so the exit is gated behind a **second** press of
-    /// the same key inside [`EXIT_ARM_WINDOW`]:
-    ///
-    /// * The first press clears the field the user was typing into — the
-    ///   meaning the key has always had on an input — and arms the exit. The
-    ///   row above the input names the key to press again.
-    /// * The second press, inside the window, leaves.
-    /// * A dialog or the completion popup still owns the key: `Ctrl+C` backs
-    ///   out of what is on screen, exactly as it did before.
+    /// `Ctrl+C`: clear the input, then arm the exit. Leaving takes a second
+    /// press inside [`EXIT_ARM_WINDOW`]; an open dialog or completion popup
+    /// still owns the key first.
     fn force_quit(&mut self) {
         if self.ui_state.dialog.is_open() || self.prompt_state.show_completions {
             self.cancel();
@@ -7335,9 +6584,7 @@ impl App {
             self.shutdown_app();
             return;
         }
-        // The first press: the text the user was typing goes, the turn does
-        // not. Clearing the field is the safe reading of "I did not mean to
-        // quit" — and the arm is what makes the second press meaningful.
+        // First press clears the draft and arms the exit; the turn continues.
         self.prompt_state.prompt.clear();
         self.prompt_state.show_completions = false;
     }
@@ -7349,7 +6596,6 @@ impl App {
     }
 
     fn navigate_up(&mut self) {
-        // Input history navigation in insert mode.
         if self.session_state.history.is_empty() {
             return;
         }
@@ -7365,7 +6611,6 @@ impl App {
     }
 
     fn navigate_down(&mut self) {
-        // Input history navigation in insert mode.
         let new_pos = match self.session_state.history_pos {
             Some(pos) if pos + 1 < self.session_state.history.len() => pos + 1,
             Some(_) => {
@@ -7382,9 +6627,7 @@ impl App {
     }
 
     fn scroll_page_up(&mut self) {
-        // An open subagent tab owns the viewport: the main conversation is
-        // not on screen behind it, so scrolling the hidden transcript would
-        // move nothing the user can see.
+        // An open subagent tab owns the viewport, so do not scroll the hidden transcript.
         if self.ui_state.subagents.tabs.active_tab_id().is_some() {
             self.ui_state.subagents.tabs.scroll_active(-10);
             return;
@@ -7467,10 +6710,7 @@ impl App {
         dialog: Dialog,
         component: Box<dyn crate::components::component::Component>,
     ) {
-        // A pushed modal supersedes any files-panel delete confirmation that
-        // was waiting: a later `ConfirmResult` must not answer a dialog that
-        // is no longer on screen. The delete opener restores its payload
-        // after this call returns, only when its dialog is the active one.
+        // A pushed modal supersedes any waiting files-panel delete confirmation.
         self.dialog_state.pending_workspace_file_delete = None;
         self.dialog_state.pending_repos_action = None;
         self.close_space_menu();
@@ -7482,10 +6722,8 @@ impl App {
         }
     }
 
-    /// Enqueue a [`TuiCommand`] on the bounded command channel. On
-    /// `TrySendError::Full` or `TrySendError::Closed`, surface a toast
-    /// and return `false` so the caller can avoid mutating UI state
-    /// that assumes the command ran (e.g. delete undo banners).
+    /// Enqueue a [`TuiCommand`]; on a full or closed channel surface a toast and
+    /// return `false` so the caller does not mutate state assuming it ran.
     pub(crate) fn enqueue_tui_command(&mut self, cmd: TuiCommand) -> bool {
         let Some(tx) = self.tui_cmd_tx.as_ref() else {
             self.messages_state
@@ -7503,20 +6741,14 @@ impl App {
         }
     }
 
-    /// Close the topmost modal and return the component that was unmounted.
-    ///
-    /// The return value exists for one caller — the panel docking gesture,
-    /// which *moves* a box into the side column rather than discarding it.
-    /// Every other caller ignores it and behaves exactly as before.
+    /// Close the topmost modal and return the unmounted component for callers
+    /// that move a box into the side column.
     pub(crate) fn close_dialog(
         &mut self,
     ) -> Option<Box<dyn crate::components::component::Component>> {
         let closing_dialog = Dialog::from(self.focus_manager.active_dialog_type());
-        // If the theme picker was live-previewing, revert to the
-        // original theme before closing. Esc and Enter both fire
-        // `ThemeRevert`/`ThemeCommit` and tear down the dialog
-        // themselves; this path catches every other dismissal (mouse,
-        // parent close, etc).
+        // Revert a live-previewing theme picker on dismissal paths other than
+        // Esc/Enter, which handle their own teardown.
         if closing_dialog == Dialog::Theme {
             if let Some(picker) = self.dialog_state.theme_picker.as_ref() {
                 if picker.is_previewing() {
@@ -7534,22 +6766,18 @@ impl App {
             self.dialog_state.job_detail_request.cancel();
         }
         if closing_dialog == Dialog::Ssh {
-            // The live FocusManager copy may hold a typed password the
-            // stored dialog never saw; forget it before dismissal so closing
-            // the box never leaves a credential behind.
+            // Forget any password held only by the live FocusManager copy.
             self.focus_manager
                 .with_dialog_mut::<crate::components::dialogs::ssh::SshDialog, _>(
                     crate::components::component::DialogType::Ssh,
                     |live| live.clear_secret(),
                 );
-            // Cancelling the repos panel's add-host hand-off must not linger
-            // and hijack a later /ssh add.
+            // Do not let a cancelled add-host hand-off hijack a later /ssh add.
             self.repos_state.clear_pending_remote_add();
         }
 
-        // Cancel background tasks and async request state scoped to
-        // the dialog being closed. This ensures stale completions
-        // from in-flight requests are ignored.
+        // Cancel dialog-scoped background tasks and async state so stale
+        // completions are ignored.
         use crate::task_lifecycle::TuiTaskKind;
         match closing_dialog {
             Dialog::Tree => {
@@ -7588,9 +6816,7 @@ impl App {
                         dialog.clear_secret();
                         dialog.operation_id.take()
                     });
-                // The live FocusManager copy may hold typed secrets that the
-                // stored clone never saw; forget both before dismissal so
-                // cancellation leaves no credential behind.
+                // Forget secrets held only by the live FocusManager copy.
                 self.focus_manager
                     .with_dialog_mut::<crate::components::dialogs::connect::ConnectDialog, _>(
                         crate::components::component::DialogType::Connect,
@@ -7620,18 +6846,13 @@ impl App {
                 self.dialog_state.shell_detail_id = None;
             }
             Dialog::Permission => {
-                // Every answer path clears `permission_dialog` before closing,
-                // so anything still mounted here was dismissed without being
-                // answered. Re-queue it: the daemon-side waiter is still
-                // parked on this `perm_id`, and dropping it is how a batch of
-                // approvals left the user with no way to answer any of them.
+                // Anything still mounted here was dismissed unanswered; re-queue
+                // it so the daemon-side waiter on `perm_id` is not stranded.
                 self.requeue_open_permission();
             }
             Dialog::Terminal => {
-                // UI state only: attachment release is owned by
-                // `close_terminal_view` on the explicit Esc path, or by
-                // transport disconnect server-side. Clearing here keeps
-                // every dismissal path truthful without double-detach.
+                // UI state only: attachment release belongs to the explicit Esc
+                // path or server disconnect.
                 self.dialog_state.terminal_detail_handle = None;
             }
             Dialog::RunDetail => {
@@ -7647,10 +6868,7 @@ impl App {
                 self.dialog_state.logs_tail_request.cancel();
             }
             Dialog::TaskSchedule => {
-                // Sheet cancel: the editable prompt text was never
-                // moved, so nothing restores. In-flight prefetch is
-                // dropped; an in-flight create (spawned only by
-                // confirm) is untouched.
+                // Sheet cancel restores nothing and leaves an in-flight create alone.
                 self.task_registry.cancel_kind(TuiTaskKind::Command);
                 self.dialog_state.task_sheet_request.cancel();
                 self.dialog_state
@@ -7660,9 +6878,7 @@ impl App {
                 self.dialog_state.task_schedule_draft = None;
             }
             Dialog::TaskView => {
-                // View close never cancels daemon-owned work: only frontend
-                // refresh/reorder/detail and project-resolution requests are
-                // dropped; the generation bump makes late completions stale.
+                // View close drops only frontend requests; daemon work continues.
                 self.dialog_state
                     .task_view
                     .project_resolution_request
@@ -7680,26 +6896,19 @@ impl App {
                 self.dialog_state.task_view.loading = false;
             }
             Dialog::TriggerSecret => {
-                // One-time bearer is forgotten on close; metadata stays
-                // listable but the secret is never re-readable.
-                // Dropping here zeroes the transient plaintext.
+                // Forget the one-time bearer on close; dropping zeroes the plaintext.
                 self.dialog_state.trigger_secret = None;
                 self.dialog_state.trigger_create_request.cancel();
             }
             Dialog::TeamTokenSecret => {
-                // One-time device credential is forgotten on close;
-                // token metadata stays listable but the plaintext is
-                // never re-readable. Dropping here zeroes the transient
-                // credential.
+                // Forget the one-time device credential on close; dropping
+                // zeroes the plaintext.
                 self.dialog_state.team_token_secret = None;
                 self.dialog_state.team_request.cancel();
             }
             Dialog::WorkspaceDashboard => {
-                // Obsolete modal path (normal Workspace navigation uses
-                // `Route::Workspace`). Finish any pending composer continuation
-                // before aborting the Workspace task, then drop only
-                // Workspace-owned frontend requests; daemon work and generic
-                // `Command` tasks continue.
+                // Finish pending composer continuation, abort the Workspace task,
+                // and drop only Workspace-owned frontend requests.
                 crate::commands::workspace_dashboard::cancel_pending_composer_target(self);
                 self.task_registry.cancel_kind(TuiTaskKind::Workspace);
                 if let Some(dashboard) = self.dialog_state.workspace_dashboard.as_mut() {
@@ -7712,22 +6921,15 @@ impl App {
                 self.chat_panel_project = None;
             }
             Dialog::PolicySelector => {
-                // Drop the seed on every dismissal, not just on commit, so a
-                // cancelled selector can never be re-mounted with a stale
-                // cursor against a policy that has since changed.
+                // Drop the seed on every dismissal so a cancelled selector
+                // cannot be remounted with a stale cursor.
                 self.dialog_state.policy_selector = None;
             }
             Dialog::Queue => {
-                // A delete still in flight when the box closes must not mutate
-                // anything afterwards. `cancel` bumps the request id, so the
-                // late completion fails `finish`/`fail` and is dropped whole —
-                // no projection write, no toast, no selection change.
+                // A delete in flight when the box closes is dropped whole.
                 self.dialog_state.queue_delete_request.cancel();
-                // Same for the three authoring mutations. Cancelling them
-                // is also what discharges acceptance criterion "closing the box
-                // with unsaved text adds nothing and edits nothing" — the box
-                // itself is dropped, so the compose buffer goes with it, and
-                // these three cancel whatever was in flight before that.
+                // Cancelling the authoring mutations drops the compose buffer and
+                // any in-flight work.
                 self.dialog_state.queue_add_request.cancel();
                 self.dialog_state.queue_edit_request.cancel();
                 self.dialog_state.queue_reorder_request.cancel();
@@ -7743,8 +6945,7 @@ impl App {
         } else {
             self.ui_state.dialog = Dialog::None;
         }
-        // Project picker teardown: clear the picker state so stale
-        // completions are dropped at apply time.
+        // Clear picker state so stale completions are dropped at apply time.
         if self
             .dialog_state
             .project_picker
@@ -7753,18 +6954,12 @@ impl App {
         {
             self.dialog_state.project_picker = None;
         }
-        // The unmounted component is handed back so a caller that is *moving*
-        // a box rather than discarding it — the panel docking gesture — can
-        // adopt it into the side column. Every other caller drops it, exactly
-        // as before; returning it costs one `Option` and changes no lifetime.
+        // Return the unmounted component so a docking caller can adopt it.
         popped
     }
 
-    /// Handle key events while the project picker dialog is open.
-    /// The picker is a bounded, modal dialog driven by its own phase
-    /// machine. Commit actions (open, focus, register) go through the
-    /// normal `TuiCommand` path; navigation is local to the picker
-    /// state.
+    /// Handle key events for the modal project picker; commit actions use
+    /// `TuiCommand` and navigation stays local.
     pub(crate) fn handle_workspace_picker_key(&mut self, key: KeyEvent) {
         self.handle_project_picker_key(key);
     }
@@ -7772,8 +6967,7 @@ impl App {
     fn handle_project_picker_key(&mut self, key: KeyEvent) {
         use crate::app::state::PickerPhase;
 
-        // Extract the current phase so we can release the borrow
-        // before calling the per-phase handlers (which need &mut self).
+        // Extract the phase to release the borrow before &mut self handlers.
         let phase = match self.dialog_state.project_picker.as_ref() {
             Some(p) => p.phase.clone(),
             None => {
@@ -8049,8 +7243,7 @@ impl App {
         };
 
         if !picker.transport_local {
-            // Remote context: cannot register raw paths. Bounce back
-            // to catalog with an error.
+            // Remote context cannot register raw paths; return to catalog.
             picker.last_error =
                 Some("Raw path registration requires a local TUI context".to_string());
             picker.phase = crate::app::state::PickerPhase::Error;
@@ -8107,7 +7300,6 @@ impl App {
             return;
         }
 
-        // Collect the selection from the picker before mutating it.
         let snapshot = match self.dialog_state.project_picker.as_ref() {
             Some(p) => {
                 let filtered = p.filtered_indices(&self.project_catalog.entries);
@@ -8125,7 +7317,6 @@ impl App {
             None => return,
         };
 
-        // Now begin the request generation on the picker state.
         let (request_id, picker_request_id) = match self.dialog_state.project_picker.as_mut() {
             Some(p) => {
                 let rid = p.begin_request();
@@ -8146,7 +7337,6 @@ impl App {
             );
         }
 
-        // Pin the project_id; phase will be advanced by the apply.
         if let Some(picker) = self.dialog_state.project_picker.as_mut() {
             picker.pinned_project_id = Some(project_id);
             picker.phase = PickerPhase::Catalog;
@@ -8154,8 +7344,6 @@ impl App {
     }
 
     fn commit_picker_workspace_selection(&mut self) {
-        // Collect everything we need from the picker before opening
-        // it mutably.
         let snapshot = match self.dialog_state.project_picker.as_ref() {
             Some(p) => {
                 let project_id = p.pinned_project_id.clone();
@@ -8197,7 +7385,6 @@ impl App {
             workspace_root,
         );
 
-        // Start session list for the active tab.
         if let Some(tab_id) = self.project_tabs.active_tab_id().cloned() {
             if let Some(tx) = self.tui_cmd_tx.clone() {
                 let _ = send_tui(
@@ -8211,7 +7398,6 @@ impl App {
             }
         }
 
-        // Close the picker.
         self.close_dialog();
     }
 
@@ -8256,9 +7442,7 @@ impl App {
     fn commit_picker_registration_confirm(&mut self) {
         use crate::app::state::PickerPhase;
 
-        // We need the workspace_id captured from the WorkspaceRegistered
-        // completion. Stash it on the picker during the apply. Until
-        // then, we cannot proceed.
+        // Proceed once `WorkspaceRegistered` supplies the workspace id.
         if let Some(picker) = self.dialog_state.project_picker.as_mut() {
             picker.last_error = Some("Checkout registration must complete first".to_string());
             picker.phase = PickerPhase::Error;
@@ -8271,8 +7455,7 @@ impl App {
         }
     }
 
-    /// Toggle the scope on the painted dialog and mirror it back; the
-    /// App-owned field alone repaints nothing.
+    /// Toggle the scope on the painted dialog and mirror it back.
     fn toggle_session_scope(&mut self) {
         let scope = match self
             .focus_manager
@@ -8323,13 +7506,8 @@ impl App {
         self.session_state.context_tokens = 0;
     }
 
-    /// Start a brand-new session (Ctrl+N, `/new`).
-    ///
-    /// The old path created a durable row immediately so `/models` and
-    /// `/sessions` had something to bind to. That is what filled the catalog
-    /// with empty "Untitled" rows: every launch and every `Ctrl+N` wrote one
-    /// before the user had typed anything. The draft state below answers those
-    /// surfaces without a row, and the first prompt creates the session.
+    /// Start a brand-new session (Ctrl+N, `/new`) in draft state; the first
+    /// prompt creates the durable row.
     pub(crate) fn new_session(&mut self) {
         if let Some(config_watcher) = self.config_watcher.as_ref() {
             if let Ok(config) = config_watcher.reload_now() {
@@ -8347,24 +7525,15 @@ impl App {
         self.begin_draft_session();
         self.prompt_state.pending_send = false;
         self.ui_state.routes.navigate_to(Route::Home);
-        // A fresh session is a draft now: say what the next key does, since
-        // no row and no system message appear until the first prompt.
+        // A fresh session is a draft; say what the next key does.
         self.show_short_or_info(
             crate::components::dialogs::info::InfoType::Usage,
             vec!["New session — the first prompt creates it".to_string()],
         );
     }
 
-    /// Enter the pre-session draft state: the tab has a project and a
-    /// workspace, but no durable session row.
-    ///
-    /// This is the one reset behind a fresh launch, `Ctrl+N` and `/new`. A
-    /// session is born from the first prompt (the lazy path in
-    /// `prompt.rs`), so an untouched launch leaves no "Untitled" row behind.
-    /// The tab keeps its project/workspace binding, which is what the create
-    /// request needs; the session-scoped surfaces answer for the draft state
-    /// instead of going dark (`/models` records on the tab, `/sessions` says
-    /// there is none yet).
+    /// Enter the pre-session draft state: the tab keeps its project/workspace
+    /// binding but has no durable session row until the first prompt.
     pub fn begin_draft_session(&mut self) {
         self.reset_session_event_stream_state();
         self.invalidate_pending_session_submit(false);
@@ -8391,25 +7560,14 @@ impl App {
         }
     }
 
-    /// Hide or show the panel buffer (`Ctrl+B`).
-    ///
-    /// Thin delegation: the behaviour lives in
-    /// `commands::panels::toggle_selected_pane`, which is scoped to the
-    /// *selected* pane rather than to a right-hand column, so a left or
-    /// bottom placement is closed by the same key without this method growing
-    /// a branch per side.
+    /// Hide or show the panel buffer (`Ctrl+B`); delegates to
+    /// `commands::panels::toggle_selected_pane`.
     fn toggle_sidebar(&mut self) {
         crate::commands::panels::toggle_selected_pane(self);
     }
 
-    /// Handle `/theme [list|use <name>|reload|diagnostics]`. With no arguments,
-    /// opens the theme picker dialog. `list` prints a toast of available
-    /// themes. `use <name>` applies the named theme and persists the choice.
-    /// `reload` rebuilds the registry from disk. `diagnostics` reports any
-    /// non-fatal validation warnings.
-    ///
-    /// `argument` is the argument the user typed after the command
-    /// spelling — the dispatcher already removed `/theme` and its aliases.
+    /// Handle `/theme [list|use <name>|reload|diagnostics]`; `argument` is the
+    /// text after the command spelling.
     pub(crate) fn handle_theme_command(&mut self, argument: &str) {
         self.ui_state.command_mode = false;
         let arg = argument;
@@ -8466,9 +7624,7 @@ impl App {
                 }
             }
             "reload" => {
-                // Re-resolve by id, not by display name: the registry is
-                // keyed by id and the display name is not guaranteed to
-                // normalize back to it.
+                // Re-resolve by id: the registry is keyed by id, not display name.
                 let current = self.ui_state.theme.id.clone();
                 let config = codegg::config::schema::Config::load_or_default();
                 let new_registry = std::sync::Arc::new(
@@ -8476,8 +7632,7 @@ impl App {
                 );
                 self.theme_registry = new_registry;
                 if !self.apply_theme(&current) {
-                    // The current theme disappeared; fall back to the
-                    // default theme id (Cyber Red).
+                    // The current theme disappeared; fall back to the default.
                     self.apply_theme(codegg::theme::registry::DEFAULT_THEME_ID);
                 }
             }
@@ -8508,7 +7663,6 @@ impl App {
                 }
             }
             other => {
-                // If the argument looks like a theme name, apply it directly.
                 if self.apply_theme(other) {
                     self.persist_theme_selection(other);
                 } else {
@@ -8526,9 +7680,7 @@ impl App {
 
     fn toggle_reasoning(&mut self) {
         if let Some(idx) = self.messages_state.messages.sel_msg {
-            // Keyboard twin of the click affordance: the same queued row is
-            // opened for review, and only falls through to disclosure when it
-            // is not waiting on anything.
+            // Open a queued row for review; otherwise fall through to disclosure.
             if self.open_pending_permission_for_message(idx) {
                 return;
             }
@@ -8538,15 +7690,8 @@ impl App {
         }
     }
 
-    /// Expand every tool call and every reasoning block in the transcript,
-    /// or collapse every one of them.
-    ///
-    /// The disclosure state is per part, so this is the only gesture that can
-    /// open the whole transcript at once. Model prose is not a disclosure and
-    /// is not touched: it is never collapsed, so there is nothing to expand.
-    ///
-    /// The changed per-part state is visible in the buffer, so no separate
-    /// announcement is needed.
+    /// Expand or collapse every tool call and reasoning block; model prose is
+    /// not a disclosure and is untouched.
     pub(crate) fn expand_all_disclosures(&mut self) {
         let expand = self.messages_state.messages.any_disclosure_collapsed();
         self.messages_state
@@ -8616,10 +7761,8 @@ impl App {
             });
     }
 
-    /// Send a TTS speak request to the daemon's `NotificationRouter` via
-    /// the `CoreClient`. Used in `RemoteCore` mode where the local TUI
-    /// has no audio output. The daemon's `AudioArbiter` (if enabled)
-    /// will pick the event up and speak it.
+    /// Send a TTS speak request to the daemon in `RemoteCore` mode, where the
+    /// local TUI has no audio output.
     fn send_notification_speak_to_daemon(&mut self, text: String) {
         let Some(client) = self.core_client.clone() else {
             self.messages_state
@@ -8700,7 +7843,6 @@ impl App {
             return;
         }
 
-        // Parse flags from args
         let mut question_parts = Vec::new();
         let mut mode = "narrow-answer".to_string();
         let mut depth = "medium".to_string();
@@ -8747,10 +7889,7 @@ impl App {
         };
 
         let project_dir = self.active_workspace_root().unwrap_or_default();
-        // Built here rather than inside the spawned task so the search-runtime
-        // attachment is a method the tests can call directly — asserting on
-        // `ResearchService` alone would pass even if this handler stopped
-        // passing the runtime along.
+        // Build here so tests can call the search-runtime attachment directly.
         let service = self.research_service(project_dir);
 
         self.task_registry
@@ -8840,19 +7979,9 @@ impl App {
         let _ = codegg::util::clipboard::copy_to_clipboard(&text);
     }
 
-    /// Copy the composer's held selection to the system clipboard.
-    ///
-    /// ADR-0042 part 7: the gesture is `space` and then `y` in the help box
-    /// the chord opened. The box **returns** the message and the app performs
-    /// the copy, because the focused component is a clone of the dialog and a
-    /// clone cannot reach the composer.
-    ///
-    /// Successful copy and an empty selection are silent: the selection is
-    /// already visible, and a toast would echo a direct user action. Clipboard
-    /// failures remain explicit without copying the selected text into logs.
-    ///
-    /// The selection survives the copy: it is a read, and a user who copies
-    /// and then deletes wants the same range both times.
+    /// Copy the composer's held selection to the clipboard (ADR-0042). The
+    /// selection survives the copy; empty and successful copies are silent, and
+    /// clipboard failures never log the selected text.
     fn copy_composer_selection(&mut self) {
         let Some(text) = self.prompt_state.prompt.selected_text() else {
             return;
@@ -8898,10 +8027,8 @@ impl App {
     }
 
     pub(crate) fn open_connect_dialog(&mut self) {
-        // Provider-neutral `/connect`: the dialog opens in a short loading
-        // state and populates from the daemon-owned setup catalog. The TUI
-        // never hard-codes an Eggpool-only provider list and never falls
-        // back to one on load failure.
+        // Provider-neutral `/connect`: populate from the daemon setup catalog
+        // and never hard-code or fall back to an Eggpool-only list.
         let connect_dialog = crate::components::dialogs::connect::ConnectDialog::new_loading(
             Arc::clone(&self.ui_state.theme),
         );
@@ -8965,11 +8092,8 @@ impl App {
     fn open_connection_rotation_dialog(&mut self, connection_id: String, expected_revision: u64) {
         use crate::components::dialogs::connect::ProviderInfo;
 
-        // The dialog is built from the connection being rotated, not from a
-        // hardcoded provider. `other:opencode_go` is the canonical
-        // provider_kind for OpenCode Go, so a fixed "eggpool" entry left the
-        // dialog asking an OpenCode Go user to rotate an Eggpool credential —
-        // right action, wrong subject, and no way to tell from the prompt.
+        // Build the dialog from the connection being rotated, not a hardcoded
+        // provider.
         let (provider_id, provider_name) = self
             .dialog_state
             .connection_selection_dialog
@@ -8986,9 +8110,7 @@ impl App {
                 (id.to_string(), connection.display_name.clone())
             })
             .unwrap_or_else(|| {
-                // No summary to name it from (a rotation opened before the list
-                // loaded). The id is what the probe path uses, so falling back
-                // to the built-in alias still routes; only the label is generic.
+                // Fall back to the built-in alias; the probe still routes by id.
                 ("eggpool".to_string(), "provider".to_string())
             });
         let providers = vec![ProviderInfo::api_key(
@@ -9006,10 +8128,8 @@ impl App {
         self.open_dialog(Dialog::Connect);
     }
 
-    /// Provider Connections Milestone 3: open the connection selection
-    /// dialog. The dialog is session-scoped and reads the current
-    /// selection before showing choices, so the user sees what they have
-    /// now and what they can change it to.
+    /// Open the session-scoped connection selection dialog after reading the
+    /// current selection.
     pub(crate) fn open_connection_selection_dialog(&mut self) {
         let Some(session_id) = self
             .session_state
@@ -9031,8 +8151,7 @@ impl App {
             ),
         );
         self.open_dialog(Dialog::ConnectionSelection);
-        // Trigger an initial selection fetch so the dialog renders with
-        // current state.
+        // Trigger an initial selection fetch.
         let tx = self.tui_cmd_tx.clone();
         if let Some(tx) = tx {
             let _ = send_tui(
@@ -9128,9 +8247,8 @@ impl App {
             ProviderConnectionScope, ProviderOAuthFlowDto, SecretInput,
         };
 
-        // Read the live FocusManager-owned dialog when present; the
-        // DialogState clone is stale for user-typed input. Fall back to the
-        // stored clone only when no live component is mounted (tests).
+        // Read the live FocusManager dialog when present; fall back to the stored
+        // clone only when none is mounted (tests).
         let live_snapshot = self
             .focus_manager
             .with_dialog::<crate::components::dialogs::connect::ConnectDialog, _>(
@@ -9185,7 +8303,6 @@ impl App {
         if step != ConnectStep::Review && rotation_target.is_none() {
             return;
         }
-        // Rotation keeps the existing masked-credential editor path.
         if let Some((connection_id, expected_revision)) = rotation_target.clone() {
             let Ok(api_key) = SecretInput::new(api_key_text.clone()) else {
                 let message = "Credential is invalid".to_string();
@@ -9426,8 +8543,6 @@ impl App {
             return;
         }
         // Build the provider-neutral create request from the typed form.
-        // Fixed providers send no endpoint material; proxy presets send
-        // host/port/TLS; required/optional forms send the endpoint input.
         let form_kind = entry.form_kind();
         let (endpoint, port, tls_policy_opt) = match form_kind {
             ConnectFormKind::EggpoolProxy => {
@@ -9477,8 +8592,7 @@ impl App {
             }
             ConnectFormKind::Fixed => (None, None, None),
         };
-        // The admitted credential kind is pinned by the catalog entry; a
-        // stale toggle cannot smuggle bearer into an ApiKeyOnly provider.
+        // The catalog entry pins the credential kind.
         if entry.needs_credential_choice() {
             let kind_label = match credential_kind {
                 codegg_protocol::provider::ProviderCredentialKind::ApiKey => "api_key",
@@ -9500,9 +8614,7 @@ impl App {
                     codegg_protocol::provider::ProviderCredentialKind::Bearer => "Bearer token",
                     codegg_protocol::provider::ProviderCredentialKind::ApiKey => "API key",
                 };
-                // `SecretInput::new` rejects control characters, so a value
-                // carrying a stray line break lands here. Name that cause
-                // instead of implying the credential itself was rejected.
+                // `SecretInput::new` rejects control characters; name that cause.
                 let message = format!(
                     "{label} is invalid — remove any line breaks (a pasted key often \
                      carries a trailing newline)"
@@ -9613,9 +8725,7 @@ impl App {
     }
 
     fn update_completions(&mut self) {
-        // The composer's text is borrowed: the completion path runs on every
-        // keystroke, and it cloned the whole buffer to look at the text
-        // before the caret.
+        // Borrow the composer text; this path runs on every keystroke.
         let text = self.prompt_state.prompt.text();
         let cursor = self.prompt_state.prompt.cursor_pos();
         let before_cursor = &text[..cursor];
@@ -9638,17 +8748,9 @@ impl App {
             }
         }
 
-        // `@` means two different things depending on where the composer is
-        // pointed. Against the agent session it is an agent/file trigger, and
-        // Enter accepts the highlighted completion. Against project chat it
-        // is a *mention*: there is no agent to invoke in a chat message, so
-        // opening the popup would put an agent picker over a conversation and
-        // — because the completion layer claims Enter first — make Enter
-        // insert an agent name instead of sending the message.
-        //
-        // That is not hypothetical: `r` on a selected message seeds the
-        // composer with `@author `, so every reply started by pressing one
-        // key would have had its Enter eaten.
+        // `@` is an agent/file trigger in the agent session but a mention in
+        // project chat; opening the completion popup there would claim Enter
+        // and prevent sending the message.
         let chat_target = self.input_target() == crate::panels::InputTarget::Chat;
         if !chat_target {
             if let Some(pos) = before_cursor.rfind('@') {
@@ -9903,10 +9005,8 @@ impl App {
             }
         }
 
-        // A form that declares an argument source takes values the catalog
-        // cannot list, so a filter that matches no child is a *name*, not a
-        // miss. Without this, adding a `new` child to `/worktree` would make
-        // every worktree name read as unresolved and Enter would do nothing.
+        // A form declaring an argument source takes values the catalog cannot
+        // list, so a filter matching no child is a name, not a miss.
         if !filter.is_empty() && !current.children.is_empty() && current.argument_source.is_none() {
             let needle = filter.to_ascii_lowercase();
             unresolved = !current.children.iter().any(|node| {
@@ -9940,9 +9040,7 @@ impl App {
         }
     }
 
-    /// Whether the slash level the composer sits on declares an argument
-    /// source (ADR-0077). The level's node carries the declaration; the
-    /// values behind it are the frontend's to read.
+    /// Whether the slash level declares an argument source (ADR-0077).
     pub(crate) fn slash_level_declares_argument_source(&self) -> bool {
         self.slash_level()
             .current
@@ -9979,9 +9077,7 @@ impl App {
         let Some(picker) = self.dialog_state.worktree_picker.as_ref() else {
             return Vec::new();
         };
-        // The level's own filter applies to a value row exactly as it applies
-        // to a subcommand row: a list that ignored what the user typed would
-        // offer every worktree while they were naming one.
+        // Apply the level's filter to value rows as well as subcommand rows.
         let needle = self.slash_level().filter.to_ascii_lowercase();
         picker
             .rows
@@ -10037,10 +9133,8 @@ impl App {
         use crate::components::completion_overlay::CompletionItem;
         match self.prompt_state.completion_type {
             CompletionType::Slash => {
-                // The form's own subcommands first, then one row per value a
-                // declared argument source offers. Both are rows of the same
-                // list, so `j`/`k`, the selection index and the hit test
-                // cannot disagree about which row is where.
+                // Subcommands first, then declared argument-source values, all
+                // in one row list shared by navigation and hit testing.
                 let mut rows: Vec<CompletionItem> = self
                     .slash_candidate_nodes()
                     .into_iter()
@@ -10128,9 +9222,8 @@ impl App {
             return;
         }
         let candidates = self.slash_candidate_nodes();
-        // A row from a declared argument source is a *value*, not a path
-        // level: it sits after the form's own subcommands, and selecting it
-        // runs the form with the row's name as the argument.
+        // A declared-source row is a value: selecting it runs the form with its
+        // name as the argument.
         if self.slash_level_declares_argument_source()
             && self.prompt_state.completion_sel >= candidates.len()
         {
@@ -10150,9 +9243,8 @@ impl App {
             self.finish_slash_resolution(&query);
             return;
         }
-        // An exact spelling is that command, even when a second identity
-        // shares its prefix. Selecting the node is all this arm does: the
-        // group-versus-form decision below still decides narrow or run.
+        // An exact spelling selects that command; the group-versus-form decision
+        // below still decides narrow or run.
         let exact = exact_slash_candidate(&level.filter, &candidates);
         if exact.is_none() && !level.filter.is_empty() && candidates.len() > 1 {
             return;
@@ -10173,8 +9265,7 @@ impl App {
             return;
         }
 
-        // Complete a unique partial match (or the highlighted row at an
-        // unfiltered level) before resolving and dispatching its form.
+        // Complete a unique partial match before dispatching its form.
         self.complete_slash_candidate(node, false);
         if !self.ui_state.command_mode {
             self.prompt_state.show_completions = false;
@@ -10184,11 +9275,8 @@ impl App {
         self.finish_slash_resolution(&query);
     }
 
-    /// Run a form with a value its declared source supplied.
-    ///
-    /// The value is fed through the same resolver every typed spelling goes
-    /// through, so a row and the typed name reach the daemon identically and
-    /// there is no second dispatch path to keep in step.
+    /// Run a form with a value from its declared source, through the same
+    /// resolver as a typed spelling.
     fn run_sourced_argument(&mut self, name: &str) {
         let Some(level) = self.slash_level().current else {
             return;
@@ -10225,8 +9313,7 @@ impl App {
 
         if argument_required && argument.trim().is_empty() {
             self.add_assistant_text(format!("accepted args: {argument_hint}"));
-            // The hint asks for an argument, so nothing may sit over the
-            // composer while the user types it.
+            // The hint asks for an argument; keep the composer unobstructed.
             self.prompt_state.show_completions = false;
             return;
         }
@@ -10351,9 +9438,7 @@ impl App {
         self.set_session_with_workspace_root(sess, None);
     }
 
-    /// Bind a session and, when supplied, its daemon-resolved workspace root
-    /// in one synchronous state transition. The root is a locator from the
-    /// authorized session binding, never one inferred from a display path.
+    /// Bind a session and its daemon-resolved workspace root in one transition.
     pub fn set_session_with_workspace_root(
         &mut self,
         sess: Session,
@@ -10379,8 +9464,7 @@ impl App {
                 self.messages_state.messages.clear();
             }
             self.change_review_state.reject();
-            // A durable selection belongs to the session that reported it;
-            // switching sessions must not let it overwrite the next session.
+            // A durable selection belongs to the session that reported it.
             self.agent_state.durable_selection = None;
             self.session_state.active_turn_id = None;
             self.session_state.failed_turn_id = None;
@@ -10394,7 +9478,6 @@ impl App {
             Some(sess.project_id.clone())
         };
         let workspace_id = sess.workspace_id.clone();
-        // Captured before `sess` is moved; see the adoption logic below.
         let session_has_own_selection = !sess
             .selected_model_id
             .as_deref()
@@ -10404,17 +9487,13 @@ impl App {
         self.session_state.session = Some(sess);
         self.ensure_session_event_stream(&sess_id);
         self.load_human_shell_promotions(sess_id.clone());
-        // M002a: the queue projection is session-scoped, so it reloads on the
-        // same session-change edge as the promotion projection.
+        // The queue projection is session-scoped; reload it on session change.
         self.load_user_prompt_queue(sess_id.clone());
         self.ui_state
             .routes
             .navigate_to(Route::Session(sess_id.clone()));
-        // Mirror the selected session into the active tab. This keeps
-        // the active-tab accessor in sync with the legacy single-
-        // project surface so picker/navigation code can rely
-        // on `active_session_id()` / `active_project_id()` /
-        // `active_workspace_id()` without rewriting the App surface.
+        // Mirror the selected session into the active tab so active-tab
+        // accessors stay in sync.
         let active_tab = self.project_tabs.active_tab_id().cloned();
         if let Some(tab) = self.project_tabs.active_mut() {
             tab.session_id = Some(sess_id.clone());
@@ -10430,10 +9509,8 @@ impl App {
                 tab.workspace_root = Some(std::path::PathBuf::from(session_directory));
             }
         }
-        // Milestone 3: register the now-open session in the routing
-        // registry and invalidate any prior binding for the same id.
-        // This keeps the session_id -> tab_id index consistent with
-        // the heavy view so live events route to the right tab.
+        // Register the open session in the routing registry and invalidate any
+        // prior binding for the same id so live events route to the right tab.
         if let (Some(tab_id), Some(proj_id), Some(ws_id)) = (
             active_tab.as_ref(),
             project_id.as_ref(),
@@ -10462,9 +9539,8 @@ impl App {
                     session_id: sess_id.clone(),
                 },
             );
-            // Fetch the durable session selection on bind.
-            //
-            // The daemon resolves a turn's model from this selection, so
+            // Fetch the durable session selection on bind; the daemon resolves a
+            // turn's model from it.
 
             let _ = send_tui(
                 tx,
@@ -10474,17 +9550,8 @@ impl App {
                     preference: None,
                 },
             );
-            // Adopt a model chosen *before* this session existed.
-            //
-            // A tab restored from the manifest, or a brand-new one, starts
-            // with `session_id: null`, so a `/model` choice made at that
-            // point has no durable row to write and is correctly a no-op
-            // at commit time. Without this the choice would survive only
-            // in the tab/preference and the first turn would fall back to
-            // the daemon's default — the same divergence, one step later.
-            //
-            // Gated on the session having no selection of its own, so an
-            // already-populated session is never overwritten on restore.
+            // Adopt a model chosen before this session existed, only when the
+            // session has no selection of its own.
             if !session_has_own_selection {
                 let pending = self.active_model().trim().to_string();
                 if !pending.is_empty() {
@@ -10496,13 +9563,11 @@ impl App {
         }
         self.ensure_current_model_capability();
 
-        // Refresh sidebar git status for the new project so render
-        // never blocks on git probing.
+        // Refresh sidebar git status so render never blocks on git probing.
         crate::commands::git_sidebar::start_refresh_git_sidebar(self);
 
-        // Refresh collaborator presence for the newly
-        // bound project. Keyed by project_id so rapid switches cannot
-        // leak the previous project's collaborators.
+        // Refresh collaborator presence, keyed by project_id so rapid switches
+        // cannot leak the previous project's collaborators.
         if let Some(pid) = project_id.clone() {
             if self.presence.needs_refresh(&pid) {
                 crate::commands::presence::start_refresh_presence(
@@ -10513,21 +9578,13 @@ impl App {
             }
         }
 
-        // Milestone 4: persist the new session binding.
+        // Persist the new session binding.
         self.schedule_manifest_save();
         crate::commands::primary_projection::bind_active_session(self);
     }
 
-    // -----------------------------------------------------------------
-    // Active-tab accessors (Multi-Project TUI milestone 1 seam)
-    //
-    // These read through `project_tabs.active_tab()` so picker /
-    // navigation work does not need to rewrite the App
-    // surface. While the compatibility tab is active, the tab
-    // mirrors the legacy `session_state` / `agent_state` fields, so
-    // these accessors return values consistent with the legacy
-    // single-project behavior.
-    // -----------------------------------------------------------------
+    // Active-tab accessors read through `project_tabs.active_tab()`; while the
+    // compatibility tab is active it mirrors the legacy state fields.
 
     /// The active project tab, if any.
     pub fn active_tab(&self) -> Option<&crate::app::state::ProjectTabState> {
@@ -10553,26 +9610,10 @@ impl App {
             .and_then(|t| t.project_id.as_deref())
     }
 
-    /// Where the bottom composer delivers its text on Enter.
-    ///
-    /// Derived from the panel host on every read so the `[BUILD]`/`[CHAT]`
-    /// badge in the composer and the key that actually dispatches the send
-    /// can never disagree — the failure mode this badge exists to prevent
-    /// is a prompt silently landing in the team chat.
-    ///
-    /// An armed chat seed outranks panel focus. Pressing `r` in the chat
-    /// panel is an explicit "this is a reply to *that* message"; if focus
-    /// then moved to the session panel, honouring focus would turn the
-    /// pre-filled `@name ` into an agent prompt. The badge shows `[CHAT]`
-    /// for exactly as long as the seed is armed, so what the composer will
-    /// do stays visible, and cancelling restores focus-derived targeting.
-    /// Whether the composer should refuse an un-prefixed character.
-    ///
-    /// True only while the editor owns the main buffer: the editor has taken
-    /// the place of the LLM transcript, so a bare character means "start a
-    /// command", not "send this to the model". Scoped narrowly on purpose —
-    /// a focused side panel is a *different* destination with its own
-    /// composer, and chat is a conversation, so both stay freely typeable.
+    /// Where the bottom composer delivers its text on Enter; an armed chat seed
+    /// outranks panel focus.
+    /// Whether the composer should refuse an un-prefixed character. True only
+    /// while the editor owns the main buffer.
     pub(crate) fn composer_refuses_bare_text(&self) -> bool {
         matches!(self.ui_state.routes.current(), crate::route::Route::Editor)
             && !self.editor_state.buffer_focused(self.ui_state.input_mode)
@@ -10585,14 +9626,8 @@ impl App {
         self.panel_host.input_target()
     }
 
-    /// The composer badge naming the surface that currently has the keyboard.
-    ///
-    /// The selected surface answers which panel receives typing without
-    /// duplicating the keyboard-focus badge.
-    ///
-    /// An armed chat seed outranks panel focus for the same reason it does in
-    /// [`input_target`](Self::input_target): the seed is the more specific
-    /// statement of intent.
+    /// The composer badge naming the surface that has the keyboard; an armed
+    /// chat seed outranks panel focus.
     pub fn composer_destination_title(&self) -> &'static str {
         if self.prompt_state.chat_seed.is_some() {
             return crate::panels::SidePanelId::Chat.title();
@@ -10600,35 +9635,15 @@ impl App {
         self.panel_host.destination_title()
     }
 
-    /// Whether the open terminal **box** is the current keyboard destination.
-    ///
-    /// The box is modal: while it is up with a mounted handle, its state *is*
-    /// the mode, whatever the composer thinks. This is deliberately weaker than
-    /// [`Self::terminal_box_owns_keyboard`] — that one asks whether the box is
-    /// consuming keys **as input for the process** (`TerminalFocus::Focused`),
-    /// which is the narrower question the docking gesture asks; this one asks
-    /// whether the box is where keys go at all, which is true in viewing mode
-    /// too. Reporting needs the wider one, because after `Esc` the box still has
-    /// the keyboard and the composer's private mode has nothing to say about it.
+    /// Whether the open terminal box is the current keyboard destination,
+    /// including viewing mode after `Esc`.
     pub fn terminal_box_has_keyboard(&self) -> bool {
         self.focus_manager.active_dialog_type() == DialogType::Terminal
             && self.dialog_state.terminal_detail_handle.is_some()
     }
 
-    /// Whether the open terminal box is holding the keyboard **for the
-    /// process**.
-    ///
-    /// Two independent facts, not one: the box must be the active dialog
-    /// (a terminal behind another dialog is not receiving keystrokes, whatever
-    /// its `TerminalFocus` says), and that handle must actually be focused in
-    /// the controller (`Esc` drops the keyboard to the reader while the box
-    /// stays open).
-    ///
-    /// The docking gesture in [`App::on_key`] and [`Self::composer_input_mode`]
-    /// both ask this rather than each re-deriving it. The panel host has the
-    /// mirror-image rule for the docked surface — a focused panel whose
-    /// `claims_insert_keys` holds — and those two together are what
-    /// `composer_input_mode` resolves over.
+    /// Whether the open terminal box is active and focused for the process;
+    /// `Esc` drops the keyboard to the reader while the box stays open.
     pub fn terminal_box_owns_keyboard(&self) -> bool {
         self.terminal_box_has_keyboard()
             && self
@@ -10638,44 +9653,10 @@ impl App {
                 .is_some_and(|handle| self.interactive_terminals.is_focused(handle))
     }
 
-    /// The input mode the user is **actually** in, for everything that reports
-    /// it rather than enforces it.
-    ///
-    /// `ui_state.input_mode` is the composer's own mode, and it is the wrong
-    /// answer whenever the keyboard is somewhere else — which is most of the
-    /// time. `focus_panel` forces it to `Normal` whenever a panel takes focus
-    /// and `blur_panel` restores the parked mode, so a terminal panel holding a
-    /// live PTY in Insert reported `Normal` for as long as the user typed into
-    /// it. The composer badge read that raw field, so a user with the keyboard
-    /// in a shell watched `[NOR]` above the input — and the terminal panel's own
-    /// Insert hint branch was unreachable dead code, because the same field is
-    /// what it branched on.
-    ///
-    /// Resolution order, each half a seam key routing already reads rather than
-    /// a third definition of its own:
-    ///
-    /// 1. **The terminal box, either way.** A modal surface owns the keyboard,
-    ///    so it reports `Insert` while `TerminalFocus::Focused` and `Normal`
-    ///    after `Esc`. This half is why the composer's private mode cannot be
-    ///    the fallback here: the box never touches it, so it is still whatever
-    ///    it was before the box opened.
-    /// 2. **A focused panel that claims Insert** → `Insert`.
-    /// 3. **Otherwise `ui_state.input_mode`**, which is authoritative for every
-    ///    case where the composer really does have the keyboard. A panel that
-    ///    *declines* the Insert claim has genuinely handed the keys back, and
-    ///    `focus_panel` already parked the composer at `Normal` — reporting
-    ///    Insert there would be the same lie in the other direction.
-    ///
-    /// That is the same shape as [`Self::composer_destination_title`] and as
-    /// the editor route's `buffer_focused(input_mode)` badge, so this is the
-    /// third instance of one rule rather than a new mechanism.
-    ///
-    /// A pure read. It takes `&mut self` only because
-    /// `panel_claims_insert_keys` has to build a `PanelCtx`, whose grants are
-    /// `&mut`; **it writes nothing.** The frame must never be able to move the
-    /// keyboard by describing it — a badge that forced `input_mode` to match
-    /// what it displays would turn the state it reported into the state it
-    /// caused.
+    /// The input mode the user is actually in, for reporting rather than
+    /// enforcing. Resolution: terminal box (`Insert` while focused, `Normal`
+    /// after `Esc`), focused panel claiming Insert, otherwise
+    /// `ui_state.input_mode`. Pure read; it never moves the keyboard.
     pub fn composer_input_mode(&mut self) -> InputMode {
         if self.terminal_box_has_keyboard() {
             return if self.terminal_box_owns_keyboard() {
@@ -10690,19 +9671,8 @@ impl App {
         self.ui_state.input_mode
     }
 
-    /// Keep the composer's surface-local mode in step with the app.
-    ///
-    /// The composer holds a mode the app has no word for — Helix's select
-    /// mode — so the app pushes its own half (Insert or Normal) and the
-    /// composer's half survives the push. The push happens at **key
-    /// dispatch**, because the rule that decides what a movement means has
-    /// to hold when the key is dispatched and not a frame later.
-    ///
-    /// A composer that does **not** hold the keyboard has no mode of its
-    /// own to report: the badge describes the surface that holds the
-    /// keyboard, and a select mode left behind by a surface the reader has
-    /// left would be a mode the reader never chose. So the select mode ends
-    /// with the keyboard.
+    /// Keep the composer's surface-local mode in step with the app at key
+    /// dispatch; the composer's select mode ends with the keyboard.
     fn sync_composer_mode(&mut self) {
         if !self.composer_holds_keyboard() {
             self.prompt_state.prompt.leave_select_mode();
@@ -10712,28 +9682,15 @@ impl App {
         self.prompt_state.prompt.set_app_mode(mode);
     }
 
-    /// Park the composer at Normal, dropping any select mode it held.
-    ///
-    /// A panel is a Normal-mode surface, so a panel taking the keyboard
-    /// parks the composer at Normal — and the composer's own select mode
-    /// ends with it, because a composer that comes back from a panel must
-    /// not be holding a select mode the reader never left.
-    ///
-    /// The park is the seam the panel focus already owns, so the mouse
-    /// route and the keyboard route cannot leave the composer in different
-    /// modes.
+    /// Park the composer at Normal and drop any select mode; shared by the
+    /// mouse and keyboard focus routes.
     pub(crate) fn park_composer_at_normal(&mut self) {
         self.ui_state.input_mode = InputMode::Normal;
         self.prompt_state.prompt.leave_select_mode();
     }
 
-    /// Whether the focused side panel owns the keyboard right now.
-    ///
-    /// This is the exact condition `App::on_key` uses to decide whether the
-    /// panel is consulted before the composer. It lives here so the key chain
-    /// and the composer's cursor rules read one derivation instead of two
-    /// copies of the same panel rule — a second copy is where a drift would
-    /// start.
+    /// Whether the focused side panel owns the keyboard; shared by `App::on_key`
+    /// and the composer's cursor rules.
     pub(crate) fn panel_owns_keyboard(&mut self) -> bool {
         self.panel_host.is_visible_at(self.panel_host.placement())
             && self.panel_host.is_focused()
@@ -10741,38 +9698,10 @@ impl App {
                 || crate::commands::panels::panel_claims_insert_keys(self))
     }
 
-    /// Whether the composer currently holds the keyboard.
-    ///
-    /// A derived fact, in the same shape as [`Self::composer_input_mode`] and
-    /// read from the same seams. It is a function of app state, never a stored
-    /// flag: the composer's old `focused` flag was dead in production
-    /// (`PromptWidget::blur()`'s only caller was a test), and a stored copy of
-    /// this fact is exactly the drift class the mode resolution was written to
-    /// kill.
-    ///
-    /// The order mirrors `App::on_key`'s priority chain — the first surface
-    /// that would consume a key is the surface that owns the keyboard:
-    ///
-    /// 1. **A mounted modal.** `on_key` short-circuits to `handle_dialog_key`
-    ///    while the focus manager is non-empty, so a dialog owns the keyboard
-    ///    outright.
-    /// 2. **A focused side panel.** `on_key` consults the panel before the
-    ///    composer, so a selected panel owns it. This is the "another panel is
-    ///    selected" case, and it is the one the user named: the composer must
-    ///    show no cursor at all while a panel has the keyboard.
-    /// 3. **The timeline overlay.** `on_key` returns to the timeline before it
-    ///    reaches the composer, so the keystrokes are going to the
-    ///    jump-to-message picker and not to the composer.
-    /// 4. **The editor view** — with a document open the composer is not
-    ///    painted and no key reaches it; without one the composer still owns.
-    /// 5. **The focused editor buffer** — `Insert` with a document open.
-    /// 6. **Otherwise the composer owns it.**
-    ///
-    /// The terminal box needs no arm of its own: it is a modal, so arm 1
-    /// already covers it. The overlays that claim only *some* keys — the tasks
-    /// list, the completion popup, the change review — are deliberately not
-    /// here: they let everything they do not claim fall through to the
-    /// composer, so the composer is still where the text goes.
+    /// Whether the composer currently holds the keyboard. Derived, never
+    /// stored. Priority matches `App::on_key`: mounted modal, focused side
+    /// panel, timeline overlay, editor view, focused editor buffer, otherwise
+    /// the composer.
     pub fn composer_holds_keyboard(&mut self) -> bool {
         if !self.focus_manager.is_empty() {
             return false;
@@ -10792,10 +9721,8 @@ impl App {
         !self.editor_buffer_owns_keyboard()
     }
 
-    /// Whether the main composer owns the keyboard in Normal mode right now.
-    ///
-    /// The temporary panel shortcuts apply only here: dialogs, a focused panel,
-    /// the editor buffer and the Workspace view all take their own keys first.
+    /// Whether the main composer owns the keyboard in Normal mode; panel
+    /// shortcuts apply only here.
     fn main_composer_normal_context(&mut self) -> bool {
         !matches!(
             self.ui_state.routes.current(),
@@ -10804,43 +9731,26 @@ impl App {
             && self.composer_input_mode() == InputMode::Normal
     }
 
-    /// Run a composer claim that the key chain has already matched.
-    ///
-    /// The caller has established that the composer holds the keyboard, that
-    /// the resolved mode is Normal, and that this key belongs to the claim
-    /// table. This method decides what the claim *does*.
-    ///
-    /// A **reserved** verb does nothing, and the key is still consumed. That
-    /// is the fallthrough rule: a claimed letter belongs to the composer, so
-    /// it must not become an unrelated app action while its verb is pending.
-    /// The consumption is the behaviour.
-    ///
-    /// `i` must be live, not reserved: it is the composer's only route back to
-    /// Insert mode, so consuming it without behavior would strand the user.
+    /// Run a matched composer claim. A reserved verb does nothing but still
+    /// consumes the key; `i` must stay live as the only route back to Insert.
     fn run_composer_claim(&mut self, claim: &crate::composer_claims::ComposerClaim) {
         use crate::composer_claims::{ClaimStatus, ComposerVerb};
         match claim.status {
             ClaimStatus::Live => {
                 match claim.verb {
                     ComposerVerb::InsertBefore => {
-                        // Helix `i`: insert before the caret. The caret does not
-                        // move — the next character is typed at it — which is
-                        // exactly what the old gesture did.
+                        // Helix `i`: insert before the caret without moving it.
                         self.ui_state.input_mode = InputMode::Insert;
                         debug_log!("composer claim: insert before the caret");
                     }
                     ComposerVerb::InsertAfter => {
-                        // Helix `a`: insert after the caret. The caret moves one
-                        // character forward and the next keystroke lands
-                        // there, so the model only places the caret and the app
-                        // switches to Insert mode.
+                        // Helix `a`: move after the caret and switch to Insert.
                         self.prompt_state.prompt.insert_after();
                         self.ui_state.input_mode = InputMode::Insert;
                         debug_log!("composer claim: insert after the caret");
                     }
                     ComposerVerb::OpenLineBelow => {
-                        // Helix `o`: open the line below and type in it. The
-                        // new line is an ordinary edit, so it is undoable.
+                        // Helix `o`: open a line below and type in it.
                         self.prompt_state.prompt.open_line_below();
                         self.ui_state.input_mode = InputMode::Insert;
                         debug_log!("composer claim: open line below");
@@ -10866,11 +9776,8 @@ impl App {
                         debug_log!("composer claim: word end");
                     }
                     ComposerVerb::LineDown => {
-                        // The composer's vertical motion is a **visual-row**
-                        // motion: the row the caret's byte is drawn on, not a
-                        // newline-separated line of the buffer. The claim
-                        // holds only while the composer's content spans more
-                        // than one row, so there is a row below to move to.
+                        // Vertical motion follows visual rows and applies only
+                        // while the composer spans more than one row.
                         self.prompt_state.prompt.cursor_visual_row_down();
                         debug_log!("composer claim: visual row down");
                     }
@@ -10887,36 +9794,23 @@ impl App {
                         debug_log!("composer claim: select line");
                     }
                     ComposerVerb::DeleteSelection => {
-                        // Deleting with nothing selected is a no-op that still
-                        // consumes the key: the letter is the composer's, so
-                        // it must not become an unrelated app action.
-                        // Deleting with nothing selected is a no-op that still
-                        // consumes the key: the letter is the composer's, so
-                        // it must not become an unrelated app action.
+                        // Deleting with nothing selected is a consuming no-op.
                         self.prompt_state.prompt.delete_selection();
                         debug_log!("composer claim: delete selection");
                     }
                     ComposerVerb::Paste => {
-                        // The composer itself shows pasted text; do not toast a direct-action result.
+                        // The composer shows pasted text; do not toast a direct action.
                         if let Some(text) = codegg::util::clipboard::read_from_clipboard() {
                             if !text.is_empty() {
                                 self.prompt_state.prompt.paste(text);
                             }
                         }
                         debug_log!("composer claim: paste");
-                    } // There is deliberately **no catch-all arm**. The claim
-                      // table is closed, so every verb has a behaviour, and an
-                      // exhaustive match turns "the table and the runner
-                      // disagree" from a runtime warning into a **compile
-                      // error**: a verb added to `ComposerVerb` without an arm
-                      // here does not build.
+                    } // No catch-all: an exhaustive match makes a missing verb fail to build.
                 }
             }
             ClaimStatus::Reserved => {
-                // The key is consumed and nothing happens. That is the
-                // fallthrough rule: the letter is the composer's, so it
-                // must not become an unrelated app action while its verb
-                // is pending. The consumption is the behaviour.
+                // Reserved claim: consume the key without an app action.
                 debug_log!(
                     "composer claim consumed with no live verb: {:?} ({:?})",
                     claim.key,
@@ -10926,22 +9820,15 @@ impl App {
         }
     }
 
-    /// Whether the open editor buffer holds the keyboard.
-    ///
-    /// The editor route keeps the ordinary composer editable unless the user
-    /// explicitly focused the document, so "the editor is open" is not enough
-    /// — the buffer has to be the focused one.
+    /// Whether the open editor buffer is focused; the editor route otherwise
+    /// keeps the composer editable.
     fn editor_buffer_owns_keyboard(&self) -> bool {
         matches!(self.ui_state.routes.current(), crate::route::Route::Editor)
             && self.editor_state.buffer_focused(self.ui_state.input_mode)
     }
 
-    /// Dock a box that arrived for the panel the walk selected.
-    ///
-    /// The walk starts an asynchronous fill and keeps the column selected
-    /// with an inline loading state, so the box must land *in* that panel
-    /// rather than over it: a modal would take the keyboard and the next
-    /// `Shift+J/K` would go to it instead of moving panels.
+    /// Dock a box arriving for the selected panel instead of mounting it
+    /// modally over the column.
     pub(crate) fn dock_waiting_panel(&mut self) {
         let Some(waiting) = self.dock_on_open else {
             return;
@@ -10956,34 +9843,14 @@ impl App {
         }
     }
 
-    /// The side panel that can hold the currently open box, if any.
-    ///
-    /// The single place a box is associated with a panel is the mapping
-    /// table in `dialog_map`, which `DialogType::dock_target` reads. That is
-    /// the reason the `L` key generalises for free: `/chat` → Chat today,
-    /// `/help` → a Help panel later is one table row plus one `SidePanel`
-    /// impl, with no change to the close/show/focus logic in
-    /// `commands::panels::dock_open_box`.
-    ///
-    /// `DialogType::None` (no box open) is deliberately *not* dockable. There
-    /// is nothing to move, and silently selecting a panel would turn a stray
-    /// `L` in the transcript into an invisible navigation the user cannot
-    /// predict.
+    /// The side panel that can hold the currently open box, if any;
+    /// `DialogType::None` is deliberately not dockable.
     pub fn dock_target(&self) -> Option<crate::panels::SidePanelId> {
         self.focus_manager.active_dialog_type().dock_target()
     }
 
-    /// Arm the shared composer for a chat reply or edit.
-    ///
-    /// Called from `TuiMsg::ChatComposerSeed`, which the chat side panel emits
-    /// for `r` and `e` because it holds no buffer of its own. The text is
-    /// placed in the prompt and Insert mode is entered, so the user lands in
-    /// an editor ready to type rather than in a Normal-mode composer that
-    /// silently swallows letters.
-    ///
-    /// The project binding is the panel's, resolved by the command layer; a
-    /// seed with no bound project is refused rather than armed against a
-    /// destination that does not exist.
+    /// Arm the composer for a chat reply or edit in Insert mode; a seed with
+    /// no bound project is refused.
     pub(crate) fn arm_chat_composer(&mut self, seed: crate::chat_browser::ChatComposeSeed) {
         if self.chat_panel_project.is_none() {
             self.messages_state
@@ -11000,11 +9867,7 @@ impl App {
         self.prompt_state.show_completions = false;
     }
 
-    /// Drop an armed chat context, leaving the typed text alone.
-    ///
-    /// Cancelling is not destructive: the user asked to reply, not to lose
-    /// what they wrote, so only the *meaning* of the text is cleared. The
-    /// composer then retargets from panel focus again.
+    /// Drop an armed chat context, keeping the typed text.
     pub(crate) fn cancel_chat_composer(&mut self) {
         self.prompt_state.chat_seed = None;
     }
@@ -11023,23 +9886,14 @@ impl App {
             .and_then(|t| t.session_id.as_deref())
     }
 
-    /// Persist a model chosen in the `/model` dialog to the daemon's
-    /// durable session selection.
-    ///
-    /// Without this the choice only changed local state, so the status
-    /// line advertised a model the next turn never ran. With no bound
-    /// session, the model and reasoning level are saved under the daemon's
-    /// project id and applied to the next session for that project.
+    /// Persist a `/model` choice to durable session selection; with no bound
+    /// session, save it under the project id for the next session.
     pub fn persist_durable_model_selection(&mut self, model: String) {
         self.persist_durable_model_selection_with(model, None);
     }
 
-    /// Persist a model together with the thinking level chosen in the
-    /// same gesture, under the revision the client last saw.
-    ///
-    /// One request, one compare-and-set, one revision bump. The revision is
-    /// carried so a concurrent writer still gets a typed conflict instead of
-    /// being silently overwritten.
+    /// Persist a model and thinking level under the last-seen revision so a
+    /// concurrent writer gets a typed conflict.
     pub fn persist_durable_model_selection_with(
         &mut self,
         model: String,
@@ -11070,10 +9924,6 @@ impl App {
     }
 
     /// Apply the sessionless model dialog's connection and model catalogs.
-    ///
-    /// The model rows are fetched with sessionless provider-catalog reads; no
-    /// session selection or command-based model refresh is needed to populate
-    /// the picker before a session exists.
     pub fn apply_model_dialog_connections(
         &mut self,
         connections: Vec<codegg::protocol::provider::ProviderConnectionSummaryDto>,
@@ -11225,12 +10075,8 @@ impl App {
         adopted
     }
 
-    /// Completion for [`Self::persist_model_selection`].
-    ///
-    /// The daemon's durable selection is what actually runs, so a refused
-    /// choice must not be left on screen as if it had been accepted. The
-    /// display is reverted to the durable value and the refusal is
-    /// reported.
+    /// Completion for [`Self::persist_model_selection`]; a refused choice
+    /// reverts the display to the durable value and is reported.
     pub fn apply_model_select_persisted(
         &mut self,
         model: String,
@@ -11238,7 +10084,7 @@ impl App {
         error: Option<String>,
     ) {
         let Some(error) = error else {
-            // The daemon returned the row it wrote; adopt it so the next write is current.
+            // Adopt the daemon's written row so the next write is current.
             if let Some(preference) = preference {
                 self.adopt_runtime_preference_revision(preference.revision);
                 self.ui_state.reasoning_mode =
@@ -11248,28 +10094,19 @@ impl App {
                 model = %model,
                 "model selection persisted to durable session selection"
             );
-            // The write named a connection, so the dialog's bound connection,
-            // its connection list and the displayed model are all one read
-            // stale. Reload from the durable row instead of keeping the
-            // context the picker held before the write: a bound connection
-            // that did not move is how `/models` came to tick and commit the
-            // connection the operator had just left.
+            // A write naming a connection makes the dialog's bound connection,
+            // list and model stale; reload from the durable row.
             if let Some(session_id) = self.active_session_id().map(str::to_owned) {
                 crate::commands::session_selection::start_selection_refresh(self, session_id, None);
             }
             return;
         };
-        // The daemon's durable selection is what actually runs, so a refused
-        // choice must not be left on screen as if it had been accepted. Pull
-        // the authoritative value back and report the refusal. Deliberately
-        // *not* `adopt_persisted_tab_model`: that re-reads local tab state,
-        // which is exactly the value just rejected.
+        // A refused choice must not remain on screen; pull the authoritative
+        // value back rather than re-reading local tab state.
         if let Some(session_id) = self.active_session_id().map(str::to_owned) {
             crate::commands::session_selection::start_selection_refresh(self, session_id, None);
         }
-        // A conflict means somebody else wrote the row: re-read it so the
-        // cached revision stops being stale. A refused model choice is
-        // exactly the moment the cache must not be trusted.
+        // A conflict means someone else wrote the row; re-read it.
         crate::commands::reasoning::start_preference_refresh(self);
         self.messages_state
             .toasts
@@ -11297,31 +10134,19 @@ impl App {
         self.project_tabs.len()
     }
 
-    /// Kick off an async refresh of the project catalog.
-    ///
-    /// This is the public entry point for the catalog client
-    /// (Multi-Project TUI milestone 1). Callers (e.g. the `Ctrl+\`
-    /// picker or startup — the picker has no slash spelling)
-    /// dispatch this through the normal event loop so the result
-    /// lands back on the loop as a `TuiCommand::ProjectCatalogRefreshed`
-    /// completion. The method itself never blocks.
+    /// Kick off an async project-catalog refresh; the result lands as a
+    /// `TuiCommand::ProjectCatalogRefreshed` completion.
     pub fn refresh_project_catalog(&mut self) {
         crate::commands::project_catalog::start_refresh_project_catalog(self);
     }
 
-    /// Whether the daemon has advertised the project catalog
-    /// capability. Returns `false` before the first round-trip has
-    /// completed; the TUI uses this to show a clear "catalog
-    /// unavailable" diagnostic rather than pretending the catalog is
-    /// empty.
+    /// Whether the daemon advertised the project catalog capability; `false`
+    /// before the first round-trip.
     pub fn project_catalog_supported(&self) -> bool {
         self.project_catalog.capability_supported
     }
 
-    /// Apply a `ProjectCatalogRefreshed` completion to the local
-    /// catalog state. Public so tests and dispatchers
-    /// can route completions through this method
-    /// without exposing the private command module.
+    /// Apply a `ProjectCatalogRefreshed` completion to the local catalog.
     pub fn apply_project_catalog_refreshed(
         &mut self,
         request_id: u64,
@@ -11336,8 +10161,6 @@ impl App {
     }
 
     /// Kick off a collaborator refresh for `project_id`.
-    /// Public so tests and the `/collaborators` dispatcher can route
-    /// through this method without exposing the private command module.
     pub fn refresh_presence(&mut self, project_id: String) {
         crate::commands::presence::start_refresh_presence(
             self,
@@ -11346,8 +10169,7 @@ impl App {
         );
     }
 
-    /// Apply a snapshot completion. Public for the same
-    /// dispatcher/test reasons as the catalog apply path.
+    /// Apply a presence snapshot completion.
     pub fn apply_presence_snapshot(&mut self, completion: PresenceSnapshotCompletion) {
         crate::commands::presence::apply_presence_snapshot_loaded(self, completion);
     }
@@ -11357,9 +10179,7 @@ impl App {
         self.presence.is_supported()
     }
 
-    /// Open the bounded collaborator panel for the active
-    /// project. Public so tests and the `/collaborators` dispatcher share
-    /// one entry point.
+    /// Open the bounded collaborator panel for the active project.
     pub fn show_collaborators(&mut self) {
         crate::commands::presence::show_collaborators(self);
     }
@@ -11369,15 +10189,12 @@ impl App {
         crate::commands::presence::refresh_collaborators(self);
     }
 
-    /// Start an authorized read-only observation of
-    /// `session_id` in `project_id`. Public so tests and the `/observe`
-    /// dispatcher share one entry point.
+    /// Start an authorized read-only observation of `session_id`.
     pub fn start_observe(&mut self, project_id: String, session_id: String) {
         crate::commands::observe::start_observe(self, project_id, session_id);
     }
 
-    /// Apply a subscribe completion. Public for the same
-    /// dispatcher/test reasons as the presence apply path.
+    /// Apply a subscribe completion.
     pub fn apply_observe_subscribed(&mut self, completion: ObserveSubscribedCompletion) {
         crate::commands::observe::apply_observe_subscribed(self, completion);
     }
@@ -11387,8 +10204,7 @@ impl App {
         crate::commands::observe::resume_observe(self);
     }
 
-    /// Stop the active observation (observer-owned
-    /// unsubscribe only; target session keeps running).
+    /// Stop the active observation; the target session keeps running.
     pub fn stop_observing(&mut self) {
         crate::commands::observe::stop_observing(self);
     }
@@ -11398,36 +10214,27 @@ impl App {
         self.observer.is_observing()
     }
 
-    /// Whether the daemon advertised chat
-    /// support.
+    /// Whether the daemon advertised chat support.
     pub fn chat_supported(&self) -> bool {
         self.chat.is_supported()
     }
 
-    /// Open the bounded chat panel for the
-    /// active project. Public so tests and the `/chat` dispatcher share
-    /// one entry point.
+    /// Open the bounded chat panel for the active project.
     pub fn show_chat(&mut self) {
         crate::commands::chat::show_chat(self);
     }
 
-    /// Kick off a history fetch for
-    /// `project_id`. Public so tests and the `/chat history`
-    /// dispatcher can route through this method without exposing the
-    /// private command module.
+    /// Kick off a chat history fetch for `project_id`.
     pub fn refresh_chat(&mut self, project_id: String) {
         crate::commands::chat::start_chat_history(self, project_id);
     }
 
-    /// Incremental sync from the cached
-    /// cursor for `project_id`.
+    /// Incremental sync from the cached cursor for `project_id`.
     pub fn sync_chat(&mut self, project_id: String) {
         crate::commands::chat::start_chat_sync(self, project_id);
     }
 
     /// Apply a history-page completion.
-    /// Public for the same dispatcher/test reasons as the presence
-    /// apply path.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_history(
         &mut self,
@@ -11519,8 +10326,7 @@ impl App {
         );
     }
 
-    /// Apply a send completion (failures
-    /// retain the draft; nothing is fabricated).
+    /// Apply a send completion; failures retain the draft.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_sent(
         &mut self,
@@ -11639,8 +10445,7 @@ impl App {
         );
     }
 
-    /// Send one message to the project's
-    /// active channel.
+    /// Send one message to the project's active channel.
     pub fn send_chat_message(
         &mut self,
         project_id: String,
@@ -11650,23 +10455,17 @@ impl App {
         crate::commands::chat::start_chat_send(self, project_id, body, reply_to);
     }
 
-    /// Advance the caller's read marker to
-    /// the newest retained message (forward-only daemon-side).
+    /// Advance the caller's read marker to the newest retained message.
     pub fn mark_chat_read(&mut self, project_id: String) {
         crate::commands::chat::start_chat_read(self, project_id);
     }
 
-    /// Set or clear the caller's ephemeral
-    /// composing lease (content-free).
+    /// Set or clear the caller's content-free composing lease.
     pub fn set_chat_composing(&mut self, project_id: String, composing: bool) {
         crate::commands::chat::start_chat_composing(self, project_id, composing);
     }
 
-    /// Route a daemon chat liveness hint
-    /// into the bounded chat reducer. Carries no message detail; the
-    /// active project re-fetches through the authorized history path.
-    /// Inactive projects flag resync and refresh on foreground (no
-    /// polling storm).
+    /// Route a daemon chat liveness hint into the bounded chat reducer.
     pub fn on_chat_hint(&mut self, project_id: String, channel_id: String) {
         if self.chat.note_hint(&project_id) {
             let is_active = self.active_project_id() == Some(project_id.as_str());
@@ -11678,18 +10477,14 @@ impl App {
         }
     }
 
-    /// Route observer-mode insert text to
-    /// project chat. Public so tests can
-    /// prove the zero-control property without reaching into private
-    /// command modules. Returns `true` when routed.
+    /// Route observer-mode insert text to project chat; public for the
+    /// zero-control test. Returns `true` when routed.
     pub fn route_observer_text_to_chat(&mut self, text: &str) -> bool {
         crate::commands::chat::route_observer_insert_to_chat(self, text)
     }
 
-    /// Apply a daemon
-    /// `ChatMessageCommitted` payload to the bounded chat window.
-    /// Public so the transport/event bridge can route live chat events
-    /// without exposing the private command module.
+    /// Apply a daemon `ChatMessageCommitted` payload to the bounded chat
+    /// window; public for the transport/event bridge.
     pub fn apply_chat_event_committed(&mut self, message: codegg::protocol::core::ChatMessageDto) {
         crate::commands::chat::on_chat_message_committed(self, message);
     }
@@ -11714,10 +10509,8 @@ impl App {
         );
     }
 
-    /// Route a daemon
-    /// `ChatComposingUpdated` liveness hint into the reducer. Carries no
-    /// content; the panel re-fetches the composing snapshot only while
-    /// it is showing.
+    /// Route a daemon `ChatComposingUpdated` liveness hint into the reducer;
+    /// carries no content. The panel re-fetches the snapshot only while showing.
     pub fn on_chat_composing_hint(&mut self, project_id: String, channel_id: String) {
         crate::commands::chat::on_chat_composing_hint(self, project_id, channel_id);
     }
@@ -11756,12 +10549,10 @@ impl App {
 
     /// Build the `/research` service for `project_root`.
     ///
-    /// This is the single place the command decides whether research may
-    /// reach the network. Attaching the App's search context is what lets
-    /// `ResearchService::with_search_runtime` derive `allow_network` from
-    /// `[search].backend`, so `/research` obeys the same kill-switch as
-    /// `websearch`. With no context installed (socket/daemon-client mode
-    /// without a transport) the service stays local-only by design.
+    /// The single place `/research` decides network access: the attached
+    /// search context lets `ResearchService::with_search_runtime` derive
+    /// `allow_network` from `[search].backend`, sharing the `websearch`
+    /// kill-switch. Without a context the service stays local-only.
     pub(crate) fn research_service(
         &self,
         project_root: std::path::PathBuf,
@@ -11776,12 +10567,9 @@ impl App {
         }
     }
 
-    /// Install the runtime-owned search/MCP context used by `/research`.
-    ///
-    /// Called once at startup. Attaching the context is what lets
-    /// `ResearchService::with_search_runtime` derive `allow_network` from
-    /// `[search].backend`, so the same kill-switch that governs `websearch`
-    /// also governs the `/research` command.
+    /// Install the runtime-owned search/MCP context used by `/research`,
+    /// called once at startup. It is what lets `with_search_runtime` derive
+    /// `allow_network` from `[search].backend`.
     pub fn set_search_runtime(&mut self, runtime: codegg::search_backend::SearchRuntimeContext) {
         self.search_runtime = Some(runtime);
     }
@@ -11862,15 +10650,12 @@ impl App {
         }
     }
 
-    /// Drive the TUI's initial session load through the attached
-    /// `CoreClient`. In socket/RemoteCore mode there is no local
-    /// `SessionStore`, so this is the only way to open / continue /
+    /// Drive the TUI's initial session load through the attached `CoreClient`;
+    /// in socket/RemoteCore mode this is the only way to open, continue, or
     /// fork a session at startup.
     ///
-    /// Best-effort: any failure is logged and swallowed so the TUI
-    /// still starts (with no session) if the daemon is unreachable or
-    /// a specific id is missing. Inproc mode uses the same `CoreClient`
-    /// activation request so it observes the same canonical binding rules.
+    /// Best-effort: failures are logged and swallowed so the TUI still starts
+    /// without a session. Inproc uses the same activation request.
     pub async fn load_initial_session_via_core(&mut self, request: InitialSessionRequest) {
         let Some(core_client) = self.core_client.clone() else {
             return;
@@ -11975,10 +10760,8 @@ impl App {
                         }
                     }
                     Ok(CoreResponse::Error { code, message }) => {
-                        // Surface this: the startup session create is the only
-                        // thing that makes the TUI usable in a fresh
-                        // directory, and a warn-only failure left the user
-                        // staring at an empty TUI with no explanation.
+                        // Surface this: a startup session create is what makes
+                        // the TUI usable in a fresh directory.
                         tracing::warn!(
                             "load_initial_session_via_core(New): core error {}: {}",
                             code,
@@ -12074,10 +10857,9 @@ impl App {
         }
     }
 
-    /// Initialize App state for `AppMode::RemoteCore` by pulling snapshots
-    /// from the connected daemon. Best-effort: any individual load failure
-    /// is logged and swallowed so a transient daemon error doesn't block
-    /// the TUI from rendering. Returns the number of models loaded.
+    /// Initialize App state for `AppMode::RemoteCore` from daemon snapshots;
+    /// individual load failures are logged and swallowed. Returns the number
+    /// of models loaded.
     pub async fn init_remote_core(&mut self) -> usize {
         match self.load_models_via_core().await {
             Ok(models) => models.len(),
@@ -12091,25 +10873,15 @@ impl App {
     /// Resolve the launch directory into daemon project/workspace identities,
     /// registering it on first use.
     ///
-    /// The TUI opens in a compatibility tab that carries only
-    /// `workspace_root`, but every session-scoped request needs typed
-    /// identities. The daemon resolves a directory locator by catalog lookup
-    /// only (`ProjectContextResolver::resolve_directory`) and never registers
-    /// on a miss, so a directory CodeGG has not seen before could not create
-    /// a session at all: `SessionCreate` failed with
-    /// `project_context_required` and the TUI came up with no session and no
-    /// visible error.
+    /// The TUI's compatibility tab carries only `workspace_root`, but
+    /// session-scoped requests need typed identities. The daemon resolves a
+    /// directory locator by catalog lookup only and never registers on a miss,
+    /// so an unseen directory would fail `SessionCreate` with
+    /// `project_context_required`. Both registration steps are idempotent.
     ///
-    /// Both steps are idempotent — `WorkspaceRegistry::get_or_register`
-    /// returns the same workspace for a known root, and
-    /// `ProjectCatalog::register_local_project` returns the already-bound
-    /// project instead of creating a second one — so re-running this on every
-    /// launch in a known directory resolves to the same ids.
-    ///
-    /// The directory is the frontend's own launch directory, not a
-    /// client-supplied path, which is what the project picker gates: a remote
-    /// attach must not be able to name an arbitrary path on a daemon that may
-    /// share a different filesystem.
+    /// The directory is the frontend's own launch directory, never a
+    /// client-supplied path: a remote attach must not name an arbitrary path
+    /// on a daemon sharing a different filesystem.
     pub async fn bootstrap_launch_project_context(
         &mut self,
         directory: &std::path::Path,
@@ -12146,9 +10918,8 @@ impl App {
         })
     }
 
-    /// Attach the SQLite-backed user-preferences store. Should be called
-    /// once at startup; the App holds onto the store and uses it to
-    /// remember the user's theme and last-used model across restarts.
+    /// Attach the SQLite-backed user-preferences store, called once at
+    /// startup; remembers theme and last-used model across restarts.
     pub fn set_preferences(&mut self, prefs: codegg::storage::UserPreferences) {
         if matches!(self.ui_state.mode, AppMode::RemoteCore { .. }) {
             tracing::warn!("set_preferences ignored: AppMode::RemoteCore (daemon owns storage)");
@@ -12165,12 +10936,9 @@ impl App {
         self.message_store = Some(store);
     }
 
-    /// Install the effective agent catalog while preserving a usable UI
-    /// fallback when the daemon has not supplied one yet.
-    ///
-    /// The daemon-client startup path intentionally has no local project
-    /// agent snapshot. An empty list there is a "not available" sentinel,
-    /// not a valid catalog: rendering and input handling always require an
+    /// Install the effective agent catalog, keeping a usable UI fallback when
+    /// the daemon has not supplied one. An empty list is a "not available"
+    /// sentinel, not a valid catalog: rendering and input always require an
     /// active agent.
     pub fn set_agents(&mut self, agents: Vec<codegg::agent::Agent>) {
         if agents.is_empty() {
@@ -12216,10 +10984,8 @@ impl App {
         {
             self.agent_state.model_idx = idx;
         } else if self.agent_state.current_model.is_empty() && !self.agent_state.models.is_empty() {
-            // Adopt a catalog entry only when nothing is selected. This used
-            // to fire whenever the current model was merely absent from a
-            // refreshed catalog, replacing a still-valid selection with
-            // `models[0]`, an entry chosen by provider iteration order.
+            // Adopt a catalog entry only when nothing is selected; an absent
+            // model must not replace a still-valid selection with `models[0]`.
             self.agent_state.current_model = self.agent_state.models[0].clone();
             self.agent_state.model_idx = 0;
         }
@@ -12230,12 +10996,9 @@ impl App {
         self.ensure_current_model_capability();
     }
 
-    /// Adopt the persisted per-tab model selection as the active model.
-    ///
-    /// The tab manifest stores the user's choice as a qualified
-    /// `provider/model` id. Nothing else copied it into
-    /// `agent_state.current_model`, so a restored tab kept the compile-time
-    /// placeholder and the next catalog refresh decided the model instead.
+    /// Adopt the persisted per-tab model selection (a qualified
+    /// `provider/model` id) as the active model, so a restored tab does not
+    /// keep the compile-time placeholder until the next catalog refresh.
     pub fn adopt_persisted_tab_model(&mut self) {
         let persisted = self
             .project_tabs
@@ -12264,16 +11027,11 @@ impl App {
         self.ensure_current_model_capability();
     }
 
-    /// Reconcile the displayed model with the daemon's durable
-    /// session selection.
-    ///
-    /// The daemon resolves the model for a turn from the durable
-    /// `SessionSelection`, so that is what actually runs. The selection is
-    /// matched by connection identity and model id through the picker's
-    /// connection context rather than by suffix. When the catalog cannot
-    /// answer (the model is gone, or its connection is), the runtime identity
-    /// is displayed truthfully instead of leaving a stale previous model on
-    /// screen. Returns `true` when the selection was applied.
+    /// Reconcile the displayed model with the daemon's durable session
+    /// selection, which is what actually runs. Match by connection identity
+    /// and model id through the picker's connection context, not by suffix.
+    /// When the catalog cannot answer, display the runtime identity rather
+    /// than a stale model. Returns `true` when applied.
     pub fn reconcile_durable_selection(&mut self, selection: &DurableModelSelection) -> bool {
         self.agent_state.durable_selection = Some(selection.clone());
         let resolved = self
@@ -12342,7 +11100,7 @@ impl App {
     }
 
     /// Re-apply the stored durable selection after a catalog change or turn
-    /// start. Returns `false` when no selection applies to the active session.
+    /// start; `false` when none applies to the active session.
     pub fn reconcile_stored_durable_selection(&mut self) -> bool {
         let Some(selection) = self.agent_state.durable_selection.clone() else {
             return false;
@@ -12355,7 +11113,7 @@ impl App {
         self.reconcile_durable_selection(&selection)
     }
 
-    /// Drop a stored selection that no longer applies to one session.
+    /// Clear a stored selection for a matching session.
     pub fn clear_durable_selection_for_session(&mut self, session_id: &str) {
         if self
             .agent_state
@@ -12460,20 +11218,12 @@ impl App {
 
     /// Accumulate a streamed output delta into the live context meter.
     ///
-    /// The running count is maintained *incrementally*: only the new delta is
-    /// tokenized and added to the total. Re-tokenizing the whole accumulated
-    /// buffer on every delta made the cost of a turn quadratic
-    /// (`estimate_tokens` performs a real `cl100k_base` BPE encode), and it ran
-    /// on the single event-loop thread — so the loop could not keep up with the
-    /// delta stream. Deltas therefore queued in `core_event_rx` and only became
-    /// visible in an implausible burst, and queued permission prompts arrived
-    /// too late to be answered.
-    ///
-    /// Summing per-chunk counts is not bit-identical to encoding the joined
-    /// text, because BPE can merge across a chunk boundary. That is acceptable
-    /// here: the value drives only the live output/context meters, never
-    /// accounting or persistence, and `reset_live_token_estimate` recomputes
-    /// from zero at each turn boundary.
+    /// Incremental by design: only the new delta is tokenized, because
+    /// `estimate_tokens` is a real `cl100k_base` BPE encode and re-encoding the
+    /// whole buffer on the event-loop thread per delta is quadratic. Summing
+    /// per-chunk counts is not bit-identical to encoding the joined text (BPE
+    /// merges across boundaries), which is acceptable for live meters only;
+    /// `reset_live_token_estimate` recomputes from zero at each turn boundary.
     pub fn add_live_output_delta(&mut self, delta: &str) {
         if delta.is_empty() {
             return;
@@ -12758,24 +11508,18 @@ impl App {
 
     /// Toggle the unified tasks overlay (todos, subagents, jobs).
     ///
-    /// Not short-circuited when the list is empty. An empty overlay is a
-    /// legitimate answer — "you asked what the session is waiting on and the
-    /// answer is nothing" — and swallowing the key would leave the user
-    /// pressing a key that appears dead. The overlay still reports the groups
-    /// it found nothing in.
+    /// Not short-circuited when the list is empty: the overlay still reports
+    /// empty groups, so the key never appears dead.
     pub fn toggle_tasks_list(&mut self) {
         self.tasks_expanded = !self.tasks_expanded;
-        // A cursor left pointing at yesterday's row index would select
-        // whatever happens to sit there now — or nothing at all — the next
-        // time the overlay opens. Reopening starts at the top.
+        // Reset the cursor so reopening starts at the top rather than on a
+        // stale row index.
         self.tasks_selected = None;
         self.tasks_selected_key = None;
         if self.tasks_expanded {
-            // Opening from Insert takes Normal mode with it, because the
-            // overlay's own keys are Normal-mode gestures. Without this the
-            // overlay would open from the composer looking navigable while
-            // `j`/`k` silently typed into the prompt — the same "the feature
-            // is dead" symptom the consolidated chord existed to kill.
+            // The overlay's keys are Normal-mode gestures, so opening from
+            // Insert switches to Normal mode; otherwise `j`/`k` type into the
+            // prompt while the overlay looks navigable.
             if self.ui_state.input_mode == InputMode::Insert {
                 self.tasks_restore_mode = Some(InputMode::Insert);
                 self.ui_state.input_mode = InputMode::Normal;
@@ -12791,9 +11535,8 @@ impl App {
 
     /// The overlay rows actually rendered, bounded to what fits.
     ///
-    /// The bound is applied here rather than only at paint time so every
-    /// consumer — the renderer, the selection cursor, `Enter` — agrees on
-    /// which rows exist. A cursor that could point past the bound would open a
+    /// Bounded here, not only at paint time, so the renderer, cursor, and
+    /// `Enter` agree on which rows exist; a cursor past the bound would open a
     /// subagent the user cannot see.
     pub fn bounded_task_rows(&self) -> Vec<crate::app::state::tasks::TaskRow> {
         crate::app::state::tasks::bounded(self.task_rows())
@@ -12844,12 +11587,8 @@ impl App {
         });
     }
 
-    /// Move the overlay's selection cursor by `offset` rows.
-    ///
-    /// Returns whether the cursor moved. The cursor visits body rows only —
-    /// a group heading is a label, not a row to land on — and stops at both
-    /// ends rather than wrapping: it is a scroll position inside a strip the
-    /// user is reading, not a cycle like the tab set.
+    /// Move the overlay's selection cursor by `offset` rows, visiting body
+    /// rows only and stopping at both ends. Returns whether it moved.
     pub fn move_tasks_selection(&mut self, offset: isize) -> bool {
         if !self.tasks_expanded {
             return false;
@@ -12876,9 +11615,7 @@ impl App {
                 (position as isize + offset).clamp(0, selectable.len() as isize - 1) as usize
             }
             // No cursor yet: start at the first row whichever way the gesture
-            // points. Skipping to the second on `j` would silently swallow the
-            // top item on an overlay that has only ever been opened once, and
-            // the user would `Enter` the wrong subagent.
+            // points, so `j` does not skip the top item.
             None => 0,
         };
         if current == Some(next) {
@@ -12901,12 +11638,9 @@ impl App {
         self.tasks_selected.filter(|index| *index < rows.len())
     }
 
-    /// Open whatever the overlay's cursor is resting on.
-    ///
-    /// Only a subagent row has a target today. A todo or a job is still
-    /// *selectable* so navigation does not skip over it, but activating one
-    /// does nothing: inventing a detail view for either would be a surface
-    /// the projection does not actually back.
+    /// Open whatever the overlay's cursor is resting on. Only a subagent row
+    /// has a target; todos and jobs remain selectable but activating one does
+    /// nothing.
     pub fn open_selected_task(&mut self) -> bool {
         use crate::app::state::tasks::TaskRow;
         if !self.tasks_expanded {
@@ -12999,27 +11733,16 @@ impl App {
         if self.todos.is_empty() {
             return 0;
         }
-        // Always the one-line summary. The full list lives in the tasks
-        // overlay (`Ctrl+T`), so there is no in-place expanded form to size:
-        // the strip's height is a function of *whether* a list exists and
-        // nothing else, which is what keeps row 0 stable while composing.
+        // Always the one-line summary; the full list lives in the tasks
+        // overlay (`Ctrl+T`), so height depends only on whether a list exists.
         1
     }
 
-    /// Rows the main buffer's subagent tab bar needs.
-    ///
-    /// One row, and only while a subagent tab is actually open. That is a
-    /// different shape from the working strip, which reserves row 0
-    /// unconditionally precisely so that turn state cannot reflow the
-    /// transcript — but the two are answering different questions. The working
-    /// strip reports on the *turn*, which starts and stops on its own; the tab
-    /// bar reports on tabs, which only appear because the user asked for one.
-    /// A one-row appearance and disappearance caused by an explicit keystroke
-    /// is ordinary editor behaviour, not the automatic reflow I4 forbids.
-    ///
-    /// The row is bounded to 1 and the labels are trimmed to the width
-    /// available (see `fit_bar_tabs`), so opening tabs cannot cost the
-    /// transcript more than a single row no matter how many are open.
+    /// Rows the main buffer's subagent tab bar needs: one row while a subagent
+    /// tab is open, zero otherwise. Unlike the working strip, which reserves
+    /// row 0 so turn state cannot reflow the transcript, this appears only on
+    /// an explicit keystroke. Labels are trimmed to width (see `fit_bar_tabs`),
+    /// so opening many tabs never costs more than one row.
     pub fn center_tab_strip_height(&self) -> u16 {
         u16::from(!self.ui_state.subagents.tabs.is_empty() || !self.ui_state.files.is_empty())
     }
@@ -13043,10 +11766,8 @@ impl App {
         let was_open = self.ui_state.subagents.has_tab(&task_id);
         let opened = self.ui_state.subagents.open_task(&task_id);
         if !opened && !was_open {
-            // Distinguish "no such subagent" from "the tab set is full" — the
-            // second is a real limit the user should know about, and telling
-            // them "no such subagent" when the row is right there would be a
-            // lie about what the UI can see.
+            // Distinguish "no such subagent" from "the tab set is full";
+            // telling a user "no such subagent" for a visible row would be a lie.
             if self
                 .ui_state
                 .subagents
@@ -13061,15 +11782,11 @@ impl App {
             }
         }
         if opened {
-            // The tab follows the delegated run's recorded transcript from
-            // the canonical durable run id the authorized projection
-            // vouched for. This is a **typed incremental read** — one
-            // bounded page from the store's own cursor — not a replacement
-            // of the whole session subscription. The session refresh stays
-            // as the fallback for a daemon that does not serve the page
-            // read at all.
-            //
-            // Taking the center is part of opening it.
+            // Follow the delegated run's recorded transcript by its canonical
+            // durable run id using a typed incremental page read from the
+            // store's cursor, not a whole-session subscription. The session
+            // refresh remains the fallback for older daemons. Opening also
+            // takes the center.
             if let Some(tab_id) = self.ui_state.subagents.tabs.active_tab_id().cloned() {
                 self.activate_center_tab(CenterTabRef::Subagent(tab_id));
             }
@@ -13077,15 +11794,9 @@ impl App {
         opened
     }
 
-    /// Re-read the delegated run's recorded transcript for the open tab.
-    ///
-    /// The explicit retry for a follow that broke: a read the daemon
-    /// refused, a daemon that went away, or a read that failed. It re-reads
-    /// from the tab's own cursor, so it never re-fetches what the tab
-    /// already holds.
-    ///
-    /// A no-op when no subagent tab is open, and a no-op when the tab's
-    /// follow is healthy — a working follow is not re-issued.
+    /// Re-read the delegated run's recorded transcript for the open tab: the
+    /// explicit retry for a broken follow, resuming from the tab's own cursor.
+    /// A no-op when no subagent tab is open or its follow is healthy.
     fn retry_transcript_follow(&mut self) {
         let Some(tab_id) = self.ui_state.subagents.tabs.active_tab_id().cloned() else {
             return;
@@ -13093,18 +11804,9 @@ impl App {
         crate::commands::transcript_follow::retry(self, &tab_id);
     }
 
-    /// Re-read the active session's projection so the delegated tab's
-    /// transcript is current.
-    ///
-    /// This is the **older-daemon fallback** for the delegated tab: a
-    /// daemon that does not serve the typed transcript page read is still
-    /// answered by the session snapshot, exactly as before. A daemon that
-    /// does serve the page read never comes through here — replacing a
-    /// whole session subscription to refresh one run's transcript is a far
-    /// larger blast radius than the read itself.
-    ///
-    /// A no-op when no session or project is active: there is nothing
-    /// to re-read, and the tab keeps the transcript it already has.
+    /// Re-read the active session's projection as the older-daemon fallback
+    /// for the delegated tab when the typed transcript page read is not
+    /// served. A no-op when no session or project is active.
     pub(crate) fn refresh_delegated_transcript(&mut self) {
         let (Some(project_id), Some(session_id)) = (
             self.active_project_id().map(str::to_owned),
@@ -13115,11 +11817,9 @@ impl App {
         crate::commands::primary_projection::refresh_session_snapshot(self, project_id, session_id);
     }
 
-    /// Move `offset` places through the subagent tab cycle.
-    ///
-    /// Returns whether a subagent tab is showing afterwards. `false` with no
-    /// subagent tabs open is not a failure: the conversation stays selected,
-    /// which is the same "no dead key" rule `toggle_tasks_list` follows.
+    /// Move `offset` places through the subagent tab cycle. Returns whether a
+    /// subagent tab is showing afterwards; with none open the conversation
+    /// stays selected.
     pub fn center_tab_refs(&self) -> Vec<CenterTabRef> {
         let mut refs = vec![CenterTabRef::Main];
         refs.extend(
@@ -13301,23 +12001,18 @@ impl App {
         crate::commands::transcript_follow::on_tab_focused(self, id);
     }
 
-    /// Rows the unified tasks overlay needs, including its per-group headers.
+    /// Rows the unified tasks overlay needs, including per-group headers.
     ///
-    /// Returns 0 only when collapsed. An expanded overlay always claims at
-    /// least one row, which is the "Nothing pending" line: with every group
-    /// empty there are no headers to draw, and reserving nothing made `Ctrl+T`
-    /// a silently dead key on an idle session — the very first thing a user
-    /// tries. The height is deliberately independent of `todo_strip_height`:
-    /// the overlay is on-demand, and coupling them would make expanding one
-    /// reflow the other's rows.
+    /// Returns 0 only when collapsed; an expanded overlay always claims at
+    /// least the "Nothing pending" line so `Ctrl+T` is never a dead key.
+    /// Independent of `todo_strip_height` so expanding one never reflows the
+    /// other.
     pub fn tasks_strip_height(&self) -> u16 {
         if !self.tasks_expanded {
             return 0;
         }
-        // Inside a frame the rows were already built by `render`, so the
-        // height is a read. The fallback keeps a direct caller (a test, or a
-        // gesture that asks before a frame) correct at the cost of building
-        // the list it needs; the render path never takes it.
+        // Inside a frame `render` already built the rows, so this is a read;
+        // the fallback builds the list for direct callers and tests.
         if let Some(frame) = self.frame_task_rows.as_ref() {
             return frame.bounded.len().max(1) as u16 + 1;
         }
@@ -13353,10 +12048,9 @@ impl App {
                 .filter_map(|work| work.subagent.clone())
                 .collect()
         } else {
-            // No snapshot is not evidence that nothing is running. The rows
-            // adopted from the last snapshot are what the Session panel is
-            // still showing, so building the overlay from an empty vector
-            // would make Ctrl+T deny work the column beside it lists.
+            // No snapshot is not evidence that nothing runs: keep the rows
+            // adopted from the last snapshot, or Ctrl+T would deny work the
+            // Session panel still lists.
             self.ui_state.subagents.rows.clone()
         };
         let mut rows = crate::app::state::tasks::build_task_rows(&todos, &subagents, &jobs);
@@ -13394,21 +12088,13 @@ impl App {
         rows
     }
 
-    /// The live subagents and jobs shown under the `/sessions` session list.
+    /// The live subagents and jobs shown under the `/sessions` session list,
+    /// derived from [`App::task_rows`] so liveness has one implementation.
+    /// Headers and todos are dropped; other rows are carried whole with their
+    /// generation key and transcript address or job identity.
     ///
-    /// Derived from [`App::task_rows`] rather than re-read from the snapshot,
-    /// so the liveness rule has exactly one implementation: the two surfaces
-    /// cannot disagree about which subagents or jobs exist. Headers and todos
-    /// are dropped here because the dialog builds its own section headings and
-    /// has no todo section; every other row is carried across whole, keeping
-    /// both the child generation key and its task transcript address (or the
-    /// stable job identity) from the projected entity.
-    ///
-    /// The overlay's [`crate::app::state::tasks::bounded`] cap is
-    /// deliberately *not* applied. That cap exists because the overlay is
-    /// carved out of the prompt allocation and can starve its own block; a
-    /// scrolling modal has no such budget, and truncating to twelve rows here
-    /// would hide live work for no reason.
+    /// [`crate::app::state::tasks::bounded`] is deliberately not applied: the
+    /// scrolling modal has no prompt budget to starve.
     pub fn session_dialog_pending_rows(
         &self,
     ) -> (
@@ -13523,12 +12209,10 @@ impl App {
 
     /// Push the current live rows into the open `/sessions` dialog.
     ///
-    /// A no-op unless the dialog is mounted. Like the session list itself, the
-    /// **painted** instance is the focus-manager clone, so both receive the
-    /// rows: filling only `dialog_state.session_dialog` would refresh a dialog
-    /// nobody is looking at. Cursor focus is carried by identity inside
-    /// `set_pending_rows`, so a row appearing or disappearing mid-scroll does
-    /// not slide the cursor onto a different entity.
+    /// No-op unless mounted. Both the dialog and its focus-manager clone
+    /// receive the rows; filling only `dialog_state.session_dialog` would
+    /// refresh a dialog nobody is looking at. Cursor focus is carried by
+    /// identity inside `set_pending_rows`.
     pub fn refresh_sessions_dialog_pending_rows(&mut self) {
         if !matches!(self.ui_state.dialog, Dialog::Session) {
             return;
@@ -13611,11 +12295,9 @@ impl App {
         perm_id: String,
         request: codegg::permission::PermissionRequest,
     ) {
-        // Never evict an approval that is already on screen. A tool batch can
-        // raise several at once, and overwriting left the previous one with no
-        // UI at all: its `perm_id` was gone, so it could not be answered and
-        // the daemon waiter timed out denied. Queue instead, and let
-        // `promote_next_permission` take over once this one is answered.
+        // Never evict an approval already on screen: overwriting drops its
+        // `perm_id`, leaving it unanswerable until the daemon waiter times out.
+        // Queue instead; `promote_next_permission` shows it after this one.
         let already_tracked = self.dialog_state.permission_perm_id.as_deref() == Some(&perm_id)
             || self
                 .dialog_state
@@ -13642,13 +12324,9 @@ impl App {
     }
 
     /// Dismiss visible and queued permission dialogs whose daemon-side wait
-    /// was re-evaluated by a live policy change to Automatic or YOLO.
-    ///
-    /// The daemon remains the authority: Automatic re-prompts if the
-    /// reviewer defers or is unavailable, and YOLO resolves eligible
-    /// escalations outright. Without this cleanup an approval that has
-    /// already resolved would stay mounted below the policy info dialog and
-    /// could not be answered afterwards.
+    /// was re-evaluated by a live policy change to Automatic or YOLO. The
+    /// daemon remains the authority; resolved approvals would otherwise stay
+    /// mounted below the policy info dialog and be unanswerable.
     pub fn dismiss_pending_permissions_for_live_policy(
         &mut self,
         mode: codegg_core::approval::ApprovalMode,
@@ -13689,12 +12367,9 @@ impl App {
         mut request: codegg::permission::PermissionRequest,
     ) {
         if request.args.is_none() {
-            // `CoreEvent::PermissionPending` does not carry the arguments, so a
-            // request that crossed the daemon arrives with nothing to approve
-            // and the dialog reads "No additional details". The transcript
-            // already holds the arguments for the call that raised it —
-            // recover them, because approving a command you cannot read is not
-            // a real decision.
+            // `PermissionPending` carries no arguments, so recover them from
+            // the transcript's matching call; approving a command you cannot
+            // read is not a real decision.
             request.args = self.tool_arguments_for(&request.tool);
         }
         self.dialog_state.permission_dialog = Some(PermissionDialog::new_with_request_id(
@@ -13715,14 +12390,9 @@ impl App {
     }
 
     /// Return an unanswered dialog's request to the queue instead of dropping
-    /// it. `close_dialog` has other paths besides answering — a `CloseDialog`
-    /// from anywhere pops the focus stack, and this arm was `_ => {}`, so the
-    /// `perm_id` stayed set with no dialog and the next request was then
-    /// queued behind a phantom. That is the other half of "the box disappeared
-    /// and I cannot approve it".
-    ///
-    /// The answer paths clear `permission_dialog` *before* calling
-    /// `close_dialog`, so an answered request re-entering here is impossible.
+    /// it when `close_dialog` pops it from the focus stack. Answer paths clear
+    /// `permission_dialog` before calling `close_dialog`, so an answered
+    /// request cannot re-enter here.
     fn requeue_open_permission(&mut self) {
         let (Some(perm_id), Some(request)) = (
             self.dialog_state.permission_perm_id.take(),
@@ -13748,10 +12418,8 @@ impl App {
         self.sync_pending_permission_markers();
     }
 
-    /// Push the set of tools with an unanswered approval into the transcript so
-    /// the queued row can say it is answerable. The marker is what makes the
-    /// row honest: without it the row would advertise an action that may have
-    /// nothing to act on.
+    /// Push the tools with an unanswered approval into the transcript so the
+    /// queued row can say it is answerable.
     fn sync_pending_permission_markers(&mut self) {
         let mut tools = std::collections::BTreeSet::new();
         if let Some(dialog) = self.dialog_state.permission_dialog.as_ref() {
@@ -13826,10 +12494,8 @@ impl App {
         self.mount_permission_dialog(next.perm_id, next.request);
     }
 
-    /// Re-answerable approval for `tool`, preferring one already on screen and
-    /// otherwise the oldest still-queued one. Backs the click-a-queued-row
-    /// affordance: once a request has been shown and answered, or was evicted
-    /// from the screen, there would otherwise be no way back to it.
+    /// Re-answerable approval for `tool`: one already on screen, else the
+    /// oldest queued. Backs clicking a queued row to get back to it.
     pub fn pending_permission_for_tool(&self, tool: &str) -> Option<String> {
         if let (Some(id), Some(dialog)) = (
             self.dialog_state.permission_perm_id.as_deref(),
@@ -13909,9 +12575,8 @@ impl App {
         choice: codegg::permission::PermissionChoice,
     ) {
         let Some(core_client) = self.core_client.clone() else {
-            // Without a core client the reply never leaves the TUI, so the
-            // waiter would block indefinitely. Say so instead of failing
-            // silently.
+            // Without a core client the reply never leaves the TUI and the
+            // waiter blocks indefinitely; report it rather than failing silently.
             self.messages_state.toasts.error(
                 "Cannot deliver approval: the core client is unavailable (check daemon status with /doctor). The tool will not run until this is resolved.",
             );
@@ -13937,8 +12602,7 @@ impl App {
                 },
             );
             // A daemon refusal arrives as `Ok(CoreResponse::Error { .. })`, not
-            // as a transport `Err`. Treating only `Err` as failure is what made
-            // a rejected approval completely invisible while the tool hung.
+            // a transport `Err`; both must be reported.
             let error = match core_client.request(request).await {
                 Ok(CoreResponse::Error { code, message }) => {
                     Some(format!("Approval was not delivered ({code}): {message}"))
@@ -14453,15 +13117,10 @@ impl App {
 
 /// Describe what the agent is doing, for the one-line activity throbber.
 ///
-/// The bare tool name answers "is something happening" but not "what". A turn
-/// that spends ninety seconds in `bash` looks identical to a turn that spent
-/// ninety seconds thinking, and the user cannot tell which to wait out — so
-/// the phase carries the argument that identifies the work.
-///
-/// Bounded twice over: the summary is capped in [`SUMMARY_MAX`] characters and
-/// flattened to a single line, because this draws into one fixed-height row.
-/// It is never *more* revealing than the transcript itself, which already
-/// renders these same arguments in full above the strip.
+/// The phase carries the argument identifying the work, so a long `bash` call
+/// is distinguishable from thinking. Bounded to [`SUMMARY_MAX`] characters and
+/// one line, since it draws into a fixed-height row; it reveals no more than
+/// the transcript already shows above the strip.
 fn tool_activity_phase(
     tool_name: &str,
     arguments: &str,
@@ -14484,11 +13143,8 @@ fn tool_activity_phase(
     phase(&summary)
 }
 
-/// Argument keys worth naming, in priority order, per tool.
-///
-/// Ordered rather than scanned because the *first* meaningful argument is the
-/// one that identifies the work; a tool with a dozen knobs still gets a label
-/// that names the one that matters.
+/// Argument keys worth naming, in priority order, per tool: the first
+/// meaningful argument is the one that identifies the work.
 const TOOL_SUMMARY_KEYS: &[&str] = &[
     "command",
     "path",
@@ -14546,10 +13202,8 @@ fn index_files_recursive(
         ".cargo",
         "dist",
         "build",
-        // Mirrors `directory_listing::LISTING_IGNORED_DIRS`. Kept in step on
-        // purpose: the file tree and the `@` completions describe the same
-        // workspace, so a directory offered by one and hidden by the other
-        // reads as a bug in whichever one the user is looking at.
+        // Mirrors `directory_listing::LISTING_IGNORED_DIRS`: the file tree and
+        // `@` completions must agree on the workspace.
         ".codegg",
     ];
 
@@ -14850,9 +13504,8 @@ mod goal_status_line_tests {
 mod theme_integration_tests {
     use super::*;
 
-    /// FNV-1a over `bytes`. Only ever used to compare two snapshots of a
-    /// file that may hold credentials, so a failing assertion reports a
-    /// number rather than the contents.
+    /// FNV-1a over `bytes`, so a failing assertion reports a digest rather
+    /// than credential-bearing contents.
     fn config_digest(bytes: &[u8]) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for byte in bytes {
@@ -14909,8 +13562,8 @@ mod theme_integration_tests {
 
     #[test]
     fn apply_theme_accepts_a_display_name() {
-        // Regression: lookups were id-only, so a reference the user can see
-        // on screen (`Nord`) failed to resolve (`nord` is the id).
+        // A reference the user sees on screen (`Nord`) resolves through the
+        // same lookup as its id (`nord`).
         let mut app = App::new_for_testing("/tmp".to_string());
         assert!(app.apply_theme("Nord"));
         assert_eq!(app.ui_state.theme.id, "nord");
@@ -14994,9 +13647,8 @@ mod theme_integration_tests {
 
     #[test]
     fn handle_theme_command_reload_keeps_the_current_theme() {
-        // Regression: reload re-resolved `Theme.name` through an id-keyed
-        // registry, so every theme whose display name differed from its id
-        // silently fell back to the default (Cyber Red).
+        // Reload must resolve themes by the same lookup as the picker; an
+        // id-keyed lookup silently falls back to the default for display names.
         let mut app = App::new_for_testing("/tmp".to_string());
         for id in ["catppuccin-mocha", "nord", "gruvbox", "vesper"] {
             assert!(app.apply_theme(id), "{id} should apply");
@@ -15010,26 +13662,19 @@ mod theme_integration_tests {
 
     #[test]
     fn theme_commit_in_tests_never_touches_a_real_config_file() {
-        // Regression: `persist_theme_selection` mirrors the active theme id
-        // into the on-disk config. `Config::save()` resolves a real path
-        // from the working directory and the user's config dir, so an
-        // unguarded mirror rewrites a developer's actual `codegg.json`
-        // whenever a test exercises the commit path. The field has no
-        // `Default`, so every constructor is forced to choose explicitly.
+        // `persist_theme_selection` mirrors the active theme id into the
+        // on-disk config, so tests must suppress the mirror or they rewrite a
+        // developer's real `codegg.json`. The field has no `Default` so every
+        // constructor chooses explicitly.
         let mut app = App::new_for_testing("/tmp".to_string());
         assert!(
             !app.persist_theme_to_config,
             "test apps must never write a real config file"
         );
 
-        // Resolve exactly where an unguarded mirror would write, and
-        // snapshot it. Snapshot the mtime *and* a digest: rewriting an
-        // already-matching config can produce byte-identical output, so
-        // content alone does not prove the file was untouched.
-        //
-        // The config holds credentials, so only a digest is ever compared —
-        // never the bytes — or a failing assert would spill the whole file,
-        // secrets included, into test output.
+        // Snapshot the mtime and a digest of the path an unguarded mirror
+        // would write: byte-identical output makes content alone insufficient.
+        // Only the digest is compared, never the bytes, which may hold secrets.
         let target = codegg::config::paths::find_project_config()
             .or_else(codegg::config::paths::global_config_path);
         let existed_before = target.as_ref().is_some_and(|p| p.exists());
@@ -15121,8 +13766,7 @@ mod theme_integration_tests {
         use sqlx::sqlite::SqlitePoolOptions;
         use std::time::Duration;
 
-        // Stand up an in-memory pool and run the production migration so
-        // we exercise the same schema the app uses.
+        // In-memory pool with the production migration.
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(5))
@@ -15131,7 +13775,6 @@ mod theme_integration_tests {
             .unwrap();
         codegg::session::schema::migrate(&pool).await.unwrap();
 
-        // Pre-seed a saved theme + model.
         let prefs = codegg::storage::UserPreferences::new(pool.clone());
         prefs
             .set(codegg::storage::KEY_THEME_ACTIVE, "dracula")
@@ -15145,8 +13788,7 @@ mod theme_integration_tests {
             .await
             .unwrap();
 
-        // Build the app with default models; verify the saved theme and
-        // model are applied on top of defaults.
+        // Saved theme and model apply on top of defaults.
         let mut app = App::new_for_testing("/tmp".to_string());
         app.set_models(vec![
             "opencode_zen/big-pickle".to_string(),
@@ -15602,13 +14244,11 @@ mod remote_core_loader_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn load_initial_session_without_core_client_is_noop() {
-        // App with no core client attached: every variant must be a no-op
-        // (must not panic, must not set a session).
+        // With no core client attached, every variant is a no-op.
         let mut app = App::new_for_testing("/tmp/proj".to_string());
         app.ui_state.mode = AppMode::RemoteCore {
             endpoint: "unix:///tmp/test.sock".to_string(),
         };
-        // Note: intentionally NOT calling set_core_client.
 
         app.load_initial_session_via_core(InitialSessionRequest::Attach {
             session_id: "any".into(),
@@ -16699,7 +15339,7 @@ mod remote_protocol_tests {
     }
 
     // -----------------------------------------------------------------
-    // Phase 15: envelope-based dispatch and validation
+    // Envelope-based dispatch and validation
     // -----------------------------------------------------------------
 
     #[test]
@@ -16859,10 +15499,8 @@ mod remote_protocol_tests {
     fn validate_plugin_ui_effects_rejects_empty_batch() {
         use codegg::protocol::ui::UiEffect;
         let app = App::new_for_testing("/tmp".into());
-        // An empty batch is invalid by spec: a batch is always
-        // associated with one or more effects. The validate function
-        // returns Ok for an empty slice (vacuous truth) — this test
-        // pins that behavior so future tightening is intentional.
+        // `validate` returns Ok for an empty slice (vacuous truth); this pins
+        // that behavior so future tightening is intentional.
         let empty: Vec<UiEffect> = Vec::new();
         assert!(app.validate_plugin_ui_effects(&empty).is_ok());
     }
@@ -16980,7 +15618,7 @@ mod remote_protocol_tests {
     }
 
     // -----------------------------------------------------------------
-    // Phase 15: multi-client capability behavior
+    // Multi-client capability behavior
     // -----------------------------------------------------------------
 
     /// A "full" client (all capabilities) receives a panel in the snapshot.
@@ -17244,11 +15882,9 @@ mod enqueue_tui_command_tests {
     #[test]
     fn full_channel_returns_false_and_toasts() {
         let mut app = App::new_for_testing("/tmp".into());
-        // Build a sender whose receiver is dropped so try_send fails
-        // with `Closed` (the smallest, deterministic TrySendError
-        // variant for a one-shot test). The point is the helper must
-        // observe the failure, surface a toast, and not pretend the
-        // command was accepted.
+        // Sender whose receiver is dropped makes try_send fail with `Closed`;
+        // the helper must observe the failure, surface a toast, and not pretend
+        // the command was accepted.
         let (tx, rx) = mpsc::channel::<TuiCommand>(1);
         drop(rx);
         app.tui_cmd_tx = Some(tx);
@@ -17303,16 +15939,10 @@ mod workspace_entry_convergence_tests {
     use crate::command::{BuiltinSlashAction, CommandAction, CommandRegistry};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    /// P1: `/projects` and the Workspace hotkeys must reach **one**
-    /// handler (`commands::workspace_dashboard::open_workspace_dashboard`).
-    ///
-    /// Each entry point is driven through its own production seam — the
-    /// command registry for the slash command, `App::on_key` for the hotkeys —
-    /// rather than by calling the handler directly. A test that calls the
-    /// handler three times asserts only that the handler works; it would keep
-    /// passing after `/projects` was re-pointed at a different builtin, or
-    /// after the hotkey was rebound, which is precisely the drift P1 exists to
-    /// rule out.
+    /// `/projects` and the Workspace hotkeys must reach **one** handler
+    /// (`commands::workspace_dashboard::open_workspace_dashboard`), driven
+    /// through their production seams — the command registry and `App::on_key`
+    /// — so a re-pointed command or rebound hotkey fails here.
     #[test]
     fn workspace_command_and_hotkeys_reach_one_handler() {
         // 1. The slash command, resolved by its user-facing spelling so an
@@ -17342,12 +15972,9 @@ mod workspace_entry_convergence_tests {
             "/projects must mount the dashboard"
         );
 
-        // 2. Every bound hotkey for the same action, through the real key
-        //    entry point. `Ctrl+O` works in both input modes; `Shift+W` is a
-        //    vim-Normal letter, so it needs a vim-configured app. `App::
-        //    new_for_testing` deliberately builds the *non-vim* map, and
-        //    using it unchanged would have made `Shift+W` fail for the right
-        //    reason while testing the wrong thing.
+        // 2. Every bound hotkey through the real key entry point. `Ctrl+O`
+        //    works in both input modes; `Shift+W` is a vim-Normal letter, so
+        //    this needs a vim-configured app (`new_for_testing` is non-vim).
         let ctrl_o = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
         for mode in [InputMode::Insert, InputMode::Normal] {
             let mut via_key = App::new_for_testing("/tmp".into());
@@ -17383,10 +16010,8 @@ mod workspace_entry_convergence_tests {
             "Shift+W (vim Normal) must mount the same dashboard as /projects"
         );
 
-        // 3. The normal-only gate is the contract, not an accident of the key
-        //    map: in Insert, `Shift+W` is the letter `W` being composed. If a
-        //    future change made this action global, the capital W a user
-        //    types mid-word would open a dashboard over their prompt.
+        // 3. The normal-only gate is the contract: in Insert, `Shift+W` is the
+        //    letter `W` being composed and must not open the dashboard.
         let mut insert_app = App::new_for_testing("/tmp".into());
         insert_app.ui_state.vim_mode = true;
         insert_app.ui_state.bindings = crate::input::build_bindings(None, true);
@@ -17401,10 +16026,8 @@ mod workspace_entry_convergence_tests {
         );
     }
 
-    /// The advertised help key for the Workspace view must itself resolve.
-    /// `workspace_dashboard_action_is_configurable_and_helped` pins the *help
-    /// text*; this pins the round trip, so a rebind that left the help
-    /// advertising a dead key fails here rather than in a user's terminal.
+    /// The advertised help key for the Workspace view must resolve: this pins
+    /// the round trip so a rebind cannot leave the help advertising a dead key.
     #[test]
     fn workspace_help_key_resolves_to_the_workspace_action() {
         for entry in crate::input::help_entries_for_mode(crate::input::HelpMode::Normal) {
@@ -17962,12 +16585,9 @@ mod reasoning_strip_warning_tests {
 
     /// A daemon that echoes back the reasoning selection it was given.
     ///
-    /// `/reasoning` writes the selection through the daemon, so the command
-    /// needs a core connection: without one it reports that the selection
-    /// cannot be stored, which is the honest answer but not what these
-    /// tests are about. These tests cover the command's own synchronous
-    /// behaviour — the local display and the toast — so the daemon's
-    /// completion is left on the command channel.
+    /// `/reasoning` writes through the daemon; these tests cover only its
+    /// synchronous display and toast behaviour, leaving the completion on the
+    /// command channel.
     struct EchoingDaemon;
 
     #[async_trait::async_trait]
@@ -18098,13 +16718,9 @@ mod reasoning_strip_warning_tests {
 
     #[test]
     fn turning_reasoning_off_never_warns() {
-        // Cycle all the way to Off on a stripping provider: asking for no
-        // thinking is honoured by every adapter, so there is nothing to warn
-        // about even though the provider strips the field.
-        //
-        // The cycle now moves through the **model's** options rather than a
-        // fixed ladder, so "all the way to Off" is a walk to the end of the
-        // option set, not a fixed number of steps.
+        // Cycle to Off on a stripping provider: asking for no thinking is
+        // honoured by every adapter, so nothing is warned. The cycle walks the
+        // model's options to the end rather than a fixed ladder.
         let mut app = app_with_model("openrouter/anthropic/claude");
         let mut toast_count_before_off = None;
         for _ in 0..16 {
@@ -18138,10 +16754,9 @@ mod research_runtime_tests {
     use super::*;
     use codegg::config::schema::{SearchBackendConfig, SearchConfig};
 
-    /// `/research` builds its service in-process, so the only thing that can
-    /// give it network access is a `SearchRuntimeContext` on the App. Before
-    /// this was wired, every web adapter returned `NetworkNotAllowed` and the
-    /// command silently degraded to a local-only run regardless of config.
+    /// `/research` builds its service in-process, so only a
+    /// `SearchRuntimeContext` on the App can give it network access; without
+    /// one, web adapters return `NetworkNotAllowed`.
     #[test]
     fn research_command_has_no_search_runtime_by_default() {
         let app = App::new_for_testing("/tmp".to_string());
@@ -18160,10 +16775,8 @@ mod research_runtime_tests {
         assert!(app.search_runtime.is_some());
     }
 
-    /// The contract `/research` actually depends on: the handler builds its
-    /// service through `App::research_service`, and that is the only thing
-    /// that can give the run network access. If the handler stops passing
-    /// the App's search runtime along, this fails.
+    /// The handler builds its service through `App::research_service`, the
+    /// only path that can give the run network access.
     #[test]
     fn research_service_takes_its_network_policy_from_the_app_search_runtime() {
         use codegg::research::service::ResearchService;
@@ -18211,9 +16824,8 @@ mod policy_selector_route_tests {
         assert!(app.dialog_state.policy_selector.is_some());
     }
 
-    /// The alias is resolved by the registry and the argument is extracted
-    /// from the spelling the user typed, so the handler never sees the
-    /// command name — canonical or alias — inside its own argument.
+    /// The registry resolves the alias and extracts the argument from the
+    /// typed spelling, so the handler never sees its own command name.
     #[test]
     fn bare_approval_alias_opens_the_same_selector() {
         let mut app = App::new_for_testing("/tmp".into());
@@ -18410,10 +17022,8 @@ mod connection_rotation_tests {
         }
     }
 
-    /// Regression: rotation built a fixed `eggpool`/`Eggpool` row, so rotating
-    /// an OpenCode Go credential asked for an Eggpool one. The dialog has to
-    /// name the connection it is about to replace, and `other:` is how
-    /// third-party providers are stored.
+    /// Rotation must name the connection it is about to replace; `other:` is
+    /// how third-party providers are stored.
     #[test]
     fn rotation_names_the_provider_being_rotated() {
         let mut app = App::new_for_testing("rotation-test".to_string());
@@ -18664,16 +17274,11 @@ mod oauth_connect_dispatch_tests {
 
 #[cfg(test)]
 mod user_prompt_queue_projection_tests {
-    //! M002a (ADR-0035): the prompt-queue read projection.
+    //! The prompt-queue read projection (ADR-0035).
     //!
-    //! In-crate because the apply arm is `pub(crate)`, matching
-    //! `apply_shell_promotions_loaded`. These pin the three properties that
-    //! make holding local state safe at all: it is seeded empty, a failure
-    //! leaves the previous value intact, and a completion for a superseded
-    //! session cannot write into current state.
-    //!
-    //! There is deliberately no test for a user enqueueing a prompt. Nothing in
-    //! this milestone can produce one.
+    //! Pins the three properties that make local state safe: seeded empty, a
+    //! failure leaves the previous value intact, and a completion for a
+    //! superseded session cannot write into current state.
 
     use super::*;
     use codegg::protocol::core::UserPromptQueueEntryDto;
@@ -18742,9 +17347,8 @@ mod user_prompt_queue_projection_tests {
         );
     }
 
-    /// The failure path must leave the previous value intact. Clearing it would
-    /// make a dead socket indistinguishable from a genuinely empty queue, and
-    /// the user has no way to repopulate it locally.
+    /// The failure path leaves the previous value intact: clearing it would
+    /// make a dead socket look like an empty queue the user cannot repopulate.
     #[test]
     fn user_prompt_queue_projection_failure_preserves_previous_value() {
         let mut app = App::new_for_testing("/tmp".to_string());
@@ -18785,7 +17389,6 @@ mod user_prompt_queue_projection_tests {
     }
 
     /// A completion for a superseded session must not write into current state.
-    /// This is the stale-generation half of the shared guarded task shape.
     #[test]
     fn user_prompt_queue_projection_drops_superseded_session_completion() {
         let mut app = App::new_for_testing("/tmp".to_string());
@@ -18954,9 +17557,8 @@ mod row_precise_disclosure_tests {
         );
     }
 
-    /// A row that holds nothing expandable changes nothing. It must not
-    /// fall back to the message-level toggle: that fallback is the defect
-    /// this path exists to fix.
+    /// A row with nothing expandable changes nothing; it must not fall back
+    /// to the message-level toggle.
     #[test]
     fn clicking_a_prose_row_toggles_nothing() {
         let mut app = app_with_mixed_message();
@@ -18972,9 +17574,8 @@ mod row_precise_disclosure_tests {
         );
     }
 
-    /// The expand-all gesture opens every tool call and every reasoning
-    /// block, and the next press closes every one of them again. Neither press
-    /// announces itself: the transcript is the feedback.
+    /// The expand-all gesture toggles every tool call and reasoning block; the
+    /// transcript itself is the feedback.
     #[test]
     fn the_expand_all_gesture_opens_everything_and_the_next_press_closes_it() {
         let mut app = app_with_mixed_message();

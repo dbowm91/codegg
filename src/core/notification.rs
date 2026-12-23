@@ -584,7 +584,7 @@ pub fn render_speech_batch_named(
     title_of: impl Fn(&str) -> Option<String>,
 ) -> String {
     let name_for = |event: &NotificationEvent| {
-        // Borrowed, not moved: `name_for` is a `Fn` closure used once per event.
+        // Borrowed, not moved: `name_for` is a `Fn` callback invoked once per event.
         let title = event.session_id.as_deref().and_then(&title_of);
         display_name(event.session_id.as_deref(), title.as_deref())
     };

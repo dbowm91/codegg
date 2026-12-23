@@ -585,7 +585,7 @@ async fn drain_tui_messages(client: &mut Client) {
     {}
 }
 
-// ===== Helpers for Work Packages B–E =====
+// ===== Transport lifecycle helpers =====
 
 async fn spawn_server_with_seam_and_probe(
     projection_lifecycle_seam: ProjectionLifecycleSeam,
@@ -762,7 +762,7 @@ async fn wait_for_probe_baseline(probe: &ConnectionTaskProbe) {
     .expect("connection tasks must converge without the barrier being released");
 }
 
-// ===== Helpers for Work Packages A, B, C, E ======================================
+// ===== Connection observer and rollback helpers ===============================
 
 /// Spawn server with the production `ConnectionTaskProbe` AND the
 /// `ProjectionTransportTestConfig` so tests can: pause the writer, cancel
@@ -928,9 +928,8 @@ async fn assert_real_transport_rollback_complete(
 /// 8. unrelated client B (when supplied) remains connected and receives its
 ///    unique projection event after a fresh publication.
 ///
-/// The extended helper is invoked by every closure-relevant failure
-/// fixture. Existing callers may continue to use the short form
-/// `assert_real_transport_rollback_complete`.
+/// Every rollback failure fixture invokes the extended helper. Existing
+/// callers may use the short form `assert_real_transport_rollback_complete`.
 #[allow(clippy::too_many_arguments)]
 async fn assert_real_transport_rollback_complete_extended(
     daemon: &CoreDaemon,
@@ -1926,7 +1925,7 @@ async fn real_core_staged_failure_matrix_rolls_back_every_material_class_impl() 
 }
 
 // ========================================================================
-// Work Package B — WebSocket task-lifecycle matrix
+// WebSocket task lifecycle tests
 // ========================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2031,7 +2030,7 @@ async fn real_core_two_client_continuity() {
     server.abort();
 }
 
-// TUI mirrors for Work Package B
+// TUI task lifecycle tests
 
 #[test]
 fn real_tui_peer_close_terminates_all_tasks() {
@@ -2185,7 +2184,7 @@ async fn real_tui_two_client_continuity_impl() {
 }
 
 // ========================================================================
-// Work Package G — Cancellation-wins and paused-setup cancellation
+// Cancellation during staged setup
 // ========================================================================
 
 /// Proves connection cancellation wins a pending staged setup operation.
@@ -2607,7 +2606,7 @@ async fn real_tui_pending_snapshot_disconnect_convergence_50_cycles_impl() {
 }
 
 // ========================================================================
-// Work Package C — Queue saturation
+// Critical-send queue saturation
 // ========================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2708,7 +2707,7 @@ async fn real_core_queue_saturation_fires_actual_timeout() {
 }
 
 // ========================================================================
-// Work Package D — Complete rollback assertions (reuse helper above)
+// Complete rollback assertions
 // ========================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2802,16 +2801,7 @@ async fn real_tui_rollback_invariants_on_writer_closed_impl() {
     );
 
     wait_projection_subscription_count(&daemon, 0).await;
-    // Wait for connection tasks to complete — the send task may still be
-    // draining after the subscription count returns to zero.
-    //
-    // The wait must cover **every** counter `assert_all_at_baseline` checks.
-    // It previously waited for the send, receive, and raw-event completions
-    // but not for the request-handler completion, while `assert_all_at_baseline`
-    // asserts that the request handler completed exactly once as soon as the
-    // TUI task set exists. The flag is set when the task set is *constructed*,
-    // not when the handler finishes, so the assertion raced the handler and
-    // failed roughly half the time on an otherwise idle host.
+    // Wait for every counter checked by `assert_all_at_baseline`; subscription removal can precede request-handler completion.
     timeout(Duration::from_millis(500), async {
         while probe.send_count() == 0
             || probe.receive_count() == 0
@@ -2827,9 +2817,7 @@ async fn real_tui_rollback_invariants_on_writer_closed_impl() {
     server.abort();
 }
 
-// ========================================================================
-// Work Package E — Interrupted replay durability
-// ========================================================================
+// Interrupted replay durability
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_core_disconnect_during_replay_cleanup_and_retry() {
@@ -3182,7 +3170,7 @@ async fn real_core_fresh_connection_identity_on_reconnect() {
 }
 
 // ========================================================================
-// Work Package H — Replay mid-delivery interruption
+// Replay interrupted during delivery
 // ========================================================================
 
 /// Disconnect during replay response delivery (not after completion).
@@ -4197,20 +4185,9 @@ async fn real_tui_projection_primary_suppresses_raw_session_events() {
     server.abort();
 }
 
-// ========================================================================
-// Milestone 010 — Mechanism-faithful transport instrumentation tests
-//
-// These tests use the production-grade `ProjectionTransportTestConfig`
-// helpers (writer gate, raw-source cancellation, lifecycle observer,
-// connection-local outbound sender) added by Milestone 010. Each test
-// exercises a real branch in the production transport stack rather than
-// relying on seam-faked boundaries.
-// ========================================================================
+// Production transport instrumentation tests use real writer gates, cancellation, observers, and outbound queues.
 
-/// Work Package A/B: deterministic proof that the production
-/// outbound queue can be saturated by an external filler and that the
-/// staging path returns `CriticalSendFailure::Timeout` for the second
-/// staged subscription when capacity is 1 and the writer is paused.
+/// The production queue times out a second staged subscription when a filler occupies its only slot.
 ///
 /// Mechanics:
 ///   1. Capacity 1 outbound channel; writer pauses before draining.
@@ -4379,10 +4356,7 @@ async fn real_core_queue_saturation_observer_records_timeout() {
     server.abort();
 }
 
-/// Work Package C: the six-case task-owner first-exit / panic
-/// classification matrix. Each variant constructs a synthetic task set,
-/// runs `first_exit_classification_for_test`, and asserts that the
-/// returned `ConnectionTaskKind` matches the panicking task.
+/// The six-case task-owner matrix reports the panicking task's `ConnectionTaskKind`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_core_connection_task_owner_first_exit_classifies_panic_per_kind() {
     use codegg::server::ws::ConnectionTaskKind;
@@ -4405,8 +4379,7 @@ async fn real_core_connection_task_owner_first_exit_classifies_panic_per_kind() 
     }
 }
 
-/// Work Package A: the connection-local outbound mpsc queue is
-/// capacity-bounded. When the writer drains slowly (paused at the gate)
+/// The connection-local outbound queue is capacity-bounded. When the writer drains slowly
 /// and the test pushes messages through the production sender clone, the
 /// last push observes the channel-full boundary via `try_send`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4457,11 +4430,7 @@ async fn real_core_outbound_queue_capacity_is_one_when_configured() {
     server.abort();
 }
 
-/// Work Package D: raw-source-first exit. Subscribe normally,
-/// release the writer gate so the snapshot is delivered, then trigger the
-/// raw-source cancellation token before the peer-close path can fire. The
-/// task set must classify the first exit as `RawEvent` because the raw
-/// task was the one that exited.
+/// Raw-source cancellation before peer close must classify `RawEvent` as the first exit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_core_raw_source_first_exit_via_cancellation_token() {
     use codegg::server::ws::ConnectionTaskKind;
@@ -4527,10 +4496,7 @@ async fn real_core_raw_source_first_exit_via_cancellation_token() {
     server.abort();
 }
 
-/// Work Package E: TUI pending-delivery interruption via writer
-/// barrier. Pause the writer so the snapshot response is held in the
-/// queue, then drop the client. The snapshot must not be silently
-/// delivered after cancellation.
+/// A writer barrier holds the TUI snapshot until client drop; cancellation must prevent delivery.
 #[test]
 fn real_tui_pending_snapshot_interruption_via_writer_barrier() {
     tokio::runtime::Builder::new_multi_thread()
@@ -4603,10 +4569,7 @@ async fn real_tui_pending_snapshot_interruption_via_writer_barrier_impl() {
     .await;
     server.abort();
 }
-/// Work Package E: TUI pending-replay interruption via writer
-/// barrier. Subscribe, drop, then resume on a fresh connection — the
-/// resume must replay history even though the first attempt was
-/// interrupted mid-delivery.
+/// After interrupted TUI delivery, a fresh connection must replay the pending history.
 #[test]
 fn real_tui_pending_replay_interruption_then_retry() {
     tokio::runtime::Builder::new_multi_thread()
@@ -4782,8 +4745,7 @@ async fn real_tui_pending_replay_interruption_then_retry_impl() {
 }
 
 // ========================================================================
-// Session Projections Milestone 011 — Evidence Correctness / Mechanism
-// Verification closure fixtures.
+// Evidence-correctness mechanism fixtures.
 // ========================================================================
 
 /// Build the helper that produces a fresh per-connection probe and returns
@@ -4830,13 +4792,7 @@ fn spawn_server_with_per_connection_probe(
     })
 }
 
-/// Work Package B: the `/core` full-queue timeout fixture must
-/// establish precondition (queue fullness observed via `TrySendError::Full`)
-/// BEFORE the target lifecycle request begins its production critical
-/// send, then assert an operation-correlated observation with
-/// `queue_full_before_send = true`, `enqueue_completed = false`, and
-/// `final_result = Timeout`. The fixture uses the per-connection probe so
-/// counter readings are not shared with other connections.
+/// The `/core` timeout fixture observes a full queue before the lifecycle send, then checks the correlated timeout record with per-connection counters.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_core_full_queue_operation_correlated_timeout() {
     let mut config = codegg::server::ws::ProjectionTransportTestConfig {
@@ -5041,7 +4997,7 @@ async fn real_core_full_queue_operation_correlated_timeout() {
     server.abort();
 }
 
-/// Work Package C: the symmetric `/tui` full-queue timeout fixture.
+/// The `/tui` full-queue timeout fixture checks the same rollback path.
 #[test]
 fn real_tui_full_queue_operation_correlated_timeout() {
     tokio::runtime::Builder::new_multi_thread()
@@ -5220,9 +5176,7 @@ async fn real_tui_full_queue_operation_correlated_timeout_impl() {
     server.abort();
 }
 
-/// Work Package D: faithful six-case task-owner first-exit matrix
-/// using the production cancel/abort/await path. Six cases total:
-/// clean exit for Send / Receive / RawEvent, plus panic for each kind.
+/// Production task-owner first-exit matrix: clean exit and panic for Send, Receive, and RawEvent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_connection_task_set_six_case_production_teardown_matrix() {
     use codegg::server::ws::{ConnectionTaskKind, ConnectionTaskProbe};
@@ -5393,9 +5347,7 @@ async fn real_connection_task_set_six_case_production_teardown_matrix() {
     }
 }
 
-/// Unit-level guard for Work Package G: prove that `join_after_first_exit`
-/// awaits every sibling and consumes every handle. Completion is established
-/// by drop guards and exact probe counts, not by elapsed sleep duration.
+/// `join_after_first_exit` awaits every sibling and consumes each handle, verified by drop guards and probe counts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn join_after_first_exit_waits_for_sibling_joins_not_just_abort() {
     use codegg::server::ws::{ConnectionTaskKind, ConnectionTaskProbe};
@@ -5437,11 +5389,7 @@ async fn join_after_first_exit_waits_for_sibling_joins_not_just_abort() {
     assert!(set.all_handles_consumed_for_test());
 }
 
-/// Work Package E: `/tui` real raw-source-first exit via the
-/// connection-local cancellation token while the peer remains healthy.
-/// Distinct from the peer-close coverage of the existing
-/// `real_tui_raw_source_first_exit` (which closes the client and asserts
-/// peer-close teardown — a different mechanism).
+/// The TUI raw-source task exits via its connection-local cancellation token while the peer remains healthy.
 #[test]
 fn real_tui_raw_source_first_exit_via_cancellation_token() {
     tokio::runtime::Builder::new_multi_thread()
@@ -5556,11 +5504,7 @@ async fn real_tui_raw_source_first_exit_via_cancellation_token_impl() {
     server.abort();
 }
 
-/// Work Package G: apply the complete rollback/non-interference
-/// harness to two independent connection failures so unrelated client B
-/// remains live through unrelated client's failure. The two-client
-/// continuity assertion is the new invariant; existing helpers
-/// have only checked daemon subscription count.
+/// Two independent connection failures must leave unrelated client B live; rollback checks cover more than subscription count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_core_rollback_harness_asserts_unrelated_client_continuity() {
     // This fixture builds its own router rather than using spawn_server,

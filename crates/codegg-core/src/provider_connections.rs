@@ -1234,15 +1234,10 @@ impl ProviderConnectionStore {
             tx.rollback().await.map_err(map_sql_error)?;
             return self.revision_conflict(id, expected_revision).await;
         }
-        // A lifecycle transition does not change which models the upstream
-        // offers, but it does advance the connection revision, and every
-        // catalog read is gated on `provider_connection_models.revision` equal
-        // to the connection's current revision. Without this carry-forward a
-        // single enable/disable silently orphans the whole catalog: the rows
-        // stay behind at the old revision, `/connections` reports zero models,
-        // and model resolution can no longer find anything to bind a session
-        // to. Observed live on a connection at revision 12 whose 104 model rows
-        // were stranded at revision 3.
+        // A lifecycle transition preserves the upstream model catalog while
+        // advancing the connection revision. Catalog reads require
+        // `provider_connection_models.revision` to match that revision, so
+        // copy the rows forward when the connection changes state.
         sqlx::query(
             "INSERT INTO provider_connection_models \
              (connection_id, revision, model_id, model_name, context_window, \
@@ -2253,12 +2248,9 @@ mod tests {
         }
     }
 
-    /// A lifecycle transition advances the connection revision but does not
-    /// change the upstream catalog. Every catalog read is gated on
-    /// `provider_connection_models.revision` matching the connection's current
-    /// revision, so a transition that fails to carry the rows forward silently
-    /// empties the catalog. This is the regression that made `/connections`
-    /// report zero models on a connection holding 104 stranded rows.
+    /// A lifecycle transition preserves the upstream model catalog while
+    /// advancing the connection revision. Catalog rows must match that revision
+    /// so `/connections` and model resolution can find them.
     #[tokio::test(flavor = "current_thread")]
     async fn lifecycle_transitions_carry_the_model_catalog_forward() {
         let database = pool().await;

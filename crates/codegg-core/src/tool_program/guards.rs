@@ -57,10 +57,6 @@ macro_rules! assert_parse_only {
 ///
 /// The invariant is **enforced** by `scripts/check_tool_program_parse_only.py`,
 /// which rejects a `pyo3` dependency, a `pyo3` import, a process spawn, or
-/// a Python FFI link in this module. It used to be "enforced" by three test
-/// functions in this file that could not fail: one called the no-op macro
-/// above, one called the documentation-only function below, and one had a
-/// body of nothing but comments.
 pub fn cpython_execution_is_forbidden() {
     // This function exists solely for documentation purposes.
     // The Tool Program pipeline must never call this with user source.

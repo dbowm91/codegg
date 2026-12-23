@@ -295,13 +295,9 @@ impl SharedCheckoutCoordinator {
             candidates.push(group.owner_run_id.clone());
         }
         for member in candidates {
-            // A store **error** is not "this
-            // candidate has no checkout". The resolution used to collapse
-            // `Err` into "skip this candidate", so a transient read failure
-            // fell through the whole candidate list, returned `Ok(None)`,
-            // and `acquire` allocated a SECOND checkout for a group that
-            // already held one. A failed lookup now surfaces as a typed
-            // error and the coordinator refuses.
+            // A store error is not evidence that a candidate has no checkout.
+            // Failed lookups surface as typed errors so acquisition cannot
+            // allocate a duplicate checkout.
             //
             // A candidate that simply does not exist — a member run that has
             // no durable record yet, or no worktree bound to it — is still
@@ -358,18 +354,12 @@ impl SharedCheckoutCoordinator {
 
     /// Release the group's shared checkout lease, if the group has finished.
     ///
-    /// The lease belongs to the **group**, not to
-    /// the run that happened to allocate it. It is released only when the
-    /// group is no longer **live**, so a surviving member keeps its write
-    /// authority — the fence reads `managed_worktree.owner_run_id`, and a
-    /// released lease clears it — and the group's reservation stays derived.
+    /// The lease belongs to the **group**, not to the run that allocated it.
+    /// It is released only when no member has a live run status, preserving a
+    /// surviving member's write authority and the group's derived reservation.
     ///
-    /// "No longer live" is
-    /// decided from the group's **members' durable run statuses**, not from
-    /// the group's stored status. The stored status is recomputed by a
-    /// separate notification path and may still say `running` when every
-    /// member has finished, so a release decided from it would retain the
-    /// lease for good.
+    /// Liveness comes from durable member run statuses, not the group's stored
+    /// status, which may remain `running` until the notification path recomputes it.
     ///
     /// Returns `true` when the lease was released.
     pub async fn release_group_lease(

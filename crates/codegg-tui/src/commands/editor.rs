@@ -1,26 +1,9 @@
-//! TUI editor commands.
+//! TUI editor commands connecting the presentation model to `DocumentController`.
 //!
-//! Connects the editor presentation model to the shared
-//! `DocumentController`.
-//!
-//! ## Invariants enforced here
-//!
-//! - **No second text buffer.** Every text read is a scoped
-//!   `try_snapshot()` borrow dropped at the end of the statement. Every
-//!   mutation goes through `apply_local`. Nothing here touches the
-//!   filesystem: all bytes arrive through the daemon-authorized
-//!   `document.v1` surface.
-//! - **Undo is frontend-local.** An undo step is the inverse
-//!   `TextTransaction` applied through `apply_local` — never a protocol
-//!   operation, never a replay of a divergent draft.
-//! - **Undo does not survive reconciliation.** History is cleared on
-//!   open, reload, resync, reconnect, and close.
-//! - **Async work is guarded.** Every controller call is spawned with
-//!   `spawn_scoped_registered_tui_task` and carries a `request_id` plus a
-//!   `generation`; a completion for a closed or switched document is
-//!   discarded rather than applied.
-//! - **Project authority is explicit.** The project and workspace ids come
-//!   from the active tab's execution context, never from a path or cwd.
+//! No second text buffer: reads are scoped `try_snapshot()` borrows, all mutations go
+//! through `apply_local`, and undo is a frontend-local inverse `TextTransaction`.
+//! Every controller call is guarded by `request_id` and generation; stale completions
+//! are discarded. Project/workspace ids come from the active tab's context, never cwd.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -59,11 +42,7 @@ pub const MAX_EDITOR_RELATIVE_PATH: usize = 512;
 /// Maximum number of path components accepted by the open command.
 const MAX_EDITOR_PATH_DEPTH: usize = 64;
 
-/// How long the editor waits for typing to pause before re-requesting syntax
-/// highlighting.
-///
-/// Long enough that a fast typist produces one request, not one per
-/// keystroke; short enough that the file is never colourless for long.
+/// Quiet period before re-requesting syntax highlighting after typing.
 const SEMANTIC_REFRESH_QUIET_PERIOD: std::time::Duration = std::time::Duration::from_millis(600);
 
 /// Idle wait before asking for Insert-mode completion suggestions.
@@ -77,19 +56,14 @@ fn schedule_editor_search(state: &mut EditorState, now: Instant) {
         .and_then(|session| session.try_snapshot())
         .map(|snapshot| snapshot.revision());
     if let Some(revision) = revision {
-        // Reuse the editor's revision-bound idle schedule: it already arms
-        // the event loop when otherwise idle. The completion service routes
-        // an active search line to `run_editor_search` instead of requesting
-        // Insert-mode completions.
+        // Reuse the editor idle schedule: search lines route to `run_editor_search`, not completion.
         state.arm_completion_debounce(revision, now + EDITOR_SEARCH_DEBOUNCE);
     } else {
         state.cancel_completion_debounce();
     }
 }
 
-/// Issue any due syntax-highlight refresh from the existing render-pump
-/// cadence. Search settling is serviced by the same editor idle schedule as
-/// Insert-mode completion, so no separate timer or thread-local state exists.
+/// Issue any due syntax-highlight refresh on the existing render-pump cadence.
 pub(crate) fn service_editor_semantic_refresh(app: &mut App, now: Instant) -> bool {
     let now = Instant::now().max(now);
     if app.editor_state.take_semantic_refresh_due(now) {
@@ -100,19 +74,12 @@ pub(crate) fn service_editor_semantic_refresh(app: &mut App, now: Instant) -> bo
     }
 }
 
-/// Whether the editor primary view is active.
 pub(crate) fn is_editor_view_active(app: &App) -> bool {
     matches!(app.ui_state.routes.current(), crate::route::Route::Editor)
 }
 
-/// Normalize and validate one workspace-relative path for the open command.
-///
-/// This is a **lexical input check only**. It does no filesystem access and
-/// resolves nothing: authoritative containment, `file.read` authorization,
-/// and symlink policy all belong to the daemon's `DocumentOpen`, which is
-/// the only thing that decides whether a document may be attached. The
-/// check exists so an obviously malformed path produces an immediate,
-/// specific message instead of a round trip.
+/// Normalize and validate a workspace-relative path lexically; no filesystem access.
+/// Containment and authorization belong to the daemon's `DocumentOpen`.
 pub fn normalize_relative_path(input: &str) -> Result<String, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -129,8 +96,7 @@ pub fn normalize_relative_path(input: &str) -> Result<String, String> {
     if trimmed.starts_with('/') || trimmed.starts_with('\\') {
         return Err("path must be project-relative, not absolute".to_string());
     }
-    // Windows-style drive or UNC prefixes are rejected lexically so the
-    // same input is refused on every platform.
+    // Reject Windows drive/UNC prefixes lexically on every platform.
     let bytes = trimmed.as_bytes();
     if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
         return Err("path must be project-relative, not drive-qualified".to_string());
@@ -156,8 +122,6 @@ pub fn normalize_relative_path(input: &str) -> Result<String, String> {
     Ok(normalized.join("/"))
 }
 
-// ── Open / close ─────────────────────────────────────────────────────────────
-
 fn open_document_as_tab(app: &mut App, path: &str, scope: DocumentScope) -> bool {
     let Some(tab_id) = app.ui_state.files.open_or_focus(path, scope) else {
         app.messages_state
@@ -165,10 +129,8 @@ fn open_document_as_tab(app: &mut App, path: &str, scope: DocumentScope) -> bool
             .warning("Cannot open document: the file tab limit is reached");
         return false;
     };
-    // Put the tab on screen; the previous document is parked in its own tab.
     app.activate_center_tab(CenterTabRef::File(tab_id));
-    // A tab opened before still holds its attachment, so switching back to
-    // it needs no new open.
+    // Switching back to an already-open tab needs no new open.
     if app.editor_state.is_open()
         && app.editor_state.path.as_deref() == Some(path)
         && app.editor_state.scope == scope
@@ -184,15 +146,8 @@ pub(crate) fn open_editor(app: &mut App, raw_path: &str) {
     open_editor_in(app, raw_path, DocumentScope::Workspace);
 }
 
-/// Open one document confined to `scope`.
-///
-/// Navigates to `Route::Editor` and issues exactly one `DocumentOpen`. A
-/// partial failure holds no attachment and shows no buffer: the session is
-/// only kept when the daemon accepted the document.
-///
-/// `scope` selects the daemon's authority root. The TUI never resolves a root
-/// itself — it names the scope and the daemon decides — so the containment
-/// rule for a global agent lives in exactly one place.
+/// Open one document confined to `scope`; one `DocumentOpen`, no attachment on failure.
+/// The daemon decides scope containment; the TUI never resolves a root.
 pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope) {
     app.cancel_lsp_diagnostics_stream();
     let path = match normalize_relative_path(raw_path) {
@@ -207,8 +162,7 @@ pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope
     if !open_document_as_tab(app, &path, scope) {
         return;
     }
-    // A different document replaces any editable split; reopening the same
-    // document returns above and keeps its split alive.
+    // A different document closes any editable split; reopening the same keeps it.
     app.diff_view_state.close_editable();
     let context = match app.project_execution_context() {
         Ok(context) => context,
@@ -233,8 +187,7 @@ pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope
         return;
     };
 
-    // Switching documents abandons the previous attachment and its undo
-    // history, and invalidates any in-flight completion for it.
+    // Switching documents abandons the previous attachment, undo history, and completion.
     if app.editor_state.is_open() {
         app.editor_state.detach();
     }
@@ -253,9 +206,7 @@ pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope
 
     let session = TuiDocumentSession::new(core_client);
     app.editor_state.session = Some(session);
-    // Opening a file lands in **Normal**, matching `/terminal`'s viewing mode
-    // and every other reader surface: the Helix verbs own the keyboard and
-    // the bottom input box still takes typing.
+    // Opening a file lands in Normal mode, matching `/terminal` and other readers.
     enter_editor_normal(app);
     if !matches!(app.ui_state.routes.current(), crate::route::Route::Editor) {
         app.close_space_menu();
@@ -307,13 +258,7 @@ pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope
     }
 }
 
-/// Open one workspace-relative document in the editor, through the daemon.
-///
-/// The daemon owns the open, so the TUI sends the
-/// `open_document` command and attaches the response. The scope comes from
-/// the attached session's canonical binding — the daemon learns the project
-/// and the workspace from that binding and never from the frontend's guess.
-/// A form the daemon refuses renders the daemon's typed refusal.
+/// Open one document through the daemon's `open_document` command; scope comes from the session's canonical binding.
 pub(crate) fn open_editor_via_command(app: &mut App, raw_path: &str) {
     app.cancel_lsp_diagnostics_stream();
     let path = match normalize_relative_path(raw_path) {
@@ -342,8 +287,7 @@ pub(crate) fn open_editor_via_command(app: &mut App, raw_path: &str) {
         return;
     };
 
-    // Switching documents abandons the previous attachment and its undo
-    // history, and invalidates any in-flight completion for it.
+    // Switching documents abandons the previous attachment, undo history, and completion.
     if app.editor_state.is_open() {
         app.editor_state.detach();
     }
@@ -361,9 +305,7 @@ pub(crate) fn open_editor_via_command(app: &mut App, raw_path: &str) {
 
     let session = TuiDocumentSession::new(core_client.clone());
     app.editor_state.session = Some(session);
-    // Opening a file lands in **Normal**, matching `/terminal`'s viewing mode
-    // and every other reader surface: the Helix verbs own the keyboard and
-    // the bottom input box still takes typing.
+    // Opening a file lands in Normal mode, matching `/terminal` and other readers.
     enter_editor_normal(app);
     if !matches!(app.ui_state.routes.current(), crate::route::Route::Editor) {
         app.close_space_menu();
@@ -429,10 +371,7 @@ pub(crate) fn open_editor_via_command(app: &mut App, raw_path: &str) {
     }
 }
 
-/// Delete one file confined to `scope`.
-///
-/// The daemon owns the unlink and its containment; the TUI names a scope and never
-/// resolves a root. A missing file is success — the caller's intent already holds.
+/// Delete one file confined to `scope`; a missing file is success.
 pub(crate) fn delete_file_in(app: &mut App, raw_path: &str, scope: DocumentScope) {
     let path = match normalize_relative_path(raw_path) {
         Ok(path) => path,
@@ -492,10 +431,7 @@ pub(crate) fn delete_file_in(app: &mut App, raw_path: &str, scope: DocumentScope
     );
 }
 
-/// Write one new file under `scope` without attaching it to the editor: the
-/// daemon's `DocumentCreate` under the same containment, with no replica kept.
-/// Completion reuses [`TuiCommand::DocumentDeleted`], whose apply arm is the
-/// write-finished fact both writers need; two variants for it would be two channels.
+/// Create one new file under `scope` without attaching a replica; completion reuses `DocumentDeleted`.
 pub(crate) fn create_file_in(app: &mut App, raw_path: &str, content: &str, scope: DocumentScope) {
     let path = match normalize_relative_path(raw_path) {
         Ok(path) => path,
@@ -556,10 +492,8 @@ pub(crate) fn create_file_in(app: &mut App, raw_path: &str, content: &str, scope
     );
 }
 
-/// Move one file from `source_scope` to `target_scope` through the document path.
-/// Order is the contract: **create at the target, then delete the source**, so a
-/// failed delete reports "both scopes now hold the agent" rather than claiming
-/// nothing happened. Content comes from the file the registry named.
+/// Move one file from `source_scope` to `target_scope`: create at target, then delete source.
+/// Content comes from the file the registry named.
 pub(crate) fn move_file_in(
     app: &mut App,
     raw_source: &str,
@@ -683,8 +617,7 @@ pub(crate) fn open_editor_template_in(
     if !open_document_as_tab(app, &path, scope) {
         return;
     }
-    // A template document replaces the route's document, so an editable
-    // split tied to the replaced document is closed with it.
+    // A template replaces the route's document, so an editable split is closed.
     app.diff_view_state.close_editable();
     let context = match app.project_execution_context() {
         Ok(context) => context,
@@ -799,9 +732,7 @@ pub(crate) fn apply_pending_editor_presentation(app: &mut App) {
     presentation.view_scroll = pending.view_scroll.map(|value| value.min(max_line));
 }
 
-/// Apply a completed `DocumentOpen`; a failure detaches the session entirely,
-/// because the editor must never show a partially populated buffer and the
-/// controller holds no attachment of its own after a failed open.
+/// Apply a completed `DocumentOpen`; a failure detaches the session entirely.
 pub(crate) fn apply_editor_opened(
     app: &mut App,
     request_id: u64,
@@ -810,7 +741,7 @@ pub(crate) fn apply_editor_opened(
     state: DocumentState,
 ) {
     if app.editor_state.generation != generation {
-        // The open belongs to a document that is no longer on screen.
+        // The open targets a document absent from the screen.
         let mut commit_failure: Option<String> = None;
         let mut commit_success = false;
         if let Some(editor) = app.editor_state_for_generation(generation) {
@@ -847,8 +778,7 @@ pub(crate) fn apply_editor_opened(
         if !app.editor_state.request.fail(request_id, message) {
             return;
         }
-        // The open failed, so the keyboard stays where it was: taking it would
-        // hand the reader an editor with no document in it.
+        // The open failed, so the keyboard stays where it was.
         super::file_tree::complete_editor_open_handoff(app, false);
         app.editor_state.operation = None;
         app.editor_state.status = EditorStatus::Closed;
@@ -874,8 +804,7 @@ pub(crate) fn apply_editor_opened(
         session.presentation_mut().reset_for_open();
     }
     if commit_document {
-        // The commit message is a daemon-owned buffer: no clipboard seed,
-        // no file-tree handoff, no LSP sync and no disk manifest entry.
+        // The commit message is daemon-owned: no clipboard seed, handoff, LSP sync, or manifest.
         app.schedule_manifest_save();
         super::git_panel::after_commit_document_opened(app);
         return;
@@ -883,24 +812,12 @@ pub(crate) fn apply_editor_opened(
     apply_pending_editor_presentation(app);
     app.editor_state.locator_suppressed = false;
     app.schedule_manifest_save();
-    // D1: the unnamed register is seeded from the system clipboard **once**,
-    // at open, so `p` pastes what the reader copied in another application.
-    // The seed is here because the App layer owns the clipboard; the buffer
-    // never reads it, and the paste path stays synchronous. A second read per
-    // paste would put clipboard authority in the buffer.
+    // Seed the unnamed register from the system clipboard once at open.
     seed_register_from_clipboard(app, codegg::util::clipboard::read_from_clipboard());
-    // The open succeeded, so the file tree hands the keyboard to the editor
-    // and puts it in **Normal** mode.
-    //
-    // The handoff is here rather than at the request because the request is
-    // not the outcome: handing the keyboard to an editor whose document has
-    // not attached yet would show the reader an empty buffer.
+    // Hand the keyboard off only after the open succeeds, not at request time.
     super::file_tree::complete_editor_open_handoff(app, true);
     app.editor_state.clear_notice();
-    // The grammar/theme sets load off this thread; the first frames paint
-    // plain text if the load has not landed, which is the same degradation as
-    // a file with no bundled grammar. Kicking it here overlaps it with the
-    // diagnostics pull instead of stalling the first highlighted frame.
+    // Kick highlight asset loading off-thread so it overlaps diagnostics.
     crate::editor_highlight::ensure_highlight_assets();
     refresh_editor_diagnostics(app);
     app.editor_state.lsp.lsp_sync = app
@@ -913,8 +830,7 @@ pub(crate) fn apply_editor_opened(
     crate::commands::workspace_changes::refresh(app);
 }
 
-/// Schedule at most one existing snapshot read to settle a Pending interactive
-/// open. This is called from the open-completion path, never from rendering.
+/// Schedule at most one existing snapshot read to settle a Pending interactive open.
 fn start_editor_lsp_sync_settlement(app: &mut App, generation: u64) {
     if app.editor_state.generation != generation {
         return;
@@ -995,9 +911,7 @@ pub(crate) fn apply_editor_lsp_sync_settled(
                 && app.editor_state.lsp.diagnostics_status
                     != crate::editor_lsp::DiagnosticsViewStatus::Ready
             {
-                // The existing diagnostics stream may have answered NotReady
-                // before publication settled. Permit one replacement read;
-                // never poll or create a second stream.
+                // Permit one replacement diagnostics read after publication settles; never poll.
                 app.editor_state.lsp_sync_settlement_diagnostics_retry = Some(generation);
                 if !app.editor_state.lsp.diagnostics_loading {
                     app.editor_state.lsp_sync_settlement_diagnostics_retry = None;
@@ -1006,8 +920,7 @@ pub(crate) fn apply_editor_lsp_sync_settled(
             }
         }
     }
-    // Failure or a superseded controller read leaves the Pending witness
-    // untouched, but the one allowed attempt is complete.
+    // Failure leaves Pending untouched; the one allowed attempt is complete.
     app.editor_state.lsp_sync_settlement_cancel = None;
 }
 
@@ -1033,8 +946,7 @@ pub(crate) fn current_lsp_scope(app: &App) -> Option<EditorLspScope> {
     })
 }
 
-/// Pull the authoritative complete diagnostics snapshot. Missing or failed
-/// results preserve the last complete display; only Ready replaces it.
+/// Pull the authoritative diagnostics snapshot; only Ready replaces the display.
 pub(crate) fn refresh_editor_diagnostics(app: &mut App) {
     let Some(scope) = current_lsp_scope(app) else {
         return;
@@ -1069,8 +981,7 @@ pub(crate) fn refresh_editor_diagnostics(app: &mut App) {
         position: None,
         argument: None,
     };
-    // The diagnostics panel takes the centered surface; a completion popup
-    // underneath would be stale context, so the explicit gesture wins.
+    // The diagnostics panel takes the centered surface; dismiss the completion popup.
     app.editor_state.completion.dismiss();
     let Some(request_id) = app.editor_state.lsp.begin_diagnostics(&scope) else {
         return;
@@ -1115,8 +1026,7 @@ pub(crate) fn refresh_editor_diagnostics(app: &mut App) {
         async move {
             let command_tx = tx?;
             let ticket_cancel = response_ticket.cancellation_token();
-            // Install the event receiver before the subscribe request so an
-            // update published after its snapshot cannot fall into the gap.
+            // Install the receiver before the subscribe request so no published update falls into a gap.
             let mut events = client.subscribe_loss_aware();
             let mut first = true;
             loop {
@@ -1442,23 +1352,14 @@ pub(crate) fn apply_editor_diagnostics(
     }
 }
 
-/// The one argument an LSP read may carry.
-///
-/// The protocol's coherence rule is that a read carries a `query` for and
-/// only for workspace symbols, and a `new_name` for and only for the rename
-/// preview. One enum makes that rule visible at the call site, and it keeps
-/// two `Option<String>`s from being swapped for one another — a swap would
-/// compile, and the protocol's own `validate()` would catch it, but the
-/// editor should not spend a round trip discovering it.
+/// The one argument an LSP read may carry: `query` for workspace symbols,
+/// `new_name` for rename preview, or a bounded range for semantic tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EditorLspReadArgument {
-    /// No argument: every operation except the ones that take one.
     None,
-    /// The workspace-symbols query.
     Query(String),
-    /// The proposed identifier, for a rename preview.
     NewName(String),
-    /// The bounded viewport window a semantic-token read asks for.
+    /// Bounded viewport window for a semantic-token read.
     Range(codegg_protocol::lsp::LspSemanticTokenRangeDto),
 }
 
@@ -1479,7 +1380,7 @@ fn start_editor_lsp_read(
             .warning("LSP is unavailable: no project document is open");
         return;
     };
-    // A read result panel takes the centered surface; see above.
+    // Read result panels own the centered surface; dismiss the completion popup.
     app.editor_state.completion.dismiss();
     let Some(request_id) = app.editor_state.lsp.begin_read(&scope) else {
         return;
@@ -1546,8 +1447,7 @@ fn start_editor_lsp_read(
         line,
         column,
         query,
-        // The editor does not pin a server. The daemon resolves one from the
-        // target's extension, and reports an ambiguity instead of guessing.
+        // The daemon resolves the server from the target's extension; ambiguity is reported.
         server_id: None,
         new_name,
         range,
@@ -1676,8 +1576,7 @@ fn start_editor_lsp_read(
     }
 }
 
-/// Whether a read's outcome belongs in the result panel. An explicit read's
-/// answer opens it; an ambient semantic highlight never does.
+/// Whether a read's outcome belongs in the result panel; ambient highlights never open it.
 fn read_opens_panel(operation: LspReadOperation) -> bool {
     operation != LspReadOperation::SemanticTokens
 }
@@ -1716,9 +1615,7 @@ pub(crate) fn apply_editor_lsp_read(
         {
             return;
         }
-        // A `Ready` with zero tokens is a valid empty highlight; `NotReady`,
-        // errors, and wrong-operation payloads carry no semantic truth and
-        // clear the presentation instead of masquerading as empty.
+        // Zero tokens is a valid empty highlight; NotReady/errors/wrong payloads clear.
         let ready = match app.editor_state.lsp.read_result.take() {
             Some(LspReadResultDto {
                 status: LspReadStatus::Ready,
@@ -1745,15 +1642,13 @@ pub(crate) fn apply_editor_lsp_read(
                             .store_semantic(current, validated, truncated);
                     }
                     None => {
-                        // No snapshot to validate against: fail closed with
-                        // no highlight rather than painting unvalidated spans.
+                        // No snapshot to validate against: fail closed with no highlight.
                         app.editor_state.lsp.clear_semantic();
                     }
                 }
             }
             (Some(_), _) => {
-                // Late completion after edit, resync, reconnect, or switch
-                // is discarded without painting a different revision.
+                // Late completion after edit, resync, reconnect, or switch is discarded.
                 app.editor_state.lsp.clear_semantic();
             }
             (None, _) => {
@@ -1770,13 +1665,7 @@ pub(crate) fn apply_editor_lsp_read(
         return;
     }
     app.editor_state.lsp.panel = Some(crate::editor_lsp::EditorLspPanel::ReadResult);
-    // A preview that carries a candidate opens the review.
-    //
-    // The review is the step in front of the apply, and the apply is what
-    // these chords now do: `=` and `space r` stopped showing what *would*
-    // change and started doing it. A preview with no candidate — a truncated
-    // rename, a preview with no edits — stays in the panel, which says why it
-    // cannot be applied.
+    // A preview carrying a candidate opens the change review; otherwise it stays in the panel.
     if let Some(candidate) = app.editor_state.lsp.preview_candidate.clone() {
         crate::commands::change_review::open_carried(app, candidate);
     }
@@ -1990,23 +1879,8 @@ fn validate_semantic_tokens(
     ))
 }
 
-/// Ask the language server for this document's semantic tokens.
-///
-/// The daemon, the protocol, the validation, and the widget's span builder all
-/// already existed; nothing ever *asked*. That is the whole reason the
-/// editor had no syntax highlighting despite carrying a token renderer and a
-/// `token_style` map — the pipeline was complete and unwired.
-///
-/// Two properties matter and are enforced here rather than at the call sites:
-///
-/// - It never opens or closes a panel. Highlighting is ambient — it arrives
-///   without stealing the surface the user is reading — so a failure leaves
-///   the document unhighlighted rather than throwing a modal over it, and a
-///   refresh never takes a result or diagnostics panel away from the reader.
-/// - It shares `begin_read` with hover/definition, so a refresh waits while
-///   a panel is open or a read is in flight instead of starting a second
-///   read over the one the reader is looking at. The next edit, scroll, or
-///   open asks again once the surface is free.
+/// Ask for this document's semantic tokens; ambient, never opens or closes a panel.
+/// Shares `begin_read` so a refresh waits while a panel or read is in flight.
 pub(crate) fn request_editor_semantic_tokens(app: &mut App) {
     if current_lsp_scope(app).is_none() {
         return;
@@ -2021,19 +1895,10 @@ pub(crate) fn request_editor_semantic_tokens(app: &mut App) {
     start_editor_lsp_read(app, LspReadOperation::SemanticTokens, argument);
 }
 
-/// Lines one semantic-token read asks for, counted from the viewport top.
-///
-/// A bounded window rather than the file: it covers the screen and a
-/// screenful of scroll, so an ordinary 800-line file is no longer cut at the
-/// 1000-token cap before the viewport is reached, and a scroll cannot turn
-/// into a full-document read. The response still respects
-/// `MAX_LSP_SEMANTIC_TOKENS`.
+/// Lines one semantic-token read asks for from the viewport top, capped by `MAX_LSP_SEMANTIC_TOKENS`.
 const SEMANTIC_TOKEN_VIEWPORT_LINES: u32 = 160;
 
-/// The bounded viewport window for the current editor attachment.
-///
-/// `None` when nothing is attached; the read then stays the legacy full read,
-/// which is the small-document path the plan keeps.
+/// Bounded viewport window for the current attachment; `None` keeps the legacy full read.
 fn semantic_token_viewport_range(
     app: &App,
 ) -> Option<codegg_protocol::lsp::LspSemanticTokenRangeDto> {
@@ -2043,11 +1908,7 @@ fn semantic_token_viewport_range(
     ))
 }
 
-/// The bounded window one semantic-token read asks for, from a viewport top.
-///
-/// Pure so the bound is testable without an editor fixture: the end line is
-/// always `SEMANTIC_TOKEN_VIEWPORT_LINES` past the top, saturating rather than
-/// wrapping, and never `start == end` (which the DTO would refuse).
+/// Semantic-token range from a viewport top; end saturates and is never equal to start.
 fn semantic_token_range_for_viewport(
     viewport_line: usize,
 ) -> codegg_protocol::lsp::LspSemanticTokenRangeDto {
@@ -2058,28 +1919,16 @@ fn semantic_token_range_for_viewport(
     }
 }
 
-// ── Completion ───────────────────────────────────────────────────────────────
 /// Why a completion scope could not be built for an explicit request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CompletionScopeError {
     /// No bound session, attachment, snapshot, or read scope.
     Unavailable,
-    /// The cursor sits past the bounded position budget on a giant line.
-    /// Refused visibly rather than allocating the whole prefix or sending
-    /// a truncated/wrong UTF-16 cursor.
+    /// Cursor is past the bounded position budget on a giant line; refused visibly.
     LineTooLong,
 }
 
-/// Build the completion scope for an explicit user request.
-///
-/// The read scope proves session/project/workspace/path binding; the
-/// attachment adds the real document identity and daemon revision; the
-/// cursor resolves to the UTF-16 position the server will see through a
-/// bounded rope-chunk walk, never by materializing a giant line
-/// prefix. Returns an error when anything is missing or the line is over
-/// budget, leaving the popup closed: a completion request without a bound
-/// attachment is a client bug, and an over-budget line is an explicit
-/// refusal — neither is ever sent half-formed.
+/// Build completion scope for an explicit request; errors leave the popup closed.
 fn current_completion_scope(app: &App) -> Result<EditorCompletionScope, CompletionScopeError> {
     if app.editor_state.scope != DocumentScope::Workspace {
         return Err(CompletionScopeError::Unavailable);
@@ -2125,8 +1974,7 @@ fn current_local_editor_revision(app: &App) -> Option<codegg_document::DocumentR
         .map(|snapshot| snapshot.revision())
 }
 
-/// Service one due editor idle schedule: settle a search line or ask for
-/// Insert-mode completion suggestions.
+/// Service one due editor idle schedule: settle search or request completion suggestions.
 pub(crate) fn service_editor_completion_debounce(app: &mut App, now: std::time::Instant) -> bool {
     let Some(schedule) = app
         .editor_state
@@ -2156,12 +2004,7 @@ pub(crate) fn service_editor_completion_debounce(app: &mut App, now: std::time::
     true
 }
 
-/// Start one completion request on explicit user action.
-///
-/// Opens the popup in its loading state and issues the read through
-/// the scoped task seam. A re-trigger supersedes the in-flight request: the
-/// state guard drops the older answer on arrival. Nothing here polls,
-/// retries, or auto-accepts.
+/// Start one completion request on explicit user action; re-trigger supersedes the prior request.
 pub(crate) fn start_editor_completion(app: &mut App) {
     if !app.editor_state.keymap.completion_popup_enabled() {
         return;
@@ -2238,14 +2081,10 @@ pub(crate) fn start_editor_completion(app: &mut App) {
         }
     };
     let request_id = app.editor_state.completion.begin(&scope);
-    // The epoch travels with the completion so a pre-reset answer
-    // can never satisfy a post-reset request, even when scope and request
-    // id coincide after a clear, reconnect, or scope ping-pong.
+    // Epoch travels with completion so a pre-reset answer cannot satisfy a post-reset request.
     let epoch = app.editor_state.completion.epoch();
     let tx = app.tui_cmd_tx.clone();
     let tab_id = app.active_tab_id().map(|tab_id| tab_id.to_string());
-    // The completion keeps `scope` for the spawn-failure path below; the
-    // task gets its own clone.
     let task_scope = scope.clone();
     let response_ticket = ticket.clone();
     let response_scope = coordinator_scope.clone();
@@ -2317,14 +2156,7 @@ pub(crate) fn start_editor_completion(app: &mut App) {
     }
 }
 
-/// Apply one finished completion request.
-///
-/// Generation-, scope-, and epoch-fenced like the read path: answers for a
-/// moved cursor, an old revision, a previous attachment, or a pre-reset
-/// epoch are dropped by the state guard rather than displayed. The epoch
-/// is what survives a reconnect that leaves generation and scope
-/// unchanged: `clear` on reconnect bumps it, so a queued pre-reconnect
-/// answer can never satisfy the post-reconnect request.
+/// Apply one finished completion request, fenced by generation, scope, and epoch.
 pub(crate) fn apply_editor_completion(
     app: &mut App,
     request_id: u64,
@@ -2343,31 +2175,14 @@ pub(crate) fn apply_editor_completion(
         .apply(request_id, completion_epoch, &scope, result, error);
 }
 
-/// Answer one key for the completion popup, if it owns the key.
-///
-/// Runs inside `handle_editor_key` after the LSP panel and before the F-key
-/// match, so popup keys never reach buffer editing or global bindings:
-/// - `F8` always starts a request: closed opens the popup, open supersedes
-///   the in-flight answer with a fresh one. Dismissal is `Esc`'s job, so a
-///   stale or warming state is one key away from a refresh.
-/// - With the popup open, `Up`/`Down` (and `j`/`k` in Normal mode, where
-///   they are navigation rather than text) move the selection, `Enter`
-///   accepts the selected candidate, and `Esc` dismisses.
-/// - Any other key dismisses the popup first and falls through, so typing
-///   both clears the popup (clear-on-edit) and inserts normally. A
-///   keystroke is never both typed and interpreted as popup input.
+/// Answer one completion key if the popup owns it: F8 opens/refreshes, Up/Down/j/k
+/// move, Enter accepts, Esc dismisses, and any other key dismisses and falls through.
 fn handle_completion_key(app: &mut App, key: KeyEvent) -> bool {
     if key.code == KeyCode::F(8) {
         start_editor_completion(app);
         return true;
     }
-    // `Ctrl-x` is Helix's insert-mode completion trigger. It opens the same
-    // popup and **stays** in insert mode, so the reader can look at the
-    // candidates and keep typing. `F8` remains the normal-mode trigger.
-    //
-    // Insert mode only: in normal mode `Ctrl-x` is not the editor's to
-    // take, and a chord the editor claims in a mode it does not serve is a
-    // chord the global handler can no longer reach.
+    // Ctrl-x triggers completion in Insert only; F8 remains the Normal trigger.
     if key.code == KeyCode::Char('x')
         && key.modifiers == KeyModifiers::CONTROL
         && app.editor_state.mode() == EditorMode::Insert
@@ -2384,8 +2199,7 @@ fn handle_completion_key(app: &mut App, key: KeyEvent) -> bool {
             app.editor_state.completion.dismiss();
             true
         }
-        // Accepting a candidate rewrites the text, so it is a normal-mode
-        // action. In insert mode `Enter` is a newline — always.
+        // Accepting rewrites text, so Enter accepts only in Normal mode.
         KeyCode::Enter if normal_mode => {
             accept_selected_completion(app);
             true
@@ -2406,11 +2220,7 @@ fn handle_completion_key(app: &mut App, key: KeyEvent) -> bool {
             app.editor_state.completion.select_next();
             true
         }
-        // Helix's completion menu moves the selection with `Tab` and
-        // `Shift-Tab`. In insert mode the popup is the reader's window onto
-        // the candidates, and `Tab` is the only key that moves the
-        // selection without leaving insert mode. In normal mode `Tab` keeps
-        // its old meaning and the popup is dismissed.
+        // In Insert, Tab/Shift-Tab move popup selection; Normal keeps Tab's meaning.
         KeyCode::Tab if !normal_mode => {
             app.editor_state.completion.select_next();
             true
@@ -2419,9 +2229,7 @@ fn handle_completion_key(app: &mut App, key: KeyEvent) -> bool {
             app.editor_state.completion.select_previous();
             true
         }
-        // Everything else dismisses the popup and is handled by the mode's
-        // own table. In insert mode that means the key **types**: a
-        // printable is text, and it is never swallowed by a panel.
+        // Any other key dismisses the popup and falls through to the mode table.
         _ => {
             app.editor_state.completion.dismiss();
             false
@@ -2429,14 +2237,7 @@ fn handle_completion_key(app: &mut App, key: KeyEvent) -> bool {
     }
 }
 
-/// Accept the selected candidate after re-validating everything.
-///
-/// The popup is advisory: this re-checks scope, generation, attachment
-/// identity, and revision against the CURRENT state, resolves the edit
-/// against the CURRENT snapshot, and only then submits the single
-/// transaction through the shared edit path — one undo unit on acceptance.
-/// Anything stale, mismatched, non-applicable, or unresolvable is refused
-/// with a notice and no text, disk, or history change.
+/// Accept the selected candidate only after re-validating scope, generation, identity, revision, and snapshot.
 fn accept_selected_completion(app: &mut App) {
     let Some(scope) = app.editor_state.completion.scope.clone() else {
         app.editor_state.completion.dismiss();
@@ -2510,21 +2311,17 @@ fn accept_selected_completion(app: &mut App) {
     app.editor_state.completion.dismiss();
 }
 
-/// Close the attachment and leave the editor view.
-///
-/// Leaving happens immediately so the user is not trapped in a route whose
-/// attachment is going away; the close itself is a round trip.
+/// Close the attachment and leave the editor view; leaving happens immediately.
 pub(crate) fn close_editor(app: &mut App) {
     app.cancel_lsp_diagnostics_stream();
-    // The document on screen belongs to a tab, so closing it closes the tab.
+    // Closing the document closes its file tab.
     if let Some(id) = app.ui_state.files.active_id().cloned() {
         close_file_tab(app, &id);
         leave_editor_view(app);
         return;
     }
     if app.editor_state.scope == DocumentScope::CommitMessage {
-        // A commit-message document with no tab entry still keeps its
-        // attachment and undo history when the view closes.
+        // A tabless commit-message document keeps its attachment and undo history.
         if app.editor_state.is_open() || app.editor_state.session.is_some() {
             let state = std::mem::take(&mut app.editor_state);
             super::git_panel::retain_commit_state(app, state);
@@ -2554,7 +2351,7 @@ pub(crate) fn close_editor(app: &mut App) {
     leave_editor_view(app);
 }
 
-/// The no-tab fallback for a provisional close; removal rides the close task.
+/// No-tab fallback for a provisional close; removal rides the close task.
 fn close_provisional_attached(app: &mut App) {
     if app.editor_state.is_busy() {
         app.editor_state.set_notice(EditorNotice::from_error(
@@ -2639,7 +2436,7 @@ async fn close_and_discard(
             ),
         });
     };
-    // The delete must follow the close round trip, or it races the writer lease.
+    // Delete must follow the close round trip or it races the writer lease.
     let result = TuiDocumentSession::delete_file(
         core_client,
         target.project_id,
@@ -2658,8 +2455,7 @@ async fn close_and_discard(
 pub(crate) fn close_file_tab(app: &mut App, id: &FileTabId) {
     if let Some(tab) = app.ui_state.files.get(id) {
         if tab.scope == DocumentScope::CommitMessage {
-            // The commit message is retained with its attachment and undo
-            // history rather than closed on the daemon.
+            // Commit message stays attached to the panel rather than closing on the daemon.
             super::git_panel::retain_commit_tab(app, id);
             return;
         }
@@ -2713,8 +2509,6 @@ pub(crate) fn close_file_tab(app: &mut App, id: &FileTabId) {
 }
 
 /// Leave the editor route without touching the attachment.
-///
-/// Used when the editor has nothing attached, and after a failed open.
 fn leave_editor_view(app: &mut App) {
     if !matches!(app.ui_state.routes.current(), crate::route::Route::Editor) {
         return;
@@ -2723,30 +2517,18 @@ fn leave_editor_view(app: &mut App) {
     if !app.ui_state.routes.back() {
         app.ui_state.routes.navigate_to(crate::route::Route::Home);
     }
-    // The route owned Insert while the document had the keyboard. Leaving it
-    // set would silently disable every focused side panel on the destination:
-    // a panel is consulted only in Normal mode, so "INS" carried over from a
-    // closed editor is a panel that looks focused and takes no keys. The
-    // composer is the only destination here, and it types regardless of mode.
+    // Reset to Normal so side panels stay usable and the composer still types.
     app.ui_state.input_mode = crate::input::InputMode::Normal;
     app.editor_state.semantic_refresh_due_at = None;
     app.editor_state.cancel_completion_debounce();
-    // The route the pending prefix was armed for is no longer on screen. Left
-    // armed, it would answer its second key against whatever buffer is open
-    // when the route comes back.
+    // Disarm the pending prefix so it cannot act on another buffer later.
     app.editor_state.disarm_prefix();
-    // The count is the same kind of partial gesture, so it goes for the same
-    // reason and in the same place.
+    // Clear the pending count for the same reason.
     clear_count(&mut app.editor_state);
     app.diff_view_state.close_editable();
 }
 
-// ── Save / reload / resync ───────────────────────────────────────────────────
-
-/// Save the attached document through the controller.
-///
-/// A disk conflict is surfaced with the retained draft. never
-/// auto-reloads, auto-replays, or auto-discards.
+/// Save the attached document; on conflict the draft is retained, never auto-reloaded.
 pub(crate) fn save_editor(app: &mut App) {
     if app.editor_state.scope == DocumentScope::CommitMessage {
         app.editor_state.notice = Some(EditorNotice::Note(
@@ -2782,10 +2564,7 @@ pub(crate) fn reload_editor(app: &mut App) {
     );
 }
 
-/// Resync the replica against the daemon after a transport failure.
-///
-/// A divergent draft is retained by the controller in a recovery state; the
-/// editor surfaces that and never replays or discards it.
+/// Resync the replica after transport failure; divergent drafts are retained, never replayed.
 pub(crate) fn resync_editor(app: &mut App) {
     start_operation(
         app,
@@ -2838,8 +2617,7 @@ where
     let generation = app.editor_state.generation;
     app.editor_state.operation = Some(operation);
     app.editor_state.cancel_completion_debounce();
-    // Save, reload, resync, and close all move the text or the binding out
-    // from under a popup: clear it at initiation, not at completion.
+    // Save/reload/resync/close move text or binding under a popup; clear it at initiation.
     app.editor_state.completion.clear();
     if operation == EditorOperation::Save {
         app.editor_state.status = EditorStatus::Flushing;
@@ -2889,8 +2667,7 @@ pub(crate) fn apply_editor_operation_finished(
     state: DocumentState,
 ) {
     if app.editor_state.generation != generation {
-        // A save that completed for a parked document wrote its file, so it
-        // still has to make that document permanent.
+        // A completed save on a parked document still has to make it permanent.
         if operation == EditorOperation::Save && error.is_none() {
             if let Some(editor) = app.editor_state_for_generation(generation) {
                 editor.provisional_create = false;
@@ -2936,13 +2713,9 @@ pub(crate) fn apply_editor_operation_finished(
         refresh_editor_diagnostics(app);
         request_editor_semantic_tokens(app);
         crate::commands::workspace_changes::refresh(app);
-        // A saved agent config must become visible in `/agents` without a
-        // second command, or `:wq` would not do what the user asked. This is
-        // the daemon-owned refresh every `/reload` already uses.
+        // Saved agent config refreshes the `/agents` registry through the same path as `/reload`.
         if let Some(path) = app.editor_state.path.clone() {
-            // Scope-qualified: `build.toml` is a global agent config, while
-            // `build.toml` at a workspace path is not. A save that refreshed
-            // the registry for the wrong root would be a lie about state.
+            // Scope-qualified: `build.toml` at a workspace path is not the global agent config.
             if crate::commands::agent_editor::is_agent_config_path(&path, app.editor_state.scope) {
                 super::agents::refresh_assets_for_session(
                     app,
@@ -2951,8 +2724,7 @@ pub(crate) fn apply_editor_operation_finished(
                 );
             }
         }
-        // `:wq` closes *after* the write succeeds, never before: closing
-        // first would discard the very draft the user asked to keep.
+        // `:wq` closes only after the write succeeds.
         if app.editor_state.close_after_save {
             app.editor_state.close_after_save = false;
             close_editor(app);
@@ -2960,12 +2732,7 @@ pub(crate) fn apply_editor_operation_finished(
     }
 }
 
-/// Apply a completed workspace-file delete.
-///
-/// A deleted agent config has to disappear from `/agents`, so the daemon
-/// refreshes its registry here for the same reason a save does — the user
-/// asked for the agent to be gone, and a panel that still lists it is
-/// reporting a state that no longer exists.
+/// Apply a completed workspace-file delete; a deleted agent config refreshes the registry.
 pub(crate) fn apply_document_deleted(
     app: &mut App,
     path: String,
@@ -2994,7 +2761,7 @@ pub(crate) fn apply_document_deleted(
             false,
             super::agents::AssetRefreshTrigger::Internal,
         );
-        // Two projections of one registry: the write moves both or the row lies.
+        // Both projections of the registry move together.
         crate::commands::agent_editor::reload_agents_rows(app);
     }
 }
@@ -3003,16 +2770,7 @@ pub(crate) fn describe_error(error: &DocumentControllerError) -> String {
     EditorNotice::from_error(error).message()
 }
 
-// ── Local edits ──────────────────────────────────────────────────────────────
-
-/// Whether an edit leaves the cursor at the end of the text it inserted.
-///
-/// This is what makes an edit the **start of a typing run**: the next
-/// keystroke continues at the end of the run so far, so a run whose text does
-/// not end where the cursor is cannot be continued.
-///
-/// A deletion or a replacement never qualifies — their ranges are not empty,
-/// and a run is one contiguous insertion by construction.
+/// Whether an edit leaves the cursor at the end of inserted text, so a typing run continues.
 fn typing_run_continues(forward: &codegg_document::TextTransaction, cursor_after: usize) -> bool {
     if forward.edits.len() != 1 {
         return false;
@@ -3021,18 +2779,8 @@ fn typing_run_continues(forward: &codegg_document::TextTransaction, cursor_after
     edit.range.start == edit.range.end && cursor_after == edit.range.start + edit.insert.len()
 }
 
-/// Submit one resolved edit through the controller and adopt the result.
-///
-/// The undo entry is recorded **only** after the controller accepts the
-/// transaction, so a rejected edit never leaves a phantom inverse in
-/// history. The pre-edit cursor and selection are captured before the
-/// apply so undo restores the position the user actually left.
-///
-/// Returns whether the controller **accepted** the transaction. That is the
-/// only honest answer to "did the document take this edit?", and the
-/// open-line verbs need it: a mode transition decided on a rejected
-/// transaction would leave the editor in Insert mode over an unchanged
-/// document, which is a worse state than the one they are repairing.
+/// Submit one resolved edit through the controller and adopt the result; undo is recorded
+/// only after acceptance. Returns whether the controller accepted the transaction.
 pub(super) fn submit_edit(state: &mut EditorState, edit: editor::EditorEdit) -> bool {
     let editor::EditorEdit {
         transaction,
@@ -3041,16 +2789,8 @@ pub(super) fn submit_edit(state: &mut EditorState, edit: editor::EditorEdit) -> 
         cursor_after,
         stay_insert,
     } = edit;
-    // A `/` search's matches are byte offsets into the text that was searched.
-    // The moment an edit lands they describe a document that no longer
-    // exists, and a match inside the *new* bounds would highlight whatever
-    // text happens to sit there now — a search that quietly points at the
-    // wrong words is worse than one that is gone. Drop it here, at the single
-    // funnel every mutation passes through, rather than at each edit verb.
-    //
-    // The selection set is captured *before* the controller is asked, for the
-    // same reason the cursor is: `u` has to restore the members the reader
-    // had, and it can only know them while they are still there.
+    // Drop search matches on edits; their offsets refer to the pre-edit text.
+    // Capture selections before the controller is asked so undo can restore them.
     let selections_before = state
         .session
         .as_ref()
@@ -3059,15 +2799,8 @@ pub(super) fn submit_edit(state: &mut EditorState, edit: editor::EditorEdit) -> 
     if let Some(session) = state.session.as_mut() {
         session.presentation_mut().cancel_search();
     }
-    // The forward transaction is retained for redo; both directions are
-    // bounded by the same depth/byte caps.
     let forward = transaction.clone();
-    // Where the edit landed, for the highlighter's prefix check. The edits
-    // are sorted, so the **first** one starts at a byte above which this
-    // transaction changed nothing — which is exactly what makes it a safe
-    // seed. It is resolved to a line against the post-edit snapshot below,
-    // because an edit that inserts lines above itself moves every later
-    // line index.
+    // First edit byte seeds the highlighter prefix check; resolved to a line post-edit.
     let first_edit_byte = transaction.edits.first().map(|edit| edit.range.start);
     let Some(session) = state.session.as_ref() else {
         return false;
@@ -3076,7 +2809,7 @@ pub(super) fn submit_edit(state: &mut EditorState, edit: editor::EditorEdit) -> 
     let cursor_before = session.presentation().cursor_byte;
     match controller.apply_local(transaction) {
         Ok(_) => {
-            // Clamp against the post-edit text, not the pre-edit snapshot.
+            // Clamp against the post-edit snapshot.
             let after = controller.try_snapshot().map(|(snapshot, _)| snapshot);
             if let (Some(byte), Some(snapshot)) = (first_edit_byte, after.as_ref()) {
                 state
@@ -3096,43 +2829,16 @@ pub(super) fn submit_edit(state: &mut EditorState, edit: editor::EditorEdit) -> 
                 }
                 None => presentation.cursor_byte = cursor_after,
             }
-            // An accepted edit invalidates every held selection: the members are
-            // byte offsets into text that no longer exists, so leaving them
-            // painted would highlight whatever now sits at those offsets.
-            // Undo restores them from `selections_before`, which is why
-            // clearing here is not losing them.
+            // An accepted edit invalidates held selections; undo restores them from `selections_before`.
             presentation.clear_selections();
-            // The text moved under the cursor, so any vertical run the reader
-            // was in was measured against text that no longer exists. A
-            // remembered column would aim the next `j` at an unrelated place
-            // with nothing on screen to explain it.
+            // Clear the desired column because the edit changes its reference text.
             presentation.desired_column = None;
             if stay_insert {
-                // The document took the keyboard, so the editor is in Insert
-                // mode from here on. The App's own `input_mode` is set by the
-                // `BufferKey::EnterInsert` the caller returns, and the caller
-                // returns it **only** when this transaction was accepted — so
-                // the two modes agree by construction, not by convention.
+                // Accepting an insert edit moves the presentation to Insert; caller mirrors input_mode.
                 presentation.mode = EditorMode::Insert;
             }
-            // A typing burst is **one** undo step, not one per keystroke.
-            // An insert session accumulates the edits and hands them over
-            // as a single entry; the edit that does not fit the run — a
-            // deletion, a replacement, an insertion anywhere but the end of
-            // the run — ends the session and is pushed on its own.
-            //
-            // An edit only **starts** a run when the cursor ends where the
-            // text it inserted ends: the next keystroke continues at the end
-            // of the run so far, so a run whose text does not end where the
-            // cursor is cannot be continued.
-            //
-            // The open-line verbs are why this is a separate check. `o`
-            // inserts its newline at the **end** of the opened line and
-            // leaves the cursor at its **start**, so the text the reader
-            // types goes in before the newline. A run is one contiguous
-            // insertion by construction, so the open-line edit is not part of
-            // a run: it is its own undo step, and the typing that follows
-            // opens the run.
+            // A typing burst is one undo step; edits that do not continue the run are pushed alone.
+            // Open-line verbs leave the cursor at the run's start, so they are their own undo step.
             let in_insert = presentation.mode == EditorMode::Insert;
             if in_insert
                 && typing_run_continues(&forward, presentation.cursor_byte)
@@ -3144,7 +2850,6 @@ pub(super) fn submit_edit(state: &mut EditorState, edit: editor::EditorEdit) -> 
                     selections_before.clone(),
                 )
             {
-                // The session owns this edit now; it is committed later.
             } else {
                 editor::commit_insert_session(presentation);
                 editor::push_undo(
@@ -3156,13 +2861,10 @@ pub(super) fn submit_edit(state: &mut EditorState, edit: editor::EditorEdit) -> 
                     selections_before,
                 );
             }
-            // Spans are bound to a revision this edit has moved past, so
-            // they cannot paint any more. Re-asking is deferred to the pump's
-            // quiet period instead of happening per keystroke.
+            // Spans bind to the old revision; clear and re-ask after the quiet period.
             state.lsp.clear_semantic();
             state.arm_semantic_refresh(std::time::Instant::now() + SEMANTIC_REFRESH_QUIET_PERIOD);
-            // Any local edit — including a completion accept — invalidates
-            // the popup and its pending request: the text moved on.
+            // Any local edit invalidates the completion popup and pending request.
             state.completion.clear();
             if !state.lsp.diagnostics.is_empty() {
                 state.lsp.diagnostics_stale = true;
@@ -3177,9 +2879,7 @@ pub(super) fn submit_edit(state: &mut EditorState, edit: editor::EditorEdit) -> 
             true
         }
         Err(error) => {
-            // A destructive phase in flight and a full queue are both
-            // expected conditions. Neither disturbs the local text nor the
-            // history, and the editor never retries internally.
+            // Destructive-phase and queue-full refusals leave local text and history alone.
             state.set_notice(EditorNotice::from_error(&error));
             false
         }
@@ -3191,21 +2891,8 @@ pub(super) fn editable(state: &EditorState) -> bool {
     state.is_open() && !state.is_busy() && state.is_writer() && !state.status.blocks_edits()
 }
 
-/// Delete `ranges` as one transaction, through the one edit funnel.
-///
-/// Returns whether the controller **accepted** the delete. `stay_insert` is the
-/// change gesture's half of the promise: it asks `submit_edit` to move to Insert
-/// mode, and that happens only inside the accepted branch — so a rejected
-/// transaction cannot leave Insert mode over text that survived. The refused
-/// range set answers `false` for the same reason: a caller that enters a mode on
-/// an edit that did not land is in exactly the state this forbids.
-///
-/// `yank` is where the deleted bytes go: `d`/`c` report
-/// [`YankTarget::Unnamed`], and `Alt-d`/`Alt-c` and the blackhole report
-/// [`YankTarget::Nothing`]. The bytes are read **before** the delete — after it
-/// they no longer exist — and written **after** the submission is accepted, so
-/// a refused delete writes no register. the promise survives: no arm here
-/// reaches the system clipboard, whatever the target says.
+/// Delete `ranges` as one transaction through the one edit funnel; returns whether accepted.
+/// `stay_insert` moves to Insert only on acceptance; `yank` writes only after acceptance.
 fn submit_range_delete(
     state: &mut EditorState,
     ranges: Vec<std::ops::Range<usize>>,
@@ -3228,17 +2915,13 @@ fn submit_range_delete(
             edit.stay_insert = stay_insert;
             let accepted = submit_edit(state, edit);
             if accepted && !yanked.is_empty() {
-                // **After** the submission: `submit_edit` clears the notice on
-                // success, so a truncation disclosure set before it would be
-                // erased by the very edit it describes.
+                // Store after submission: `submit_edit` clears the notice on success.
                 store_in_unnamed(state, &yanked);
             }
             accepted
         }
         editor::RangeSetEdit::Empty => false,
-        // Refused, not truncated. A partial multi-cursor delete is exactly the
-        // state neither `u` nor redo can describe, so the notice names the
-        // limit the reader hit.
+        // Refused, not truncated: a partial multi-cursor delete cannot be described by undo/redo.
         editor::RangeSetEdit::TooMany(count) => {
             state.set_notice(EditorNotice::Rejected(format!(
                 "too many selections to delete at once: {count} (limit {max})",
@@ -3249,12 +2932,7 @@ fn submit_range_delete(
     }
 }
 
-/// The bytes `ranges` cover, concatenated in the order given.
-///
-/// One read for every yank and every register-writing delete, so the two cannot
-/// disagree about what "the selection's text" means. An unreadable member is
-/// skipped rather than losing the whole verb: the alternative is a yank that
-/// produces nothing for a selection the reader can plainly see highlighted.
+/// Bytes covered by `ranges`, concatenated; unreadable members are skipped.
 pub(super) fn read_range_text(
     snapshot: &codegg_document::DocumentSnapshot,
     ranges: &[std::ops::Range<usize>],
@@ -3268,13 +2946,7 @@ pub(super) fn read_range_text(
     text
 }
 
-/// Put `text` in the unnamed register and disclose a truncated write.
-///
-/// The unnamed register is what a bare `p` reads, so a delete that writes it is
-/// the gesture that makes `d` then `p` move text without the clipboard. A write
-/// past [`MAX_REGISTER_BYTES`] is reported: a paste from a truncated register
-/// still pastes, and the reader must have been told at write time that it was
-/// cut.
+/// Write the unnamed register and disclose a truncated write.
 fn store_in_unnamed(state: &mut EditorState, text: &str) {
     let outcome = state.session.as_mut().map(|session| {
         session
@@ -3305,37 +2977,16 @@ pub(crate) fn editor_motion(state: &mut EditorState, command: EditorCommand, vis
             visible_lines,
         );
     }
-    // Read out and cleared in the same step, so the disclosure can only ever
-    // describe the keystroke that just happened. Left in the presentation it
-    // would be overwritten by the next `j` while the notice kept describing a
-    // `]p` the reader never sent.
+    // Lift motion notes each time so disclosures describe only the latest keystroke.
     lift_motion_notes(state);
-    // `gg` walks through here as `BufferStart`. Only a named destination
-    // records, and only when it moved — see `editor::is_named_destination`.
+    // Only named destinations record a jump, and only when they moved.
     if editor::is_named_destination(command) {
         note_jumplist_jump(state, before);
     }
 }
 
-/// Move a motion's disclosure from the presentation into the notice.
-///
-/// One function for every motion entry point, because a motion reaches the
-/// presentation by either of two routes — [`editor_motion`] for a bare
-/// `j`/`k`/`h`/`l` and a leaf, [`helix_motion`] for `Alt-.` and the page
-/// keys — and a clear that only happened on one of them let a refusal outlive
-/// its keystroke: `]p` at the last paragraph, then `h`, left "no next
-/// paragraph" on screen beside a cursor that had since moved left.
-///
-/// The paragraph and the bracket notes are read **together**, because only one
-/// motion can have run: a keystroke is either a `]p` or an `m m`, never
-/// both, so at most one of the two notes is ever set. Reading them in one
-/// place is what keeps that true — two separate lifts would let the second
-/// clear the first's words.
-///
-/// Set **or** clear, so a motion with nothing to say takes the previous
-/// motion's words down. That is safe because no motion path sets a notice
-/// except this one; the read-only refusals belong to the *edit* funnels, which
-/// never come through here.
+/// Move a motion's disclosure from the presentation into the notice; read both notes
+/// together and set or clear so a later motion cannot retain stale words.
 fn lift_motion_notes(state: &mut EditorState) {
     let label = state
         .session
@@ -3373,18 +3024,7 @@ pub(crate) fn editor_editing_command(state: &mut EditorState, command: EditorCom
     submit_edit(state, edit);
 }
 
-/// Apply one verb that acts **on the held selection**.
-///
-/// Same gate, same snapshot, same funnel as [`editor_editing_command`] — and
-/// one difference that is the whole reason this exists: a verb that resolved
-/// its target *from* the selection invalidates it. The selection is dropped
-/// by [`submit_edit`] once the edit lands, for **every** verb rather than for
-/// these five, because a stale selection is a highlight painted over text that
-/// is no longer there — and `u` puts the set back, so dropping it is not
-/// losing it.
-///
-/// Keeping that rule in the funnel rather than in each verb is what stops `r`,
-/// `R`, `~`, `p`, and `P` from drifting into "some of them clear it".
+/// Apply one verb that acts on the held selection; selection invalidation lives in `submit_edit`.
 fn editor_editing_verb(
     state: &mut EditorState,
     build: impl FnOnce(
@@ -3411,32 +3051,13 @@ fn editor_editing_verb(
     submit_edit(state, edit);
 }
 
-/// Read the clipboard and run one clipboard-backed verb.
-///
-/// The `space` family's entry point, and deliberately not register-aware:
-/// `space p`, `space P` and `space R` mean the system clipboard whatever `"`
-/// selected, which is what keeps cross-application paste predictable.
+/// Read the clipboard and run one clipboard-backed verb (not register-aware).
 fn run_clipboard_verb(app: &mut App, verb: ClipboardVerb) {
     apply_clipboard_text(app, verb, codegg::util::clipboard::read_from_clipboard());
 }
 
-/// The core of a clipboard verb, with the read already performed.
-///
-/// `read` is `None` when the system refused. Taking it as a parameter is what
-/// makes all three outcomes reachable in a test: `codegg::util::clipboard` has
-/// no seam, so the only way to exercise "the clipboard refused" without a
-/// test writing to — and stealing — the developer's real clipboard is to not
-/// call it.
-///
-/// Three failures are possible here and each is reported separately, because
-/// a `p` that silently does nothing is indistinguishable from a keypress that
-/// was never delivered:
-///
-/// - a **read-only or busy buffer** — refused before the clipboard is even
-///   consulted, with the same notice every other edit verb reports;
-/// - a **clipboard read failure** (`None`) — the system refused, which is not
-///   the same as an empty clipboard;
-/// - an **empty clipboard** (`Some("")`) — a successful read of nothing.
+/// Core of a clipboard verb with the read already performed; `None` means the system
+/// refused. Read-only/busy, read failure, and empty clipboard are reported separately.
 fn apply_clipboard_text(app: &mut App, verb: ClipboardVerb, read: Option<String>) {
     if !editable(&app.editor_state) {
         app.editor_state
@@ -3456,14 +3077,7 @@ fn apply_clipboard_text(app: &mut App, verb: ClipboardVerb, read: Option<String>
     apply_paste_text(app, verb, &text);
 }
 
-/// Run one paste verb against the selected register's bytes.
-///
-/// The read is a **borrow** of the register store (or of the search line, for
-/// `/`), cloned once into the edit because the presentation is borrowed again
-/// by the verb. A refusal is reported with the reason the register gave — a
-/// blackhole `"_p`, an empty slot, a `/` with no accepted search — rather than
-/// inserting nothing silently, which is the one outcome a reader cannot tell
-/// from a dropped keystroke.
+/// Run one paste verb against the selected register's bytes; refusals name the reason.
 fn apply_register_text(app: &mut App, verb: ClipboardVerb, register: RegisterName) {
     let read: Option<Result<String, RegisterRefusal>> =
         app.editor_state.session.as_ref().map(|session| {
@@ -3483,24 +3097,14 @@ fn apply_register_text(app: &mut App, verb: ClipboardVerb, register: RegisterNam
     }
 }
 
-/// The edit itself, shared by both paste sources.
-///
-/// One funnel, so a register paste inherits the read-only gate, the undo
-/// entry, the selection-clearing rule and the transaction shape from the
-/// clipboard paste — it is the same verb with different bytes.
+/// Shared paste edit funnel for clipboard and register sources.
 fn apply_paste_text(app: &mut App, verb: ClipboardVerb, text: &str) {
     editor_editing_verb(&mut app.editor_state, |snapshot, presentation| {
         verb.build(snapshot, presentation, text)
     });
 }
 
-/// D1's seed: the unnamed register takes the clipboard's contents at open.
-///
-/// `read` is a parameter for the same reason `apply_clipboard_text`'s is: a
-/// test that seeded the *real* clipboard would steal the developer's. The
-/// production call site is `apply_editor_opened`, which is the only place a
-/// document becomes current and therefore the only place a seed can be *the*
-/// seed rather than a second one.
+/// Seed the unnamed register from the clipboard once at open; `read` is injected for tests.
 fn seed_register_from_clipboard(app: &mut App, read: Option<String>) {
     let Some(text) = read else {
         return;
@@ -3513,41 +3117,24 @@ fn seed_register_from_clipboard(app: &mut App, read: Option<String>) {
 /// Which way through the history a traversal moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HistoryStep {
-    /// Back — Helix's `earlier`.
     Earlier,
-    /// Forward — Helix's `later`.
     Later,
 }
 
-/// Which of the history's two axes a traversal moves along.
-///
-/// They answer different questions, and the four gestures keep them apart:
-/// `u`/`U` walk the **branch** — a parent, or the child last walked from here —
-/// while `Alt-u`/`Alt-U` walk **creation order**, the node made before or after
-/// this one, wherever in the tree it sits. The reporting rule rides on the axis
-/// because it rides on the binding. Collapsing both into one silent-or-not flag
-/// is how two axes become one indistinguishable movement.
+/// Whether traversal walks the history branch (`u`/`U`) or creation order (`Alt-u`/`Alt-U`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HistoryWalk {
-    /// Parent / last-visited child — `u` and `U`.
     Branch,
-    /// The neighbouring node in creation order — `Alt-u` and `Alt-U`.
     CreationOrder,
 }
 
 impl HistoryWalk {
-    /// Whether this axis reports its boundary instead of failing silently.
     fn reports(self) -> bool {
         matches!(self, Self::CreationOrder)
     }
 }
 
-/// What a reporting gesture says when its walk has nowhere to go.
-///
-/// Two axes, two questions — "is there another node in time?" and "is there a
-/// parent?" — so two sentences; one for both would teach that they are the
-/// same movement. Only the creation-order sentences reach a key today: the
-/// branch gestures are silent by convention, as `docs/tui.md` records.
+/// Boundary sentence reported by creation-order walks; branch walks stay silent.
 fn history_boundary(step: HistoryStep, walk: HistoryWalk) -> &'static str {
     match (walk, step) {
         (HistoryWalk::CreationOrder, HistoryStep::Earlier) => "no earlier state",
@@ -3557,29 +3144,10 @@ fn history_boundary(step: HistoryStep, walk: HistoryWalk) -> &'static str {
     }
 }
 
-/// Move the history cursor one step, and the document with it.
-///
-/// The one traversal both axes run through. The step resolves to a **target
-/// node**; [`editor::history_edges`] resolves the edges between the cursor and
-/// that target — one for a branch step, a path over the fork for a time step —
-/// and every edge's transaction goes through the one apply path this file has:
-/// `controller.apply_local`.
-///
-/// The cursor moves **only after** the text does. A first edge that is refused
-/// leaves the document, the history and the cursor exactly where they were: a
-/// cursor that moved without a matching change of text would leave the history
-/// describing a document that does not exist. A longer path refused part-way
-/// leaves the cursor on the node the text actually reached.
-///
-/// Undo during a destructive phase fails exactly like any other edit: the
-/// controller returns `LifecycleBusy`, the entry stays in history, and no
-/// transaction is queued for a phase that will refuse it.
+/// Move the history cursor one step and the document with it; cursor moves only after
+/// each transaction is accepted, and a partway refusal leaves it on the reached node.
 fn traverse_history(state: &mut EditorState, step: HistoryStep, walk: HistoryWalk) {
-    // A typing burst that has not been closed is one undo step, so the
-    // session is committed before the history is read. Otherwise the
-    // reader's own typing would be invisible to the `u` they just pressed:
-    // the burst would still be sitting in the session, and the `u` would
-    // reach past it to whatever came before.
+    // Commit any open typing burst first so `u` sees the reader's own typing.
     {
         let Some(session) = state.session.as_mut() else {
             return;
@@ -3608,21 +3176,14 @@ fn traverse_history(state: &mut EditorState, step: HistoryStep, walk: HistoryWal
         .map(|to| editor::history_edges(presentation, to))
         .unwrap_or_default();
     if edges.is_empty() {
-        // The boundary. Nothing moved and nothing changed, so the only thing
-        // left to do is say so — when this gesture says so.
+        // At the boundary, report only when this gesture reports.
         if walk.reports() {
             let message = history_boundary(step, walk);
             state.set_notice(EditorNotice::Note(message.to_string()));
         }
         return;
     }
-    // Undo and redo are edits too: the highlighter has to be told where this
-    // one landed, or the next frame re-reads the whole scanned prefix to
-    // discover a change it could have been pointed at. The seed is resolved
-    // against the post-edit snapshot for the same reason `submit_edit`
-    // resolves it there. A path over the fork lands several transactions, so
-    // the seed is the earliest byte any of them touched — starting too late
-    // would leave a change above the seed unscanned.
+    // Point the highlighter at the earliest touched byte, resolved post-edit.
     let controller = session.controller();
     let mut applied = 0usize;
     let mut refusal = None;
@@ -3636,7 +3197,7 @@ fn traverse_history(state: &mut EditorState, step: HistoryStep, walk: HistoryWal
         }
     }
     if applied == 0 {
-        // The first edge was refused: nothing moved, so nothing is recorded.
+        // First edge refused: nothing moved, so nothing is recorded.
         if let Some(error) = refusal {
             state.set_notice(EditorNotice::from_error(&error));
         }
@@ -3657,13 +3218,10 @@ fn traverse_history(state: &mut EditorState, step: HistoryStep, walk: HistoryWal
         return;
     };
     let presentation = session.presentation_mut();
-    // The cursor moves now, after the applies have been accepted. It names the
-    // node the text actually reached: the last edge that landed.
+    // Cursor adopts the last edge that landed.
     let landed = edges[applied - 1].lands_on;
     match walk {
-        // The branch walk records the child it left as the one this node last
-        // stood at, which is what makes the next `U` deterministic instead of
-        // arbitrary. The edge and the cursor move are one step here.
+        // Branch walk records the child left for deterministic next U.
         HistoryWalk::Branch => {
             let moved = match step {
                 HistoryStep::Earlier => editor::move_history_cursor_back(presentation),
@@ -3671,9 +3229,7 @@ fn traverse_history(state: &mut EditorState, step: HistoryStep, walk: HistoryWal
             };
             debug_assert!(moved, "the edge was resolved from this cursor");
         }
-        // A time jump lands on the node it named. It is not a branch entry, so
-        // it records nothing: the reader asked where they were in time, not
-        // which child of this node they came from.
+        // Time jump records no branch entry.
         HistoryWalk::CreationOrder => {
             editor::set_history_cursor(presentation, landed);
         }
@@ -3714,49 +3270,29 @@ fn traverse_history(state: &mut EditorState, step: HistoryStep, walk: HistoryWal
         state.lsp.diagnostics_stale = true;
     }
     state.status = EditorStatus::DirtyLocal;
-    // A path refused part-way still moved the text, so its refusal is what the
-    // row says; a path that completed clears the row as every edit does.
+    // A partway refusal is reported; a completed path clears the row.
     match refusal {
         Some(error) => state.set_notice(EditorNotice::from_error(&error)),
         None => state.clear_notice(),
     }
 }
 
-/// Undo the newest local edit by submitting its inverse transaction.
-///
-/// Walks the **branch**: the cursor moves to the parent of the node it names.
-/// Silent at the boundary: `u` at the beginning of the history does nothing,
-/// exactly as it always has.
+/// Undo the newest local edit; walks the branch and is silent at the boundary.
 pub(crate) fn editor_undo(state: &mut EditorState) {
     traverse_history(state, HistoryStep::Earlier, HistoryWalk::Branch);
 }
 
-/// Redo the newest undone local edit by re-submitting its forward
-/// transaction.
-///
-/// Walks the **branch**: the cursor moves to the child it last walked from
-/// here, so a node with two children still has one defined redo target.
-/// Silent at the boundary, for the same reason [`editor_undo`] is.
+/// Redo the newest undone edit; walks the branch and is silent at the boundary.
 pub(crate) fn editor_redo(state: &mut EditorState) {
     traverse_history(state, HistoryStep::Later, HistoryWalk::Branch);
 }
 
-/// Helix's `earlier` — step one node back in **creation order**.
-///
-/// Time, not structure: the node made before this one may sit on another
-/// branch, so the movement climbs to the fork and descends that branch, one
-/// transaction per edge. The explicit history gesture, so it **reports** its
-/// boundary — "no earlier state" — rather than doing nothing silently. That is
-/// a CodeGG convention rather than a Helix behaviour, and it is recorded as
-/// one.
+/// Step one node back in creation order across the fork; reports its boundary.
 pub(crate) fn editor_history_earlier(state: &mut EditorState) {
     traverse_history(state, HistoryStep::Earlier, HistoryWalk::CreationOrder);
 }
 
-/// Helix's `later` — step one node forward in **creation order**.
-///
-/// The explicit history gesture, so it **reports** its boundary — "no later
-/// state".
+/// Step one node forward in creation order; reports its boundary.
 pub(crate) fn editor_history_later(state: &mut EditorState) {
     traverse_history(state, HistoryStep::Later, HistoryWalk::CreationOrder);
 }
@@ -4125,9 +3661,7 @@ pub(crate) fn editor_delete_backward(state: &mut EditorState) {
     submit_edit(state, edit);
 }
 
-/// Delete from the cursor back to the start of its line in insert mode.
-///
-/// Helix's `kill_to_line_start`, the insert-mode `Ctrl-u`.
+/// Delete back to the start of the current line in Insert (Helix `kill_to_line_start`).
 pub(crate) fn editor_kill_to_line_start(state: &mut EditorState) {
     if !editable(state) {
         state.set_notice(EditorNotice::from_error(&DocumentControllerError::ReadOnly));
@@ -4146,12 +3680,7 @@ pub(crate) fn editor_kill_to_line_start(state: &mut EditorState) {
     submit_edit(state, edit);
 }
 
-/// Delete the word before the cursor in insert mode, stopping at the line
-/// boundary.
-///
-/// Helix's `delete_word_backward`, the insert-mode `Ctrl-w` and
-/// `Alt-Backspace`. The line boundary is a hard stop: a `Ctrl-w` in column
-/// zero deletes nothing rather than reaching into the line above.
+/// Delete the word before the cursor in Insert, stopping at the line boundary.
 pub(crate) fn editor_delete_word_backward(state: &mut EditorState) {
     if !editable(state) {
         state.set_notice(EditorNotice::from_error(&DocumentControllerError::ReadOnly));
@@ -4170,11 +3699,7 @@ pub(crate) fn editor_delete_word_backward(state: &mut EditorState) {
     submit_edit(state, edit);
 }
 
-/// Delete the word after the cursor in insert mode, stopping at the line
-/// boundary.
-///
-/// Helix's `delete_word_forward`, the insert-mode `Alt-d` and
-/// `Alt-Delete`.
+/// Delete the word after the cursor in Insert, stopping at the line boundary.
 pub(crate) fn editor_delete_word_forward(state: &mut EditorState) {
     if !editable(state) {
         state.set_notice(EditorNotice::from_error(&DocumentControllerError::ReadOnly));
@@ -4193,80 +3718,38 @@ pub(crate) fn editor_delete_word_forward(state: &mut EditorState) {
     submit_edit(state, edit);
 }
 
-// ── Mode ─────────────────────────────────────────────────────────────────────
-
-/// Return the keyboard to the Helix verbs and the bottom input box.
-///
-/// Also closes a held selection, because leaving Insert with text selected
-/// and then typing into the *composer* is the one combination where the
-/// highlighted region and the place the text will land disagree.
+/// Return the keyboard to Helix verbs and the bottom input box; closes any held selection.
 pub(crate) fn enter_editor_normal(app: &mut App) {
     app.ui_state.input_mode = crate::input::InputMode::Normal;
     leave_insert_mode(&mut app.editor_state);
 }
 
-/// Leave select mode while keeping its held selection visible.
-///
-/// `Esc` is a **mode** step rather than an exit — the document stays open,
-/// and a later Normal-mode movement is what collapses the selection.
+/// Leave select mode while keeping the held selection visible.
 pub(crate) fn leave_editor_select(app: &mut App) {
     if let Some(session) = app.editor_state.session.as_mut() {
         session.presentation_mut().mode = EditorMode::Normal;
     }
 }
 
-/// Leave insert mode: back to the Helix verbs, with the typing burst
-/// committed as one undo step.
-///
-/// Split out of [`enter_editor_normal`] so the state-level path has one
-/// name for "insert mode ended". The App version also moves the *keyboard*
-/// out of insert mode; this one moves the *model*, and the two are the
-/// same step seen from the two sides.
+/// Leave Insert in the model and commit the typing burst as one undo step.
 pub(crate) fn leave_insert_mode(state: &mut EditorState) {
     state.cancel_completion_debounce();
     if let Some(session) = state.session.as_mut() {
         let presentation = session.presentation_mut();
         presentation.mode = EditorMode::Normal;
         presentation.clear_selections();
-        // Leaving insert mode closes the typing burst, and a closed burst is
-        // one undo step. Helix commits its undo checkpoint here, for the
-        // same reason: the reader's `u` after leaving insert mode is
-        // expected to take back the whole burst, not its last keystroke.
+        // Commit the insert burst so undo after leaving Insert takes back the whole burst.
         editor::commit_insert_session(presentation);
     }
 }
 
-// ── Key handling ─────────────────────────────────────────────────────────────
-
-/// Handle one key for the editor route.
-///
-/// Returns `true` when the key was consumed. The composer keeps every key
-/// the editor does not claim, so session composition is unaffected while
-/// the editor is open and unfocused.
-/// Handle one key while the file tree holds focus.
-///
-/// Returns `true` only for keys the tree owns. Everything else returns
-/// `false` so it falls through to the editor and composer unchanged — the
-/// non-modal contract depends on this being a strict subset.
-/// The file tree's own keymap, when the tree holds the keyboard.
-///
-/// The chords live in [`super::file_tree::handle_panel_key`] rather than here,
-/// because the tree's verbs are the tree's: the peek motion, the insert-mode
-/// filter, and the page verbs all change the *panel's* state, and a list of
-/// them here would be a second copy of the panel's grammar.
+/// Handle one key while the file tree holds focus; returns false for keys the tree does not own.
 fn handle_file_tree_key(app: &mut App, key: KeyEvent) -> bool {
     super::file_tree::handle_panel_key(app, key)
 }
 
-/// Handle one key for the editor route.
-///
-/// The recorder's **one capture point**. The key is dispatched first and
-/// recorded after, so a replayed key is not recorded (a replay that recorded
-/// itself would grow the log on every press) and a key the buffer refused is
-/// still recorded (the reader pressed it, and the replay owes them the same
-/// refusal). The wrapper is what makes that structural: every return path of
-/// [`dispatch_editor_key`] passes here, so a new early return cannot skip the
-/// capture.
+/// The recorder's single capture point: dispatch first, record after, so replay does
+/// not record itself and refused keys are still recorded.
 pub(crate) fn handle_editor_key(app: &mut App, key: KeyEvent) -> bool {
     let was_insert = app.editor_state.mode() == EditorMode::Insert;
     let revision_before = was_insert
@@ -4284,18 +3767,14 @@ pub(crate) fn handle_editor_key(app: &mut App, key: KeyEvent) -> bool {
         .as_ref()
         .and_then(|session| session.presentation().view_scroll);
     let consumed = dispatch_editor_key(app, key);
-    // A scroll moves the viewport the semantic-token range covers, so it
-    // re-asks on the same quiet period an edit uses. Arming replaces the
-    // deadline, so a scroll burst is one request.
+    // Scroll changes the semantic-token range; re-arm the same quiet period as edits.
     if viewport_before != current_viewport_line(app) {
         app.editor_state
             .arm_semantic_refresh(std::time::Instant::now() + SEMANTIC_REFRESH_QUIET_PERIOD);
     }
     if let (Some(before), Some(after)) = (revision_before, current_local_editor_revision(app)) {
         if before != after {
-            // Every newer document edit supersedes the prior idle schedule. A
-            // cursor position outside the bounded completion walk is a refusal,
-            // not a schedule waiting to fail later.
+            // New edits supersede the prior idle schedule; an out-of-budget cursor is refused.
             app.editor_state.cancel_completion_debounce();
             if app.editor_state.mode() == EditorMode::Insert
                 && is_editor_view_active(app)
@@ -4340,28 +3819,17 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     if !is_editor_view_active(app) {
         return false;
     }
-    // The global profile is the source of truth: a document opened or restored
-    // after `/vim` (or a config that started with `vim_mode = true`) follows
-    // the active profile on its next key instead of falling back to Helix.
+    // Adopt the active global vim_mode profile on the next key.
     app.editor_state.vim_mode = app.ui_state.vim_mode;
-    // The tree pane claims keys only while it is focused, and only
-    // the ones it owns. Anything else falls through, so a focused tree never
-    // silently swallows composer or editor input.
-    //
-    // A count belongs to the buffer's keyboard, so a tree that owns the keys
-    // has no gesture for one to complete: `3`, `Ctrl+T` must not leave a count
-    // for the `j` that comes back to the document.
+    // Tree pane claims only focused keys it owns; anything else falls through.
+    // A count belongs to the buffer, so the tree has no gesture for one to complete.
     if app.ui_state.tree_focused {
         clear_count(&mut app.editor_state);
-        // An inline name field owns every tree key: a space typed into a name
-        // is text, never the menu toggle, and the field's own handler routes
-        // printable characters, Backspace, Enter and Esc.
+        // Inline name field owns tree keys: space is text, not the menu toggle.
         if app.file_tree_state.inline_edit.is_some() {
             return handle_file_tree_key(app, key);
         }
-        // The files menu's own submenu keys and leaves run before the generic
-        // close/pass-through logic; any other key returns `false` and keeps
-        // the existing close-then-tree behaviour.
+        // Files menu submenu keys and leaves run before close/pass-through.
         if app.space_menu_is_open_on(crate::app::state::space_menu::SpaceMenuSource::FilesTree)
             && app.handle_files_space_menu_key(key)
         {
@@ -4396,9 +3864,7 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     if app.ui_state.tree_focused && handle_file_tree_key(app, key) {
         return true;
     }
-    // Space toggles the shared menu closed on the editor route, the same way
-    // it toggles open. The prefix machine is disarmed with the menu so the
-    // next key is an ordinary buffer key rather than a menu leaf.
+    // Space closes the shared editor menu and disarms the prefix machine.
     if app.space_menu_is_open_on(crate::app::state::space_menu::SpaceMenuSource::Editor)
         && crate::app::space_menu_dispatch::is_bare_space(key)
         && app.ui_state.input_mode == crate::input::InputMode::Normal
@@ -4409,19 +3875,12 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     if app.editor_state.inline_assist.is_field_open() {
         return handle_inline_prompt_key(app, key);
     }
-    // Ctrl-T toggles the pane from anywhere in the editor, focused or not.
+    // Ctrl-T toggles the pane from anywhere in the editor.
     if key.code == KeyCode::Char('t') && key.modifiers == KeyModifiers::CONTROL {
         super::file_tree::toggle_tree(app);
         return true;
     }
-    // Esc is modal *within* the route, and the popup and the LSP result panel
-    // outrank the mode step: while either is showing, Esc dismisses it and
-    // nothing else happens. Answering the route first left Esc unable to
-    // close a completion popup, which is the one dismissal the popup
-    // documents as side-effect-free.
-    //
-    // The jumplist picker is ahead of both: it is the overlay the reader
-    // opened last, and `Esc` must undo the most recent thing they asked for.
+    // Esc dismisses the jumplist picker, completion popup, then LSP panel before mode.
     if handle_jumplist_picker_key(app, key) {
         return true;
     }
@@ -4434,18 +3893,10 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     if handle_completion_key(app, key) {
         return true;
     }
-    // `Esc` is a *mode* step on this route, never an exit: Insert leaves to
-    // Normal, and Normal says what closes it (`:q`).
-    //
-    // Answered ahead of every other editor key because it is modal over them:
-    // in Normal the `:` command line is closed first, and in Insert a document
-    // that is about to be typed into must not also be one keystroke from gone.
+    // Esc is a modal mode step, never an exit; close modal inputs/command line first.
     if key.code == KeyCode::Esc {
-        // `Esc` is the route's "undo the partial thing I am doing" key, and a
-        // count is a partial thing: `3`, `Esc`, `j` moves one line.
+        // Esc clears a pending count.
         clear_count(&mut app.editor_state);
-        // The two modal input lines close before the route steps mode, so
-        // `Esc` always undoes the most recent thing the user asked for.
         if app.editor_state.session.as_ref().is_some_and(|session| {
             let presentation = session.presentation();
             presentation.command_active || presentation.search_active
@@ -4468,9 +3919,7 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
             }
             return true;
         }
-        // The palette closes before anything else, for the same reason the
-        // two modal input lines do: `Esc` undoes the most recent thing the
-        // user asked for, and the palette is a thing they asked for.
+        // Palette closes before anything else so Esc undoes the most recent thing.
         if app
             .editor_state
             .session
@@ -4505,23 +3954,16 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
         } else if app.ui_state.vim_mode {
             super::editor_vim::escape_normal(&mut app.editor_state);
         } else if app.editor_state.mode() == EditorMode::Select {
-            // Select mode is a *verb* mode. `Esc` leaves it but keeps the held
-            // highlight; the next Normal-mode movement collapses it.
+            // Esc leaves select mode but keeps the held highlight.
             leave_editor_select(app);
         }
         return true;
     }
-    // No document, no buffer verbs. Everything falls through to the composer
-    // so browsing the tree before choosing a file still types normally.
+    // No document: let keys fall through to the composer.
     if !app.editor_state.is_open() {
         return false;
     }
-    // With the editor on screen it has taken the place of the main
-    // buffer, so the directional pane gestures stay available here — `Shift+L`
-    // into the column, `Shift+H` back — and they are answered *before* the
-    // buffer keymap, which would otherwise read `L`/`H` as an unknown
-    // normal-mode verb. Normal mode only: in Insert those letters are
-    // document text.
+    // Directional pane gestures stay available before the buffer keymap in Normal non-vim.
     if app.ui_state.input_mode == crate::input::InputMode::Normal && !app.ui_state.vim_mode {
         if let Some(action) = app.editor_state.keymap.global_action_for(key) {
             if app.run_keymap_global_action(action) {
@@ -4587,15 +4029,7 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
             );
             return true;
         }
-        // F9 toggles a daemon-stored breakpoint on the cursor line in Normal
-        // mode. In Insert mode it keeps its original meaning: refresh syntax
-        // highlighting, an explicit retry for a server that answered
-        // `NotReady` while booting.
-        //
-        // F9, not F8: F8 is the completion trigger, and a highlight refresh
-        // silently stealing it would make `:complete`-less invocation open a
-        // popup instead. F2-F8 are already diagnostics/hover/def/refs/symbols/
-        // workspace-symbols/completion, so F9 is the next free key.
+        // F9 toggles breakpoints in Normal; Insert keeps F9 as highlight refresh.
         KeyCode::F(9) => {
             if app.ui_state.input_mode == crate::input::InputMode::Normal {
                 app.editor_state.pending_effect = Some(EditorPendingEffect::ToggleBreakpoint);
@@ -4609,19 +4043,10 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
         }
         _ => {}
     }
-    // Lifecycle round trips stay on the App layer, so the buffer handler
-    // reports the request instead of performing it.
-    //
-    // Drained here, on the very next statement after the buffer handler
-    // returns. A prefix leaf can therefore never leave an LSP request parked:
-    // either this runs in the same keypress, or the scope change that reset
-    // the editor's LSP state already discarded it.
+    // Drain the buffer's reported effect immediately so no LSP request stays parked.
     let consumed = match editor_buffer_key(&mut app.editor_state, app.ui_state.input_mode, key) {
         BufferKey::Consumed => true,
-        // Normal mode deliberately returns `false` for a key it does not own.
-        // That is what hands typing to the bottom input box while the buffer
-        // keeps its Helix verbs: the editor claims navigation and editing, and
-        // everything it does not recognise stays a composer keystroke.
+        // Normal mode returns Unhandled for keys it does not own, handing typing to the composer.
         BufferKey::Unhandled => false,
         BufferKey::RequestSave => {
             save_editor(app);
@@ -4644,18 +4069,11 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
             true
         }
         BufferKey::DeleteRanges { ranges, yank } => {
-            // The App layer owns the controller, so the buffer's reported
-            // ranges are submitted here — and a refusal is already reported by
-            // the funnel, so there is nothing to add.
+            // App layer submits ranges; refusal is already reported by the funnel.
             submit_range_delete(&mut app.editor_state, ranges, false, yank);
             true
         }
-        // The change gesture, in the only order that is correct: the delete
-        // lands first, and the keyboard moves **only** when the document took
-        // it. `submit_edit` sets the presentation's mode inside its accepted
-        // branch, so the App's `input_mode` has to move on the same answer —
-        // two modes that disagree would route Insert-mode keys to the Normal
-        // table (or the reverse) with nothing on screen to explain it.
+        // Delete first; move to Insert only when `submit_edit` accepted the transaction.
         BufferKey::ChangeRanges { ranges, yank } => {
             if submit_range_delete(&mut app.editor_state, ranges, true, yank) {
                 app.ui_state.input_mode = crate::input::InputMode::Insert;
@@ -4666,15 +4084,12 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
             yank_editor_ranges(app, ranges, target);
             true
         }
-        // The bytes are read here, once, at the layer that owns them: the
-        // register the bare verbs named. The `space` family reaches the
-        // clipboard through its own effect, not through this variant.
+        // Read register bytes at the App layer for bare paste verbs.
         BufferKey::Paste { verb, register } => {
             apply_register_text(app, verb, register);
             true
         }
-        // The document took the keyboard: adopt Insert mode so the badge, the
-        // cursor style, and the key routing all agree.
+        // Document took keyboard: adopt Insert mode across badge, cursor, and routing.
         BufferKey::EnterInsert => {
             app.ui_state.input_mode = crate::input::InputMode::Insert;
             true
@@ -4687,8 +4102,7 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
             run_editor_command(app, command, argument);
             true
         }
-        // An LSP read is the App layer's, because the core client is. The
-        // buffer named the operation; the App issues the request.
+        // App layer issues the LSP read named by the buffer.
         BufferKey::LspRead(operation) => {
             start_editor_lsp_read(app, operation, EditorLspReadArgument::None);
             true
@@ -4708,18 +4122,7 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     consumed
 }
 
-// ── The recorder's capture and replay ────────────────────────────────────────
-
-/// Record one dispatched key, if it belongs to an insert gesture.
-///
-/// **After dispatch**, deliberately: see [`handle_editor_key`]. The capture
-/// opens on the key that enters Insert (`i`, `a`, `o`, `c`, …) and closes on
-/// the `Esc` that leaves it, so the gesture `.` repeats is the whole thing the
-/// reader did — the entry key included, which is why `o` replays its newline.
-///
-/// The closing `Esc` is **not** recorded: it is the end of the gesture rather
-/// than part of it, and an `Esc` left in the log would be read as a replay
-/// interrupt.
+/// Record one dispatched key if it belongs to an insert gesture; Esc ends without recording.
 fn capture_recorded_key(app: &mut App, key: KeyEvent) {
     if !is_editor_view_active(app) {
         return;
@@ -4733,9 +4136,7 @@ fn capture_recorded_key(app: &mut App, key: KeyEvent) {
         return;
     }
     if recorder.is_recording() && !insert_now {
-        // `Esc` ended the gesture; anything else that took the keyboard away
-        // (leaving the route, the tree, a document switch) abandoned it, and
-        // an abandoned gesture must not become `.`'s next repeat.
+        // Esc ends the gesture; losing the keyboard abandons it.
         if key.code == KeyCode::Esc {
             recorder.finish();
         } else {
@@ -4755,11 +4156,7 @@ fn capture_recorded_key(app: &mut App, key: KeyEvent) {
     }
 }
 
-/// Repeat the last insert gesture at the cursor. `.`'s whole body.
-///
-/// Nothing recorded is a no-op that reports nothing: the chord is claimed
-/// unconditionally so it cannot reach the composer, and a reader who has not
-/// inserted anything yet is told nothing rather than told off.
+/// Repeat the last insert gesture; with nothing recorded it is a silent no-op.
 fn repeat_last_insert(app: &mut App) {
     let Some(keys) = app
         .editor_state
@@ -4773,32 +4170,15 @@ fn repeat_last_insert(app: &mut App) {
     replay_recorded_keys(app, &keys);
 }
 
-/// The one replay driver: `.` and, when D1 resolves to bind them, macros.
-///
-/// Feeds each key back through [`handle_editor_key`], so a replay produces the
-/// effect, the notice and the **refusal** the same key pressed by the reader
-/// would. Three properties are load-bearing:
-///
-/// - **It cannot record.** The recorder's `replaying` flag makes the capture
-///   point skip every key of the replay, so a replay never adds to the log it
-///   is reading.
-/// - **It cannot nest.** [`KeyRecorder::begin_replay`] refuses a second
-///   replay, so a log holding `.` could not recurse however it was written.
-/// - **It is interruptible between keys.** An `Esc` in the log stops the
-///   replay *before* it is dispatched; a key already dispatched completes, so
-///   an interrupt never lands in the middle of an edit. Nothing is rolled
-///   back: the keys before the interrupt are applied and are their own
-///   history, exactly as they were when the reader typed them.
+/// Replay recorded keys through `handle_editor_key`; cannot record, cannot nest, and
+/// stops at an Esc before dispatching it.
 fn replay_recorded_keys(app: &mut App, keys: &[RecordedKey]) {
     if !begin_replay(app) {
         app.editor_state
             .set_notice(EditorNotice::Note(editor::REPLAY_IN_PROGRESS.to_string()));
         return;
     }
-    // An insert gesture is edits through the same funnel as the keys that made
-    // it, so a document that refuses edits refuses the whole repeat — instead
-    // of running the log's Insert-mode *text* through Normal mode's verbs,
-    // where `b` is a motion rather than a letter.
+    // Refuse the whole repeat when the document cannot accept edits.
     if !editable(&app.editor_state) {
         let notice = if app.editor_state.is_writer() {
             EditorNotice::Note(editor::REPLAY_REFUSED.to_string())
@@ -4814,16 +4194,13 @@ fn replay_recorded_keys(app: &mut App, keys: &[RecordedKey]) {
             break;
         }
         if recorded.is_escape() {
-            // The insert gesture's own trailing `Esc` is never recorded, so an
-            // `Esc` here can only be the reader stopping the replay.
+            // Insert gestures never record their trailing Esc, so this is a replay interrupt.
             interrupt_replay(app);
             break;
         }
         handle_editor_key(app, recorded.event());
     }
-    // An insert gesture ends where `Esc` would have left it: back to Normal,
-    // with the replayed typing committed as the one undo step the gesture it
-    // repeats produced.
+    // Insert-mode replay ends in Normal with the burst committed as one undo step.
     if app.ui_state.input_mode == crate::input::InputMode::Insert {
         enter_editor_normal(app);
     }
@@ -4859,14 +4236,7 @@ fn replay_interrupted(app: &App) -> bool {
         .is_some_and(|session| session.presentation().recorder.replay_interrupted())
 }
 
-/// Move the cursor one diagnostic along, in the direction the bracket said.
-///
-/// The selection index is the cursor through the list, and the jump itself is
-/// [`jump_to_selected_diagnostic`]'s — the same code F2's panel selection uses.
-/// Stepping past either end wraps, because a list you can walk off the end of
-/// is a list that silently stops working at the last file; wrapping is also
-/// what Helix does. With no diagnostics loaded it says so rather than doing
-/// nothing, for the same reason an unbound leaf explains itself.
+/// Step the cursor one diagnostic, wrapping; reports when none are loaded.
 fn step_editor_diagnostic(app: &mut App, direction: EditorDiagnosticStep) {
     let count = app.editor_state.lsp.diagnostics.len();
     if count == 0 {
@@ -4877,27 +4247,18 @@ fn step_editor_diagnostic(app: &mut App, direction: EditorDiagnosticStep) {
     }
     let next = match direction {
         EditorDiagnosticStep::Forward => (app.editor_state.lsp.selected_index + 1) % count,
-        // `selected_index` is a usize, so `0 - 1` is a debug panic and a
-        // silent wrap to usize::MAX in release. The wrapping arithmetic is
-        // done here instead.
+        // Use wrapping arithmetic; `selected_index` is usize, so `0 - 1` would underflow.
         EditorDiagnosticStep::Backward => (app.editor_state.lsp.selected_index + count - 1) % count,
     };
     app.editor_state.lsp.selected_index = next;
     jump_to_selected_diagnostic(&mut app.editor_state);
 }
 
-/// Run the editor effect one Helix leaf named.
-///
-/// The App layer owns the core client, the task registry and the toasts, which
-/// is exactly why the prefix resolver stops at naming the effect. Every arm
-/// reports something: a leaf that neither answers nor explains would be the
-/// silent no-op this dispatch must not produce.
+/// Run the editor effect one Helix leaf named; every arm reports something.
 fn run_editor_pending_effect(app: &mut App, effect: EditorPendingEffect) {
     match effect {
         EditorPendingEffect::Read(LspReadOperation::WorkspaceSymbols) => {
-            // A workspace-symbol read is defined by its query, and there is no
-            // picker to supply one. The token under the cursor is what F7
-            // already uses, and it is the only query a keypress can carry.
+            // No picker for workspace symbols: use the word under the cursor.
             let Some(query) = editor_word_at_cursor(&app.editor_state) else {
                 app.editor_state.notice =
                     Some(EditorNotice::Note("No symbol at the cursor".to_string()));
@@ -4942,26 +4303,13 @@ fn run_editor_pending_effect(app: &mut App, effect: EditorPendingEffect) {
     }
 }
 
-/// The **primary** member's range — what `space Y` copies.
-///
-/// `None` when there is no member to copy, which is the same "nothing to
-/// yank" answer `space y` gives for an empty selection.
+/// Primary member's range for `space Y`, or `None` when nothing to yank.
 fn primary_yank_range(session: &TuiDocumentSession) -> Option<std::ops::Range<usize>> {
     let snapshot = session.try_snapshot()?;
     editor::selection_range(session.presentation(), &snapshot)
 }
 
-/// Yank **only** the primary member of the selection set to the clipboard.
-///
-/// `space y` yanks every member; `space Y` is Helix's *main* selection — the
-/// distinguished member alone. The two differ only when the set has more than
-/// one member, which is exactly the case where guessing wrong is expensive:
-/// pasting the whole set into a place that wanted one member.
-///
-/// The selection is cleared exactly as `space y` clears it, and only when
-/// something was actually copied: a yank that dropped the selection and
-/// copied nothing would leave the reader with neither the text nor the
-/// highlight.
+/// Yank only the primary selection member to the clipboard; selection clears only on copy.
 fn yank_primary_selection(app: &mut App) {
     let range = {
         let Some(session) = app.editor_state.session.as_ref() else {
@@ -4976,18 +4324,11 @@ fn yank_primary_selection(app: &mut App) {
         }
         ranges.push(range);
     }
-    // An empty range list is the same "Nothing to yank" report `space y`
-    // gives, so the message lives in one place.
+    // Empty range list reports "Nothing to yank" through the shared path.
     yank_editor_ranges(app, ranges, YankTarget::Clipboard);
 }
 
-/// Open the workspace file browser from the editor.
-///
-/// The browser is daemon-owned: the listing is resolved from
-/// the active tab's canonical project/workspace binding and the TUI never
-/// walks its own filesystem. So the picker needs that binding, and says so
-/// when there is none — a browser that opens empty is a key that appears to
-/// do nothing, which is the failure mode in a new costume.
+/// Open the daemon-owned workspace file browser from the editor.
 fn open_editor_file_picker(app: &mut App) {
     let context = match app.project_execution_context() {
         Ok(context) => context,
@@ -5007,12 +4348,7 @@ fn open_editor_file_picker(app: &mut App) {
     app.open_file_picker();
 }
 
-/// Open the editor's **command palette** — a centred box with a filter
-/// bar, the way Helix's is.
-///
-/// The rows are [`EditorCommandName::ALL`], filtered as you type. It is
-/// deliberately **not** the global `?` help dialog: bare `?` still opens the
-/// help; `space ?` is the editor's list of what it can do.
+/// Open the editor command palette (distinct from the global `?` help).
 fn open_editor_command_palette(app: &mut App) {
     let Some(session) = app.editor_state.session.as_mut() else {
         return;
@@ -5020,12 +4356,7 @@ fn open_editor_command_palette(app: &mut App) {
     session.presentation_mut().command_palette = Some(EditorCommandPalette::default());
 }
 
-// ── The jumplist ───────────────────────────────────────────────────────────
-
-/// The cursor's offset, read **before** a jump moves it.
-///
-/// Every push site takes this first and reports it after the move, because an
-/// entry that recorded where the jump landed could not take the reader back.
+/// Cursor offset read before a jump moves it.
 fn jump_start(state: &EditorState) -> Option<usize> {
     state
         .session
@@ -5033,11 +4364,7 @@ fn jump_start(state: &EditorState) -> Option<usize> {
         .map(|session| session.presentation().cursor_byte)
 }
 
-/// Record where a named jump started, and disclose a prune.
-///
-/// The push **rule** lives in [`editor::record_jumplist_jump`], so this only
-/// supplies the attachment identity and turns the dropped-oldest outcome into
-/// the disclosure the bound owes the reader.
+/// Record a named jump start and disclose a prune.
 fn note_jumplist_jump(state: &mut EditorState, before: Option<usize>) {
     let Some(before) = before else {
         return;
@@ -5059,19 +4386,14 @@ fn note_jumplist_jump(state: &mut EditorState, before: Option<usize>) {
     }
 }
 
-/// Open the **jumplist picker** from `space j`.
-///
-/// Refused with a reason when nothing has been recorded: an empty picker is a
-/// key that appears to do nothing, which is the failure mode. The reason
-/// names the gestures that fill it, so the key is not a dead end either.
+/// Open the jumplist picker; refuses with the filling gestures when empty.
 fn open_editor_jumplist_picker(app: &mut App) {
     let empty = {
         let Some(session) = app.editor_state.session.as_mut() else {
             return;
         };
         let presentation = session.presentation_mut();
-        // The palette is the editor's modal box, so opening the picker
-        // closes it rather than stacking two over the text.
+        // Opening the picker closes the palette so modal boxes do not stack.
         presentation.command_palette = None;
         if presentation.jumplist.is_empty() {
             true
@@ -5088,12 +4410,7 @@ fn open_editor_jumplist_picker(app: &mut App) {
     }
 }
 
-/// The picker's own keys, while it is open.
-///
-/// Modal over the buffer for the same reason the LSP panel is: `j`/`k` walk
-/// the rows, `Enter` jumps, `Esc` closes. In Insert a character is text, so
-/// nothing here claims one — the picker cannot open from Insert, and a
-/// reader who somehow is there keeps typing.
+/// Picker keys while open: j/k walk, Enter jumps, Esc closes; modal over the buffer.
 fn handle_jumplist_picker_key(app: &mut App, key: KeyEvent) -> bool {
     let normal_mode = app.editor_state.mode() == EditorMode::Normal;
     let mut select = false;
@@ -5123,16 +4440,7 @@ fn handle_jumplist_picker_key(app: &mut App, key: KeyEvent) -> bool {
     true
 }
 
-/// Jump to the picker's highlighted entry, or say why it cannot be honoured.
-///
-/// A jump is a **cursor move**: this reads the entry, checks it against the
-/// text attached now, and moves. It writes nothing, asks the daemon for
-/// nothing, and adds no gate — an entry that cannot be honoured is refused
-/// with the reason rather than clamped to a nearby position.
-///
-/// A refusal leaves the picker **open**: a stale row is one row of a list,
-/// and dismissing the list because one entry aged out would make the reader
-/// reopen it to pick another.
+/// Jump to the highlighted entry or report why it cannot be honoured; keeps the picker open on refusal.
 fn select_jumplist_entry(app: &mut App) {
     let target = {
         let Some(session) = app.editor_state.session.as_mut() else {
@@ -5172,18 +4480,7 @@ fn select_jumplist_entry(app: &mut App) {
     }
 }
 
-/// Open the **rename prompt** — the `:` line, pre-filled with the rename
-/// command and waiting for the new name.
-///
-/// The `:` command line is the established mechanism for an argument, not a
-/// new input mode: the three regex verbs opened it already filled in, and
-/// this is the same gesture with a different argument. The line the reader
-/// sees is the one they could have typed by hand, the name has somewhere to
-/// live, and `Esc` already knows how to abort.
-///
-/// The preview itself is a **read** — the request is issued when the line is
-/// submitted, and only then, because it needs a name the reader has not
-/// typed yet.
+/// Open the rename prompt prefilled on the `:` line; preview request issues on submit.
 fn open_editor_rename_prompt(app: &mut App) {
     let Some(session) = app.editor_state.session.as_mut() else {
         return;
@@ -5194,11 +4491,7 @@ fn open_editor_rename_prompt(app: &mut App) {
     ));
 }
 
-/// Move the cursor to `line`, counted from one.
-///
-/// The jump drops any held selection and re-anchors the view, because a jump
-/// is a discontinuity rather than a step along a column — the same rule the
-/// `/` search and the LSP jumps follow, so all three land the same way.
+/// Move the cursor to 1-based `line`, clearing any held selection.
 fn goto_editor_line(app: &mut App, line: usize) {
     if line == 0 {
         app.editor_state.notice = Some(EditorNotice::Note(
@@ -5224,12 +4517,7 @@ fn goto_editor_line(app: &mut App, line: usize) {
     note_jumplist_jump(&mut app.editor_state, before);
 }
 
-/// Execute one parsed `:` command.
-///
-/// The App layer owns every lifecycle round trip and route change, so the
-/// buffer handler reports the command and this is the single place a `:` can
-/// turn into an effect. `:w`/`:wq` share the save path, which is what makes
-/// "save and the new agent appears" a single operation rather than two.
+/// Execute one parsed `:` command; the single place a command becomes an App effect.
 fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Option<String>) {
     match command {
         EditorCommandName::Write | EditorCommandName::WriteAll => {
@@ -5246,31 +4534,25 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
                 close_editor(app);
                 return;
             }
-            // The refusal must actually *prevent* the close; warning and
-            // closing anyway would discard the draft the warning exists to
-            // protect, which is the worst of both.
+            // A refusal must prevent the close, not warn and close anyway.
             if !refuse_quit_with_unsaved_draft(app) {
                 close_editor(app);
             }
         }
         EditorCommandName::WriteQuit => {
             if app.editor_state.scope == DocumentScope::CommitMessage {
-                // The commit message is never written to disk; `:wq` closes
-                // the view and keeps the buffer with the panel.
+                // The commit message is never written to disk; closing keeps the buffer with the panel.
                 close_editor(app);
                 return;
             }
-            // Defer the close to the save completion: closing here would
-            // detach the controller and discard the unsaved draft.
+            // Defer close to save completion so the draft is not discarded.
             app.editor_state.close_after_save = true;
             save_editor(app);
         }
         EditorCommandName::ForceQuit => close_editor(app),
         EditorCommandName::Reload => reload_editor(app),
         EditorCommandName::New => {
-            // `:new` creates an *agent* config, which is the file shape the
-            // editor is currently useful for; a bare unnamed document would
-            // need a separate template path.
+            // `:new` creates an agent config draft.
             crate::commands::agent_editor::create_agent_draft(
                 app,
                 argument.unwrap_or_default().as_str(),
@@ -5286,12 +4568,7 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
             };
             open_editor(app, &path);
         }
-        // `:goto <n>` / `:50` — jump to a line.
-        //
-        // The line number is **one-based**, because that is how a reader
-        // counts the lines they are looking at. `:0` is refused rather than
-        // clamped: line zero does not exist, and silently landing on line one
-        // would be a jump to somewhere the reader did not ask for.
+        // `:goto <n>` is 1-based; `:0` is refused rather than clamped.
         EditorCommandName::GotoLine => {
             let Some(argument) = argument else {
                 app.editor_state.notice = Some(EditorNotice::Note(
@@ -5308,19 +4585,11 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
             };
             goto_editor_line(app, line);
         }
-        // `:complete` takes no argument; the parser already refuses one.
         EditorCommandName::Complete => start_editor_completion(app),
         EditorCommandName::LlmInsert => open_inline_prompt(app),
         EditorCommandName::VimMode => super::editor_vim::switch_vim_profile(app, true),
         EditorCommandName::HelixMode => super::editor_vim::switch_vim_profile(app, false),
-        // The three regex selection verbs. They are **commands** rather than a
-        // prompt because a prompt would need its own input mode, its own
-        // pending state, and its own disarm contract on buffer switch, reload
-        // and focus change. A `:` line already has all three.
-        //
-        // `S`, `K` and `Alt-K` open this command's line already filled in, so
-        // the chord is a shortcut rather than a second spelling: the line the
-        // reader sees is the same one they could have typed.
+        // Regex verbs open the `:` line; `S`, `K`, and `Alt-K` prefill it.
         EditorCommandName::SplitRegex
         | EditorCommandName::KeepRegex
         | EditorCommandName::RemoveRegex
@@ -5332,18 +4601,7 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
             };
             run_selection_regex(&mut app.editor_state, command, pattern);
         }
-        // `:rename-preview <name>` — the rename **preview**.
-        //
-        // The read is issued only once the name is known and known to be
-        // usable: an empty name and an over-long one are refused here, so no
-        // round trip is spent on a request the protocol would reject.
-        //
-        // A **preview**, not an apply. The request asks the server what
-        // *would* change, the panel shows it, and nothing is written.
-        //
-        // The write path is not missing — ADR-0008 owns it — but it consumes
-        // a *registered reviewable artifact*, and a rendered preview is not
-        // one. So the gap is the bridge, not an authorization.
+        // `:rename-preview <name>` validates the name and issues a preview read; nothing is written.
         EditorCommandName::RenamePreview => {
             let name = match checked_new_name(argument.as_deref()) {
                 Ok(name) => name,
@@ -5361,15 +4619,7 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
     }
 }
 
-/// Check a proposed new name before a request is spent on it.
-///
-/// The **protocol** enforces the same bound
-/// ([`MAX_LSP_NEW_NAME_BYTES`](codegg_protocol::lsp::MAX_LSP_NEW_NAME_BYTES)),
-/// but the editor should not send a request it knows will be refused, and a
-/// refusal that names the bound is a better answer than a round trip.
-///
-/// The name arrives already trimmed by the command parser, so this checks
-/// emptiness and length and does not rewrite what the reader typed.
+/// Check a trimmed new name for emptiness/length before spending a request.
 fn checked_new_name(name: Option<&str>) -> Result<String, String> {
     let Some(name) = name.map(str::trim).filter(|value| !value.is_empty()) else {
         return Err("`:rename-preview` needs a new name".to_string());
@@ -5383,11 +4633,7 @@ fn checked_new_name(name: Option<&str>) -> Result<String, String> {
     Ok(name.to_string())
 }
 
-/// Run one of the three regex selection commands against the open document.
-///
-/// Split out from [`run_editor_command`] so the whole `S` path — chord, modal
-/// command line, parse, verb — is drivable from a test without standing up an
-/// `App`. The App layer stays the caller; only the effect lives here.
+/// Run one regex selection command against the open document.
 fn run_selection_regex(state: &mut EditorState, command: EditorCommandName, pattern: String) {
     let verb = match command {
         EditorCommandName::KeepRegex => editor::HelixVerb::KeepSelections { pattern },
@@ -5395,17 +4641,10 @@ fn run_selection_regex(state: &mut EditorState, command: EditorCommandName, patt
         EditorCommandName::SelectRegex => editor::HelixVerb::SelectSelectionMatches { pattern },
         _ => editor::HelixVerb::SplitSelection { pattern },
     };
-    // Every outcome is reported by `apply_helix` itself, including the
-    // "matched nothing" case.
     apply_helix_edit(state, verb);
 }
 
-/// Warn before a plain `:q` discards an unflushed local draft.
-///
-/// Returns `true` when the quit was refused and the caller must **not**
-/// close. `:q!` is the documented escape hatch, and it is only reachable
-/// because this exists — an explicit, named way to lose work beats a quiet
-/// one.
+/// Warn before plain `:q` discards an unflushed local draft; returns true when refused.
 fn refuse_quit_with_unsaved_draft(app: &mut App) -> bool {
     if app.editor_state.status.blocks_edits() {
         return false;
@@ -5428,10 +4667,7 @@ fn handle_lsp_panel_key(app: &mut App, key: KeyEvent) -> bool {
     let Some(panel) = app.editor_state.lsp.panel else {
         return false;
     };
-    // The panel's own verbs are normal-mode actions. In insert mode a bare
-    // character is text and `Enter` is a newline, so the panel must not
-    // claim either: a reader typing into a file with the panel open would
-    // lose the character to a panel that has no claim on it.
+    // Panel verbs are Normal-mode actions; Insert must keep characters and Enter as text.
     let normal_mode = app.editor_state.mode() == EditorMode::Normal;
     match key.code {
         KeyCode::Esc => app.editor_state.lsp.close_panel(),
@@ -5512,13 +4748,9 @@ fn lsp_result_count(state: &crate::editor_lsp::EditorLspState) -> usize {
         Some(LspReadPayloadDto::Locations { locations, .. }) => locations.len(),
         Some(LspReadPayloadDto::Symbols { symbols, .. }) => symbols.len(),
         Some(LspReadPayloadDto::Highlights { highlights, .. }) => highlights.len(),
-        // One previewed file, so one entry — but only when it would actually
-        // change something. A no-op format is not a result worth counting.
         Some(LspReadPayloadDto::FormatPreview(preview)) => usize::from(!preview.diff.is_empty()),
         Some(LspReadPayloadDto::RenamePreview(preview)) => preview.files.len(),
-        // Every code action is a row, including the ones that cannot be
-        // applied: the panel lists them so the reader can see what the
-        // server offered and why one of them is not available.
+        // Every code action is a row, including unapplicable ones.
         Some(LspReadPayloadDto::CodeActions { actions, .. }) => actions.len(),
         _ => 0,
     }
@@ -5554,21 +4786,15 @@ fn jump_to_selected_diagnostic(state: &mut EditorState) {
         let presentation = session.presentation_mut();
         presentation.cursor_byte = start + column;
         presentation.viewport_line = diagnostic.range.start_line as usize;
-        // A jump, not a step: see `move_cursor_to`.
         presentation.desired_column = None;
     }
-    // One push for both entry points: `]d`/`[d` and the panel's `Enter` land
-    // through this function, so the gesture records once however it was asked
-    // for. The pre-jump offset was read above, before the cursor moved.
     note_jumplist_jump(state, before);
     state.lsp.close_panel();
 }
 
 fn open_selected_lsp_target(app: &mut App) {
     use codegg::protocol::lsp::LspReadPayloadDto;
-    // A code action opens a **change review**, not a file. It is dispatched
-    // first and returns, because everything below this point is about
-    // opening a workspace-relative path.
+    // Code actions open a change review; everything below opens a workspace-relative path.
     if matches!(
         app.editor_state
             .lsp
@@ -5595,9 +4821,7 @@ fn open_selected_lsp_target(app: &mut App) {
                 .range
                 .workspace_relative_path
                 .clone(),
-            // Highlights always live in the requested file, and the daemon
-            // stamped the relative locator on each one, so opening one jumps
-            // within the current document rather than switching files.
+            // Highlights live in the current document; jump within it.
             LspReadPayloadDto::Highlights { highlights, .. } => highlights
                 .get(app.editor_state.lsp.selected_index)?
                 .range
@@ -5627,16 +4851,7 @@ fn open_selected_lsp_target(app: &mut App) {
     }
 }
 
-/// Open the change review on the selected code action, or say why it cannot.
-///
-/// A code action is a **choice**, and the panel is where the choice is made:
-/// `j`/`k` move the selection and `Enter` acts on the one selected. The
-/// review it opens is the carried review, so the candidate reviewed is
-/// the candidate applied.
-///
-/// An action with no candidate is not a failure. The panel already says why
-/// it cannot be applied, so this keypress does not echo that reason in another
-/// surface.
+/// Open the change review on the selected code action; unavailable actions stay in the panel.
 fn open_selected_code_action(app: &mut App) {
     use codegg::protocol::lsp::LspReadPayloadDto;
     let Some(actions) = app
@@ -5660,8 +4875,7 @@ fn open_selected_code_action(app: &mut App) {
         return;
     }
     let Some(candidate) = action.candidate.clone() else {
-        // A daemon-minted action carries a candidate or a reason, never
-        // neither. Refuse rather than open a review of nothing.
+        // Refuse rather than open a review of nothing.
         app.editor_state.notice = Some(EditorNotice::Note(
             "This code action carries no preview".to_string(),
         ));
@@ -5698,96 +4912,54 @@ fn editor_word_at_cursor(state: &EditorState) -> Option<String> {
     (!word.is_empty()).then(|| word.chars().take(200).collect())
 }
 
-/// Where a yank's bytes go.
-///
-/// One closed set, shared by the yank chord and the delete family, because
-/// "where does this text go" is the same question in both — only the answer
-/// differs. It is **not** a fourth [`ClipboardVerb`]: that enum says where the
-/// text is inserted, and a register is not a place in the document.
+/// Where a yank's bytes go; shared by the yank chord and delete family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum YankTarget {
-    /// `y` — the register `"` selected (the unnamed one when none was), the
-    /// unnamed register, and the system clipboard. `_` discards all three and
-    /// `/` is refused before anything is read.
+    /// `y` — selected register, unnamed register, and system clipboard.
     Selected(RegisterName),
-    /// `d` / `c` — the unnamed register only. A delete is not
-    /// register-targeted, so the system clipboard is never touched by one.
+    /// `d`/`c` — unnamed register only; system clipboard is never touched.
     Unnamed,
-    /// `space y` / `space Y` — the system clipboard only. The `space` family
-    /// is not register-aware, which is what keeps cross-application paste
-    /// predictable.
+    /// `space y`/`Y` — system clipboard only.
     Clipboard,
-    /// `Alt-d` / `Alt-c` — nothing at all. the no-yank spelling.
+    /// `Alt-d`/`Alt-c` — write nothing.
     Nothing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BufferKey {
-    /// The editor handled the key; nothing else should see it.
     Consumed,
     /// The editor does not claim the key, so the composer may.
-    ///
-    /// This is what makes Normal mode usable rather than merely modal: the
-    /// buffer claims navigation and editing, and every letter it does not own
-    /// stays a keystroke for the bottom input box.
     Unhandled,
-    /// The user asked to save; the App layer issues the round trip.
     RequestSave,
-    /// The user asked to resync; the App layer issues the round trip.
     RequestResync,
-    /// A configured editor binding named a global app action.
     GlobalAction(crate::input::ActionKey),
-    /// `d` asked for these ranges to be deleted, and for their bytes to reach
-    /// `yank`. The App layer submits the edit and performs the yank, because
-    /// only it reaches the controller.
+    /// `d` asked to delete ranges and yank their bytes to `yank`.
     DeleteRanges {
         ranges: Vec<std::ops::Range<usize>>,
         yank: YankTarget,
     },
-    /// `c` asked for these ranges to be deleted **and** for the route to enter
-    /// Insert. Separate from [`Self::DeleteRanges`] because the second half is
-    /// conditional on the first succeeding, and the caller has to be able to
-    /// tell the two apart to order them.
+    /// `c` asked to delete ranges and enter Insert only if the delete succeeds.
     ChangeRanges {
         ranges: Vec<std::ops::Range<usize>>,
         yank: YankTarget,
     },
-    /// `y` or `space y` asked for these ranges to reach a yank destination.
-    /// The App layer owns the bytes, because neither the clipboard nor a
-    /// disclosed truncation is editor state.
+    /// `y`/`space y` asked to yank ranges; the App layer owns the bytes.
     YankRanges {
         ranges: Vec<std::ops::Range<usize>>,
         target: YankTarget,
     },
-    /// `p` / `P` / `R` — insert from `register`.
-    ///
-    /// The `space p`/`P`/`R` spelling never reaches here: it parks
-    /// [`EditorPendingEffect::Clipboard`] instead, because the system clipboard
-    /// is a different source. Keeping one source per variant is what stops a
-    /// register paste from becoming a fourth [`ClipboardVerb`].
+    /// `p`/`P`/`R` insert from `register`; `space p` uses the clipboard effect.
     Paste {
         verb: ClipboardVerb,
         register: RegisterName,
     },
-    /// An insertion entry (`i`/`a`/`I`/`A`/`o`/`O`) took the keyboard. The App
-    /// layer adopts Insert mode from this, because the route owns the mode
-    /// and the document owns the cursor.
+    /// An insertion entry took the keyboard; the App layer adopts Insert mode.
     EnterInsert,
-    /// `.` asked for the last insert gesture to be replayed.
-    ///
-    /// Reported rather than performed: a replay feeds keys back through
-    /// [`handle_editor_key`], which needs the `App`, and a second replay path
-    /// inside the buffer would be a second keymap.
+    /// `.` asked to replay the last insert gesture.
     RepeatInsert,
-    /// The user ran a `:` command. The App layer owns every round trip and
-    /// every route change, so the buffer reports the parsed command rather
-    /// than performing it.
+    /// A `:` command was parsed; the App layer owns the round trip.
     RunCommand(EditorCommandName, Option<String>),
-    /// An LSP read the App layer must issue.
-    ///
-    /// `=` — the format **preview** — is a Normal-mode chord rather than a
-    /// prefix leaf, and the buffer holds no core client, so it reports the
-    /// request the way the other Normal-mode verbs report their work.
+    /// An LSP read the App layer must issue (e.g. format preview).
     LspRead(LspReadOperation),
     ExpandSyntaxSelection,
     ShrinkSyntaxSelection,
@@ -5868,12 +5040,7 @@ fn handle_palette_key(state: &mut EditorState, key: KeyEvent) -> BufferKey {
     }
 }
 
-/// Handle one key while the `:` command line is open.
-///
-/// The command line is a modal line: it owns every key while open, because a
-/// leaked printable would insert into the document behind a line the user
-/// believes is capturing it. `Esc` closes it without running anything, which
-/// is the only way out that never has side effects.
+/// Handle one key while the `:` line is open; modal and owns every key.
 fn handle_command_line_key(state: &mut EditorState, key: KeyEvent) -> BufferKey {
     match key.code {
         KeyCode::Esc => {
@@ -5887,9 +5054,7 @@ fn handle_command_line_key(state: &mut EditorState, key: KeyEvent) -> BufferKey 
                 return BufferKey::Consumed;
             };
             let line = session.presentation().command_line.clone();
-            // Close first: a command that opens another document must not
-            // inherit the finished line, and an unknown command should not
-            // leave the user stuck retyping it.
+            // Close first so a command opening another document does not inherit the line.
             session.presentation_mut().close_command_line();
             match editor::parse_editor_command(&line) {
                 Some((command, argument)) => BufferKey::RunCommand(command, argument),
@@ -5930,17 +5095,7 @@ fn handle_command_line_key(state: &mut EditorState, key: KeyEvent) -> BufferKey 
     }
 }
 
-/// Handle one key while the `/` search line is open.
-///
-/// Modal for the same reason the `:` line is: it owns *every* key, so a
-/// leaked printable cannot silently edit the document behind a line the
-/// user believes is capturing it.
-///
-/// It searches **as you type** rather than waiting for `Enter`, settling
-/// after a short quiet period so rapid refinements do not rescan the document
-/// on every key. `Enter` flushes the pending result immediately and leaves
-/// the matches painted; `Esc` abandons the whole search, highlight included,
-/// because the highlight is derived state the user has just disowned.
+/// Handle one key while the `/` search line is open; modal and searches as you type.
 fn handle_search_line_key(
     state: &mut EditorState,
     key: KeyEvent,
@@ -6012,12 +5167,7 @@ fn handle_search_line_key(
     }
 }
 
-/// Re-run the search for the current pattern and park the cursor on the first
-/// match at or after where it already is.
-///
-/// A pattern that matches nothing leaves the cursor exactly where it was: a
-/// failed search is information, and yanking the reader to the top of the
-/// file to deliver that information is not it.
+/// Re-run the current search and park the cursor on the first match at or after it.
 pub(super) fn run_editor_search(state: &mut EditorState, visible_lines: usize) {
     let Some(cursor) = state
         .session
@@ -6029,12 +5179,7 @@ pub(super) fn run_editor_search(state: &mut EditorState, visible_lines: usize) {
     run_editor_search_from(state, visible_lines, cursor);
 }
 
-/// The same, adopting from an explicit `cursor`.
-///
-/// Separate from [`run_editor_search`] because `*` and `Alt-*` adopt from the
-/// **selection's start**: the cursor sits on the selection's head, so adopting
-/// from it would skip past the very match the key was pressed on whenever the
-/// selection is longer than one character.
+/// As `run_editor_search`, adopting from an explicit cursor.
 fn run_editor_search_from(state: &mut EditorState, visible_lines: usize, cursor: usize) {
     state.cancel_completion_debounce();
     let Some(session) = state.session.as_mut() else {
@@ -6045,10 +5190,7 @@ fn run_editor_search_from(state: &mut EditorState, visible_lines: usize, cursor:
     };
     let pattern = session.presentation().search_line.clone();
     let outcome = editor::find_matches(&snapshot, &pattern);
-    // Read before the outcome is consumed. A pattern that will not compile is
-    // a notice naming the pattern and the compiler's reason — never a panic
-    // and never a silent empty result — and a reached scan bound is named so
-    // the count is not mistaken for the whole story.
+    // Read outcome before consuming: invalid pattern is a notice, bound names truncation.
     let notice = outcome
         .pattern_error
         .clone()
@@ -6059,26 +5201,15 @@ fn run_editor_search_from(state: &mut EditorState, visible_lines: usize, cursor:
         let presentation = session.presentation_mut();
         editor::move_cursor_to(presentation, &snapshot, offset, visible_lines);
     }
-    // Adoption is a named destination, so it records where the search started
-    // — recorded before the notice below, because a search that also names a
-    // bad pattern has the more specific message to give. The bound stays
-    // disclosed in the picker itself.
+    // Record the jump before the notice; a bad pattern has the more specific message.
     note_jumplist_jump(state, before);
-    // After the adoption either way: an invalid pattern matches nothing, so it
-    // adopts no offset, and the reason is the *only* thing the reader can act
-    // on. Setting it inside the `Some` branch would silence exactly that.
+    // Set the notice after adoption either way.
     if let Some(notice) = notice {
         state.set_notice(EditorNotice::Note(notice));
     }
 }
 
-/// `*` / `Alt-*` — seed the search line from the main selection, then run it.
-///
-/// With no selection this reports **nothing**: a reader with a bare cursor
-/// asked to search for nothing, and a notice would answer a question they did
-/// not ask. A refusal — a multi-line selection, one past the pattern bound —
-/// names its reason instead of searching for something close to what they
-/// hold.
+/// Seed the search line from the main selection; silent with no selection.
 fn editor_search_from_selection(state: &mut EditorState, visible_lines: usize, literal: bool) {
     let resolved = {
         let Some(session) = state.session.as_mut() else {
@@ -6129,10 +5260,7 @@ pub(super) fn step_editor_search(
     true
 }
 
-/// Half-page motion needs a viewport height. The widget resolves the exact
-/// window at render time, so the key handler uses a nominal height: the
-/// motion is resolved by line, and the viewport follows the cursor on the
-/// next frame either way.
+/// Nominal viewport height for half-page motions.
 fn visible_line_estimate() -> usize {
     NOMINAL_VISIBLE_LINES
 }
@@ -6141,17 +5269,9 @@ fn visible_line_estimate() -> usize {
 const NOMINAL_VISIBLE_LINES: usize = 20;
 
 fn handle_insert_key(state: &mut EditorState, key: KeyEvent, visible_lines: usize) -> bool {
-    // The insert table is a tuple match on (modifiers, key code), because
-    // its chords are *modified* keys: `Ctrl-w`, `Alt-d` and their siblings
-    // cannot be told from a plain character without looking at the modifier.
-    //
-    // The catch-all character arm is **last**, so an unmodified character
-    // arm cannot shadow a modified chord.
+    // Tuple match on (modifiers, code) because insert chords are modified; catch-all is last.
     match (key.modifiers, key.code) {
-        // Helix's insert-mode control chords. `Ctrl-h`, `Ctrl-d`, `Ctrl-j`
-        // and `Ctrl-k` are Helix's own bindings; `Ctrl-u`, `Ctrl-w` and
-        // `Alt-d` are deletions. The two word deletions are line-clamped;
-        // see `editor::delete_word_backward`.
+        // Helix insert-mode control chords; word deletions are line-clamped.
         (KeyModifiers::CONTROL, KeyCode::Char('h')) => {
             editor_delete_backward(state);
             true
@@ -6188,12 +5308,7 @@ fn handle_insert_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             editor_delete_word_forward(state);
             true
         }
-        // The plain keys keep their old meaning and accept no modifier
-        // beyond `Shift`, which is how a terminal reports `Shift-Backspace`.
-        // A modified plain key is no longer claimed here: an unclaimed
-        // insert chord is a *global* action, and `Ctrl-Left` belongs to
-        // whatever global movement the session offers rather than to the
-        // editor's one-character step.
+        // Plain keys accept only NONE/SHIFT (Shift-Backspace); modified keys fall through to globals.
         (KeyModifiers::NONE, KeyCode::Backspace) | (KeyModifiers::SHIFT, KeyCode::Backspace) => {
             editor_delete_backward(state);
             true
@@ -6262,29 +5377,7 @@ enum PrefixResolution {
     Swallowed,
 }
 
-/// The character a pending capture should use, if `key` carries one.
-///
-/// A capture prefix — `f`/`t`/`F`/`T` and `r` — takes its next key as
-/// **data**, not as a command, so this is the mirror image of
-/// [`EditorPrefix::leaves`] and deliberately does not share its path: a key
-/// that is a capture never resolves against the keymap, and a key that is a
-/// leaf never becomes a character. Both grammars share this one function so
-/// `r` and `f` cannot disagree about which keystrokes are capture-able.
-///
-/// `:` and `/` are refused with no modifier. On this route they open modal
-/// lines that own the keyboard outright, and they must keep
-/// outranking everything including a pending target — `f` then `:` opens the
-/// command line rather than searching for a colon. With `SHIFT` they are
-/// ordinary characters: the `:` arm does not accept `SHIFT`, so there is no
-/// line for them to open, and refusing them there would only throw away a
-/// usable target. The cost of that rule is that `r :` cannot replace a
-/// character with a colon on this route; it is the same trade the find
-/// grammar already made, and diverging here would make the two disagree.
-///
-/// Every other non-character key is refused too, and the prefix then *retries*
-/// it rather than eating it. That is the whole hazard of this grammar: an
-/// armed `f` that swallowed the arrow that follows it would be an arrow that
-/// never reaches the composer.
+/// The character a pending capture should use, if `key` carries one; `:` and `/` without SHIFT are refused.
 fn capture_char(key: KeyEvent) -> Option<char> {
     if key.modifiers == KeyModifiers::NONE
         && matches!(key.code, KeyCode::Char(':') | KeyCode::Char('/'))
@@ -6297,17 +5390,7 @@ fn capture_char(key: KeyEvent) -> Option<char> {
     }
 }
 
-/// The character a leaf lookup should use for `key`, if any.
-///
-/// A leaf glyph may be a capital, and terminals disagree about how they encode
-/// one: some send `Char('S')` with no modifier, others send `Char('s')` plus
-/// `SHIFT`. The leaf lookup accepts both spellings, matching
-/// `PrefixLeaf::glyph` and the bare-key table; a key that works on one
-/// terminal and not another silently does nothing.
-///
-/// `SHIFT` upper-cases rather than passing the raw glyph through, so a
-/// terminal that reports `Char('s')` + `SHIFT` still reaches the `'S'` row.
-/// Anything else — a control, alt, or a non-character key — is not a leaf.
+/// Leaf lookup character, accepting both terminal encodings of a shifted capital.
 fn leaf_lookup_char(key: KeyEvent) -> Option<char> {
     match (key.modifiers, key.code) {
         (KeyModifiers::NONE, KeyCode::Char(glyph)) => Some(glyph),
@@ -6316,14 +5399,7 @@ fn leaf_lookup_char(key: KeyEvent) -> Option<char> {
     }
 }
 
-/// The character an `m`-grammar argument should use, if `key` carries one.
-///
-/// **Not** [`capture_char`]. The `m` grammar's object arguments include `W` —
-/// the WORD object — and terminals disagree about how a capital is encoded:
-/// some send `Char('W')` with no modifier, others send `Char('w')` plus
-/// `SHIFT`. The find and replace captures take a character as data and have
-/// no case to reconcile; the object arguments do, and a capital that arrived
-/// as a lowercase `w` would name the *word* object instead of the *WORD* one.
+/// `m`-grammar argument character; accepts both terminal encodings of a capital.
 fn match_arg_char(key: KeyEvent) -> Option<char> {
     match (key.modifiers, key.code) {
         (KeyModifiers::NONE, KeyCode::Char(':')) | (KeyModifiers::NONE, KeyCode::Char('/')) => None,
@@ -6333,15 +5409,7 @@ fn match_arg_char(key: KeyEvent) -> Option<char> {
     }
 }
 
-/// The character a register name capture should use, if `key` carries one.
-///
-/// **Not** [`capture_char`]. That rule refuses an unmodified `:` so a find
-/// target cannot open a modal line — but `/` is a *register* here (the search
-/// register), and `:` is simply not one, which the resolver reports as an
-/// invalid name rather than silently dropping. The accept set is therefore
-/// every character, in both encodings a terminal uses for a shifted glyph:
-/// `"` and `_` are shifted punctuation on most layouts, and some terminals
-/// report the composed character with `NONE` while others keep `SHIFT`.
+/// Register-name capture character; accepts all characters and both shifted encodings.
 fn register_name_char(key: KeyEvent) -> Option<char> {
     match (key.modifiers, key.code) {
         (KeyModifiers::NONE, KeyCode::Char(name)) => Some(name),
@@ -6350,13 +5418,7 @@ fn register_name_char(key: KeyEvent) -> Option<char> {
     }
 }
 
-/// What a capture prefix does with a key that cannot be its data.
-///
-/// The **one** answer, asked of the prefix rather than written at each capture
-/// site, so a new capture grammar inherits the editor's mismatch policy
-/// instead of inventing one. `f`/`t`/`F`/`T`, `r` and the `m` arguments retry
-/// (their policy is `false`); the register name capture swallows — see
-/// [`EditorPrefix::swallows_unmatched`].
+/// Policy for a non-data key after a capture prefix: retry or swallow per prefix.
 fn capture_mismatch(pending: EditorPrefix) -> PrefixResolution {
     if pending.swallows_unmatched() {
         PrefixResolution::Swallowed
@@ -6365,11 +5427,7 @@ fn capture_mismatch(pending: EditorPrefix) -> PrefixResolution {
     }
 }
 
-/// Arm the second level of the `"` grammar.
-///
-/// The captured name rides in the variant, so the selection's lifetime is the
-/// machine's: the next key either consumes it or the unconditional disarm
-/// drops it.
+/// Arm the `"` grammar's second level with the captured register name.
 fn arm_register_name(state: &mut EditorState, name: char) {
     if let Some(session) = state.session.as_mut() {
         session
@@ -6378,13 +5436,7 @@ fn arm_register_name(state: &mut EditorState, name: char) {
     }
 }
 
-/// Resolve one captured register name.
-///
-/// A name outside the set **disarms and reports the set**. It never falls
-/// through to the composer: the character was the argument, so `"D` must not
-/// delete to the end of the line and `"A` must not enter Insert mode. That is
-/// the destructive half of the closed-vocabulary rule — the other half is the
-/// non-character key, which [`capture_mismatch`] swallows for this prefix.
+/// Resolve a captured register name; invalid names disarm and report the set.
 fn resolve_register_name(state: &mut EditorState, name: char) -> PrefixResolution {
     if RegisterName::parse(name).is_none() {
         state.set_notice(EditorNotice::Note(
@@ -6396,13 +5448,7 @@ fn resolve_register_name(state: &mut EditorState, name: char) -> PrefixResolutio
     PrefixResolution::Handled(BufferKey::Consumed)
 }
 
-/// Resolve the verb that consumes a selected register.
-///
-/// The four verbs that honour a register are `y`, `p`, `P` and `R`; `d` and
-/// `c` are here only for the blackhole, because Helix's delete is not
-/// register-targeted and `"_d` is the one spelling that must not yank. Every
-/// other key retries: the register is dropped and the key does what it
-/// normally does, which is Vim's answer to `"a` then `j`.
+/// Resolve the verb consuming a selected register; other keys retry.
 fn resolve_register_verb(
     state: &mut EditorState,
     register: RegisterName,
@@ -6421,9 +5467,7 @@ fn resolve_register_verb(
         (m, KeyCode::Char('R')) if m == none || m == shift => {
             paste_from_register(register, ClipboardVerb::Replace)
         }
-        // The delete family. `d`/`c` ignore a **named** selection — a delete
-        // is not register-targeted — and honour the blackhole, which is the
-        // whole point of `"_d`.
+        // Delete family ignores named registers except the blackhole.
         (m, KeyCode::Char('d')) if m == none => {
             match apply_helix(state, editor::HelixVerb::DeleteSelection) {
                 editor::HelixVerbOutcome::DeleteRanges(ranges) => {
@@ -6471,13 +5515,7 @@ fn paste_from_register(register: RegisterName, verb: ClipboardVerb) -> PrefixRes
     PrefixResolution::Handled(BufferKey::Paste { verb, register })
 }
 
-/// Where a delete's bytes go when `"` selected `register`.
-///
-/// Not register-targeted — Helix's `d` yanks into the unnamed register
-/// whatever was selected — with **one** exception: the blackhole. `"_d` is the
-/// explicit "delete and yank nothing" spelling, and a delete that ignored it
-/// would make the only register whose purpose is refusing a write the one
-/// register a delete writes anyway.
+/// Where a delete's bytes go: unnamed register, except the blackhole writes nothing.
 fn delete_target(register: RegisterName) -> YankTarget {
     match register {
         RegisterName::Blackhole => YankTarget::Nothing,
@@ -6485,10 +5523,7 @@ fn delete_target(register: RegisterName) -> YankTarget {
     }
 }
 
-/// Arm the second level of the `m` grammar.
-///
-/// The one place the `m` sub-state is written, so the transition cannot be
-/// spelled two ways.
+/// Arm the `m` grammar's second level with the captured argument.
 fn arm_match_arg(state: &mut EditorState, arg: editor::MatchArg) {
     if let Some(session) = state.session.as_mut() {
         session
@@ -6497,21 +5532,14 @@ fn arm_match_arg(state: &mut EditorState, arg: editor::MatchArg) {
     }
 }
 
-/// Resolve one `m`-grammar argument against the character it captured.
-///
-/// The argument's **command** decides what happens; the character is data.
-/// The two object arguments are the exception: their vocabulary is fixed, and
-/// a character outside it is not a slightly-wrong object but not an object
-/// at all — so the key is handed back to the composer rather than eaten.
+/// Resolve one `m` argument; unknown object characters retry to the composer.
 fn resolve_match_arg(
     state: &mut EditorState,
     arg: editor::MatchArg,
     target: char,
 ) -> PrefixResolution {
     match arg {
-        // The replace takes **two** characters: the first is held while the
-        // second is waited for, which is why the prefix's variant carries a
-        // payload rather than being a plain flag.
+        // Surround-replace takes two characters; the variant carries the first.
         editor::MatchArg::SurroundReplaceFrom => {
             arm_match_arg(state, editor::MatchArg::SurroundReplaceTo(target));
             PrefixResolution::Handled(BufferKey::Consumed)
@@ -6533,9 +5561,6 @@ fn resolve_match_arg(
         }
         editor::MatchArg::AroundObject | editor::MatchArg::InnerObject => {
             let Some(kind) = editor::ObjectKind::from_char(target) else {
-                // Not an object. The key falls through to the composer rather
-                // than being swallowed, and the machine is left disarmed —
-                // the same rule every other capture follows.
                 return PrefixResolution::Retry;
             };
             apply_helix(
@@ -6550,19 +5575,7 @@ fn resolve_match_arg(
     }
 }
 
-/// Resolve `key` against the armed prefix, disarming it either way.
-///
-/// This is the single place prefix state is read or written on the dispatch
-/// path, which is what lets a new grammar arrive as a leaf here instead of a
-/// new flag on the presentation. Resolution is deliberately a separate
-/// function rather than a block at the top of `handle_normal_key`:
-/// `scripts/check_tui_editor_key_authority.py` scopes itself to that
-/// function's first `match (key.modifiers, key.code)`, and a prefix
-/// resolution shaped like a key table would make it parse the wrong table.
-///
-/// The disarm is unconditional and happens before the leaf is consulted, so
-/// no gesture can leave the machine armed and a key must always be able to
-/// recover it.
+/// Resolve a key against an armed contextual space menu; returns `None` when it has no path.
 fn resolve_space_menu(
     state: &mut EditorState,
     pending: EditorPrefix,
@@ -6613,10 +5626,7 @@ fn resolve_pending_prefix(
     key: KeyEvent,
     visible_lines: usize,
 ) -> PrefixResolution {
-    // The armed prefix is read and the machine disarmed in one step, and the
-    // session borrow is **released** before anything else happens. The
-    // resolutions below call back into `state`, and a borrow that spanned
-    // them would be a second mutable borrow of the same state.
+    // Read pending and disarm in one step, releasing the session borrow before recursing.
     let pending = {
         let Some(session) = state.session.as_mut() else {
             return PrefixResolution::Idle;
@@ -6629,47 +5639,26 @@ fn resolve_pending_prefix(
         pending
     };
 
-    // Capture prefixes are resolved *before* the leaf table because their next
-    // key is data, not a leaf: `EditorPrefix::leaves` is empty for all of
-    // them, so reaching the leaf lookup would send a perfectly good target
-    // down the mismatch path and out to the composer. One branch, not two:
-    // `is_capture` is the classifier, each grammar's accept rule is a named
-    // function, and the **mismatch** answer is `capture_mismatch`.
+    // Capture prefixes resolve before the leaf table because their next key is data.
     if pending.is_capture() {
-        // A capture takes the next key as **data**, and a count for it is out
-        // of scope (repeating a find is `Alt-.`'s job). The count is taken
-        // down here rather than at the resolver's exit because the find below
-        // runs a motion, and a motion consumes the count: leaving it armed
-        // would repeat `3f x` three times instead of discarding the `3`.
+        // A capture takes a key as data; clear any pending count so it cannot repeat the motion.
         clear_count(state);
-        // The `"` grammar's first level. Its name is data, but the set is a
-        // closed vocabulary, so it has its own accept rule and its own
-        // mismatch answer — see `register_name_char` and `capture_mismatch`.
+        // The `"` grammar's first level: register name is a closed vocabulary.
         if pending.awaits_register_name() {
             let Some(name) = register_name_char(key) else {
-                // A key that cannot be a name is a broken gesture, not a
-                // wrong target: swallowing it is what stops `"` then `Tab`
-                // from toggling the composer.
+                // Non-name key is a broken gesture; swallowing stops `"` then Tab from toggling.
                 return capture_mismatch(pending);
             };
             return resolve_register_name(state, name);
         }
-        // The `m` grammar's second level has its **own** capture rule, because
-        // its object arguments include a capital and the terminals disagree
-        // about how one is encoded. It is resolved first, and it owns its
-        // whole branch, so the find and replace captures cannot grow a case
-        // rule by accident.
+        // `m` grammar's second level has its own capture rule for shifted capitals.
         if let Some(arg) = pending.match_arg() {
             let Some(target) = match_arg_char(key) else {
-                // Not a target: the prefix's own policy decides whether the
-                // key is handed back or consumed with the gesture.
                 return capture_mismatch(pending);
             };
             return resolve_match_arg(state, arg, target);
         }
         let Some(target) = capture_char(key) else {
-            // Not a target: the prefix's own policy decides whether the key
-            // is handed back or consumed with the gesture.
             return capture_mismatch(pending);
         };
         if pending.is_replace_char() {
@@ -6678,11 +5667,7 @@ fn resolve_pending_prefix(
             });
         } else {
             let Some(kind) = pending.find_kind() else {
-                // `is_capture` is "find, replace, register name, or `m`
-                // argument", and every one of those is handled above, so this
-                // is unreachable; returning rather than unwrapping keeps a
-                // future variant from panicking the key handler if the
-                // classifier ever grows an arm without a verb for it.
+                // Unreachable: every capture kind is handled above; retry instead of panicking.
                 return PrefixResolution::Retry;
             };
             helix_motion(
@@ -6694,14 +5679,9 @@ fn resolve_pending_prefix(
         return PrefixResolution::Handled(BufferKey::Consumed);
     }
 
-    // The `"` grammar's second level: the name was captured, and this key is
-    // the verb that consumes the selection. It is not a capture and it is not
-    // a leaf table — each verb it honours needs the captured name.
+    // `"` grammar's second level: this key is the verb consuming the selection.
     if let Some(name) = pending.register_name() {
-        // `pending` only ever holds a validated name: the capture refuses
-        // everything outside the set. Returning rather than unwrapping keeps a
-        // future caller from panicking the key handler if that ever stops
-        // being true.
+        // Pending only ever holds a validated name; fall back rather than panic.
         let Some(register) = RegisterName::parse(name) else {
             return capture_mismatch(pending);
         };
@@ -6725,9 +5705,7 @@ fn resolve_pending_prefix(
         return resolved;
     }
 
-    // One lookup, N leaves. A prefix that has no row for this glyph takes the
-    // mismatch path below, which is what `swallows_unmatched` then decides —
-    // so adding a leaf never invents a new mismatch policy.
+    // One lookup, N leaves; no leaf invents a new mismatch policy.
     let matched = leaf_lookup_char(key).and_then(|glyph| {
         pending
             .leaves()
@@ -6737,11 +5715,7 @@ fn resolve_pending_prefix(
     });
     if let Some(leaf) = matched {
         return match leaf.action {
-            // The **raw** motion path, deliberately, not `helix_motion`. This is
-            // how `gg` resolves: a goto collapses the selection and moves the
-            // cursor, rather than extending a held character selection the way
-            // a bare `j` or `w` does, matching Helix goto mode where every
-            // goto leaf drops the selection.
+            // Raw motion path: goto collapses the selection rather than extending it.
             editor::PrefixAction::Motion(command) => {
                 note_motion(state, command);
                 editor_motion(state, command, visible_lines);
@@ -6757,52 +5731,31 @@ fn resolve_pending_prefix(
                 PrefixResolution::Handled(if ranges.is_empty() {
                     BufferKey::Consumed
                 } else {
-                    // `space y` is the clipboard family: it is **not**
-                    // register-aware, so `"` cannot redirect it.
+                    // `space y` is the clipboard family; not register-aware.
                     BufferKey::YankRanges {
                         ranges,
                         target: YankTarget::Clipboard,
                     }
                 })
             }
-            // The shared edit funnel, not a new insertion path: `]Space` must
-            // land in the same read-only gate, the same undo entry and the same
-            // document-write transaction as `x`, `d` and `y`. A leaf that
-            // edited on its own would have been the only verb in the editor
-            // with its own idea of what an edit costs.
-            //
-            // Deliberately *not* followed by `note_motion`: an edit is not a
-            // motion, and Helix's `Alt-.` repeats a motion. Recording one here
-            // would make `]Space` then `Alt-.` insert a second newline.
+            // Edit leaves go through the shared funnel (read-only gate, undo, transaction).
+            // Deliberately not followed by `note_motion`: an edit is not a repeatable motion.
             editor::PrefixAction::Edit(command) => {
                 editor_editing_command(state, command);
                 PrefixResolution::Handled(BufferKey::Consumed)
             }
-            // The second level of a two-level grammar. The leaf does not run a
-            // verb: it says **which argument is being waited for**, and the
-            // argument itself is the key after it.
+            // Two-level grammar: leaf names the argument being awaited; next key is data.
             editor::PrefixAction::Capture(arg) => {
                 arm_match_arg(state, arg);
                 PrefixResolution::Handled(BufferKey::Consumed)
             }
-            // The comment toggles run through the **verb** path rather than
-            // building a transaction here: `apply_helix` owns the read-only
-            // gate and `apply_helix_edit` owns the submission, so a leaf that
-            // resolved its own edit would be the one write with its own idea
-            // of what a write costs. The leaf names the style; the verb names
-            // nothing the grammar could not change under it.
+            // Comment toggles run through the verb path, never building a transaction here.
             editor::PrefixAction::ToggleComments { block } => {
                 apply_helix_edit(state, editor::HelixVerb::ToggleComments { block });
                 PrefixResolution::Handled(BufferKey::Consumed)
             }
-            // Name the request; do not perform it. Running an LSP read needs
-            // the App's core client, task registry and toasts, none of which
-            // this function can see — so the effect is parked on the editor's
-            // own state and drained by `handle_editor_key` on the next line.
-            //
-            // Deliberately *not* `note_motion`: an LSP read is not a motion,
-            // and recording one would make `space k` then `Alt-.` re-issue the
-            // hover — the same mistake the edit arm documents.
+            // Name the request; the App layer with the core client performs it.
+            // Deliberately not `note_motion`: an LSP read is not a repeatable motion.
             editor::PrefixAction::Effect(effect) => {
                 state.pending_effect = Some(effect);
                 PrefixResolution::Handled(BufferKey::Consumed)
@@ -6810,32 +5763,17 @@ fn resolve_pending_prefix(
         };
     }
 
-    // The policy comes from the prefix rather than from one shared rule: `g`
-    // then an arrow consumes it, while `space` then an arrow moves the
-    // cursor. A leaf-lookup miss and a capture miss are the same question, so
-    // they get one answer from this function while each prefix keeps its
-    // established mismatch behavior.
+    // Mismatch policy is per prefix: `g` consumes an arrow, `space` retries it.
     capture_mismatch(pending)
 }
 
-/// Handle one key while the editor buffer owns input.
-///
-/// `mode` is the route's single keyboard axis, passed in rather than read
-/// from a second stored fact — see [`EditorFocus`][gone] in
-/// [`crate::editor`]. Pure presentation state plus an explicit request
-/// for the effects that belong to the App layer; it never touches the
-/// clipboard or the controller itself.
+/// Handle one key while the editor buffer owns input; pure presentation plus an explicit App effect.
 fn editor_buffer_key(
     state: &mut EditorState,
     mode: crate::input::InputMode,
     key: KeyEvent,
 ) -> BufferKey {
-    // The `:` and `/` lines are both modal and outrank everything below
-    // them, including the mode-independent Ctrl chords: a half-typed
-    // `:q` must not be rewritten by `Ctrl+S` silently writing the file the
-    // user was about to close. `/` is checked first only so the two input
-    // lines can never both be open. The palette is modal too, and is
-    // checked before them.
+    // Modal command/search lines and palette outrank everything below, including Ctrl chords.
     if state
         .session
         .as_ref()
@@ -6858,21 +5796,9 @@ fn editor_buffer_key(
     {
         return handle_command_line_key(state, key);
     }
-    // Chord ownership: **every chord has exactly one owner, and that owner is
-    // the first stage that claims it.** The stages below are ordered, so a
-    // chord declared in a later stage is dead the moment an earlier stage
-    // claims it — the binding still compiles, still reads correctly, and
-    // never runs.
-    //
-    // Before adding a chord here, check it against `handle_normal_key` and
-    // `handle_insert_key`; before adding one there, check it against this
-    // block. `scripts/check_tui_editor_key_authority.py` enforces the
-    // disjointness mechanically, and the dispatch-path tests assert each
-    // chord's observable effect, so a collision fails the suite instead of
-    // quietly disabling a binding.
-    //
-    // VIM Normal/Visual owns `Ctrl+r` for redo; Insert keeps resync below.
-    // The wrapped header keeps the line from matching the guard-block shape.
+    // Chord ownership: the first stage that claims a chord owns it; check
+    // `handle_normal_key`/`handle_insert_key` against this block. Enforced by
+    // `scripts/check_tui_editor_key_authority.py`.
     if state.vim_mode
         && mode != crate::input::InputMode::Insert
         && key.modifiers == KeyModifiers::CONTROL
@@ -6880,17 +5806,14 @@ fn editor_buffer_key(
     {
         return super::editor_vim::vim_buffer_key(state, key, visible_line_estimate());
     }
-    // Save and resync are mode-independent and always available. They are the
-    // lifecycle round trips: the buffer reports the request and the App layer
-    // issues it, so neither may depend on which mode the route is in.
+    // Save and resync are mode-independent lifecycle requests.
     if key.code == KeyCode::Char('s') && key.modifiers == KeyModifiers::CONTROL {
         return BufferKey::RequestSave;
     }
     if key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::CONTROL {
         return BufferKey::RequestResync;
     }
-    // `R` is Helix's `replace_with_yanked`; reload remains available through `:e`.
-    // Handling it here would shadow the Normal-mode verb.
+    // `R` is replace-with-yanked; reload remains available through `:e`.
     let visible_lines = visible_line_estimate();
     if mode == crate::input::InputMode::Insert {
         return if handle_insert_key(state, key, visible_lines) {
@@ -6950,38 +5873,13 @@ fn vim_normal_keymap_key(
     }
 }
 
-/// Handle one Normal-mode key against the buffer.
-///
-/// Speaks Helix, deliberately the same dialect `/terminal` speaks in its
-/// viewing mode: `hjkl` and arrows move, `Ctrl+d`/`Ctrl+u` page, `e`/`b` jump
-/// by word, `v` selects by character, `x` selects the whole line and grows one
-/// line per press, `d` deletes the held selection, and `space y` yanks it. A
-/// user who learned one learned the other.
-///
-/// vi's `dd`/`dw` are gone, and `x` then `d` is the same gesture in this
-/// dialect. `D` stays as delete-to-end-of-line because it has no Helix meaning
-/// here and is the only way to trim a line without selecting it first.
-///
-/// `u`/`U` are undo and redo, Helix's own pair. Every key listed here is
-/// reached through this function, which means every key listed here is
-/// reachable only if nothing above it claims the chord first — see the chord
-/// ownership note on the guard block in [`editor_buffer_key`].
-///
-/// Returns [`BufferKey::Unhandled`] for a key the buffer does not own, which
-/// is how the bottom input box keeps typing in this mode.
+/// Handle one Normal-mode key using the Helix dialect (`hjkl`, `v`, `x`, `d`, `space y`,
+/// `u`/`U`); returns `Unhandled` for keys the bottom input box should receive.
 fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usize) -> BufferKey {
-    // One pending prefix, resolved first and disarmed either way. `gg` and
-    // `space y` disagree about what an unmatched second key means, so that
-    // decision belongs to the armed prefix — see
-    // [`EditorPrefix::swallows_unmatched`]. Neither of the two bespoke
-    // mechanisms this replaced had a leaf table: each inspected the key inline
-    // and could only ever grow by adding another field.
+    // Resolve any armed prefix first and disarm it either way.
     match resolve_pending_prefix(state, key, visible_lines) {
         PrefixResolution::Idle | PrefixResolution::Retry => {}
-        // The leaf either consumed the count (a motion) or did not own it (an
-        // edit, a yank, an effect, a capture). Taking it down on the way out
-        // covers the second case, and is a no-op for the first — the motion
-        // path already took it.
+        // Leaf consumed or left the count; clear it on the way out.
         PrefixResolution::Handled(settled) => {
             clear_count(state);
             return settled;
@@ -7005,32 +5903,21 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
     let Some(session) = state.session.as_mut() else {
         return BufferKey::Unhandled;
     };
-    // Read once, before the table: whether `0` begins or extends a count
-    // depends on the answer, and it must not change between the arm's guard
-    // and the clearing rule below the table.
+    // Read the count once before the table so zero's count-vs-LineStart rule cannot change.
     let pending_count = session.presentation().pending_count;
 
     let none = KeyModifiers::NONE;
     let shift = KeyModifiers::SHIFT;
     let alt = KeyModifiers::ALT;
-    // The exact bitmask for Alt+Shift. It is a modifier of its own, not a
-    // loose "an Alt with a shift on it": an arm that accepts `ALT` accepts
-    // exactly `ALT`, and one that accepts `ALT | SHIFT` accepts exactly
-    // that. The spelling matters because the two are different keys.
+    // Exact bitmask for Alt+Shift, distinct from ALT alone.
     let alt_shift = KeyModifiers::ALT | KeyModifiers::SHIFT;
     let ctrl_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
-    // Each arm is `(modifiers, code)` so a bare letter and its uppercase twin
-    // are one rule. Terminals disagree about how `D` is encoded, and both
-    // spellings have to work.
-    // Set by the count arm and by nothing else, so the tail below can tell the
-    // one key that extends a count from every key that ends one.
+    // Each arm is (modifiers, code); count_extended marks the key that extended a count.
     let mut count_extended = false;
     let settled = match (key.modifiers, key.code) {
         (m, KeyCode::Char('o')) if m == alt => BufferKey::ExpandSyntaxSelection,
         (m, KeyCode::Char('i')) if m == alt => BufferKey::ShrinkSyntaxSelection,
-        // Paging resolves before the bare-char arms: `Ctrl+d`/`Ctrl+u` move a
-        // viewport at a time, while bare `d` deletes a selection. They are
-        // distinct events, not a shadowing pair.
+        // Paging resolves before bare chars: Ctrl+d/u versus bare `d` delete.
         (KeyModifiers::CONTROL, KeyCode::Char('d')) => {
             helix_motion(state, EditorCommand::HalfPageDown, visible_lines);
             BufferKey::Consumed
@@ -7092,20 +5979,14 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             helix_motion(state, EditorCommand::LineEnd, visible_lines);
             BufferKey::Consumed
         }
-        // ── The count ─────────────────────────────────────────────────────
-        //
-        // One arm, not nine, and **ahead of the `0` arm**: `0` begins no count
-        // (with nothing pending it is `LineStart`, which the arm below still
-        // owns) but extends one, so `10` is ten. `count_extended` tells the
-        // tail this key was the count rather than something to clear it.
+        // Count arm precedes `0`: `0` begins LineStart when idle and extends a pending count.
         (m, KeyCode::Char(ch))
             if m == none && ch.is_ascii_digit() && (ch != '0' || pending_count.is_some()) =>
         {
             let clamped = session.presentation_mut().extend_count(ch);
             count_extended = true;
             if clamped {
-                // Saturation is a refusal, and an unseen refusal is a count the
-                // reader trusts and is wrong about.
+                // Saturating a count is a refusal and must be reported.
                 state.set_notice(EditorNotice::Note(format!(
                     "count stops at {max}",
                     max = editor::MAX_COUNT
@@ -7125,25 +6006,17 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             helix_motion(state, EditorCommand::BufferEnd, visible_lines);
             BufferKey::Consumed
         }
-        // `gg` has no single-key spelling, so it arms the one prefix whose
-        // second key is consumed rather than retried.
+        // `gg` arms the one prefix whose second key is consumed rather than retried.
         (m, KeyCode::Char('g')) if m == none => {
             session.presentation_mut().arm_prefix(EditorPrefix::Goto);
             BufferKey::Consumed
         }
-        // `z` — Helix's view mode. The page scrolls and the cursor stays put,
-        // which is the one thing a cursor-bound viewport cannot do.
+        // `z` is Helix view mode: scrolls page without moving the cursor.
         (m, KeyCode::Char('z')) if m == none => {
             session.presentation_mut().arm_prefix(EditorPrefix::View);
             BufferKey::Consumed
         }
-        // Helix's `m` — match mode. The **first** level of a two-level
-        // grammar: the next key is the command (`m m`, `m s`, `m a`), and for
-        // most of those commands the key after that is the argument.
-        //
-        // The second level rides in the prefix's own payload rather than in a
-        // second field on the presentation, so the machine stays one prefix
-        // wide — see `EditorPrefix::MatchArg`.
+        // `m` match mode: first level chooses command, second captures argument.
         (m, KeyCode::Char('m')) if m == none => {
             session.presentation_mut().arm_prefix(EditorPrefix::Match);
             BufferKey::Consumed
@@ -7156,16 +6029,11 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             helix_motion(state, EditorCommand::WordBackward, visible_lines);
             BufferKey::Consumed
         }
-        // Helix `e`, matching the terminal panel's forward word jump.
         (m, KeyCode::Char('e')) if m == none => {
             helix_motion(state, EditorCommand::WordEnd, visible_lines);
             BufferKey::Consumed
         }
-        // Helix's long-word motions. They exist because `w`/`b`/`e` classify
-        // by byte — alphanumeric, `_`, or anything non-ASCII — which stops
-        // being a distinction worth having once a line contains punctuation or
-        // CJK. `W`/`B`/`E` classify by whitespace instead, so `foo.bar` is one
-        // WORD for them and two words for `w`.
+        // Helix WORD motions: W/B/E classify by whitespace rather than word bytes.
         (m, KeyCode::Char('W')) if m == none || m == shift => {
             helix_motion(state, EditorCommand::LongWordForward, visible_lines);
             BufferKey::Consumed
@@ -7178,11 +6046,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             helix_motion(state, EditorCommand::LongWordEnd, visible_lines);
             BufferKey::Consumed
         }
-        // Character-finding motions. Each arms a prefix whose next key is a
-        // *target character* rather than a leaf, resolved by
-        // `resolve_pending_prefix`. They arm rather than move because there
-        // is no one-key spelling: the target arrives on the following
-        // keystroke, which in a legacy xterm is a separate event entirely.
+        // Character-finding motions arm a prefix whose next key is a target character.
         (m, KeyCode::Char('f')) if m == none => {
             session
                 .presentation_mut()
@@ -7207,23 +6071,11 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
                 .arm_prefix(EditorPrefix::FindTillPrevious);
             BufferKey::Consumed
         }
-        // Helix `Alt-.` — repeat the last motion. Claimed only while there is
-        // a motion to repeat: an unconditional binding would swallow a
-        // composer keystroke and do nothing, which is the same reason `n` is
-        // gated on an existing search.
+        // Alt-. repeats the last motion; claimed only while a motion exists.
         (m, KeyCode::Char('.')) if m == alt => {
-            // A count on `Alt-.` is deliberately out of scope: the repeat
-            // repeats the *last* gesture, and a count typed before it would
-            // otherwise multiply a motion the reader had already chosen.
-            // Discarding it here is why the tail below is not the only clear
-            // on this path: the repeat resolves a motion, which would consume
-            // the count before the tail ever saw it.
+            // Count on Alt-. is out of scope and discarded before repeat.
             clear_count(state);
-            // The three slots are mutually exclusive by construction — every
-            // recorder clears the other two, per `note_motion`'s single-slot
-            // rule — so the order of these three is not a precedence between
-            // motions. It is written newest-kind-first only so a future second
-            // recorder has to make that true rather than inherit it.
+            // Repeat slots are mutually exclusive; check newest kind first.
             if let Some(repeat) = selection_repeat(state) {
                 apply_helix(state, repeat.verb());
                 return BufferKey::Consumed;
@@ -7238,15 +6090,9 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             helix_motion(state, repeat.command(), visible_lines);
             BufferKey::Consumed
         }
-        // Helix `.` — repeat the last **insert**, and a different verb from
-        // `Alt-.` above: that one repeats the last *motion*. The two are
-        // separated by modifier (this arm is `NONE` only), so neither shadows
-        // the other, and an unconditional claim is deliberate — with nothing
-        // recorded it is a no-op that reports nothing, which is why `.` stops
-        // typing a period into the composer.
+        // `.` repeats the last insert (Alt-. repeats motion); silent no-op with none.
         (m, KeyCode::Char('.')) if m == none => BufferKey::RepeatInsert,
-        // Selection. `v` is a mode and `x` is an action; both delegate to the
-        // shared state machine, so they cannot drift from the terminal.
+        // `v` is a mode and `x` is an action; both share the selection state machine.
         (m, KeyCode::Char('v')) if m == none => {
             apply_helix(state, editor::HelixVerb::SelectChar);
             BufferKey::Consumed
@@ -7255,19 +6101,8 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             apply_helix(state, editor::HelixVerb::SelectLine);
             BufferKey::Consumed
         }
-        // ── Line-shape verbs ───────────────────────────────────────────────
-        //
-        // `X`, `_` and `Alt-x` reshape the selection and write nothing; `J`,
-        // `Alt-J`, `>` and `<` write, so they go through `apply_helix_edit` and
-        // land as one undoable transaction per gesture. The two indent keys
-        // take both spellings of a shifted punctuation glyph, the same rule the
-        // punctuation arms below follow — a terminal that sends `Char('>')`
-        // with `SHIFT` and one that sends it bare both have to work, or the key
-        // is dead on half the keyboards in use.
-        //
-        // `Alt-x` is claimed before any `x` arm could see it: `x` itself is
-        // `NONE` only, so the two are distinct events rather than a shadowing
-        // pair. `Alt-_` stays the adjacent-merge verb; bare `_` is this family.
+        // Line-shape verbs: X/_/Alt-x reshape without writing; J/Alt-J/>/< edit through
+        // `apply_helix_edit`. Indent keys accept both shifted-glyph encodings.
         (m, KeyCode::Char('X')) if m == none || m == shift => {
             apply_helix(state, editor::HelixVerb::ExtendToLineBounds);
             BufferKey::Consumed
@@ -7301,45 +6136,28 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             apply_helix_edit(state, editor::HelixVerb::IndentSelection { outdent: true });
             BufferKey::Consumed
         }
-        // ── Selection manipulation ──────────────────────────────────────────
-        //
-        // Every chord below resolves a **set** of selections rather than one.
-        // The pure set algebra is in `helix_selection` and the byte geometry
-        // in `editor`; these arms are the binding table and nothing else, so
-        // the keymap, the rules, and the geometry stay three separable things.
-        //
-        // Punctuation arms accept `NONE` **and** `SHIFT` where a shifted glyph
-        // can arrive either way, and that is not decoration: a terminal that
-        // sends `Char('&')` with `SHIFT` and one that sends it with `NONE`
-        // both have to work, or `&` is dead on half the keyboards in use.
-        // Letters follow the same rule for `C`, `S` and `K`.
+        // Selection-manipulation arms are the binding table only; geometry lives elsewhere.
 
-        // Helix `;` — collapse the set to a single cursor at the primary's
-        // head. Claimed with nothing held: an unclaimed `;` would escape to
-        // the composer and start a word, which reads as nothing happening.
+        // `;` collapses the set to a single cursor; claimed even with nothing held.
         (m, KeyCode::Char(';')) if m == none => {
             apply_helix(state, editor::HelixVerb::CollapseSelection);
             BufferKey::Consumed
         }
-        // Helix `Alt-;` — flip every member's direction.
         (m, KeyCode::Char(';')) if m == alt => {
             apply_helix(state, editor::HelixVerb::FlipSelections);
             BufferKey::Consumed
         }
-        // Helix `Alt-:` — ensure every member is forward. Distinct from the
-        // bare `:` below by modifier, not by spelling: the bare colon opens
-        // the command line and must keep doing so.
+        // Alt-: ensures every member is forward; bare `:` opens the command line.
         (m, KeyCode::Char(':')) if m == alt => {
             apply_helix(state, editor::HelixVerb::EnsureSelectionsForward);
             BufferKey::Consumed
         }
-        // Helix `%` — select the entire file.
         (m, KeyCode::Char('%')) if m == none || m == shift => {
             note_selection_motion(state, editor::SelectionMotion::SelectAll);
             apply_helix(state, editor::HelixVerb::SelectAll);
             BufferKey::Consumed
         }
-        // Helix `,` — keep only the primary. `Alt-,` removes it instead.
+        // Helix `,` keeps only the primary; `Alt-,` removes it.
         (m, KeyCode::Char(',')) if m == none => {
             apply_helix(state, editor::HelixVerb::KeepPrimarySelection);
             BufferKey::Consumed
@@ -7348,9 +6166,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             apply_helix(state, editor::HelixVerb::RemovePrimarySelection);
             BufferKey::Consumed
         }
-        // Helix `C` / `Alt-C` — add a cursor on the next / previous line.
-        // Recorded as repeatable motions: they move the cursor, so `Alt-.`
-        // repeats them the way it repeats a find.
+        // Helix `C`/`Alt-C` add a cursor on the next/previous line and are repeatable.
         (m, KeyCode::Char('C')) if m == none || m == shift => {
             note_selection_motion(state, editor::SelectionMotion::CopyOntoNextLine);
             apply_helix(
@@ -7367,10 +6183,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             );
             BufferKey::Consumed
         }
-        // Helix `(` / `)` move which member is the primary — no byte changes.
-        // `Alt-(` / `Alt-)` rotate the members' **contents**, which does. The
-        // two pairs are kept in one block and in one order so the difference
-        // is visible at the call site rather than being a memory test.
+        // `(`/`)` select the primary; `Alt-(`/`Alt-)` rotate member contents.
         (m, KeyCode::Char('(')) if m == none || m == shift => {
             apply_helix(
                 state,
@@ -7399,16 +6212,11 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             );
             BufferKey::Consumed
         }
-        // Helix `&` — pad every selection out to the widest one's display
-        // width. An **edit**, so it goes through `apply_helix_edit` and lands
-        // as one undoable transaction.
         (m, KeyCode::Char('&')) if m == none || m == shift => {
             apply_helix_edit(state, editor::HelixVerb::AlignSelections);
             BufferKey::Consumed
         }
-        // Helix `Alt-minus` merges every selection into one; `Alt-_` merges
-        // only adjacent ones and leaves gaps alone. Written as two arms
-        // because the glyphs are two and the meanings are two.
+        // `Alt-minus` merges all selections; `Alt-_` merges only adjacent ones.
         (m, KeyCode::Char('-')) if m == alt => {
             apply_helix(state, editor::HelixVerb::MergeSelections);
             BufferKey::Consumed
@@ -7417,12 +6225,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             apply_helix(state, editor::HelixVerb::MergeConsecutiveSelections);
             BufferKey::Consumed
         }
-        // Helix `S` / `K` / `Alt-K` take a regex, and there is no regex prompt
-        // in this editor. Rather than build one — a new input mode, a new
-        // pending field, and a new disarm contract on reload and buffer
-        // switch — they open the `:` command line **already filled in**. The
-        // line the reader sees is the one they could have typed by hand, the
-        // pattern has somewhere to live, and `:` already knows how to abort.
+        // S/K/Alt-K open the `:` line prefilled with the regex selection command.
         (m, KeyCode::Char('S')) if m == none || m == shift => {
             session.presentation_mut().open_command_line(&format!(
                 "{} ",
@@ -7443,11 +6246,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             ));
             BufferKey::Consumed
         }
-        // Helix `s` — select the regex matches inside each selection. A
-        // **selection** verb, so it opens the same `:` line `S` does and is
-        // gated by `grows_selection` like `v` and `x`: on a read-only
-        // attachment the reader is told, rather than handed a highlight they
-        // could not act on.
+        // `s` selects regex matches in each selection; gated by `grows_selection`.
         (m, KeyCode::Char('s')) if m == none => {
             session.presentation_mut().open_command_line(&format!(
                 "{} ",
@@ -7455,31 +6254,13 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             ));
             BufferKey::Consumed
         }
-        // Helix `Alt-s` — split every selection on newlines. No pattern, so
-        // no prompt: a line break is a byte, not a regex.
         (m, KeyCode::Char('s')) if m == alt => {
             apply_helix(state, editor::HelixVerb::SplitSelectionOnNewlines);
             BufferKey::Consumed
         }
-        // Helix `=` formats the document. CodeGG's `=` shows the **preview** —
-        // what the formatter *would* change — and opens the
-        // change review on it when the whole change is known. The write path
-        // is ADR-0008's, and the editor reaches it by carrying the candidate
-        // to the one builder: nothing is registered, and the daemon's digest
-        // check still binds the request to the reviewed change.
-        //
-        // The chord is a **Normal-mode** verb, not a prefix leaf, so it
-        // reports the request the way the other Normal-mode verbs report
-        // their work: the buffer decides *what* was asked for, and the App
-        // layer — which holds the core client — does *how*.
+        // `=` shows a format preview and opens the change review when a candidate is known (ADR-0008).
         (m, KeyCode::Char('=')) if m == none => BufferKey::LspRead(LspReadOperation::FormatPreview),
-        // Claimed even with nothing selected: an unclaimed `d` escapes to the
-        // global `OpenDiff` binding, so the reader never gets "delete this".
-        //
-        // The deleted bytes go to the **unnamed register**, and never to
-        // the system clipboard. That is the D1 discharged — `d` then `p`
-        // moves text without clobbering what the reader copied elsewhere —
-        // and the `Alt-d` arm below stays the spelling that writes nothing.
+        // `d` is claimed even with nothing selected; bytes go to the unnamed register, never the clipboard.
         (m, KeyCode::Char('d')) if m == none => {
             match apply_helix(state, editor::HelixVerb::DeleteSelection) {
                 editor::HelixVerbOutcome::DeleteRanges(ranges) => BufferKey::DeleteRanges {
@@ -7489,16 +6270,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
                 _ => BufferKey::Consumed,
             }
         }
-        // Helix `c` — change: delete, then type. Claimed even with nothing
-        // selected, for the reason `d` is claimed: an unclaimed `c` reaches the
-        // composer and types a `c` into whatever box has focus.
-        //
-        // The delete is resolved and submitted **before** the mode moves, and
-        // the mode moves only on acceptance (the `ChangeRanges` drain in
-        // `handle_editor_key`). Entering Insert first would leave the reader in
-        // Insert on a buffer whose text survived a refused delete. A read-only
-        // attachment is refused by `apply_helix` (`mutates_buffer`), which also
-        // means this arm returns `Consumed` rather than a change request.
+        // `c` deletes first and moves to Insert only on acceptance.
         (m, KeyCode::Char('c')) if m == none => {
             match apply_helix(state, editor::HelixVerb::ChangeSelection) {
                 editor::HelixVerbOutcome::ChangeRanges(ranges) => BufferKey::ChangeRanges {
@@ -7508,11 +6280,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
                 _ => BufferKey::Consumed,
             }
         }
-        // Helix `Alt-c` / `Alt-d` — the explicit **no-yank** spellings. They
-        // resolve to the same delete as `c` and `d` and differ only in where
-        // the bytes go: nowhere. The target is `Nothing`, so not even the
-        // unnamed register is written, and the system clipboard was never in
-        // reach.
+        // Alt-c/Alt-d are the explicit no-yank spellings (target `Nothing`).
         (m, KeyCode::Char('c')) if m == alt => {
             match apply_helix(state, editor::HelixVerb::ChangeSelection) {
                 editor::HelixVerbOutcome::ChangeRanges(ranges) => BufferKey::ChangeRanges {
@@ -7531,18 +6299,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
                 _ => BufferKey::Consumed,
             }
         }
-        // Helix `y` — yank the held selection into the **selected register**,
-        // which is the unnamed one unless `"` named another. Bare `y` reaches the
-        // system clipboard (D1(a): every yank does) and additionally writes the
-        // register, so
-        // `y` then `p` round-trips through the unnamed register and `"ay`
-        // reaches `a`. `space y` is the spelling that means the clipboard
-        // alone.
-        //
-        // Helix keeps the selection after a yank; this editor drops it, and
-        // `space y` already did. Two spellings of one verb that behaved
-        // differently would be a worse surprise than either behaviour alone,
-        // so bare `y` keeps its sibling's rule rather than Helix's.
+        // Bare `y` writes the selected register and system clipboard, and drops the selection like `space y`.
         (m, KeyCode::Char('y')) if m == none => {
             let ranges = yank_ranges(session);
             if ranges.is_empty() {
@@ -7554,13 +6311,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
                 }
             }
         }
-        // Helix's paste round trip. `p` pastes after, `P` before, and `R`
-        // replaces — all three read the **selected register** (the unnamed one
-        // by default). The bytes are the App
-        // layer's, so the buffer reports the verb and the source and lets it
-        // read them. They are claimed even when that read refuses, because a
-        // `p` that fell through to the composer would type a `p` into a
-        // session name.
+        // `p`/`P`/`R` paste after/before/replace from the selected register; claimed even if the read refuses.
         (m, KeyCode::Char('p')) if m == none => BufferKey::Paste {
             verb: ClipboardVerb::PasteAfter,
             register: RegisterName::Unnamed,
@@ -7569,34 +6320,24 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             verb: ClipboardVerb::PasteBefore,
             register: RegisterName::Unnamed,
         },
-        // Helix `R` is `replace_with_yanked`: replace the target with the
-        // selected register's text. `space R` is the spelling that replaces
-        // from the system clipboard.
-        //
-        // Reload remains available as `:e`.
+        // `R` is replace-with-yanked; `space R` uses the clipboard; reload remains `:e`.
         (m, KeyCode::Char('R')) if m == none || m == shift => BufferKey::Paste {
             verb: ClipboardVerb::Replace,
             register: RegisterName::Unnamed,
         },
-        // `"` — Helix's register prefix. It arms a **capture**: the next key is
-        // a register name, not a command, and the machine re-arms as
-        // `RegisterNamed` so the verb after it can consume the selection. The
-        // name is captured by `resolve_pending_prefix`, which also owns the
-        // refusal for a character outside the set.
+        // `"` arms a capture of the register name, re-arming as `RegisterNamed`.
         (m, KeyCode::Char('"')) if m == none || m == shift => {
             session
                 .presentation_mut()
                 .arm_prefix(EditorPrefix::Register);
             BufferKey::Consumed
         }
-        // Helix `~` — switch case. Accepts `NONE` and `SHIFT` because
-        // terminals disagree about how a shifted backquote is encoded.
+        // `~` switches case; accept NONE and SHIFT encodings.
         (m, KeyCode::Char('~')) if m == none || m == shift => {
             editor_editing_verb(state, editor::switch_case);
             BufferKey::Consumed
         }
-        // Helix `` ` `` / `` Alt-` `` — the same target, set rather than
-        // flipped. `NONE` and `SHIFT` again, for the same reason.
+        // Backtick/Alt-backtick set rather than flip case; accept NONE and SHIFT.
         (m, KeyCode::Char('`')) if m == none || m == shift => {
             editor_editing_verb(state, editor::switch_to_lower);
             BufferKey::Consumed
@@ -7605,43 +6346,24 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             editor_editing_verb(state, editor::switch_to_upper);
             BufferKey::Consumed
         }
-        // Helix `r` — replace the selection, or the character under the
-        // cursor, with the character typed next. There is no single-key
-        // spelling, so it arms a prefix whose next key is a *target
-        // character*, resolved by `resolve_pending_prefix` exactly as `f` is.
+        // `r` arms a prefix whose next key is the replacement character.
         (m, KeyCode::Char('r')) if m == none => {
             session
                 .presentation_mut()
                 .arm_prefix(EditorPrefix::ReplaceChar);
             BufferKey::Consumed
         }
-        // Terminals disagree on the encoding: some send `Char('D')` with
-        // SHIFT, others `Char('D')` with NONE. Accept both, the same
-        // rule the panel directionals and `/terminal`'s nav classifier
-        // already follow. Only the capital is listed here — bare `d` is
-        // already claimed by the DeleteSelection arm above, so a `Char('d')`
-        // alternative here could never match.
+        // `D` accepts SHIFT and NONE encodings; bare `d` is already claimed.
         (m, KeyCode::Char('D')) if m == shift || m == none => {
             editor_editing_command(state, EditorCommand::DeleteToLineEnd);
             BufferKey::Consumed
         }
-        // `space y` arrives as two events in legacy xterm encoding, so the
-        // prefix is remembered state rather than a chord — the same reasoning
-        // as the terminal panel's `prefix_pending`. Unlike `gg`, a second key
-        // that is not `y` disarms the prefix and is then resolved normally.
+        // Space prefix is remembered (two legacy events); unmatched key disarms and retries.
         (m, KeyCode::Char(' ')) if m == none => {
             session.presentation_mut().arm_prefix(EditorPrefix::Space);
             BufferKey::Consumed
         }
-        // Helix's unimpaired prefixes. They carry their non-ts leaves in
-        // `editor::{OPEN,CLOSE}_BRACKET_LEAVES`, so this arm's whole job is to
-        // arm; the leaves resolve through `resolve_pending_prefix`, which runs
-        // ahead of every bare-key arm below — that ordering is what lets `]`
-        // then `Space` be a newline rather than a second armed prefix.
-        //
-        // An unbound second key still disarms and is resolved against the
-        // keymap, which is what keeps `[` followed by a letter reaching the
-        // composer instead of being eaten.
+        // `[` and `]` arm unimpaired prefixes; leaves resolve ahead of bare-key arms.
         (m, KeyCode::Char('[')) if m == none => {
             session
                 .presentation_mut()
@@ -7658,31 +6380,12 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             editor_undo(state);
             BufferKey::Consumed
         }
-        // `U` redoes, and that is the Helix spelling: Helix binds redo to
-        // `U` and gives `Ctrl+r` to *Insert* mode only (`insert_register`),
-        // so a Normal-mode redo arm on `Ctrl+r` was never the Helix chord
-        // either — it was a chord the guard block above already owned.
-        //
-        // Claimed even with nothing to redo, for the same reason `d` is:
-        // an unclaimed `U` would escape to the composer and read as the
-        // start of a word rather than "redo".
+        // `U` redoes in Normal; claimed even with nothing to redo so it never reaches the composer.
         (m, KeyCode::Char('U')) if m == none || m == shift => {
             editor_redo(state);
             BufferKey::Consumed
         }
-        // `Alt-u` and `Alt-U` are Helix's `earlier` and `later`: one node back
-        // and forward through the history in **creation order** — time, not
-        // structure — so either can cross a fork that `u`/`U` never leave.
-        // They also **report** their boundary instead of doing nothing
-        // silently. See `traverse_history`.
-        //
-        // Three chords, because the capital has two terminal spellings and
-        // they differ in the **key code**, not only in the modifier: a
-        // terminal that reports the shifted glyph sends `(ALT, Char('U'))`,
-        // and one that reports the modifier sends `(ALT|SHIFT, Char('U'))` or
-        // `(ALT|SHIFT, Char('u'))`. `Alt-u` is `(ALT, Char('u'))` — and it
-        // must not be confused with the third arm, which is the same glyph
-        // under a different modifier and means the *other* direction.
+        // Alt-u/Alt-U walk creation order and report boundaries; three arms cover terminal encodings.
         (m, KeyCode::Char('u')) if m == alt => {
             editor_history_earlier(state);
             BufferKey::Consumed
@@ -7695,8 +6398,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             editor_history_later(state);
             BufferKey::Consumed
         }
-        // Insertion entries. They move the cursor *and* hand the keyboard to
-        // the document, so they return the mode the App layer must adopt.
+        // Insertion entries move the cursor and hand the keyboard to the document.
         (m, KeyCode::Char('i')) if m == none => enter_insert(state, EditorCommand::InsertBefore),
         (m, KeyCode::Char('a')) if m == none => enter_insert(state, EditorCommand::InsertAfter),
         (m, KeyCode::Char('I')) if m == none || m == shift => {
@@ -7705,32 +6407,20 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
         (m, KeyCode::Char('A')) if m == none || m == shift => {
             enter_insert(state, EditorCommand::InsertLineEnd)
         }
-        // `o` and `O` are the two verbs that **write** and then change mode:
-        // Helix's `open_below` / `open_above` insert a line and put the cursor
-        // on it in Insert mode. They go through the shared edit funnel, so the
-        // line they open is one undo step and a read-only attachment refuses
-        // them the way it refuses every other writing verb.
+        // `o`/`O` write through the shared edit funnel, then enter Insert.
         (m, KeyCode::Char('o')) if m == none => {
             editor_open_line(state, EditorCommand::OpenLineBelow)
         }
         (m, KeyCode::Char('O')) if m == none || m == shift => {
             editor_open_line(state, EditorCommand::OpenLineAbove)
         }
-        // `:` opens the command line. Normal mode only: in Insert the colon is
-        // document text, and swallowing it would make it impossible to type a
-        // URL into a file.
+        // `:` opens the command line in Normal only; in Insert colon is text.
         (m, KeyCode::Char(':')) if m == none => {
             session.presentation_mut().open_command_line("");
             BufferKey::Consumed
         }
-        // `/` searches the *document*, not the command catalog. On this route
-        // the composer arms bare text with `:`, so an unclaimed `/` would
-        // become `:/` and resolve to nothing. Normal mode only, for the same
-        // reason `:` is: in Insert a slash is document text, and swallowing
-        // it would make a URL untypeable.
+        // `/` searches the document in Normal only; in Insert slash is text.
         (m, KeyCode::Char('/')) if m == none => {
-            // The snapshot is owned, so the seed lookup does not hold a
-            // borrow of the session that `run_editor_search` would need.
             let snapshot = session.try_snapshot();
             let cursor = session.presentation().cursor_byte;
             let seed = snapshot
@@ -7738,36 +6428,22 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
                 .unwrap_or_default();
             session.presentation_mut().open_search_line(&seed, true);
             if !seed.is_empty() {
-                // Seeded from the word under the cursor, so the matches that
-                // word already has are highlighted before the first keystroke.
                 run_editor_search(state, visible_lines);
             }
             BufferKey::Consumed
         }
-        // Helix `?` — the same search, walking **backwards**. It reopens the
-        // line with the pattern that is already accepted rather than an empty
-        // one: the gesture is "the previous one of what I just searched for",
-        // and making the reader retype it would be the whole cost of the key.
-        // With no accepted pattern the line opens empty, which is what the
-        // reader asked for rather than a key that silently did nothing.
+        // `?` searches backwards, reopening with the accepted pattern.
         (m, KeyCode::Char('?')) if m == none || m == shift => {
             let seed = session.presentation().search_line.clone();
             session.presentation_mut().open_search_line(&seed, false);
             if !seed.is_empty() {
-                // One **strict** step first: `?` means "the previous one", and
-                // the cursor is usually sitting on the match `/` just
-                // accepted. Every later keystroke re-adopts inclusively
-                // instead, so refining the pattern stays where the reader is
-                // rather than walking backwards off the match.
+                // First step is strict; later keystrokes re-adopt inclusively.
                 step_editor_search(state, false, visible_lines);
                 run_editor_search(state, visible_lines);
             }
             BufferKey::Consumed
         }
-        // Helix `*` / `Alt-*` — seed the search from the main selection. `*`
-        // escapes the text and wraps it in `\b`, so it searches for what is
-        // selected rather than for a pattern that happens to match; `Alt-*`
-        // is the deliberate unescaped spelling.
+        // `*` seeds a regex-escaped selection search; `Alt-*` is unescaped.
         (m, KeyCode::Char('*')) if m == none || m == shift => {
             editor_search_from_selection(state, visible_lines, true);
             BufferKey::Consumed
@@ -7776,10 +6452,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             editor_search_from_selection(state, visible_lines, false);
             BufferKey::Consumed
         }
-        // `n`/`N` walk the matches an accepted `/` search left behind.
-        // Claimed only while there is a search to walk, so an `n` typed with
-        // no search still reaches the composer as the start of a new session
-        // name rather than being eaten.
+        // n/N walk existing search results; claimed only when a search exists.
         (m, KeyCode::Char('n')) if m == none && session.presentation().has_search() => {
             if step_editor_search(state, true, visible_lines) {
                 BufferKey::Consumed
@@ -7796,11 +6469,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
         }
         _ => BufferKey::Unhandled,
     };
-    // The dispatch tail: a count survives exactly two keys — the digit that
-    // extends it, and a key that arms a prefix that will carry it, so `3gg`
-    // and `3ge` work. Everything else takes it down on the way out: a stray
-    // `3` cannot arm the gesture after it, and a key the buffer does not claim
-    // ends the count rather than leaving it for the composer.
+    // A count survives only the digit extending it and a key that arms a carrying prefix.
     let carries_count = state
         .session
         .as_ref()
@@ -7811,11 +6480,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
     settled
 }
 
-/// Run one configured editor Normal-mode action.
-///
-/// The same funnels the built-in Helix arms use: motions through
-/// `helix_motion`, edits through `apply_helix_edit`, insert entries through
-/// `enter_insert`. Nothing here writes the document directly.
+/// Run one configured editor Normal-mode action through the standard motion/edit/insert funnels.
 fn execute_key_action(
     state: &mut EditorState,
     action: EditorKeyAction,
@@ -7938,21 +6603,12 @@ fn execute_key_action(
     }
 }
 /// Take the pending count down, if there is one.
-///
-/// The one call site shape for every clearing path outside the motion body —
-/// see [`TuiDocumentPresentation::clear_count`] for the contract.
 fn clear_count(state: &mut EditorState) {
     if let Some(session) = state.session.as_mut() {
         session.presentation_mut().clear_count();
     }
 }
 
-/// `enter_insert`'s return value: the route mode to adopt.
-///
-/// A read-only document deliberately refuses insertion, and this reports
-/// `None` for it — switching the route into Insert over a buffer that cannot
-/// be typed into is how a user ends up in a dead Insert mode with no
-/// explanation.
 /// The find motion `Alt-.` would repeat, if there is one.
 fn last_find(state: &EditorState) -> Option<editor::FindMotion> {
     state
@@ -7982,34 +6638,16 @@ fn note_selection_motion(state: &mut EditorState, motion: editor::SelectionMotio
     if let Some(session) = state.session.as_mut() {
         let presentation = session.presentation_mut();
         presentation.forget_find();
-        // One repeat slot, every motion overwrites it: claiming the selection
-        // verbs must disarm the unimpaired ones for the same reason.
+        // One repeat slot; claiming selection verbs clears unimpaired.
         presentation.last_unimpaired = None;
         presentation.last_selection_motion = Some(motion);
     }
 }
 
-/// Forget the repeatable motion unless `command` is itself a find.
-///
-/// Helix's `Alt-.` is *repeat last motion*, backed by a single slot that
-/// every motion overwrites — so `f x`, `j`, `Alt-.` repeats nothing, and
-/// that gap is what makes the repeat predictable rather than surprising.
-/// `editor::apply_motion` records a find; everything else's job is to clear
-/// the slot on the way past.
-///
-/// Deliberately **not** folded into `editor_motion`: that is also Insert
-/// mode's cursor nudge, and an arrow inside a sentence is not a gesture
-/// `Alt-.` should forget — the user is not repeating a find from there.
-///
-/// A paragraph motion claims the slot rather than clearing it, for the same
-/// reason a find does: Helix's own description of `Alt-.` names `]` and `[`
-/// as repeatable motions, and a key that works only on its own chord would be
-/// narrower than the surface it belongs to. Which slot it claims, and the two
-/// it clears, is the same single-slot rule the rest of this function states.
+/// Forget the repeatable motion unless `command` itself is a find or paragraph motion.
 fn note_motion(state: &mut EditorState, command: EditorCommand) {
     if command.is_find_motion() {
-        // A find claims the slot; clear other motions so `Alt-.` repeats the
-        // latest find instead of an older paragraph motion.
+        // A find claims the slot and clears other motions.
         if let Some(session) = state.session.as_mut() {
             let presentation = session.presentation_mut();
             presentation.last_selection_motion = None;
@@ -8029,8 +6667,7 @@ fn note_motion(state: &mut EditorState, command: EditorCommand) {
     if let Some(session) = state.session.as_mut() {
         let presentation = session.presentation_mut();
         presentation.forget_find();
-        // One repeat slot, so a plain motion disarms the selection verbs and
-        // the unimpaired ones too.
+        // Plain motion disarms selection and unimpaired repeats too.
         presentation.last_selection_motion = None;
         presentation.last_unimpaired = None;
         presentation.paragraph_note = editor::ParagraphNote::None;
@@ -8042,35 +6679,21 @@ fn helix_motion(state: &mut EditorState, command: EditorCommand, _visible_lines:
     let before = jump_start(state);
     note_motion(state, command);
     apply_helix(state, editor::HelixVerb::Moved(command));
-    // The second route a paragraph motion takes. `]p` itself and the bare
-    // `j`/`k`/`h`/`l` arrive via `editor_motion`; `Alt-.` and the page keys
-    // arrive here. Without this a refusal disclosed through the repeat would
-    // be resolved on the probe and then discarded with it.
+    // Lift motion notes here too; the repeat path must not discard a refusal.
     lift_motion_notes(state);
-    // `G` walks through here as `BufferEnd`. Same rule as `editor_motion`'s:
-    // a named destination that moved records where it started.
+    // Named destinations record their jump start when they moved.
     if editor::is_named_destination(command) {
         note_jumplist_jump(state, before);
     }
 }
 
-/// Apply a Helix verb, returning a delete/yank effect when one is requested.
-///
-/// Read-only handling is **narrow on purpose**: [`editor::HelixVerb::Moved`]
-/// is never gated, because a reader must be able to walk around a buffer they
-/// cannot write. Only the verbs that *grow* a selection are refused, and they
-/// report it with the same notice every other edit verb uses. Before this,
-/// `v` and `x` armed and grew selections on a read-only buffer in silence —
-/// the reader saw a highlight they could not do anything with.
+/// Apply a Helix verb; only selection-growing verbs are refused on read-only buffers.
 fn apply_helix(state: &mut EditorState, verb: editor::HelixVerb) -> editor::HelixVerbOutcome {
     if (grows_selection(&verb) || mutates_buffer(&verb)) && !editable(state) {
         state.set_notice(EditorNotice::from_error(&DocumentControllerError::ReadOnly));
         return editor::HelixVerbOutcome::Handled;
     }
-    // The comment toggle is the one verb whose *target* is resolved from the
-    // attachment rather than from the text: its token is the buffer's
-    // grammar's, and the grammar comes from the path. Every other verb is a
-    // function of the snapshot and the presentation alone.
+    // Comment toggle resolves its token from the attachment's grammar; others read snapshot/presentation.
     let outcome = match verb {
         editor::HelixVerb::ToggleComments { block } => comment_toggle_outcome(state, block),
         verb => {
@@ -8084,20 +6707,13 @@ fn apply_helix(state: &mut EditorState, verb: editor::HelixVerb) -> editor::Heli
         }
     };
     if let editor::HelixVerbOutcome::NothingToDo(reason) = &outcome {
-        // Reported once, here, where the outcome is read — so every caller
-        // gets it and no caller can forget. A verb that reports nothing and
-        // changes nothing is indistinguishable from a key that was never
-        // delivered.
+        // Report each refusal once where the outcome is read.
         state.set_notice(EditorNotice::Note(reason.clone()));
     }
     outcome
 }
 
-/// Resolve one comment toggle against the attachment's own grammar.
-///
-/// Every refusal names what is missing, and the two syntax refusals name the
-/// extension: without it a reader cannot tell a file this build cannot comment
-/// from a key that never arrived — the same failure an unbound leaf is.
+/// Resolve a comment toggle against the attachment grammar; refusals name what is missing.
 fn comment_toggle_outcome(state: &EditorState, block: bool) -> editor::HelixVerbOutcome {
     let refuse = |reason: String| editor::HelixVerbOutcome::NothingToDo(reason);
     let Some(session) = state.session.as_ref() else {
@@ -8137,35 +6753,19 @@ fn comment_extension(path: &str) -> String {
         .unwrap_or_else(|| "a path with no extension".to_string())
 }
 
-/// Apply a verb that edits the buffer, submitting its transaction.
-///
-/// The single place an verb's text reaches the document. Going through
-/// [`submit_edit`] rather than the controller directly is what makes undo, the
-/// retained-bytes bound, LSP staleness, and the selection-clearing rule apply
-/// to `&`, `Alt-(` and `Alt-)` for free rather than by a second
-/// implementation that could disagree about any of them.
+/// Apply a verb that edits the buffer through `submit_edit` so undo/staleness rules share one funnel.
 fn apply_helix_edit(state: &mut EditorState, verb: editor::HelixVerb) -> editor::HelixVerbOutcome {
     let outcome = apply_helix(state, verb);
     match outcome {
         editor::HelixVerbOutcome::Edit(edit, note) => {
             submit_edit(state, edit);
-            // **After** the submission: `submit_edit` clears the notice on
-            // success, so a disclosure set before it would be erased by the very
-            // edit it describes. `&` uses this to say a selection was too wide to
-            // measure exactly.
+            // Report any note after submission because `submit_edit` clears the notice on success.
             if let Some(note) = note {
                 state.set_notice(EditorNotice::Note(note));
             }
             editor::HelixVerbOutcome::Handled
         }
-        // The surround verbs, which leave a selection behind.
-        //
-        // The order matters twice over. `submit_edit` clears every selection
-        // on success — a selection is a set of byte offsets into text that
-        // no longer exists — so the selection the verb produced is applied
-        // **after** the submission, not before. And the members are in
-        // post-edit coordinates, so they can only be right once the edit has
-        // landed.
+        // Apply produced selections after submission; `submit_edit` clears selections on success.
         editor::HelixVerbOutcome::EditAndSelect(edit, note, selections) => {
             submit_edit(state, edit);
             if let Some(note) = note {
@@ -8174,13 +6774,7 @@ fn apply_helix_edit(state: &mut EditorState, verb: editor::HelixVerb) -> editor:
             if let Some(session) = state.session.as_mut() {
                 let presentation = session.presentation_mut();
                 presentation.selections = selections;
-                // The primary is the member whose head the cursor landed on.
-                // `submit_edit` has already moved the cursor to the edit's
-                // `cursor_after`, so asking the set which member names that
-                // offset keeps "the cursor is the primary's head" true for
-                // every verb that leaves a selection behind — `Alt-J`'s spaces
-                // and the surround verbs alike. Hardcoding `0` would put the
-                // two out of step the moment a verb left more than one member.
+                // Primary is the member whose head holds the cursor; hardcoding 0 would drift.
                 let primary = presentation
                     .selections
                     .iter()
@@ -8194,81 +6788,39 @@ fn apply_helix_edit(state: &mut EditorState, verb: editor::HelixVerb) -> editor:
     }
 }
 
-/// Whether this verb can enlarge a held selection.
-///
-/// `Moved` can — extending a character selection *is* a motion — but it is
-/// deliberately excluded, because refusing it would take away navigation from
-/// a reader looking at a file they cannot edit. That asymmetry is the whole
-/// narrow reading: growth the reader asked for is refused, growth that is a
-/// side effect of moving the cursor is not.
+/// Whether this verb can enlarge a selection; `Moved` is excluded so navigation works read-only.
 fn grows_selection(verb: &editor::HelixVerb) -> bool {
     matches!(
         verb,
         editor::HelixVerb::SelectChar
             | editor::HelixVerb::SelectLine
-            // A text object is a selection the reader asked for by name, and
-            // it is refused on a read-only attachment for the same reason `v`
-            // and `x` are: it enlarges what the reader holds, and a reader
-            // looking at a file they cannot write has no business enlarging
-            // it.
+            // Text objects enlarge what the reader holds and are refused read-only.
             | editor::HelixVerb::SelectObject { .. }
-            // `X` widens every member to whole lines, which is growth in the
-            // strict sense.
             | editor::HelixVerb::ExtendToLineBounds
-            // `_` only ever narrows a member, and it is refused with the rest
-            // of the shape family; one answer for the family is easier to
-            // predict than a per-key rule a reader has to memorise. `Alt-x`
-            // is the deliberate exception — it is navigation-like narrowing
-            // and stays available on a attachment the reader cannot write.
+            // Shape family refuses read-only, except Alt-x narrowing which stays available.
             | editor::HelixVerb::TrimSelections
-            // `s` / `Alt-s` rebuild the held set from the text under it, so
-            // they enlarge a selection the reader cannot act on. Claimed by
-            // the same rule as `v` and `x` rather than by a new gate.
             | editor::HelixVerb::SelectSelectionMatches { .. }
             | editor::HelixVerb::SplitSelectionOnNewlines
     )
 }
 
-/// Whether this verb writes to the buffer.
-///
-/// Gated on read-only alongside [`grows_selection`], and for the same reason:
-/// a reader on a document they cannot write may still walk it, flip
-/// selections, merge them and add cursors — none of which changes a byte — but
-/// a verb that would rewrite text has to say so rather than appear to work.
+/// Whether this verb writes to the buffer (refused on read-only attachments).
 fn mutates_buffer(verb: &editor::HelixVerb) -> bool {
     matches!(
         verb,
         editor::HelixVerb::AlignSelections
             | editor::HelixVerb::RotateSelectionContents { .. }
-            // The three surround verbs write: they insert, remove or replace
-            // delimiters. They are gated here rather than only by the shared
-            // edit funnel, so a reader on a read-only attachment is told the
-            // gesture is not available instead of watching it appear to work.
             | editor::HelixVerb::SurroundAdd { .. }
             | editor::HelixVerb::SurroundDelete { .. }
             | editor::HelixVerb::SurroundReplace { .. }
-            // `J` / `Alt-J` rewrite the lines they cover into one, and `>` /
-            // `<` insert or remove indentation on each covered line. Both are
-            // edits, so a reader on a read-only attachment is told the gesture
-            // is unavailable rather than watching it appear to work.
             | editor::HelixVerb::JoinLines { .. }
             | editor::HelixVerb::IndentSelection { .. }
-            // `space c` / `space C` insert or remove a comment token on every
-            // covered line. Gated here for the same reason the two above are:
-            // a reader on a read-only attachment is told the gesture is
-            // unavailable instead of watching the buffer stay put.
             | editor::HelixVerb::ToggleComments { .. }
-            // `c` / `Alt-c` delete. Refusing them here rather than only at the
-            // controller is what keeps the change gesture's two halves
-            // together: the refusal is reported and the route never reaches
-            // the point where Insert would follow.
             | editor::HelixVerb::ChangeSelection
     )
 }
 
-/// Resolve the held selection set to yankable ranges, without performing the
-/// copy. The App layer owns the clipboard, so the buffer only reports the
-/// ranges — the same division of labour as the delete effect.
+/// Resolve the held selection set to yankable ranges; the App layer owns the copy.
 fn yank_ranges(session: &mut TuiDocumentSession) -> Vec<std::ops::Range<usize>> {
     let Some(snapshot) = session.try_snapshot() else {
         return Vec::new();
@@ -8281,15 +6833,7 @@ fn yank_ranges(session: &mut TuiDocumentSession) -> Vec<std::ops::Range<usize>> 
     ranges
 }
 
-/// Yank every range to `target`, in one gesture.
-///
-/// A failed destination is reported rather than swallowed: the selection has
-/// already been dropped by the time this runs, so a silent failure would look
-/// exactly like the gesture doing nothing at all.
-///
-/// The bytes are read **once**, here, and then offered to one destination
-/// through [`publish_yank`] — so the register and the clipboard receive the
-/// same text and cannot disagree about what was yanked.
+/// Yank every range to `target` in one gesture; failure is reported and bytes are read once.
 fn yank_editor_ranges(app: &mut App, ranges: Vec<std::ops::Range<usize>>, target: YankTarget) {
     yank_editor_ranges_with(
         app,
@@ -8299,14 +6843,7 @@ fn yank_editor_ranges(app: &mut App, ranges: Vec<std::ops::Range<usize>>, target
     );
 }
 
-/// The core of a yank, with the clipboard write already supplied.
-///
-/// `copy` is injected for the same reason [`apply_clipboard_text`] takes its
-/// read: `codegg::util::clipboard` has no seam, and the only way to prove that
-/// `y` still reaches the system clipboard — without a test writing to, and
-/// stealing, the developer's real clipboard — is to not call it. The
-/// production entry point above is the one caller that passes the real
-/// function.
+/// Core yank with the clipboard write supplied; `copy` is injected for tests.
 fn yank_editor_ranges_with(
     app: &mut App,
     ranges: Vec<std::ops::Range<usize>>,
@@ -8327,13 +6864,7 @@ fn yank_editor_ranges_with(
     publish_yank(app, target, &text, copy);
 }
 
-/// Send one yank's bytes where the gesture said, and report what happened.
-///
-/// The order is load-bearing. The register is written **first**, so a reader
-/// who cannot have the clipboard still gets the text; the unnamed register
-/// then mirrors a named yank (a bare `p` after `"ay` pastes what was yanked,
-/// exactly as Vim's unnamed register does); and the clipboard is written last,
-/// because it is the one destination that can refuse.
+/// Write register first, mirror to unnamed on a named yank, then clipboard last.
 fn publish_yank(
     app: &mut App,
     target: YankTarget,
@@ -8344,9 +6875,6 @@ fn publish_yank(
     let mut written: Option<RegisterName> = None;
     let mut truncation: Option<(RegisterName, usize, usize)> = None;
     let copies = match target {
-        // Never reached from the keymap — the `Alt-d`/`Alt-c` write nothing
-        // and report nothing — but the arm keeps the funnel total rather than
-        // inventing a destination for a target that names none.
         YankTarget::Nothing => return,
         YankTarget::Clipboard => true,
         YankTarget::Unnamed => {
@@ -8356,13 +6884,9 @@ fn publish_yank(
             false
         }
         YankTarget::Selected(register) => match register {
-            // The blackhole writes nothing and says nothing: discarding is
-            // what the reader asked for. It must not mirror into the unnamed
-            // register or reach the clipboard either.
+            // Blackhole writes nothing: no unnamed mirror, no clipboard.
             RegisterName::Blackhole => return,
-            // `/` is a projection of the search line. A yank aimed at it is a
-            // stated refusal, not a write to a register that would then lie
-            // about the last search.
+            // `/` is a projection of the search line; refuse instead of lying.
             RegisterName::Search => {
                 app.editor_state.notice = Some(EditorNotice::Rejected(
                     "the search register is read-only — it holds the last search pattern"
@@ -8378,8 +6902,7 @@ fn publish_yank(
                     let mirror = store_register(app, RegisterName::Unnamed, text);
                     note_truncation(&mut truncation, RegisterName::Unnamed, mirror);
                 }
-                // D1(a): every `y` also keeps the system clipboard in step, so
-                // a copy made here still pastes in another application.
+                // Every yank also keeps the system clipboard in step.
                 true
             }
         },
@@ -8407,17 +6930,12 @@ fn note_truncation(
     outcome: Option<RegisterWrite>,
 ) {
     if let Some(RegisterWrite::Truncated { stored, requested }) = outcome {
-        // One disclosure, not two: the named register is the one the reader
-        // asked for, and its mirror is the same bytes under another name.
+        // One disclosure for a truncated named register and its unnamed mirror.
         truncation.get_or_insert((register, stored, requested));
     }
 }
 
-/// Record a refusal in the editor's persistent notice surface.
-///
-/// A successful yank needs no echo: its text is already in the selected
-/// register (and, when available, the clipboard). Failures stay visible in
-/// the editor instead of producing a toast for the direct keypress.
+/// Record a yank refusal in the editor's notice surface; success needs no echo.
 fn report_yank(
     app: &mut App,
     bytes: usize,
@@ -8448,15 +6966,8 @@ fn report_yank(
     }
 }
 
-/// Move the cursor for an insertion entry command and switch to insert mode.
-///
-/// Returns [`BufferKey::EnterInsert`] when the document actually took the
-/// keyboard, and `Unhandled` when it refused. A read-only attachment refuses
-/// on purpose, and refusing *silently* would leave the user pressing `i` in
-/// what still looks like Normal mode with no way to tell why nothing happened,
-/// so the refusal is reported rather than swallowed: the status row reads
-/// "read-only", and the key stays unclaimed so a reader who meant to type
-/// `i` into the agent's box still gets to.
+/// Move for an insertion entry and return `EnterInsert` only when the document accepts it;
+/// a read-only refusal is reported and stays `Unhandled` for the composer.
 fn enter_insert(state: &mut EditorState, command: EditorCommand) -> BufferKey {
     if !editable(state) {
         return BufferKey::Unhandled;
@@ -8487,30 +6998,14 @@ fn enter_insert(state: &mut EditorState, command: EditorCommand) -> BufferKey {
         _ => cursor,
     };
     presentation.cursor_byte = editor::clamp_offset(&snapshot, next);
-    // Insert mode re-places the cursor and then walks it forward with
-    // everything typed, so a column remembered from before `i` describes
-    // nothing by the time Normal mode comes back.
+    // Insert re-places the cursor; a remembered desired column is stale.
     presentation.desired_column = None;
     presentation.mode = EditorMode::Insert;
     BufferKey::EnterInsert
 }
 
-/// Open a line and hand the keyboard to the document.
-///
-/// `o` and `O` are the one pair of Normal-mode verbs that **write** and then
-/// change mode: Helix's `open_below` / `open_above` insert a line and put the
-/// cursor on it in Insert mode. The insertion is [`editor::resolve_edit`]'s
-/// job — the same one `]Space` uses, differing only in `stay_insert` — so
-/// this function routes through the shared edit funnel rather than computing
-/// a cursor position of its own.
-///
-/// The difference from [`enter_insert`] is the whole point. A mode transition
-/// moves the cursor and hands over the keyboard, and an attachment that cannot
-/// be written simply does not take the key. An open-line verb **writes**, so
-/// a refusal has to be reported the way every writing verb reports it: the
-/// key is claimed and the reason is shown. Returning `Unhandled` instead would
-/// put the `o` in the composer, which reads as the editor ignoring a verb it
-/// owns.
+/// Open a line (`o`/`O`) through the shared edit funnel, then hand the keyboard to Insert.
+/// A read-only refusal is reported and claimed, unlike `enter_insert`'s `Unhandled` fallthrough.
 pub(super) fn editor_open_line(state: &mut EditorState, command: EditorCommand) -> BufferKey {
     if !editable(state) {
         state.set_notice(EditorNotice::from_error(&DocumentControllerError::ReadOnly));
@@ -8526,15 +7021,10 @@ pub(super) fn editor_open_line(state: &mut EditorState, command: EditorCommand) 
         return BufferKey::Consumed;
     };
     if !submit_edit(state, edit) {
-        // The controller refused the transaction. `submit_edit` has already
-        // reported why, so the key is claimed and nothing else happens: the
-        // document did not change, and the keyboard stays where it was.
+        // Controller refused; `submit_edit` already reported why and the keyboard stays put.
         return BufferKey::Consumed;
     }
-    // The document took the keyboard. The App adopts Insert mode on this
-    // return value, which is what keeps `App::ui_state.input_mode` and the
-    // presentation's own mode in agreement — `submit_edit` wrote the
-    // presentation's side of it inside the accepted branch.
+    // On acceptance return EnterInsert so App and presentation modes agree.
     BufferKey::EnterInsert
 }
 
@@ -8543,13 +7033,7 @@ pub(crate) fn dispatch_editor(app: &mut App) {
 }
 
 pub(crate) fn dispatch_open_document(app: &mut App, argument: &str) {
-    // `/Open <workspace-relative path>`. With no
-    // argument the composer keeps the key so the user can
-    // type the path after the command.
-    //
-    // The daemon owns the open, so the
-    // TUI sends the `open_document` command and attaches the
-    // response. It issues no open request of its own.
+    // `/Open <workspace-relative path>`: with no argument the composer keeps the key to type it.
     let path = argument;
     if path.is_empty() {
         app.show_short_or_info(

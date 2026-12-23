@@ -1,5 +1,5 @@
 //! Integration tests for the project-aware TUI state seam
-//! (Multi-Project TUI milestone 1).
+//! for project tabs and catalog state.
 //!
 //! These tests pin down the contract that:
 //!
@@ -413,9 +413,7 @@ fn catalog_refresh_spawns_completion_via_spawn_registered_tui_task() {
 
 #[test]
 fn fake_client_handles_project_list_and_get_consistently() {
-    // The fake client must satisfy both list and get paths because the
-    // catalog async path exercises both shapes (list now, get on
-    // demand for picker detail in milestone 2).
+    // The fake client implements list for catalog refresh and get for picker details.
     let fake = FakeProjectCatalogClient::with_capability(true);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -480,15 +478,11 @@ fn fake_client_handles_project_list_and_get_consistently() {
     });
 }
 
-// The following imports are kept here to ensure the types are
-// referenced and the compiler does not eliminate them. ProjectHealthDto
-// is part of the wire shape but milestone 1 does not exercise it
-// directly; the import guards against accidental removal in later
-// refactors.
+// Compile-time type pin for health DTOs with no runtime consumer in this suite.
 #[allow(dead_code)]
 fn _type_pin(_: ProjectHealthDto, _: ProjectHealthLayerDto) {}
 
-// --- Milestone 2 corrective tests ---
+// --- Picker-specific tests ---
 
 #[test]
 fn remove_tab_does_not_delete_daemon_session() {

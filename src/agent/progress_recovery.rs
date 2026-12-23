@@ -494,15 +494,15 @@ impl RecoveryController {
                 o.action_key() == current.action_key() && o.error_class == current.error_class
             })
         {
-            // Keyed on the whole call, like every other incident. It used to
-            // compare `canonical_tool` and `error_class` alone, so any second
-            // failure of the same tool counted as equivalent work — five
-            // different commands failing the same way climbed the whole ladder
-            // and terminated a turn that had never repeated anything. The error
-            // *text* deliberately does not participate: the argument
-            // fingerprint already identifies the call, and letting wording into
-            // the key would make classification unstable across phrasings of
-            // the same failure.
+            // Keyed on the whole call, like every other incident. Comparing
+            // `canonical_tool` and `error_class` alone would count any second
+            // failure of the same tool as equivalent work — five different
+            // commands failing the same way would climb the whole ladder and
+            // terminate a turn that never repeated anything. The error *text*
+            // deliberately does not participate: the argument fingerprint
+            // already identifies the call, and letting wording into the key
+            // would make classification unstable across phrasings of the same
+            // failure.
             return Some(IncidentKind::EquivalentError);
         }
         if same_action >= 1 {
@@ -849,11 +849,10 @@ mod tests {
     }
     /// A retry with different arguments is a different call, not a repeat.
     ///
-    /// This test used to assert the opposite — that `bash("command-a")` followed
-    /// by `bash("command-b")`, both failing with the same `tool_error` class,
-    /// was `EquivalentError`. That assertion *was* the defect: it is why five
-    /// distinct failing commands climbed the ladder. The equivalent-error key is
-    /// now the whole `action_key()`.
+    /// `bash("command-a")` followed by `bash("command-b")`, both failing with
+    /// the same `tool_error` class, are not `EquivalentError`: the
+    /// equivalent-error key is the whole `action_key()`, so five distinct
+    /// failing commands never climb the ladder together.
     #[test]
     fn a_retry_with_different_arguments_is_not_equivalent_work() {
         let mut c = RecoveryController::default();
@@ -983,7 +982,7 @@ mod tests {
     }
 
     /// W6 sweep: read-heavy exploration across many files — the shape the
-    /// removed `ShortCycle` arm used to kill.
+    /// removed `ShortCycle` arm terminated.
     #[test]
     fn read_heavy_exploration_does_not_stall() {
         let mut c = RecoveryController::default();
@@ -1153,14 +1152,12 @@ mod tests {
         assert_eq!(c.recovery_count(), 1);
     }
 
-    /// Regression: `detect` had a `ShortCycle` arm that compared
-    /// `canonical_tool` alone while every other check used the whole
-    /// `action_key`. It therefore fired exactly when the same tool was
-    /// reached for again with *different* arguments — reading a second file,
-    /// running a second grep — which is the ordinary shape of a model
-    /// exploring a codebase. The bounded ladder then ran Nudge → Correct →
-    /// RestoreBasePalette → Replan → Stall and killed the turn, so a model
-    /// that was simply reading and grepping was reported as "stalled".
+    /// Pins the action-key contract: `detect` compares the whole `action_key`,
+    /// not `canonical_tool` alone. Comparing only the tool would fire when
+    /// the same tool is reached for again with *different* arguments —
+    /// reading a second file, running a second grep — the ordinary shape of a
+    /// model exploring a codebase, and the bounded ladder would run Nudge →
+    /// Correct → RestoreBasePalette → Replan → Stall and kill the turn.
     #[test]
     fn reaching_for_the_same_tool_with_new_arguments_is_not_an_incident() {
         let mut c = RecoveryController::default();

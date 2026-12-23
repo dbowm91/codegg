@@ -6,13 +6,10 @@
 //! themselves — `wrap_styled_spans_by_word_rows` and `wrap_to_strings`, which
 //! the composer, the main buffer and the chat body all share:
 //!
-//! * `wrap_span_rescans` — spans the styled wrap's lookup examined. It used to
-//!   rescan the span list from index 0 for every word and every separator, so
-//!   the work was `words x spans`; one cursor now walks the spans beside the
-//!   segments, which `tokenize` emits in source order.
-//! * `wrap_width_measures` — display-width passes the styled item builder
-//!   made over a word's pieces. `chunk_word` used to measure every piece a
-//!   second time to learn a width the builder already knew.
+//! * `wrap_span_rescans` — spans examined by the styled wrap. One cursor walks
+//!   spans alongside the source-ordered segments emitted by `tokenize`.
+//! * `wrap_width_measures` — display-width passes over a word's pieces. The
+//!   builder's measurements are reused by `chunk_word`.
 //!
 //! Both counts are the work of **one** call, read as the difference of two
 //! `RenderCost` snapshots, so the number a test asserts is the operation's own
@@ -158,9 +155,8 @@ fn a_hundred_spans_are_examined_once_each() {
 
 /// A word that has to be hard-broken is measured once, not once per fragment.
 ///
-/// The builder measures the piece; the chunker used to measure the piece again
-/// and then measure every fragment it cut — four passes for this fixture, and
-/// one after the change.
+/// The chunker reuses the builder's piece-width measurement, so a hard-broken
+/// word is measured once.
 #[test]
 fn a_hard_broken_word_is_measured_once() {
     let spans = vec![Span::raw(LONG_WORD)];

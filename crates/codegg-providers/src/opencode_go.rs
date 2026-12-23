@@ -683,8 +683,7 @@ pub fn qualify_models(discovered: &[ModelInfo], provider_id: &str) -> Vec<ModelI
 
 /// Model ids that were discovered but are not wire-resolved.
 ///
-/// Retained for diagnostics so an unresolved model is explainable rather than
-/// silently absent. Never used to build a request.
+/// Retained for diagnostics; request construction excludes unresolved ids.
 pub fn unresolved_models(discovered: &[ModelInfo], provider_id: &str) -> Vec<String> {
     discovered
         .iter()

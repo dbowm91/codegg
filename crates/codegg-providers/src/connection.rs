@@ -765,7 +765,7 @@ mod tests {
         assert!(!value.to_string().contains("encrypted_secret"));
     }
 
-    // ---- Durable bearer closure ----
+    // ---- Durable bearer capability tests ----
 
     #[test]
     fn capability_matrix_matches_registration_contract() {

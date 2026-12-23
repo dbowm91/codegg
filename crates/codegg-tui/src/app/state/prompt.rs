@@ -141,10 +141,7 @@ pub enum ExitArm {
 
 /// How many displaced drafts the prompt stash retains.
 ///
-/// Every path that puts a submitted prompt back into the composer goes
-/// through [`PromptState::restore_prompt_with_stash`], so this is the single
-/// bound. It was previously a literal `100` repeated in three places, which
-/// meant the bound was three promises rather than one.
+/// Shared bound for every draft restored through `restore_prompt_with_stash`.
 pub const PROMPT_STASH_BOUND: usize = 100;
 
 impl PromptState {

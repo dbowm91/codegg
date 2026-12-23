@@ -403,8 +403,7 @@ pub fn completed_event_script() -> Vec<ReducerEventInput> {
     events
 }
 
-/// Build an event script that exercises the agent-tree placeholder
-/// path. Used to prove the projection surfaces stable task ids.
+/// Build an agent-tree placeholder script with stable task ids.
 pub fn subagent_event_script() -> Vec<ReducerEventInput> {
     let mut events = active_turn_event_script();
     events.push(ReducerEventInput::session(
@@ -510,8 +509,7 @@ pub fn job_event_script() -> Vec<ReducerEventInput> {
     ]
 }
 
-/// Question event script used to prove the projection surfaces
-/// pending questions.
+/// Build an event script with a pending question.
 pub fn question_event_script() -> Vec<ReducerEventInput> {
     let mut events = active_turn_event_script();
     events.push(ReducerEventInput::session(

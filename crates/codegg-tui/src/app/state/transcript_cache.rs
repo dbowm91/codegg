@@ -347,8 +347,8 @@ impl TranscriptCache {
             self.high_water = ordinal;
             self.desired_high_water = self.desired_high_water.max(ordinal);
             self.dirty = true;
-            // A new hint starts a new catch-up cycle, so the previous
-            // cycle's page budget no longer applies to it.
+            // A new hint starts a fresh catch-up cycle and resets its page
+            // budget.
             self.pages_in_pass = 0;
         }
         if recording_stopped {

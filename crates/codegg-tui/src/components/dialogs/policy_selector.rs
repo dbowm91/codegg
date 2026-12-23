@@ -1,9 +1,6 @@
 //! Fast-select runtime-policy selector for `/approval` and `/sandbox`.
 //!
-//! Bare `/approval` used to print a status toast and nothing else, which
-//! left `yolo` reachable only by remembering the argument spelling
-//! (`/approval yolo`). A selector is the only affordance that keeps the
-//! dangerous option discoverable *and* makes it a deliberate act.
+//! Bare `/approval` opens a selector, keeping `yolo` discoverable as a deliberate choice.
 //!
 //! Selection is deliberately one keystroke deep:
 //!
@@ -223,9 +220,7 @@ impl Component for PolicySelectorDialog {
         let mut rows: Vec<Line> = Vec::new();
         for (i, option) in self.options().iter().enumerate() {
             let is_selected = i == self.selected;
-            // One fill (`primary`) and one derived foreground
-            // (`accent_text`): the detail used to paint `background` on the
-            // window background at 1.00:1.
+            // Keep detail text legible over the `primary` fill.
             let style = if is_selected {
                 Style::default()
                     .fg(theme.accent_text)
@@ -300,8 +295,7 @@ mod tests {
         assert_eq!(d.selected, 2);
     }
 
-    /// A digit answers in one keypress — this is the whole point of the
-    /// selector, so a second required Enter would be a regression.
+    /// A digit commits immediately; Enter is not required afterward.
     #[test]
     fn digit_commits_without_a_second_enter() {
         let mut d = dialog(PolicySelectorKind::Approval);

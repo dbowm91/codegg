@@ -3,7 +3,7 @@
 //! The writer fence mediates the model's native writers. Everything
 //! else that CodeGG can point at a checkout — the document service, the
 //! change-review LSP applier, project initialization, checkpoint restore,
-//! the HTTP file routes — used to be an unmediated writer.
+//! the HTTP file routes — also routes through it.
 //!
 //! This module owns the daemon-side half of the contract:
 //!

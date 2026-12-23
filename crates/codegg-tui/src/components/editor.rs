@@ -1,21 +1,5 @@
-//! Document editor widget.
-//!
-//! ## Hard wrap
-//!
-//! ## Bounded work
-//!
-//! Only the visible slice is materialized, bounded by the viewport height,
-//! and each visible line examines at most
-//! [`MAX_RENDER_LINE_BYTES`](crate::editor::MAX_RENDER_LINE_BYTES)
-//! (32 KiB) with the frame total capped at
-//! [`MAX_FRAME_SOURCE_BYTES`](crate::editor::MAX_FRAME_SOURCE_BYTES)
-//! (256 KiB). A line past the per-line budget renders from its prefix with
-//! a visible `…[too long]` marker and a banner note — never a silent
-//! prefix. Cursor and selection byte offsets stay exact; horizontal motion
-//! past the prefix clamps to it. See `docs/tui.md` for the exact contract.
-//!
-//! The widget never reads a file: every byte arrives through
-//! `DocumentController::try_snapshot()`, which is daemon-authorized.
+//! Document editor widget; bounded rendering contract in `docs/tui.md`.
+//! Never reads files: bytes arrive through `DocumentController::try_snapshot()`.
 
 use std::sync::Arc;
 
@@ -33,38 +17,10 @@ use crate::editor_inline_assist::{InlineAssistRegion, InlineAssistState, InlineP
 use crate::editor_palette::PaletteRow;
 use crate::theme::Theme;
 
-/// Rows of chrome reserved at the **bottom** of the editor block.
-///
-/// One row, and only one. It carries the mode badge first, then the path,
-/// with the status cluster fitted at the right.
-///
-/// It used to be two: a banner row and a coordinate readout. The readout's
-/// line and column were the cursor restated, and everything else it carried
-/// moved down here. The banner row went with them — the disclosures it held
-/// (the pending prefix, the find note, the notice) are transient, and a
-/// transient signal belongs in the row that is always there rather than in a
-/// row that has to be allocated to hold it.
+/// Rows of chrome reserved at the bottom of the editor block.
 pub(crate) const CHROME_ROWS: u16 = 1;
 
-/// How readily a chrome-cluster element may be dropped when the row is too
-/// narrow to hold all of it.
-///
-/// Higher survives longer, and the order is a reading of *what hurts most to
-/// lose*:
-///
-/// - **busy** is self-evident — the reader can see the work happening;
-/// - the **modified** state is a status, not a safety signal;
-/// - the **server state** outranks the modified marker, so a warming editor
-///   cannot read as healthy by silence;
-/// - the **writability** marker and the **scope badge** say what an edit
-///   *here* will do, which is why they outrank the server-state word;
-/// - the **disclosure** is what just happened;
-/// - a **caveat** ("line too long", "highlighting truncated") outranks even
-///   that, because dropping it is not a smaller truth — it is a *misleading*
-///   one: a truncated prefix that looks like the whole line is worse than a
-///   missing footnote;
-/// - the **notice** and the **armed prefix** are the two things that must be
-///   on screen at the instant they happen.
+/// Chrome-cluster drop priority (higher survives longer): safety caveats and notice/armed prefix outrank disclosure, scope/writability, server state, modified, busy.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum ClusterWeight {
     Busy,
@@ -79,14 +35,12 @@ enum ClusterWeight {
     Prefix,
 }
 
-/// One element of the chrome cluster: a weight, and the spans it draws.
 struct ClusterGroup<'a> {
     weight: ClusterWeight,
     spans: Vec<Span<'a>>,
 }
 
 impl<'a> ClusterGroup<'a> {
-    /// A group that draws one string.
     fn one(weight: ClusterWeight, text: String, style: Style) -> Self {
         Self {
             weight,
@@ -94,28 +48,17 @@ impl<'a> ClusterGroup<'a> {
         }
     }
 
-    /// The group's display width.
     fn width(&self) -> usize {
         self.spans.iter().map(|span| span.width()).sum()
     }
 }
 
-/// Fit the chrome cluster into `budget` columns, dropping what matters least.
-///
-/// The row has one line and a fixed width, and the cluster is a set of
-/// answers that do not all fit in it. Something has to go, and the question
-/// is *what*.
-///
-/// The answer is a **rank**, not a position: the least important group is
-/// dropped first, whatever order it was rendered in. A cluster that dropped
-/// from one end would take the scope badge before the "line too long"
-/// footnote, or the armed prefix before the note that explains it, and both
-/// are worse than the other.
+/// Fit the chrome cluster into `budget` columns, dropping lowest-ranked groups first.
+/// Ranking, not position, decides what goes so safety caveats survive narrow rows.
 fn fit_cluster(mut groups: Vec<ClusterGroup<'_>>, budget: usize) -> Vec<Span<'_>> {
     let width = |groups: &[ClusterGroup<'_>]| groups.iter().map(ClusterGroup::width).sum::<usize>();
     while groups.len() > 1 && width(&groups) > budget {
-        // The lowest rank goes first; among equals the leftmost, so what is
-        // left is the right end of the row.
+        // Lowest rank goes first; among equals the leftmost, so the right end survives.
         let victim = groups
             .iter()
             .enumerate()
@@ -133,7 +76,7 @@ fn fit_cluster(mut groups: Vec<ClusterGroup<'_>>, budget: usize) -> Vec<Span<'_>
     groups.into_iter().flat_map(|group| group.spans).collect()
 }
 
-/// Cut a group down to `budget` columns, keeping the head of it.
+/// Cut a group to `budget` columns, keeping its head.
 fn cut_group<'a>(group: &ClusterGroup<'a>, budget: usize) -> Vec<Span<'a>> {
     let mut out: Vec<Span<'_>> = Vec::new();
     let mut used = 0usize;
@@ -144,7 +87,6 @@ fn cut_group<'a>(group: &ClusterGroup<'a>, budget: usize) -> Vec<Span<'a>> {
             used += width;
             continue;
         }
-        // This span straddles the budget: cut it, and stop.
         let remaining = budget.saturating_sub(used);
         if remaining > 0 {
             let text = crate::wrap::ellipsize_to_width(&span.content, remaining);
@@ -155,119 +97,60 @@ fn cut_group<'a>(group: &ClusterGroup<'a>, budget: usize) -> Vec<Span<'a>> {
     out
 }
 
-/// Document editor view.
-///
-/// `snapshot` is borrowed for the duration of one `render` call and is
-/// dropped with it; the widget stores no text.
+/// Document editor view; `snapshot` is borrowed per render, never stored.
 pub struct EditorWidget<'a> {
-    /// Workspace-relative path shown in the title.
     pub path: &'a str,
-    /// Active editor keymap profile (`VIM` or `HELIX`).
     pub profile: &'a str,
-    /// Inclusive 1-based changed-line ranges from the daemon projection.
-    /// Only the numeric gutter cell of covered lines is recoloured.
+    /// Inclusive 1-based changed-line ranges; only the gutter cell is recoloured.
     pub changed_lines: &'a [codegg_protocol::git::GitLineRangeDto],
-    /// 1-based line numbers that hold a daemon-reported breakpoint in this
-    /// file, as stored by the Debug panel's bounded breakpoint cache.
+    /// 1-based lines holding daemon-reported breakpoints.
     pub breakpoints: &'a [u32],
-    /// 1-based stopped execution line when the daemon reports this file as
-    /// the active stopped source path.
+    /// 1-based stopped execution line.
     pub execution_line: Option<u32>,
-    /// Controller state label.
     pub status: &'a str,
-    /// Whether `status` is a safety caveat (`EditorStatus::is_caveat`).
-    ///
-    /// A caveat outranks the informational groups, so a conflict or a lost
-    /// document is never dropped in favour of the server-state word.
+    /// Whether `status` is a safety caveat; caveats outrank informational groups.
     pub status_caveat: bool,
-    /// Surfaced error banner, if any.
     pub notice: Option<&'a str>,
-    /// Why the last find-char motion did not land, already rendered to text
-    /// by [`FindNote::label`], or `""`.
-    ///
-    /// A pre-rendered `&str` like `status` and `notice`, because the widget
-    /// holds no domain state: the disclosure belongs to the motion that
-    /// produced it, and the caller already had it in hand.
+    /// Pre-rendered last find-char failure label, or `""`.
     pub find_note: &'a str,
-    /// The count being typed, already rendered to text by
-    /// [`pending_count_label`](crate::editor::pending_count_label), or
-    /// `""` when no count is pending.
-    ///
-    /// A pre-rendered `&str` like `find_note`, and for the same reason. It
-    /// renders immediately before the armed prefix — `3g` is one gesture, read
-    /// left to right — and never in the notice slot.
+    /// Pre-rendered pending count label, or `""`; rendered before the armed prefix.
     pub count_label: &'a str,
-    /// Buffer mode.
     pub mode: EditorMode,
-    /// Which region owns keyboard input.
-    /// Whether the document owns the keyboard.
-    ///
-    /// One fact, derived from the route's `input_mode` by the caller: INS
-    /// puts the cursor in the text, NOR leaves the Helix verbs on the buffer.
-    /// The editor route has no composer; this is the buffer's own focus.
+    /// Whether the document owns the keyboard (INS focus); the editor route has no composer.
     pub buffer_focused: bool,
-    /// The armed multi-key prefix, rendered as its pending indicator.
     pub pending_prefix: EditorPrefix,
-    /// Whether the `:` command line is open.
     pub command_active: bool,
-    /// Authority root the open document is confined to. Drives the global /
-    /// project badge in the status row, so a user editing a shared agent
-    /// config can see at a glance that a `:wq` will affect every project.
+    /// Authority root the document is confined to; drives the global/project status badge.
     pub scope: codegg_protocol::document::DocumentScope,
-    /// The `:` line without its leading colon.
     pub command_line: &'a str,
-    /// Highlighted palette row index.
     pub command_selection: usize,
-    /// Whether the `/` search line is open.
     pub search_active: bool,
-    /// The `/` line without its leading slash.
     pub search_line: &'a str,
-    /// Retained match count for the current search.
     pub search_count: usize,
-    /// Whether the current search is known to be partial.
     pub search_partial: bool,
-    /// Cursor byte offset into `snapshot`.
     pub cursor_byte: usize,
-    /// Whether the attachment holds the writer lease.
     pub writable: bool,
-    /// Whether a lifecycle operation is in flight.
     pub busy: bool,
-    /// The controller replica. Borrowed, never retained.
+    /// The controller replica; borrowed, never retained.
     pub snapshot: &'a DocumentSnapshot,
-    /// Bounded diagnostics and semantic spans for this document generation.
     pub lsp: &'a crate::editor_lsp::EditorLspState,
-    /// Bounded completion popup state for this document generation.
     pub completion: &'a crate::editor_completion::EditorCompletionState,
-    /// Server-free syntax highlighting for this document generation.
-    ///
-    /// Mutated only to resolve spans for the rows this frame paints; the
-    /// LSP layer in `lsp.semantic_tokens` stays authoritative wherever the
-    /// two overlap.
+    /// Server-free syntax highlight state; LSP semantic tokens stay authoritative on overlap.
     pub highlight: &'a mut crate::editor_highlight::EditorHighlight,
-    /// Focused editor presentation, mutated only to resolve the viewport.
     pub presentation: &'a mut crate::document_session::TuiDocumentPresentation,
     pub theme: Arc<Theme>,
 }
 
-/// The `space j` picker's window: rows it will draw, at most.
-///
-/// The same bound the LSP result panel uses, so a full jumplist is a window
-/// the reader scrolls rather than a box that leaves no document on screen.
+/// `space j` picker window rows, bounded like the LSP result panel.
 const PICKER_MAX_ROWS: usize = 12;
 
-/// Columns reserved for the picker's line number.
 const PICKER_LINE_DIGITS: usize = 5;
 
-/// Bytes read from one line to label a picker row.
-///
-/// A line beyond this renders from its prefix: a picker row is a label, not
-/// the document, and a frame must not read a whole 32 KiB line per row.
+/// Bytes read per picker row; longer lines render from a prefix.
 const PICKER_ROW_BYTES: usize = 512;
 
-/// Characters of a line a picker row shows.
 const PICKER_ROW_CHARS: usize = 60;
 
-/// The inline prompt's document-flow rows, measured once.
 struct InlinePromptLayout<'a> {
     instruction_lines: Vec<&'a str>,
     height: u16,
@@ -287,7 +170,7 @@ impl<'a> InlinePromptLayout<'a> {
     }
 }
 
-/// Move only this frame's viewport window so the band fits below the cursor.
+/// Move this frame's viewport so the inline prompt band fits below the cursor.
 fn fit_inline_prompt_below_cursor(
     viewport: &mut EditorViewport,
     cursor_line: usize,
@@ -313,7 +196,6 @@ fn fit_inline_prompt_below_cursor(
 }
 
 impl EditorWidget<'_> {
-    /// Paint the editor into `area`.
     pub fn render(self, frame: &mut Frame, area: Rect) {
         self.render_with_inline_assist(frame, area, None, false);
     }
@@ -327,11 +209,7 @@ impl EditorWidget<'_> {
     ) {
         let theme = Arc::clone(&self.theme);
         let focused = self.buffer_focused;
-        // The block's top border carries **no label**. It used to carry
-        // `{path} · {mode} · {status}`, and all three moved: the path and the
-        // status to the single bottom row, the mode to that row's own badge.
-        // An empty border is the honest result — every signal the title
-        // carried is still on screen, and none of it is on screen twice.
+        // The top border carries no label; every signal lives on the single bottom row.
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(if focused { theme.primary } else { theme.border }))
@@ -368,8 +246,6 @@ impl EditorWidget<'_> {
         } else {
             None
         };
-        // After the text: the match list is a floating overlay, and an overlay
-        // painted before the document would be painted over by it.
         self.render_command_matches(frame, text_area);
         if self.presentation.jumplist.picker_open() {
             self.render_jumplist_picker(frame, text_area);
@@ -379,23 +255,11 @@ impl EditorWidget<'_> {
         self.render_command_palette(frame, text_area);
     }
 
-    /// The `space j` **jumplist picker**, in the keymap box's corner.
-    ///
-    /// Newest first, one row per recorded position: its line number and the
-    /// line's own text, so two entries on one line are still tellable apart.
-    /// The title carries the count against
-    /// [`MAX_JUMPLIST_ENTRIES`](crate::document_session::MAX_JUMPLIST_ENTRIES),
-    /// and at the bound it also says the oldest entry is dropped — the
-    /// disclosure the bound owes the reader, in the place the list is read and
-    /// where a short window cannot clip it.
-    ///
-    /// The text is read from the frame's snapshot and dropped with the
-    /// borrow: the picker holds offsets, never document bytes.
+    /// The `space j` jumplist picker, newest first, with line numbers and line text.
+    /// Bounded by `MAX_JUMPLIST_ENTRIES` and discloses the bound in its title.
     fn render_jumplist_picker(&self, frame: &mut Frame, text_area: Rect) {
         let jumplist = &self.presentation.jumplist;
         let theme = Arc::clone(&self.theme);
-        // Bounded by the panel the LSP results use, so a long history is a
-        // window rather than a box the height of the screen.
         let rows_available = text_area
             .height
             .saturating_sub(2)
@@ -407,9 +271,7 @@ impl EditorWidget<'_> {
             .cursor()
             .saturating_sub(visible.saturating_sub(1))
             .min(len.saturating_sub(visible));
-        // `(gutter, row index, line text)`: the gutter fixes the column and
-        // the row index says which entry the highlight belongs to, so a
-        // window that scrolled still marks the highlighted row.
+        // Rows are (gutter, row index, line text); the row index carries the highlight.
         let mut rows: Vec<(String, usize, String)> = Vec::with_capacity(visible);
         for index in start..start + visible {
             let Some(entry) = jumplist.row(index) else {
@@ -420,10 +282,7 @@ impl EditorWidget<'_> {
             let text = self.picker_line_text(entry.byte);
             rows.push((gutter, index, text));
         }
-        // The bound is disclosed in the **title**, not in a footer row: a
-        // short editor window clips a row off the bottom of the box, and a
-        // disclosure nobody can see is not a disclosure. The title is part of
-        // the width calculation below, so it survives at full size.
+        // Disclose the bound in the title, not a footer row that narrow windows clip.
         let title = if jumplist.at_bound() {
             format!(
                 " jumplist · {len}/{max} · oldest dropped at the bound ",
@@ -484,7 +343,6 @@ impl EditorWidget<'_> {
         );
     }
 
-    /// One picker row's text: the line the entry lands on, from its start.
     fn picker_line_text(&self, byte: usize) -> String {
         let line = crate::editor::cursor_line(self.snapshot, byte);
         let Some(start) = crate::editor::line_start(self.snapshot, line) else {
@@ -506,16 +364,7 @@ impl EditorWidget<'_> {
             .unwrap_or_default()
     }
 
-    /// The editor's single bottom row: the mode badge at left, the path or
-    /// modal input beside it, and the status cluster at right.
-    ///
-    /// The right slot is the **cluster**: the persistent signals, then the
-    /// transient disclosure, then the notice, then the armed prefix. It is
-    /// right-aligned rather than wrapped, so the row is always exactly one
-    /// row tall and the text area never changes height.
-    ///
-    /// The badge's width is reserved first. The path and cluster then share the
-    /// rest as before: a third to the path, the cluster dropping elements.
+    /// The editor's single bottom row: mode badge, modal input or path, and status cluster.
     fn render_chrome(&self, frame: &mut Frame, inner: Rect, is_generating: bool) {
         let theme = Arc::clone(&self.theme);
         let row = Rect {
@@ -533,7 +382,6 @@ impl EditorWidget<'_> {
             EditorMode::Insert => "INS",
             EditorMode::Select => "SEL",
         };
-        // The mode is the row's first fact and is never muted; `SEL` most of all.
         let mode_style = match self.mode {
             EditorMode::Normal => Style::default()
                 .fg(theme.foreground)
@@ -564,8 +412,6 @@ impl EditorWidget<'_> {
             return;
         }
 
-        // The badge is reserved before either text slot; the path and cluster
-        // keep their existing relative budget in the columns that remain.
         let content_x = row.x + badge_width as u16;
         let content_width = available.saturating_sub(badge_width);
         let (left_text, left_style) = self.chrome_input();
@@ -576,9 +422,7 @@ impl EditorWidget<'_> {
         let right_width = right.iter().map(|span| span.width()).sum::<usize>();
         let left_budget = content_width.saturating_sub(right_width + 1).max(1);
         let left_text = crate::wrap::ellipsize_to_width(&left_text, left_budget);
-        // Themed like the text area. The block paints its background first,
-        // but anything the user has typed into the composer underneath can
-        // leave the terminal's own default behind on this row.
+        // Restate the row background so an earlier terminal default does not show through.
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(left_text, left_style)))
                 .style(Style::default().bg(theme.background).fg(theme.foreground)),
@@ -603,8 +447,7 @@ impl EditorWidget<'_> {
         );
     }
 
-    /// The text following the bottom-row mode badge: the modal input line
-    /// when one is open, and the file's path when none is.
+    /// Text after the mode badge: open modal input, else the file path.
     fn chrome_input(&self) -> (String, Style) {
         let theme = Arc::clone(&self.theme);
         if self.search_active {
@@ -626,26 +469,14 @@ impl EditorWidget<'_> {
         (self.path.to_string(), Style::default().fg(theme.muted))
     }
 
-    /// The right slot of the bottom row, in the order it is read.
-    ///
-    /// The persistent signals come first because they never move: the
-    /// **modified** state, the scope the document is confined to, writable or
-    /// read-only, the LSP semantic coverage, and the "line too long" marker.
-    /// The line number and the column are gone — they restated the cursor,
-    /// which is already on screen.
+    /// Right-slot cluster in read order: persistent signals, then notice; modal input suppresses it.
     fn chrome_cluster(&self, theme: &Theme, is_generating: bool) -> Vec<ClusterGroup<'_>> {
-        // A modal line **owns** the row. The reader is looking at what they
-        // are typing, and a cluster of status beside it is a second answer to
-        // a question nobody asked — and the row is only one row tall.
+        // A modal line owns the row, so the cluster is suppressed.
         if self.search_active || self.command_active {
             return Vec::new();
         }
         let mut groups: Vec<ClusterGroup<'_>> = Vec::new();
-        // ── The persistent cluster ──────────────────────────────────────
-        // A **notice** replaces the persistent signals rather than joining
-        // them. A surfaced error ("edit queue is full") is more urgent than
-        // the dirty state, and a row that says both is a row that says
-        // neither clearly.
+        // A notice replaces the persistent signals rather than joining them.
         let notice = self.notice;
         if notice.is_none() {
             if self.busy {
@@ -657,8 +488,6 @@ impl EditorWidget<'_> {
                         .add_modifier(Modifier::BOLD),
                 ));
             }
-            // The **modified** state, moved down from the title rather than
-            // dropped: it is the only unsaved-changes signal the editor has.
             groups.push(ClusterGroup::one(
                 if self.status_caveat {
                     ClusterWeight::Caveat
@@ -679,8 +508,6 @@ impl EditorWidget<'_> {
                     Style::default().fg(theme.muted),
                 ));
             }
-            // Server readiness is a separate fact from the local document's
-            // modified state. It shares this row and its existing drop-order.
             if let Some(word) = crate::editor_lsp::editor_server_status_word(
                 self.lsp.lsp_sync,
                 self.lsp.diagnostics_status,
@@ -698,10 +525,7 @@ impl EditorWidget<'_> {
                     style,
                 ));
             }
-            // Always show which root this document is confined to. The difference
-            // is invisible in the path itself (`build.toml` reads the same at
-            // either scope) but it decides who sees the edit, so it must not be
-            // something the user has to remember.
+            // Always show the document's authority root; the path alone cannot distinguish scope.
             groups.push(ClusterGroup::one(
                 ClusterWeight::Scope,
                 format!(
@@ -720,9 +544,6 @@ impl EditorWidget<'_> {
                     "read-only — edits refused ".to_string()
                 } else if crate::commands::agent_editor::is_agent_config_path(self.path, self.scope)
                 {
-                    // In an agent file the interesting command is the one that
-                    // publishes the agent, so say so here rather than making the
-                    // user read `/help` for it.
                     format!("{} ", crate::commands::agent_editor::AGENT_EDITOR_HINT)
                 } else {
                     "writable ".to_string()
@@ -733,8 +554,7 @@ impl EditorWidget<'_> {
                     theme.warning
                 }),
             ));
-            // A truncated or partially validated semantic result is never
-            // represented as complete coverage.
+            // Partial semantic coverage is never shown as complete.
             if let Some(note) = self.lsp.semantic_coverage_note() {
                 groups.push(ClusterGroup::one(
                     ClusterWeight::Caveat,
@@ -742,10 +562,7 @@ impl EditorWidget<'_> {
                     Style::default().fg(theme.warning),
                 ));
             }
-            // A huge line under the cursor renders from its 32 KiB prefix
-            // with a `…[too long]` marker on the row itself. The chrome repeats
-            // the signal so the degradation is visible even when the row marker
-            // scrolls out of view.
+            // Repeat the truncation signal in chrome so it survives scrolling.
             if editor::line_is_truncated(
                 self.snapshot,
                 editor::cursor_line(self.snapshot, self.cursor_byte),
@@ -758,10 +575,7 @@ impl EditorWidget<'_> {
                 ));
             }
         }
-        // ── The transient disclosure ────────────────────────────────────
-        // "What did my last keystroke do?" — the find, the search, the history
-        // cursor. It is one group: a count and its "partial" marker are one
-        // answer, and half of it would say "3 matches" about a partial search.
+        // One disclosure group: count and partial marker must stay together.
         let mut disclosure: Vec<Span<'_>> = Vec::new();
         if is_generating {
             disclosure.push(Span::styled(
@@ -774,7 +588,6 @@ impl EditorWidget<'_> {
         if self.search_active || self.search_count > 0 {
             let plural = if self.search_count == 1 { "" } else { "es" };
             if self.search_line.is_empty() {
-                // A `/` with nothing typed yet is not a failed search.
                 disclosure.push(Span::styled(
                     "type to search ".to_string(),
                     Style::default().fg(theme.muted),
@@ -791,7 +604,7 @@ impl EditorWidget<'_> {
                 ));
             }
             if self.search_partial {
-                // Never let a truncated match list read as a complete one.
+                // Never let a truncated match list read as complete.
                 disclosure.push(Span::styled(
                     "· partial ".to_string(),
                     Style::default().fg(theme.warning),
@@ -809,22 +622,18 @@ impl EditorWidget<'_> {
                 Style::default().fg(theme.muted),
             ));
         } else if let Some((position, length)) = self.presentation.history_position() {
-            // A time cursor nobody can see is a rename, so the position is
-            // disclosed whenever the reader is standing somewhere other than
-            // the newest change.
+            // Disclose the history time cursor whenever it is not at the newest change.
             disclosure.push(Span::styled(
                 format!("· history {position}/{length} "),
                 Style::default().fg(theme.muted),
             ));
         } else if self.presentation.history_trimmed {
-            // The oldest undo point is being dropped to stay under the bound.
-            // Derived from the last edit, so it stops when the pruning does.
+            // Disclose when the oldest undo point is pruned by the bound.
             disclosure.push(Span::styled(
                 "· history trimmed at its bound ".to_string(),
                 Style::default().fg(theme.muted),
             ));
         } else if self.presentation.history_bound_cleared {
-            // The row explains the `u` that finds nothing.
             disclosure.push(Span::styled(
                 "· history cleared at its bound ".to_string(),
                 Style::default().fg(theme.muted),
@@ -843,10 +652,7 @@ impl EditorWidget<'_> {
                 Style::default().fg(theme.error),
             ));
         }
-        // The pending count, then the armed prefix. They are **one** gesture —
-        // `3gg` is a count and a prefix — so the count goes immediately before
-        // the prefix and carries the prefix's weight and style rather than the
-        // disclosure's: both answer "what is my next key about to do?".
+        // Count label and armed prefix are one gesture: same style, count first.
         if !self.count_label.is_empty() {
             groups.push(ClusterGroup::one(
                 ClusterWeight::Prefix,
@@ -856,9 +662,7 @@ impl EditorWidget<'_> {
                     .add_modifier(Modifier::BOLD),
             ));
         }
-        // The armed prefix is **last**: it is the one thing that must be
-        // visible at the instant the key is pressed, and the end of the row
-        // is where a reader's eye arrives after reading what came before.
+        // Armed prefix renders last so it is visible at the instant of the keypress.
         let pending = self.pending_prefix.display();
         if !pending.is_empty() {
             groups.push(ClusterGroup::one(
@@ -872,15 +676,8 @@ impl EditorWidget<'_> {
         groups
     }
 
-    /// The `:` command's fuzzy match list, floating on the row **above** the
-    /// command line.
-    ///
-    /// It is an overlay rather than an allocated row on purpose: allocating
-    /// one would change the text area's height, which changes the visible
-    /// line count, which re-resolves the viewport and can move the cursor's
-    /// screen row. The reader's first keystroke on the `:` line would then
-    /// reflow the document under them. An overlay covers one row of text
-    /// instead, and the text area's height never changes.
+    /// The `:` command's fuzzy match overlay, painted above the command line.
+    /// An overlay (not an allocated row) keeps the text area height and viewport stable.
     fn render_command_matches(&self, frame: &mut Frame, text_area: Rect) {
         if !self.command_active || text_area.height == 0 {
             return;
@@ -930,7 +727,6 @@ impl EditorWidget<'_> {
         );
     }
 
-    /// Gutter plus horizontally scrolled text for the visible slice.
     fn render_text(
         &mut self,
         frame: &mut Frame,
@@ -945,7 +741,7 @@ impl EditorWidget<'_> {
             .as_ref()
             .filter(|layout| area.height >= layout.height.saturating_add(1))
             .map_or(0, |layout| layout.height);
-        // Too little room for the band and a document row: omit it, never float it.
+        // Omit the band rather than float it when a document row and the band cannot both fit.
         let valid_region =
             region.filter(|region| self.inline_region_is_valid(region, region_applies));
         let anchor_line = valid_region.and_then(|region| {
@@ -996,7 +792,6 @@ impl EditorWidget<'_> {
         if prompt_band_height > 0
             && !fit_inline_prompt_below_cursor(&mut viewport, cursor_line, prompt_band_height)
         {
-            // A scrolled viewport can leave the cursor off-screen; omit the field.
             prompt_band_height = 0;
             viewport = editor::resolve_viewport(
                 self.presentation,
@@ -1006,7 +801,6 @@ impl EditorWidget<'_> {
             );
         }
         if visible_region_height > 0 && !region_is_visible(viewport) {
-            // The band adjustment moved the assist anchor out of view; drop it.
             visible_region_height = 0;
             viewport = editor::resolve_viewport(
                 self.presentation,
@@ -1035,24 +829,13 @@ impl EditorWidget<'_> {
             .and(valid_region)
             .map(|region| inline_region_lines(region, viewport, visible_region_height, &theme))
             .unwrap_or_default();
-        // Resolved once per frame, not per row: `selection_range` clamps and
-        // resolves lines, and doing that per row would re-walk the selection
-        // for every visible line.
+        // Resolve the selection once per frame rather than per row.
         let selection = editor::selection_ranges(self.presentation, self.snapshot);
         let gutter_style = Style::default().fg(theme.muted);
         let current_gutter = Style::default()
             .fg(theme.primary)
             .add_modifier(Modifier::BOLD);
-        // The current line is a **tint, not a highlight**. The position
-        // indicators are the cursor block and the held selection; the line
-        // itself only has to say "this one".
-        //
-        // It used to set `fg(theme.alternate_bg)` — a *background* colour
-        // used as a foreground — so on every dark theme the cursor's own
-        // line rendered near-black on near-black. Since a file opens in
-        // Normal mode, that made the one line a reader is guaranteed to be
-        // looking at the one line they could not read. A background keeps
-        // the syntax colours, which a foreground overrode.
+        // Current line is a background tint, not a foreground, so syntax colours stay readable.
         let current_style = Style::default().bg(theme.alternate_bg);
 
         let total_lines = self.snapshot.len_lines();
@@ -1060,11 +843,7 @@ impl EditorWidget<'_> {
             viewport.visible_lines as usize + prompt_band_height as usize + visible_region_height,
         );
         let mut prompt_band_top_row = None;
-        // Frame budget: content reads across all visible rows cost at
-        // most 256 KiB. Rows past the budget render as a marker without
-        // reading a single content byte, so a viewport full of huge lines
-        // stays bounded. Row byte sizes come from the cheap length check,
-        // never from a content read.
+        // Frame content-read budget: rows past it render a marker without reading bytes.
         let mut frame_remaining = editor::MAX_FRAME_SOURCE_BYTES;
         for row in 0..viewport.visible_lines as usize {
             let line_index = viewport.first_line + row;
@@ -1153,10 +932,6 @@ impl EditorWidget<'_> {
                 Style::default()
             };
             if row_bytes > frame_remaining {
-                // Frame budget exhausted: no content read for this row, just
-                // the honest marker. The banner note (cursor line) and the
-                // per-row markers on the lines that did render already say
-                // the frame is partial.
                 spans.push(Span::styled(
                     crate::editor::TRUNCATED_LINE_SUFFIX,
                     Style::default()
@@ -1184,8 +959,7 @@ impl EditorWidget<'_> {
                 lines.extend(region_lines.iter().cloned());
             }
         }
-        // An empty document still has one logical line, so `lines` is
-        // non-empty. Test the text, not the line count.
+        // An empty document still has one logical line; test text, not line count.
         if self.snapshot.is_empty() {
             lines.clear();
             prompt_band_top_row = None;
@@ -1204,11 +978,7 @@ impl EditorWidget<'_> {
             }
         }
         frame.render_widget(Clear, area);
-        // `Clear` resets every cell to the terminal's own default, so the
-        // themed background the block painted a moment ago is gone by the
-        // time the text lands. Restating it here is what actually makes the
-        // document area theme-colored rather than whatever the user's shell
-        // profile happened to leave behind.
+        // Restate the themed background after `Clear` resets cells to terminal default.
         frame.render_widget(
             Paragraph::new(lines).style(Style::default().bg(theme.background).fg(theme.foreground)),
             area,
@@ -1595,12 +1365,7 @@ impl EditorWidget<'_> {
         );
     }
 
-    /// The scrollbar, in the column the viewport already reserves for it.
-    ///
-    /// The column was always reserved — `text_columns` subtracts one, and
-    /// the field doc has always said "after the gutter and scrollbar" — and
-    /// nothing ever drew in it. The editor therefore looked like it had no
-    /// scrollbar at all, and "how far down am I" had no answer on screen.
+    /// The scrollbar in the column reserved by the viewport.
     fn render_scrollbar(&self, frame: &mut Frame, area: Rect, viewport: &EditorViewport) {
         if area.width == 0 || area.height == 0 {
             return;
@@ -1609,14 +1374,11 @@ impl EditorWidget<'_> {
         let total = self.snapshot.len_lines().max(1);
         let visible = (viewport.visible_lines as usize).max(1);
         let track = area.height as usize;
-        // The thumb is never shorter than a row, or a document that fits on
-        // screen would have no scrollbar to see at all.
+        // The thumb is at least one row so a document that fits still shows a scrollbar.
         let thumb = visible.min(total).clamp(1, track);
         let max_first = total.saturating_sub(visible);
         let first = viewport.first_line.min(max_first);
-        // `checked_div` rather than a `max_first == 0` branch: the divisor is
-        // zero exactly when the whole document fits on screen, and then the
-        // thumb belongs at the top of the track.
+        // A zero divisor means the whole document fits; thumb goes at the top.
         let offset = first
             .saturating_mul(track - thumb)
             .checked_div(max_first)
@@ -1666,11 +1428,7 @@ impl EditorWidget<'_> {
             height,
         );
         let theme = Arc::clone(&self.theme);
-        // The scroll offset is the payload's own, because one payload is a
-        // **picker** over a list longer than the panel is tall: the
-        // code-action list scrolls its window to the selected action, so
-        // `Enter` can never offer to apply a change the reader cannot see.
-        // Every other payload keeps the panel's standing behaviour.
+        // Code-action payload scrolls its own window to the selected action; others use panel scroll.
         let (title, compact, mut lines, scroll) = match panel {
             EditorLspPanel::Diagnostics => {
                 let status = match self.lsp.diagnostics_status {
@@ -1779,14 +1537,9 @@ impl EditorWidget<'_> {
             }
             EditorLspPanel::ReadResult => {
                 let mut lines = Vec::new();
-                // The title names what `Enter` does, and the two read-result
-                // kinds differ: a location opens a file, a code action opens
-                // a change review.
+                // Title states what Enter does; location opens a file, code action opens change review.
                 let mut title = " LSP result · Enter opens safe target · Esc close ";
                 let mut compact = " LSP result · Enter · Esc ";
-                // The standing scroll for the read-result panel; the
-                // code-action payload overrides it with its own window's
-                // offset.
                 let mut scroll = self.lsp.selected_index;
                 if self.lsp.read_loading {
                     lines.push(Line::from("Request in progress…"));
@@ -1804,18 +1557,13 @@ impl EditorWidget<'_> {
                         lines.push(Line::from("Language server not ready"));
                     }
                     if result.status == LspReadStatus::Ambiguous {
-                        // Not an empty result. Falling through to "No results"
-                        // would tell the user the workspace is clean at this
-                        // position, when in fact the daemon declined to
-                        // choose between two healthy servers.
+                        // Not an empty result: do not show "No results" when the daemon declined to choose a server.
                         lines.push(Line::from(
                             "Several language servers are running for this project",
                         ));
                     }
                     if result.status == LspReadStatus::Unsupported {
-                        // A live server that simply does not do this. Reporting
-                        // it as "not ready" would send the user looking for a
-                        // server that is already running and already answered.
+                        // A live server lacking the capability must not read as "not ready".
                         let capability = match result.payload.as_ref() {
                             Some(LspReadPayloadDto::UnsupportedCapability { capability }) => {
                                 capability.as_str()
@@ -1885,10 +1633,7 @@ impl EditorWidget<'_> {
                                         },
                                         entry.range.start_line + 1,
                                         entry.range.start_column + 1,
-                                        // The server's own read/write
-                                        // classification, carried rather than
-                                        // reinterpreted — the same contract
-                                        // `LspSymbolDto::kind` follows.
+                                        // Carry the server's read/write classification verbatim (same contract as LspSymbolDto::kind).
                                         match entry.kind {
                                             Some(2) => "read",
                                             Some(3) => "write",
@@ -1982,15 +1727,7 @@ impl EditorWidget<'_> {
                             if actions.is_empty() {
                                 lines.push(Line::from("No code actions at this position"));
                             } else {
-                                // The window **follows the selection**.
-                                //
-                                // A code action is a choice and the panel is
-                                // where the choice is made, so the selected
-                                // action has to be *readable*: `Enter` on an
-                                // action the reader cannot see would offer to
-                                // apply a change they did not read. The
-                                // window ends on the selected action, and the
-                                // scroll below moves the view to it.
+                                // Window follows the selection so Enter never applies an action the reader cannot see.
                                 const VISIBLE_ACTIONS: usize = 8;
                                 let selected = self.lsp.selected_index.min(actions.len() - 1);
                                 let start = selected.saturating_sub(VISIBLE_ACTIONS - 1);
@@ -2007,10 +1744,7 @@ impl EditorWidget<'_> {
                                             } else {
                                                 ""
                                             };
-                                            // The disposition is the *same*
-                                            // words `Enter` will give if the
-                                            // action turns out to be
-                                            // unappliable.
+                                            // Same disposition words Enter will report if the action is unappliable.
                                             let disposition = match crate::editor_lsp::
                                                 code_action_unavailable_reason(action)
                                             {
@@ -2040,20 +1774,10 @@ impl EditorWidget<'_> {
                                 }
                             }
                         }
-                        // Two payloads whose explanation is rendered above, next to
-                        // the status it belongs to, rather than here: semantic
-                        // tokens are a presentation overlay consumed by
-                        // `request_editor_semantic_tokens`, and an unsupported
-                        // capability already printed its own line. Explicit
-                        // arms rather than a wildcard, so a new payload cannot
-                        // slip through unrendered and print "No results".
+                        // Semantic tokens render as an overlay elsewhere; explicit arms keep new payloads from falling through to "No results".
                         Some(LspReadPayloadDto::SemanticTokens { .. }) => {}
                         Some(LspReadPayloadDto::UnsupportedCapability { .. }) => {}
-                        // Model-only by D4: the daemon serves SignatureHelp and the
-                        // lsp_read tool returns it to the model, but no TUI gesture
-                        // requests it, so this panel has nothing to render. Named
-                        // rather than folded into a wildcard so the arm stays a
-                        // decision, not a default.
+                        // SignatureHelp is model-only; no TUI gesture requests it.
                         Some(LspReadPayloadDto::SignatureHelp { .. }) => {}
                         None => {}
                     }
@@ -2077,14 +1801,8 @@ impl EditorWidget<'_> {
         frame.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), inner);
     }
 
-    /// Bounded completion popup for the read.
-    ///
-    /// Renders typed candidates and explicit non-ready states only; it never
-    /// reads document text, so it cannot paint stale content. Untrusted
-    /// server strings arrive pre-sanitized by
-    /// [`crate::editor_completion::sanitize_completion_text`] and are
-    /// rendered as literal spans. On terminals too narrow to fit, the popup
-    /// stays hidden while its keys keep working.
+    /// Bounded completion popup: renders typed candidates and explicit non-ready states only,
+    /// never reads document text; untrusted candidate strings arrive pre-sanitized.
     fn render_completion_popup(
         &self,
         frame: &mut Frame,
@@ -2234,14 +1952,7 @@ impl EditorWidget<'_> {
         frame.render_widget(Paragraph::new(lines), inner);
     }
 
-    /// The visible display-column slice of `line_index`, truncated to the
-    /// viewport width.
-    ///
-    /// Examines at most the 32 KiB prefix window
-    /// (`bounded_prefix_end`), never the whole logical line, so a
-    /// pathologically long line costs a bounded window per frame. The
-    /// truncation marker itself is added by [`Self::line_spans`]; this
-    /// returns the text window only.
+    /// Visible display-column slice of `line_index`, truncated to viewport width.
     fn line_slice(&self, line_index: usize, viewport: EditorViewport) -> String {
         let Some(start) = editor::line_start(self.snapshot, line_index) else {
             return String::new();
@@ -2271,23 +1982,9 @@ impl EditorWidget<'_> {
         out
     }
 
-    /// The bytes this row's spans are built from.
-    ///
-    /// The read is the **column window's** bytes, not the logical line's:
-    /// `(window end + 2) x 4` is the worst-case UTF-8 cost of everything up
-    /// to the window's last column, plus the character that may straddle it.
-    /// The window is counted from the line's start rather than from the
-    /// scroll column because every offset the row builds is line-relative —
-    /// the token columns, the search matches, the cell ranges — so a window
-    /// that did not begin at the line's start could not be resolved against
-    /// any of them.
-    ///
-    /// A window that is not settled within that — a run of zero-width marks,
-    /// whose bytes cost columns they do not advance — grows until it is, up
-    /// to the line's end, which is exactly the read this replaces. The
-    /// bounds are unchanged: `MAX_RENDER_LINE_BYTES` still caps one line and
-    /// `MAX_FRAME_SOURCE_BYTES` still caps the frame. What changes is that an
-    /// ordinary long line costs the columns a reader can see.
+    /// The bytes this row's spans are built from: a column window from the line start.
+    /// Bounds stay `MAX_RENDER_LINE_BYTES` and `MAX_FRAME_SOURCE_BYTES`; zero-width
+    /// marks may grow the window to the line's end.
     fn row_window(
         &self,
         start: usize,
@@ -2296,19 +1993,13 @@ impl EditorWidget<'_> {
         limit: usize,
     ) -> Option<RowWindow> {
         let head_reach = self.head_reach(start, end);
-        // The furthest byte this row can paint, so a head cell outside the
-        // window stays readable; one character of headroom covers the cell's
-        // own character.
+        // Include one character of headroom for a head cell at the window edge.
         let mut budget = start
             .saturating_add(limit.saturating_add(2).saturating_mul(4))
             .max(start.saturating_add(head_reach.map_or(0, |reach| reach.saturating_add(4))))
             .min(end);
         loop {
-            // The budget is a byte count, and a byte count that lands inside
-            // a character is not a readable range: the read ends at the last
-            // character boundary at or below it. That is one character of
-            // under-read, never a lost row — a range that splits a character
-            // is `InvalidBoundary`, which would leave the row blank.
+            // Round the budget down to a character boundary; a split range would blank the row.
             let read_end = self.boundary_at_or_before(start, budget);
             let text = self.snapshot.read_bytes(start, read_end).ok()?;
             crate::render_cost::count_editor_row_read(text.len());
@@ -2321,8 +2012,6 @@ impl EditorWidget<'_> {
                     started: window.started,
                 });
             }
-            // Not settled within the budget: double it. The number of reads is
-            // logarithmic and the bytes examined stay linear in the window.
             let grown = start
                 .saturating_add(budget.saturating_sub(start).saturating_mul(2))
                 .max(start.saturating_add(64));
@@ -2330,8 +2019,7 @@ impl EditorWidget<'_> {
         }
     }
 
-    /// The largest character boundary at or below `budget`, never below
-    /// `start`.
+    /// Largest character boundary at or below `budget`, never below `start`.
     fn boundary_at_or_before(&self, start: usize, budget: usize) -> usize {
         let mut candidate = budget.max(start);
         while candidate > start && !self.snapshot.is_byte_boundary(candidate) {
@@ -2340,13 +2028,7 @@ impl EditorWidget<'_> {
         candidate
     }
 
-    /// The furthest byte a head cell can paint on this row, relative to the
-    /// line's start, or `None` when no head is on it.
-    ///
-    /// A head is the cursor or an extra selection's head. The view can be
-    /// scrolled away from both (Helix's view mode), so a head may sit outside
-    /// the column window and still be painted: its cell is built from the
-    /// byte at its offset, so the row's read has to cover it.
+    /// Furthest byte a cursor or selection head can paint on this row (heads may lie outside the window).
     fn head_reach(&self, line_start: usize, line_end: usize) -> Option<usize> {
         std::iter::once(self.cursor_byte)
             .chain(
@@ -2360,26 +2042,8 @@ impl EditorWidget<'_> {
             .max()
     }
 
-    /// Build the styled spans for one row.
-    ///
-    /// Four layers resolve into one set of spans, in this order, each one
-    /// overriding only the fields it owns:
-    ///
-    /// 1. **Syntax** — an LSP semantic token where a language server
-    ///    supplied one, otherwise the built-in [`EditorHighlight`] scan. The
-    ///    server wins because it knows the real grammar; the scan is the
-    ///    floor that keeps files coloured on a machine with no server.
-    /// 2. **Search** — a `/` match, background only.
-    /// 3. **Selection** — a held Helix selection, background and foreground.
-    /// 4. **Diagnostic** — a Ready range, severity foreground and underline.
-    /// 5. **Cursor** — the block in Normal, the bar in Insert.
-    ///
-    /// Every background layer pins the foreground to `theme.foreground` at
-    /// the same time. A themed background with a syntax foreground chosen
-    /// for a *different* background is exactly the dark-on-dark case that
-    /// made selected and cursor-line text unreadable, so a selection that
-    /// painted only its background was not a safe compromise — it was the
-    /// same bug one layer down.
+    /// Build styled spans for one row; layers in order: syntax, search, selection,
+    /// diagnostic, cursor. Background layers also pin foreground for readability.
     fn line_spans(
         &mut self,
         line_index: usize,
@@ -2393,15 +2057,9 @@ impl EditorWidget<'_> {
             return vec![];
         };
         let end = editor::line_content_end(self.snapshot, line_index).unwrap_or(start);
-        // Bounded fallback: a line past the 32 KiB budget renders its
-        // prefix as plain text with a visible marker. Per-token spans are
-        // skipped on this path — mapping them would cost the whole line —
-        // and ordinary short lines keep their exact highlighting below.
+        // Past 32 KiB, render the prefix as plain text with a visible marker.
         if editor::bounded_prefix_end(self.snapshot, start, end) < end {
-            // A whole-row highlight: the row's bytes are unavailable in full,
-            // so a partial range would need per-byte slicing to be exact. The
-            // row is a 32 KiB marker either way; highlighting all of it says
-            // "selected" honestly and costs nothing.
+            // A truncated row is a 32 KiB marker; highlight the whole row when selected.
             let whole_line_selected = selection
                 .iter()
                 .any(|range| range.start <= start && range.end > start);
@@ -2419,9 +2077,7 @@ impl EditorWidget<'_> {
             ));
             return spans;
         }
-        // The line's own content length. The read below is the *window's*
-        // bytes, not this whole range, so anything that asks "is this at the
-        // end of the line" has to ask this rather than the read's length.
+        // line_len is the full line length, not the window read length.
         let line_len = end.saturating_sub(start);
         let limit = viewport
             .column
@@ -2430,23 +2086,14 @@ impl EditorWidget<'_> {
             return vec![];
         };
         let line = window.window_bytes;
-        // Is this **row** selected?
-        //
-        // A line-mode selection is a row-level fact, and the byte range of an
-        // empty line is a single terminator byte the row has no cell for. So
-        // the range alone cannot say "this row is selected", and `x` on an
-        // empty line highlighted nothing at all.
+        // Selection membership is row-level: an empty line's byte range has no cell.
         let row_selected = self.presentation.selections.iter().any(|selection| {
             editor::line_selection_covers_line(self.snapshot, selection, line_index)
         });
         if !window.started && viewport.column > 0 {
-            // Nothing on the row reaches the scrolled-to column.
             return vec![Span::styled(String::new(), base)];
         }
-        // A row whose characters are all zero-width — an empty line, or one
-        // of only combining marks — never "starts", and is drawn whole. That
-        // is the one case the walk cannot settle, and it is why the read for
-        // such a row is the line rather than the window.
+        // Zero-width-only rows are drawn whole, so their read is the line, not the window.
         let (visible_start, visible_end) = if window.started {
             (window.start, window.end)
         } else {
@@ -2475,28 +2122,15 @@ impl EditorWidget<'_> {
             boundaries.push(range.start);
             boundaries.push(range.end);
         }
-        // Foreground sources, in priority order: an LSP semantic token
-        // first, the built-in scan second. `find` takes the first covering
-        // range, so a server that knows the grammar overrides the scan
-        // wherever the two agree, and the scan fills in everything the
-        // server said nothing about.
+        // Foreground priority: LSP semantic token first, built-in scan second.
         let mut syntax_ranges: Vec<(std::ops::Range<usize>, Style)> = Vec::new();
-        // The row's tokens are one ascending run of a vector the language
-        // server sorted by `(line, character)`, so a partition point finds
-        // the run's first token in `O(log tokens)` and the walk stops at the
-        // run's end. The linear filter this replaces visited **every** token
-        // in the document for every visible row.
+        // Row tokens form an ascending run; partition finds the start in O(log tokens).
         let mut token_scan_steps = 0u64;
         let mut token_cursor = self.lsp.semantic_tokens.partition_point(|token| {
             token_scan_steps += 1;
             (token.line as usize) < line_index
         });
-        // The row read a **prefix** of its line, so a token whose end lies
-        // past those bytes has no byte offset to map to. That is not a
-        // malformed token: it is a token that runs past the window, and its
-        // clipped end is the window's end either way. Distinguishing the two
-        // needs the read's length in UTF-16 units, which only a row that
-        // actually carries tokens pays for.
+        // A token past the read prefix clips to the window end, not a malformed token.
         let read_units: usize = match self.lsp.semantic_tokens.get(token_cursor) {
             Some(token) if token.line as usize == line_index => {
                 line.chars().map(char::len_utf16).sum()
@@ -2509,10 +2143,7 @@ impl EditorWidget<'_> {
             }
             token_scan_steps += 1;
             token_cursor += 1;
-            // Well-formed unknown token types render plain (`base`) while
-            // valid neighbors keep their theme styles. This is what stops
-            // one legitimate `variable`/`parameter`/`property` span from
-            // erasing every other highlight on the line.
+            // Unknown token types render plain without erasing neighboring valid spans.
             let Some(style) = token_style(&self.theme, &token.token_type) else {
                 continue;
             };
@@ -2524,13 +2155,9 @@ impl EditorWidget<'_> {
             };
             let token_end = match utf16_column_to_byte(&line, token_end) {
                 Some(end) => end,
-                // Past the read: the token continues beyond the drawn window,
-                // so the clipped range ends where the window does.
                 None if usize::try_from(token_end).is_ok_and(|column| column > read_units) => {
                     line.len()
                 }
-                // A column inside the read that still has no byte offset is a
-                // token whose end splits a surrogate pair: dropped, as before.
                 None => continue,
             };
             let range = token_start.max(visible_start)..token_end.min(visible_end);
@@ -2541,15 +2168,8 @@ impl EditorWidget<'_> {
             }
         }
         crate::render_cost::count_editor_token_scan_steps(token_scan_steps);
-        // Where the server's run ends and the scan's begins. The two runs
-        // are separate on purpose: the server outranks the scan wherever
-        // both cover a segment, so the priority is the run's order and not
-        // the ranges' byte order. A segment that an LSP range *covers* takes
-        // the server's style even when a scan range starts earlier, which is
-        // what a pointer over a single merged, byte-sorted list would lose.
+        // Keep LSP and scan runs separate: LSP outranks scan wherever it covers a segment.
         let lsp_ranges = syntax_ranges.len();
-        // Server-free layer. A no-op when a server is supplying tokens for
-        // this line, and the only colouring there is when one is not.
         for span in self.highlight.spans_for_line(
             self.snapshot,
             self.path,
@@ -2563,11 +2183,7 @@ impl EditorWidget<'_> {
                 syntax_ranges.push((range, Style::default().fg(span.color)));
             }
         }
-        // `/` matches, clipped to this row. Match spans ascend and do not
-        // overlap, so a partition point finds the first one inside the line
-        // in O(log n) rather than walking every retained match for every
-        // visible row. Each span carries its own extent, so a wildcard match
-        // is painted exactly as wide as the text it covered.
+        // Match spans ascend and do not overlap; partition finds the row's first match.
         let search_ranges = {
             if self.presentation.search_line.is_empty() {
                 Vec::new()
@@ -2602,10 +2218,7 @@ impl EditorWidget<'_> {
             boundaries.push(range.start);
             boundaries.push(range.end);
         }
-        // Every selection head on this row, primary and extras alike. They
-        // have to exist even when a head sits past the last character —
-        // otherwise "the cursor is at the end of the line" is the one
-        // position a reader cannot see.
+        // Include heads past the last character; the end-of-line cursor must stay visible.
         let head_cells = self.head_cells(
             start,
             &line,
@@ -2623,9 +2236,7 @@ impl EditorWidget<'_> {
         let extra_head_style = self.extra_head_style();
         boundaries.sort_unstable();
         boundaries.dedup();
-        // Both runs and the segments are ascending, so each run needs one
-        // cursor for the whole row. `find` from index 0 for every segment
-        // was `segments x ranges` on a dense line.
+        // Each run and segments ascend; one cursor per run avoids quadratic scans.
         let mut lsp_cursor = 0usize;
         let mut scan_cursor = lsp_ranges;
         let mut spans: Vec<Span<'static>> = boundaries
@@ -2635,9 +2246,7 @@ impl EditorWidget<'_> {
                 if range.start == range.end {
                     return None;
                 }
-                // The only byte range that legitimately misses the line is a
-                // head's virtual cell past its end; it renders as one space
-                // rather than disappearing.
+                // Only a virtual head cell past line end misses the slice; render a space.
                 let text = match line.get(range.clone()) {
                     Some(text) => text.to_string(),
                     None if head_cells.iter().any(|(from, _, _)| *from == range.start) => {
@@ -2658,11 +2267,7 @@ impl EditorWidget<'_> {
                             None => base,
                         },
                     };
-                // Absolute offsets back to line-relative, then clipped to the
-                // segment so a selection boundary can only colour part of it.
-                // Membership is over the whole **set**: a byte inside any
-                // member is selected, which is what makes two separate
-                // highlighted regions read as two selections.
+                // Selection membership is over the whole set of selections, clipped per segment.
                 let selected = row_selected
                     || selection.iter().any(|member| {
                         let from = member.start.saturating_sub(start);
@@ -2711,19 +2316,8 @@ impl EditorWidget<'_> {
                 } else {
                     style
                 };
-                // Heads are painted last so nothing can bury them: a
-                // selection or a search hit that happened to cover a
-                // cursor's own cell must not make the position unreadable.
-                //
-                // Each *patches* rather than replaces. Replacing dropped the
-                // base outright, and since the Insert caret only carries a
-                // foreground and a modifier, that punched an untinted
-                // one-cell hole in the current line — the caret cell was the
-                // one cell on the row that did not belong to the row.
-                //
-                // The primary wins over an extra head sharing its cell: it is
-                // the one the keyboard is on, so it is the one that must stay
-                // readable.
+                // Heads paint last so nothing covers them; they patch rather than replace,
+                // and the primary head wins over an extra sharing its cell.
                 let at_primary = head_cells
                     .iter()
                     .any(|(from, _, is_primary)| *is_primary && *from == range.start);
@@ -2741,10 +2335,7 @@ impl EditorWidget<'_> {
             })
             .collect();
         if row_selected {
-            // The **whole row** is selected, not just the text on it. The
-            // selection background runs to the end of the text area, so an
-            // empty line — which has no text at all — is still visibly
-            // selected rather than looking untouched.
+            // A whole-row selection paints to the end of the text area, including empty lines.
             let painted: usize = spans.iter().map(|span| span.width()).sum();
             let filler = (viewport.text_columns as usize).saturating_sub(painted);
             if filler > 0 {
@@ -2761,15 +2352,7 @@ impl EditorWidget<'_> {
         spans
     }
 
-    /// The cell a byte offset occupies on this row, as a line-relative byte
-    /// range, or `None` when the offset is scrolled out of the horizontal
-    /// window.
-    ///
-    /// A position past the last character on an otherwise fully visible row
-    /// still owns a cell: it is rendered as a single space one column past the
-    /// end of the text. That is the position a reader reaches most often — the
-    /// end of a line they are about to append to — so it is the one that must
-    /// never be invisible.
+    /// A byte offset's cell on this row, or `None` when scrolled out of the horizontal window.
     fn cell_for_offset(
         &self,
         byte: usize,
@@ -2780,10 +2363,7 @@ impl EditorWidget<'_> {
         visible_end: usize,
     ) -> Option<(usize, usize)> {
         let at = byte.saturating_sub(line_start).min(line_len);
-        // Past the last character on an otherwise fully visible row: the
-        // virtual cell. Anywhere else it means the position is simply scrolled
-        // out of the window, and inventing a cell there would paint a ghost
-        // marker somewhere the viewport has already decided not to show.
+        // Only at the end of a fully visible row is there a virtual cell past the text.
         if at == visible_end && visible_end < line_len {
             return None;
         }
@@ -2797,17 +2377,8 @@ impl EditorWidget<'_> {
         Some((at, end.max(at + 1)))
     }
 
-    /// Every selection head that lands on this row, as line-relative byte
-    /// ranges paired with whether that head **is the cursor**.
-    ///
-    /// The flag means "the keyboard is here", not "this member is primary".
-    /// Those coincide on every Helix path — `cursor_byte` *is* the primary's
-    /// head — and they come apart only when a motion moved the cursor without
-    /// consulting the selection machine, such as a goto. Painting a member
-    /// head with the cursor's reverse video in that state would put a second
-    /// block exactly where the reader reads "the keyboard is here", which is
-    /// the one thing a cursor must never do. So every head that is not the
-    /// cursor is drawn as an extra, and the cursor alone carries cursor styling.
+    /// Every selection head on this row, as line-relative byte ranges with whether it is
+    /// the cursor; only the cursor carries cursor styling.
     fn head_cells(
         &self,
         line_start: usize,
@@ -2824,8 +2395,6 @@ impl EditorWidget<'_> {
             .iter()
             .filter(|selection| {
                 editor::cursor_line(self.snapshot, selection.head.byte) == line_index
-                    // The cursor's own cell joins this partition below, so a
-                    // head that coincides with it must not be drawn twice.
                     && selection.head.byte != self.cursor_byte
             })
             .filter_map(|selection| {
@@ -2840,9 +2409,6 @@ impl EditorWidget<'_> {
                 .map(|(from, to)| (from, to, false))
             })
             .collect();
-        // The cursor's own cell joins the same partition as the heads, so it
-        // is folded in here rather than handled by a separate code path — two
-        // code paths for "which cell is marked" is how they drift apart.
         if let Some((from, to)) = self.cursor_cell(
             line_start,
             line,
@@ -2857,9 +2423,7 @@ impl EditorWidget<'_> {
         cells
     }
 
-    /// The cell the cursor occupies on this row, as a line-relative byte
-    /// range, or `None` when the cursor is on another line or scrolled out of
-    /// the horizontal window.
+    /// The cursor's cell on this row, or `None` if on another line or scrolled out.
     fn cursor_cell(
         &self,
         line_start: usize,
@@ -2883,15 +2447,7 @@ impl EditorWidget<'_> {
         )
     }
 
-    /// How an **extra** selection head paints itself.
-    ///
-    /// Distinct from both neighbours by construction. The primary cursor swaps
-    /// the theme's own foreground and background; a selected cell wears
-    /// `theme.selection` as its background. An extra head therefore takes the
-    /// accent colour as its background, which is already the "you are here"
-    /// signal the current-line gutter uses — a reader who cannot tell an extra
-    /// cursor from a highlight has no way to know how many selections they are
-    /// about to destroy with `d`.
+    /// Extra selection heads use the accent background so they read apart from selection and cursor.
     fn extra_head_style(&self) -> Style {
         Style::default()
             .fg(self.theme.background)
@@ -2899,15 +2455,7 @@ impl EditorWidget<'_> {
             .add_modifier(Modifier::BOLD)
     }
 
-    /// How the cursor paints itself.
-    ///
-    /// **Normal** is reverse video. The cursor must stay legible over
-    /// whatever the highlighter painted underneath it, and a fixed accent
-    /// background cannot promise that — a dark syntax foreground over a dark
-    /// accent is the same unreadable pairing as the selection bug, one layer
-    /// down. Swapping the theme's own foreground and background guarantees
-    /// contrast for every token color, every theme, without the renderer
-    /// having to know which of them is light.
+    /// Cursor style: reverse video in Normal mode so it stays legible over any syntax colour.
     fn cursor_style(&self) -> Style {
         if self.buffer_focused {
             Style::default()
@@ -2921,7 +2469,6 @@ impl EditorWidget<'_> {
     }
 }
 
-/// The severity precedence used for overlapping inline diagnostics.
 fn diagnostic_severity_rank(severity: u32) -> u8 {
     match severity {
         1 => 0, // error
@@ -2930,12 +2477,8 @@ fn diagnostic_severity_rank(severity: u32) -> u8 {
     }
 }
 
-/// Project the diagnostics covering one visible line slice into byte ranges.
-///
-/// `line` is the bounded prefix the row already read, always from the logical
-/// line start. Columns beyond that prefix clip only when more source bytes
-/// exist; malformed UTF-16 positions and out-of-line positions are refused.
-/// This borrows no document state beyond the caller's existing row window.
+/// Project diagnostics covering a row's bounded line prefix into byte ranges.
+/// Malformed or out-of-line UTF-16 columns are refused.
 fn diagnostic_ranges_for_line(
     path: &str,
     line_index: usize,
@@ -3004,18 +2547,7 @@ fn severity_label(severity: u32) -> &'static str {
     }
 }
 
-/// Map one LSP semantic-token class to a theme slot.
-///
-/// Returns `None` for well-formed but unstyled token types, which the caller
-/// renders as plain text (`base`) while keeping valid neighbors. Only the
-/// style mapping returns `None`; structural validation in
-/// `crate::editor_lsp::validate_semantic_tokens` never rejects a token
-/// for its type name.
-///
-/// All colors come from `Theme` so highlighting stays legible on both dark
-/// and light themes. No hardcoded ANSI colors: patching a theme slot over
-/// `base` preserves the current-line background and diagnostic gutter while
-/// changing only the foreground.
+/// Map an LSP semantic-token class to a theme slot; `None` means render plain.
 pub(crate) fn token_style(theme: &Theme, token_type: &str) -> Option<Style> {
     Some(match token_type {
         "keyword" | "modifier" => Style::default()
@@ -3143,29 +2675,17 @@ fn display_width_str(text: &str) -> usize {
 /// Where the horizontal window falls within a row's bytes.
 #[derive(Debug, Clone, Copy)]
 struct VisibleWindow {
-    /// The first byte whose character ends past the scroll column.
+    /// First byte of the first character ending past the scroll column.
     start: usize,
-    /// The exclusive end of the last byte whose character begins before the
-    /// window's end.
+    /// Exclusive end of the last character beginning before the window end.
     end: usize,
-    /// Whether the walk found a first visible character at all.
+    /// Whether a first visible character was found.
     started: bool,
-    /// Whether the walk stopped at the window's end rather than at the end of
-    /// the bytes it was given.
+    /// Whether the walk stopped at the window end rather than input end.
     settled: bool,
 }
 
-/// The visible window of `text` for a scroll at `column` ending at `limit`
-/// columns.
-///
-/// The rule is the draw's, unchanged: a character is the **start** of the
-/// window when it ends past `column`, so a wide character that straddles the
-/// left edge is kept whole, and the window's **end** is the last character
-/// that begins before `limit`, so a character that straddles the right edge
-/// is kept whole too. The only addition is the early return: once the window
-/// has started and the walk has reached `limit`, nothing later can extend
-/// it — every later character begins at or after this column — so the rest
-/// of the row is not decoded at all.
+/// Visible byte window of `text` at `column` with `limit` columns; wide chars at either edge stay whole.
 fn visible_window(text: &str, column: usize, limit: usize) -> VisibleWindow {
     let mut display = 0usize;
     let mut visible_start = text.len();
@@ -3199,33 +2719,19 @@ fn visible_window(text: &str, column: usize, limit: usize) -> VisibleWindow {
     }
 }
 
-/// The bytes one row needs, and where the visible window falls inside them.
-///
-/// A value, not state: it is built by [`EditorWidget::row_window`] and dropped
-/// with the spans that were drawn from it, so it never outlives the row that
-/// asked. Its `window_bytes` is that row's read — bounded by
-/// `MAX_RENDER_LINE_BYTES` and, on an ordinary line, by the drawn columns —
-/// and it is the same `String` the row builder used to hold anonymously.
+/// One row's bounded read and its visible window; built and dropped per row.
 struct RowWindow {
-    /// The line's bytes from its start. Ends at the window's end, or further
-    /// when the row paints a head cell past the window.
+    /// Line bytes from line start to window end (or further to cover a head cell).
     window_bytes: String,
-    /// The visible window, relative to the line's start.
+    /// Visible window start offset from line start.
     start: usize,
-    /// The visible window's exclusive end, relative to the line's start.
+    /// Visible window exclusive end offset from line start.
     end: usize,
-    /// Whether the walk found a first visible character.
+    /// Whether a visible character was found.
     started: bool,
 }
 
-/// The style of the first range in `ranges[*cursor..end]` that covers
-/// `segment`, advancing `cursor` past the ranges that end before it.
-///
-/// The ranges of one run ascend and the row's segments ascend, so one cursor
-/// per run finds every segment's covering range in a single sweep: a range
-/// that ends at or before this segment's start cannot cover a later segment
-/// either, which is what makes discarding it safe. The call is the `find` it
-/// replaces, without the rescan from index 0.
+/// Style of the first range in `ranges[*cursor..end]` covering `segment`, advancing `cursor`.
 fn covering_style(
     ranges: &[(std::ops::Range<usize>, Style)],
     cursor: &mut usize,
@@ -3245,13 +2751,7 @@ fn covering_style(
     (range.start <= segment.start && range.end >= segment.end).then_some(*style)
 }
 
-/// What the panel says will happen to the change.
-///
-/// A preview that carries a candidate is **ready to apply**: the review is
-/// open on it, and the review is where the user decides. A preview without
-/// one is still a preview — and a *truncated* preview says so, because a
-/// partial change is not the change that was previewed, and offering it as
-/// applicable would be a lie.
+/// What the panel says will happen to the change; a truncated preview is never applicable.
 fn preview_disposition(truncated: bool, has_candidate: bool) -> &'static str {
     if has_candidate {
         "ready to apply"
@@ -3355,9 +2855,6 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    /// Widget chrome that varies per test. The snapshot and presentation
-    /// are supplied separately so each test can vary either without
-    /// duplicating the terminal plumbing.
     struct Options<'a> {
         status: &'a str,
         notice: Option<&'a str>,
@@ -3374,34 +2871,20 @@ mod tests {
         search_line: &'a str,
         search_count: usize,
         search_partial: bool,
-        /// The held selection **set**, for tests that need the renderer's
-        /// third background layer — or its extra head markers — painted.
         selections: Vec<crate::helix_selection::Selection<editor::EditorPoint>>,
-        /// Retained `/` match spans, for the search highlight layer.
         search_matches: Vec<std::ops::Range<usize>>,
-        /// The history position `(applied, retained)`, and whether the last
-        /// prune cleared it.
+        /// History position `(applied, retained)` and whether the last prune cleared it.
         history: (usize, usize),
         history_cleared: bool,
         writable: bool,
         busy: bool,
         scope: codegg_protocol::document::DocumentScope,
-        /// The LSP state the widget renders.
-        ///
-        /// Owned rather than borrowed so a test can seed a **panel** — the
-        /// read results the widget draws — without reaching into the
-        /// widget's own fields.
+        /// Owned LSP state so tests can seed panels through its public API.
         lsp: crate::editor_lsp::EditorLspState,
-        /// The jumplist the widget renders, with its picker state.
-        ///
-        /// Owned for the same reason `lsp` is: a test seeds the store through
-        /// its real API rather than hand-setting a private field.
+        /// Owned jumplist so tests seed it through its public API.
         jumplist: crate::document_session::Jumplist,
-        /// Daemon-reported changed line ranges for the rendered path.
         changed_lines: &'a [codegg_protocol::git::GitLineRangeDto],
-        /// 1-based daemon-reported breakpoint lines for the rendered path.
         breakpoints: &'a [u32],
-        /// 1-based stopped execution line for the rendered path.
         execution_line: Option<u32>,
     }
 
@@ -3437,13 +2920,7 @@ mod tests {
         }
     }
 
-    /// Give the presentation a history of `length` entries and park the
-    /// cursor at `position`.
-    ///
-    /// The entries are built through the real history API, so a test that
-    /// asks for a position gets a history an ordinary editing session could
-    /// have produced — not a hand-set field that the widget would read but
-    /// nothing could have created.
+    /// Seed a real history of `length` entries and park the cursor at `position`.
     fn seed_history(
         presentation: &mut TuiDocumentPresentation,
         (position, length): (usize, usize),
@@ -3462,7 +2939,7 @@ mod tests {
         presentation.history_cursor = position.min(presentation.history.len());
     }
 
-    /// Paint one editor frame and return the rendered rows as plain text.
+    /// Paint one editor frame and return rendered rows as plain text.
     fn render(
         text: &str,
         width: u16,
@@ -3655,7 +3132,6 @@ mod tests {
             .unwrap_or_else(|| panic!("missing row {text:?}: {:?}", lines_of(buffer)))
     }
 
-    /// The rendered rows of a painted frame, as plain text.
     fn lines_of(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
         (0..buffer.area.height)
             .map(|y| {
@@ -3670,12 +3146,7 @@ mod tests {
         render(text, width, height, cursor, defaults()).join("\n")
     }
 
-    /// Paint one frame and hand back the raw buffer, so a test can assert on
-    /// colors rather than on glyphs.
-    ///
-    /// Every readability bug this file's tests cover was invisible to
-    /// `paint`: dark-on-dark text renders exactly like readable text, because
-    /// the *glyphs* are right and only the colors are wrong.
+    /// Paint one frame into its raw buffer so tests can assert on colors.
     fn render_buffer(
         text: &str,
         width: u16,
@@ -3738,8 +3209,7 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
-    /// Relative luminance of a color, used to assert a pairing is *readable*
-    /// rather than asserting which specific color was chosen.
+    /// Relative luminance for asserting readable contrast rather than exact colors.
     fn luminance(color: ratatui::style::Color) -> f32 {
         let (r, g, b) = match color {
             ratatui::style::Color::Rgb(r, g, b) => (r, g, b),
@@ -3749,7 +3219,6 @@ mod tests {
         (0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)) / 255.0
     }
 
-    /// The colors and modifiers a body cell was painted with.
     #[derive(Debug, Clone, Copy)]
     struct CellStyle {
         fg: ratatui::style::Color,
@@ -3757,7 +3226,6 @@ mod tests {
         modifier: Modifier,
     }
 
-    /// The painted style of a body cell.
     fn body_style(buffer: &ratatui::buffer::Buffer, row: u16, column: u16) -> CellStyle {
         let cell = &buffer[(4 + column, row + 1)];
         CellStyle {
@@ -3767,19 +3235,12 @@ mod tests {
         }
     }
 
-    /// Buffer row of the editor's single chrome row: the path and the status
-    /// cluster, or the `:` / `/` line while one is open.
+    /// Buffer row of the editor's single chrome row.
     const fn banner_row(height: u16) -> u16 {
         height - 2
     }
 
-    /// Every painted body cell, in reading order.
-    ///
-    /// Tests that care about *a* cell rather than a specific one use this
-    /// instead of hardcoding `(x, y)`: the gutter width, the block border,
-    /// and the chrome rows are all things the layout can move, and a test
-    /// pinned to a literal coordinate then fails on the layout rather than on
-    /// the behavior it was written to pin.
+    /// Every painted body cell in reading order; avoids pinning layout coordinates.
     fn body_cells(buffer: &ratatui::buffer::Buffer, height: u16) -> Vec<CellStyle> {
         let mut cells = Vec::new();
         for y in 1..height.saturating_sub(2) {
@@ -3795,18 +3256,14 @@ mod tests {
         cells
     }
 
-    /// Left edge of the text columns: the block's inner edge plus the
-    /// 3-column line-number gutter.
+    /// Left edge of text columns: block inner edge plus the 3-column gutter.
     const TEXT_X: u16 = 4;
 
-    /// Buffer row of the editor's chrome row. There is **one**: the line
-    /// number and the column are gone, and the search match count rides on
-    /// the cluster with everything else.
+    /// Buffer row of the editor's single chrome row.
     const fn readout_row(height: u16) -> u16 {
         height - 2
     }
 
-    /// A held selection covering `byte_range`, as the renderer resolves it.
     fn selection_over(
         snapshot: &codegg_document::DocumentSnapshot,
         byte_range: std::ops::Range<usize>,
@@ -3825,12 +3282,7 @@ mod tests {
         }
     }
 
-    /// A held **line** selection over `line_index`, as the renderer resolves
-    /// it.
-    ///
-    /// The line selection is a row-level fact: an empty line's byte range is
-    /// a single terminator byte the row has no cell for, so the renderer
-    /// cannot learn "this row is selected" from the range alone.
+    /// A held line selection over `line_index`; row-level, so empty lines work.
     fn line_selection_over(
         snapshot: &codegg_document::DocumentSnapshot,
         line_index: usize,
@@ -3850,17 +3302,11 @@ mod tests {
         }
     }
 
-    /// `x` on an **empty** line has to look selected.
-    ///
-    /// An empty line has no bytes to tint, so a renderer that resolves
-    /// "selected" from the byte range paints nothing at all: the reader
-    /// presses `x` on a blank line and the line does not change. The row
-    /// question — "is this **row** selected?" — is a different question from
-    /// the byte question, and it is the one that decides what the reader sees.
+    /// `x` on an empty line must still look selected; a byte-range-only renderer
+    /// paints nothing for a blank line.
     #[test]
     fn a_line_selection_paints_an_empty_row_across_its_whole_width() {
         let theme = Theme::default();
-        // Line 1 is empty: "alpha", "", "beta".
         let snapshot = DocumentBuffer::new("alpha\n\nbeta").snapshot();
         let buffer = render_buffer(
             "alpha\n\nbeta",
@@ -3873,8 +3319,6 @@ mod tests {
                 ..defaults()
             },
         );
-        // The selection background runs to the end of the text area, so the
-        // blank row reads as selected instead of untouched.
         let row = 1;
         let painted = (0..20)
             .map(|column| body_style(&buffer, row, column))
@@ -3885,7 +3329,6 @@ mod tests {
             "the empty row must carry the selection background across its \
              width, got {painted} tinted cells: {buffer:?}"
         );
-        // And the line above it — not selected — must not be tinted.
         let untouched = (0..5)
             .map(|column| body_style(&buffer, 0, column))
             .filter(|style| style.bg == theme.selection)
@@ -3896,8 +3339,6 @@ mod tests {
         );
     }
 
-    /// The row-level question must not leak into the byte-level one: a
-    /// character selection still highlights only the bytes it covers.
     #[test]
     fn a_character_selection_still_highlights_only_its_bytes() {
         let theme = Theme::default();
@@ -3928,16 +3369,10 @@ mod tests {
     fn every_members_highlight_is_painted_not_just_the_primarys() {
         let theme = Theme::default();
         let snapshot = DocumentBuffer::new("alpha beta gamma").snapshot();
-        // Two disjoint members, with the cursor parked on the *primary*'s
-        // head — the case where a renderer that still resolved one range would
-        // tint exactly one of the two.
         let buffer = render_buffer(
             "alpha beta gamma",
             30,
             8,
-            // Parked on the space at byte 5: a cursor is painted last, so
-            // parking it on byte 0 would have asserted the cursor's own style
-            // and passed for the wrong reason.
             5,
             Options {
                 buffer_focused: false,
@@ -3948,7 +3383,6 @@ mod tests {
                 ..defaults()
             },
         );
-        // Text byte N is body column N; the gutter is not counted.
         assert_eq!(
             body_style(&buffer, 0, 0).bg,
             theme.selection,
@@ -3985,7 +3419,6 @@ mod tests {
             },
         );
         let cursor = body_style(&buffer, 0, 0);
-        // Byte 10 is the space after "beta" — the extra member's head.
         let head = body_style(&buffer, 0, 10);
         assert_eq!(cursor.bg, theme.foreground, "the cursor is reverse video");
         assert_eq!(
@@ -4316,10 +3749,7 @@ mod tests {
 
     #[test]
     fn a_read_only_attachment_says_so() {
-        // Wide enough for the whole readout row. The scope badge sits before
-        // the advisory on purpose: on a narrow box the badge and the cursor
-        // position survive truncation while the trailing hint is what gets
-        // cut, because the badge is the safety-relevant half.
+        // Scope badge sits before the advisory so it survives narrow truncation.
         let joined = render(
             "content",
             60,
@@ -4336,10 +3766,7 @@ mod tests {
         assert!(joined.contains("edits refused"), "{joined}");
     }
 
-    /// The scope badge is the only thing on screen that tells a user whether
-    /// `:wq` reaches this project or every project on the machine, and the
-    /// path reads identically at either scope. It must therefore always be
-    /// rendered, and it must change with the scope.
+    /// The scope badge is always rendered and changes with the scope.
     #[test]
     fn the_status_row_always_names_the_authority_root() {
         for (scope, expected) in [
@@ -4367,8 +3794,6 @@ mod tests {
                 joined.contains(expected),
                 "{scope:?} must show {expected}:\n{joined}"
             );
-            // And never the other one — a badge that always rendered both
-            // would carry no information.
             let other = if expected == "[project]" {
                 "[global]"
             } else {
@@ -4381,14 +3806,8 @@ mod tests {
         }
     }
 
-    /// The editor's single chrome row: the mode badge and path on the left,
-    /// the status cluster on the right.
-    ///
-    /// It is the **last** row of the block, so the assertion does not depend
-    /// on the chrome height or on where the block's borders are.
+    /// The chrome row's text: the row inside the bottom border.
     fn banner(lines: &[String]) -> String {
-        // The last rendered line is the block's **bottom border**; the
-        // chrome row is the one inside it.
         lines.iter().rev().nth(1).cloned().unwrap_or_default()
     }
 
@@ -4478,8 +3897,7 @@ mod tests {
         assert_eq!(normal_badge.fg, theme.foreground);
         assert!(normal_badge.modifier.contains(Modifier::BOLD));
 
-        // The badge describes the buffer's mode, not which surface has the
-        // keyboard: a dialog can take the keyboard without changing the mode.
+        // The badge shows buffer mode, not keyboard focus; a dialog can take focus without changing mode.
         let unfocused = render_buffer(
             "content",
             60,
@@ -4549,14 +3967,7 @@ mod tests {
         assert!(banner.contains("synced"), "{banner}");
     }
 
-    /// The two "the cursor did not move" reasons must be distinguishable on
-    /// screen, and neither may appear when the find landed.
-    ///
-    /// They are one cursor position and two completely different facts, so a
-    /// user told nothing has to guess between "that character is not ahead of
-    /// you" and "I stopped looking". The common case — a find that worked —
-    /// has to stay silent, or every ordinary keystroke would leave debris on
-    /// the row.
+    /// The two "cursor did not move" reasons must be distinct on screen and silent when find lands.
     #[test]
     fn the_find_disclosure_distinguishes_absent_from_bounded_and_is_silent_on_success() {
         let cases = [
@@ -4594,17 +4005,13 @@ mod tests {
             );
         }
 
-        // The two never render identically — that is the whole point.
         assert_ne!(
             FindNote::Absent('z').label(),
             FindNote::Bounded('z').label()
         );
     }
 
-    /// An armed `f` and the disclosure share one row, in that order: the
-    /// indicator answers "what is waiting", the note answers "what happened
-    /// last", and conflating them would leave the user unable to tell which
-    /// is which.
+    /// Armed `f` and the disclosure share one row, indicator first.
     #[test]
     fn the_find_disclosure_and_the_pending_prefix_share_the_banner_row() {
         let lines = render(
@@ -4619,8 +4026,6 @@ mod tests {
             },
         );
         let row = banner(&lines);
-        // The bordered row is padded out to the pane width, so the banner
-        // text ends *before* a run of spaces and the right-hand border.
         let text = row.trim_end().trim_end_matches('│').trim_end();
         assert!(
             text.ends_with(" f"),
@@ -4635,9 +4040,7 @@ mod tests {
         );
     }
 
-    /// The modal lines own the banner while they are open, and suppress the
-    /// note — a disclosure about a find that happened before them would read
-    /// as an answer to the question the line is asking.
+    /// Modal lines own the banner and suppress the note.
     #[test]
     fn an_open_modal_line_suppresses_the_find_disclosure() {
         let note = FindNote::Absent('z').label();
@@ -4780,14 +4183,11 @@ mod tests {
         assert!(lines.iter().any(|line| line.contains("line0")));
     }
 
-    // ── Huge-line degradation ─────────────────────────────────────────
-
     fn mib_of_x(megabytes: usize) -> String {
         "x".repeat(megabytes * 1024 * 1024)
     }
 
-    /// Frame input cost for `text` the way the renderer accounts it: the
-    /// deterministic budget from `measure_frame_cost`, not wall-clock time.
+    /// Deterministic frame input cost for `text`, matching `measure_frame_cost`.
     fn frame_cost(text: &str, first_line: usize, visible_lines: usize) -> crate::editor::FrameCost {
         let snapshot = DocumentBuffer::new(text).snapshot();
         crate::editor::measure_frame_cost(&snapshot, first_line, visible_lines)
@@ -4804,7 +4204,6 @@ mod tests {
         );
         assert_eq!(cost.truncated_lines, 1);
 
-        // Cursor at the start: the prefix is visible and honestly marked.
         let joined = paint(&text, 80, 24, 0);
         assert!(
             joined.contains("too long"),
@@ -4825,9 +4224,6 @@ mod tests {
         let cost = frame_cost(&text, 0, 24);
         assert!(cost.total_bytes <= crate::editor::MAX_FRAME_SOURCE_BYTES);
 
-        // The cursor byte is past the render window; the frame must still
-        // render within budget and say the line is truncated rather than
-        // silently showing a prefix as the whole line.
         let joined = paint(&text, 80, 24, cursor);
         assert!(
             joined.contains("too long"),
@@ -4859,7 +4255,6 @@ mod tests {
             "30 huge lines must cost at most 256 KiB, got {}",
             cost.total_bytes
         );
-        // Rendering must not panic and must mark the frame partial.
         let joined = paint(&text, 80, 24, 0);
         assert!(
             joined.contains("too long"),
@@ -4878,8 +4273,6 @@ mod tests {
 
     #[test]
     fn tabs_and_wide_unicode_inside_the_budget_render_exactly() {
-        // Inside the budget nothing changes: tabs, wide CJK, and combining
-        // marks render with the same widths as before the change.
         let text = "a\tb汉e\u{301}f";
         let joined = paint(text, 40, 8, 0);
         assert!(joined.contains('a'), "{joined}");
@@ -4913,10 +4306,6 @@ mod tests {
 
     #[test]
     fn the_title_carries_nothing() {
-        // The title used to spell out NORMAL/INSERT *and* add
-        // `[composer]`/`[buffer]`, so the editor carried a second way of
-        // naming the same fact — and `[composer]` named an axis that no
-        // longer exists.
         let joined = render("content", 60, 8, 0, defaults()).join("\n");
         let title = joined.lines().next().unwrap_or_default();
         assert!(!title.contains("NOR"), "{title}");
@@ -4943,18 +4332,8 @@ mod tests {
         assert!(joined.contains("working"), "{joined}");
     }
 
-    /// The chrome row's **armed prefix indicator**, read back from the frame.
-    ///
-    /// The armed prefix is the only thing the chrome row paints in the
-    /// primary + bold style, so this is the indicator itself rather than a
-    /// guess at it from the row's text.
-    ///
-    /// A text-level guess cannot work here. The row carries the scope badge
-    /// (`[project]`) and the writable marker, and a substring search for the
-    /// indicator's glyph finds *those* instead of the indicator: `[` is in the
-    /// badge, `t` is in "project" and in "writable", `m` is in "read-only —
-    /// edits refused". The check that matters is "is a prefix armed?", and only
-    /// the style can answer it.
+    /// The chrome row's armed prefix indicator (the only primary+bold styled text).
+    /// Text search cannot identify it because badge and status share its glyphs.
     fn armed_indicator(buffer: &ratatui::buffer::Buffer, height: u16) -> String {
         let theme = Theme::default();
         let row = banner_row(height);
@@ -4974,14 +4353,7 @@ mod tests {
         text.trim().to_string()
     }
 
-    /// Every armed prefix puts something different on screen, and an idle editor
-    /// has no pending-prefix indicator.
-    ///
-    /// The distinctness is the point, not the presence: an indicator that rendered
-    /// every prefix identically would let a user believe they had armed a grammar
-    /// they had not. `space` is here because it was the one pending state with no
-    /// indicator at all — the baseline's `bool` had nowhere to render
-    /// to — and `space y` is the gesture that made that visible.
+    /// Every armed prefix renders distinctly; an idle editor has no pending indicator.
     #[test]
     fn every_pending_prefix_renders_distinctly_and_idle_has_no_prefix_indicator() {
         let mut seen: Vec<(EditorPrefix, String)> = Vec::new();
@@ -4995,11 +4367,6 @@ mod tests {
             EditorPrefix::FindPrevious,
             EditorPrefix::FindTillNext,
             EditorPrefix::FindTillPrevious,
-            // The `m` grammar's two levels. Both are here because the `m`
-            // level is the one pending state whose *second* level is a
-            // different state again: a reader who armed `m` and then `m r`
-            // has to be able to see which half they are in, and the two
-            // halves must not render alike.
             EditorPrefix::Match,
             EditorPrefix::MatchArg(editor::MatchArg::SurroundAdd),
             EditorPrefix::MatchArg(editor::MatchArg::SurroundDelete),
@@ -5111,8 +4478,6 @@ mod tests {
             })
             .collect()
     }
-
-    // ── Completion popup rendering ────────────────────────────────────
 
     use codegg_protocol::lsp::{
         LspCompletionApplicabilityDto, LspCompletionCandidateDto, LspCompletionEditDto,
@@ -5424,8 +4789,6 @@ mod tests {
             false,
             false,
         );
-        // 1x1 and narrow frames must not panic; the keys keep working
-        // because state and rendering are independent.
         let tiny = render_with_completion("fn main() {}\n", 1, 1, &state).join("\n");
         assert!(!tiny.contains("println!"), "no room means no popup");
         let narrow = render_with_completion("fn main() {}\n", 20, 24, &state).join("\n");
@@ -5460,8 +4823,6 @@ mod tests {
 
     #[test]
     fn completion_popup_on_a_huge_line_stays_bounded() {
-        // The popup reads DTO strings only, never the snapshot, so a
-        // megabyte line cannot blow the frame budget through this path.
         let text = "x".repeat(1024 * 1024);
         let state = completion_state(
             vec![completion_candidate("println!", true)],
@@ -5491,8 +4852,6 @@ mod tests {
     #[test]
     fn token_styles_come_from_theme_slots_and_stay_legible() {
         for theme in [Theme::dark(), Theme::light()] {
-            // Every supported class maps to a theme slot, never a hardcoded
-            // ANSI color. Unknown vendor types stay plain (None).
             let supported = [
                 "keyword",
                 "string",
@@ -5521,9 +4880,6 @@ mod tests {
             assert_eq!(token_style(&theme, "vendor_custom"), None);
             assert_eq!(token_style(&theme, "totally_unknown"), None);
         }
-        // Spot-check slots: keyword uses primary bold, comment uses muted
-        // italic, string uses success. Hardcoded Yellow/Green/DarkGray would
-        // fail this on at least one theme.
         let dark = Theme::dark();
         assert_eq!(
             token_style(&dark, "keyword").unwrap().fg,
@@ -5540,9 +4896,6 @@ mod tests {
         let snapshot = DocumentBuffer::new(text).snapshot();
         let theme = Arc::new(Theme::default());
         let mut presentation = TuiDocumentPresentation::default();
-        // `let` keyword 0..3, `value` variable 4..9 (plain), `42` number
-        // 12..14. The middle span is well-formed but unstyled in the old
-        // whitelist; it must not erase its neighbors.
         let validated = crate::editor_lsp::validate_semantic_tokens(
             &snapshot,
             vec![
@@ -5552,8 +4905,6 @@ mod tests {
                 styled_token(0, 4, 5, "vendor_custom_plain"),
             ],
         );
-        // `vendor_custom_plain` overlaps `variable` and is dropped; the
-        // three distinct spans survive validation.
         assert_eq!(validated.accepted.len(), 3);
         let lsp = crate::editor_lsp::EditorLspState {
             semantic_tokens: validated.accepted,
@@ -5606,8 +4957,6 @@ mod tests {
         assert!(joined.contains("let"), "{joined}");
         assert!(joined.contains("value"), "{joined}");
         assert!(joined.contains("42"), "{joined}");
-        // At least the keyword and number spans carry a themed foreground;
-        // the plain middle does not erase them.
         let themed = spans.iter().filter(|s| s.style.fg.is_some()).count();
         assert!(
             themed >= 2,
@@ -5673,7 +5022,6 @@ mod tests {
             }],
             ..crate::editor_lsp::EditorLspState::default()
         };
-        // Cursor on line 0, viewport shows both lines.
         let joined = render_with_lsp(text, 40, 8, 0, defaults(), lsp, Theme::default()).join("\n");
         assert!(joined.contains("alpha"), "{joined}");
         assert!(
@@ -5682,13 +5030,7 @@ mod tests {
         );
     }
 
-    // ── The row's window ────────────────────────────────────────────────
-
-    /// One row's spans, built by the real `line_spans` for one viewport.
-    ///
-    /// `cursor_line` is passed explicitly so a test can exercise the row
-    /// builder's contract ("the frame resolved the cursor's line once") rather
-    /// than having the helper re-derive it.
+    /// One row's spans for a viewport, with `cursor_line` passed explicitly.
     fn row_spans(
         text: &str,
         cursor_byte: usize,
@@ -5771,7 +5113,6 @@ mod tests {
         }
     }
 
-    /// The text one row's spans draw, joined.
     fn joined(spans: &[Span<'static>]) -> String {
         spans.iter().map(|span| span.content.as_ref()).collect()
     }
@@ -5872,8 +5213,7 @@ mod tests {
         );
         assert_eq!(clipped, vec![(5..7, 2)]);
 
-        // This row only read a bounded prefix. A range extending beyond it is
-        // clipped to the already-read bytes; it never asks for the line tail.
+        // A diagnostic past a bounded row prefix clips to the bytes read.
         let partial = diagnostic_ranges_for_line(
             "src/lib.rs",
             0,
@@ -5884,7 +5224,6 @@ mod tests {
         );
         assert_eq!(partial, vec![(5..6, 2)]);
 
-        // UTF-16 column 2 lands between the surrogate units for 😀.
         let malformed = diagnostic_ranges_for_line(
             "src/lib.rs",
             0,
@@ -5922,12 +5261,7 @@ mod tests {
             .any(|span| span.style.add_modifier.contains(Modifier::UNDERLINED)));
     }
 
-    /// A row of a line far longer than the window reads and walks only the
-    /// window.
-    ///
-    /// The drawn text is the window's, and the row's read is the window's
-    /// bytes rather than the line's — the counter is the only way to tell a
-    /// bounded read from a whole one, because both draw the same 40 columns.
+    /// A row far past the window reads and walks only the window.
     #[test]
     fn a_row_reads_and_walks_only_as_far_as_its_window() {
         let text = format!("{}\n", "abcdefghij".repeat(400));
@@ -5949,18 +5283,11 @@ mod tests {
         assert_eq!(cost.editor_row_reads, 1, "one row, one read");
     }
 
-    /// A row of multi-byte characters draws its window whole.
-    ///
-    /// The window's byte budget is a count, not an offset, and a count that
-    /// lands inside a character is not a readable range at all. Reading it
-    /// anyway is refused — so a row of three-byte characters, whose 122-column
-    /// budget lands mid-character, would draw nothing rather than its columns.
+    /// Multi-byte characters are read at a character boundary, not split.
     #[test]
     fn a_multi_byte_row_draws_its_whole_window() {
         let text = format!("{}\n", "漢字テキスト".repeat(30));
         let spans = row_spans(&text, 0, 0, 0, 120, Default::default());
-        // Every character here is two columns wide, so 120 columns is ten
-        // repeats.
         assert_eq!(
             joined(&spans),
             "漢字テキスト".repeat(10),
@@ -5973,11 +5300,7 @@ mod tests {
         );
     }
 
-    /// A character that straddles the window's **end** is kept whole.
-    ///
-    /// Every character here is two columns wide, so a 5-column window ends in
-    /// the middle of the third character. Dropping it would lose a character
-    /// the reader can see most of; truncating it is not possible at all.
+    /// A wide character straddling the window end is kept whole.
     #[test]
     fn the_clip_keeps_a_character_that_straddles_its_end() {
         let text = "漢漢漢漢漢\n";
@@ -5993,7 +5316,6 @@ mod tests {
     #[test]
     fn the_clip_keeps_a_character_that_straddles_its_start() {
         let text = "漢漢漢漢漢\n";
-        // Column 3 falls inside the second character (columns 2..4).
         let spans = row_spans(text, 0, 0, 3, 4, Default::default());
         assert_eq!(
             joined(&spans),
@@ -6002,13 +5324,7 @@ mod tests {
         );
     }
 
-    /// The unstarted arms are unchanged.
-    ///
-    /// A row scrolled past its last character draws one empty span rather
-    /// than a ghost of the row's text, and an empty line with the cursor on
-    /// it draws exactly the cursor's cell — the one position a reader reaches
-    /// most often must not be invisible, which is why it is a single space
-    /// and not nothing.
+    /// Scrolled-past-end rows draw one empty span; an empty line draws only the cursor cell.
     #[test]
     fn the_unstarted_rows_draw_what_they_always_drew() {
         let scrolled = row_spans("abc\n", 0, 0, 9, 10, Default::default());
@@ -6020,11 +5336,7 @@ mod tests {
         assert_eq!(joined(&empty), " ", "drawn as one space, not nothing");
     }
 
-    /// The row's cursor cell is decided by the line the frame resolved.
-    ///
-    /// `cursor_cell` is handed the frame's one `cursor_line` rather than
-    /// re-deriving it with a rope lookup per row; a cell that recomputed it
-    /// would answer for a cursor the frame had already decided was elsewhere.
+    /// The row's cursor cell uses the frame's resolved cursor line.
     #[test]
     fn the_cursor_cell_uses_the_row_the_frame_resolved() {
         let snapshot = DocumentBuffer::new("abc\ndef\n").snapshot();
@@ -6085,15 +5397,7 @@ mod tests {
         );
     }
 
-    /// The style sweep keeps the scan's colour under a token that covers only
-    /// part of it, and the token's colour where it covers.
-    ///
-    /// This is the priority the two runs encode: a server token outranks the
-    /// scan **where it covers**, and the scan keeps everything it covers
-    /// elsewhere. A sweep that advanced a single cursor over the merged list
-    /// would drop the string's colour on the segment before the token, and
-    /// one that sorted the ranges by byte order would give the token's
-    /// segment the scan's colour instead.
+    /// A server token outranks the scan where it covers; the scan keeps the rest.
     #[test]
     fn the_style_sweep_keeps_the_scan_beside_a_partial_token() {
         let theme = Theme::default();
@@ -6101,8 +5405,6 @@ mod tests {
         let snapshot = DocumentBuffer::new(text).snapshot();
         let validated = crate::editor_lsp::validate_semantic_tokens(
             &snapshot,
-            // `cde`, inside the string literal — `"` is column 12 — so the
-            // scan covers the whole literal and the token only its middle.
             vec![styled_token(0, 15, 3, "keyword")],
         );
         assert_eq!(
@@ -6118,8 +5420,6 @@ mod tests {
         let plain = row_spans(text, 0, 0, 0, 40, Default::default());
         let spans = row_spans(text, 0, 0, 0, 40, lsp);
 
-        // Compare the colours **per character**, so the assertion does not
-        // depend on where either layer happens to split its runs.
         let colours = |spans: &[Span<'static>]| -> Vec<Option<ratatui::style::Color>> {
             spans
                 .iter()
@@ -6133,7 +5433,6 @@ mod tests {
         };
         let plain = colours(&plain);
         let tinted = colours(&spans);
-        // The row is the line's content, without its terminator.
         let content = text.trim_end_matches('\n').len();
         assert_eq!(plain.len(), content, "the fixture row is plain ASCII");
         assert_eq!(tinted.len(), plain.len(), "the token changed no characters");
@@ -6158,19 +5457,10 @@ mod tests {
         );
     }
 
-    /// A token that runs past the window colours the part of it the reader
-    /// can see.
-    ///
-    /// The row reads a **prefix** of its line, so a token whose end lies past
-    /// those bytes has no byte offset in the read to map to. Dropping it — the
-    /// obvious reading of "the column is not there" — would remove the colour
-    /// from the whole of a token that starts on screen, which is the one part
-    /// of it the reader is looking at.
+    /// A token running past the window still colours the visible part.
     #[test]
     fn a_token_running_past_the_window_colours_what_is_on_screen() {
         let theme = Theme::default();
-        // One 3,000-byte line: the window reads ~488 of it, and the token
-        // covers the first 500 columns.
         let text = format!("{}\n", "x".repeat(3_000));
         let snapshot = DocumentBuffer::new(&text).snapshot();
         let validated = crate::editor_lsp::validate_semantic_tokens(
@@ -6224,12 +5514,9 @@ mod tests {
         );
     }
 
-    // ── Cursor, readability, background ──────────────────────────────────
-
     #[test]
     fn normal_mode_draws_a_reverse_video_cursor() {
         let theme = Theme::default();
-        // The cursor sits on `b` of `beta`.
         let height = 8;
         let buffer = render_buffer(
             "alpha\nbeta\ngamma",
@@ -6242,8 +5529,6 @@ mod tests {
                 ..defaults()
             },
         );
-        // Found by the reverse-video pairing itself, so the test states the
-        // rule rather than a coordinate.
         let reversed = body_cells(&buffer, height)
             .into_iter()
             .filter(|cell| cell.fg == theme.background && cell.bg == theme.foreground)
@@ -6253,9 +5538,6 @@ mod tests {
             1,
             "exactly one cell may be reverse-video, and it is the cursor"
         );
-        // And the character under it is still legible glyph-first: reverse
-        // video is the one choice that guarantees contrast for every token
-        // color without the renderer knowing which of them is light.
         let cursor_symbol = &buffer[(TEXT_X, 1 + 1)];
         assert_eq!(cursor_symbol.symbol(), "b");
     }
@@ -6275,10 +5557,6 @@ mod tests {
                 ..defaults()
             },
         );
-        // Self-locating: find the bar by the marker that *defines* it rather
-        // than by a hardcoded cell. The point is that exactly one such cell
-        // exists, and that its background is the current-line tint — a block
-        // would be the theme foreground.
         let bars = body_cells(&buffer, height)
             .into_iter()
             .filter(|cell| cell.modifier.contains(Modifier::UNDERLINED))
@@ -6297,8 +5575,6 @@ mod tests {
     #[test]
     fn a_cursor_at_the_end_of_a_line_is_still_visible() {
         let theme = Theme::default();
-        // Offset 5 is one past `alpha` — the position a reader reaches most
-        // often and the one that must never be invisible.
         let buffer = render_buffer(
             "alpha\nbeta",
             30,
@@ -6319,7 +5595,6 @@ mod tests {
     fn the_cursor_line_is_readable_on_a_dark_theme() {
         let theme = Theme::default();
         let buffer = render_buffer("alpha\nbeta", 30, 8, 0, defaults());
-        // Body row 0 is the cursor's own line; column 1 is not the cursor.
         let style = body_style(&buffer, 0, 1);
         let fg = style.fg;
         let bg = if style.bg == ratatui::style::Color::Reset {
@@ -6327,9 +5602,6 @@ mod tests {
         } else {
             style.bg
         };
-        // The defect this pins: the current line used to render as
-        // `fg(alternate_bg)`, a background color as a foreground, which on a
-        // dark theme is near-black on near-black.
         assert_ne!(
             fg, theme.alternate_bg,
             "the cursor line must not paint a background color as its foreground"
@@ -6344,9 +5616,6 @@ mod tests {
     fn the_document_area_carries_the_theme_background() {
         let theme = Theme::default();
         let buffer = render_buffer("alpha", 30, 8, 0, defaults());
-        // A blank cell past the end of the text still has to be themed: this
-        // is the `Clear`-then-bare-`Paragraph` defect, and it only shows on a
-        // cell with no glyph on it.
         let trailing = &buffer[(14, 1)];
         assert_eq!(
             trailing.bg, theme.background,
@@ -6358,8 +5627,6 @@ mod tests {
     fn selected_text_stays_readable_against_the_selection_background() {
         let theme = Theme::default();
         let snapshot = DocumentBuffer::new("alpha\nbeta").snapshot();
-        // Select bytes 1..4 (`pha`) on the cursor's own line, with the cursor
-        // parked at 4 — the head, not the cells under assertion.
         let buffer = render_buffer(
             "alpha\nbeta",
             30,
@@ -6374,24 +5641,18 @@ mod tests {
         let cell = body_style(&buffer, 0, 1);
         assert_eq!(cell.bg, theme.selection, "selection must paint bg");
         let fg = cell.fg;
-        // Pinning the foreground is the contract: "patch only the background"
-        // carried a syntax foreground chosen for a different background,
-        // which is the same dark-on-dark defect one layer down.
         assert_eq!(fg, theme.foreground);
         assert!(
             (luminance(fg) - luminance(theme.selection)).abs() > 0.3,
             "selected text {fg:?} on {:?} is not readable",
             theme.selection
         );
-        // Line 1 carries no selection at all and must not be tinted.
         assert_ne!(body_style(&buffer, 1, 1).bg, theme.selection);
     }
 
     #[test]
     fn a_search_match_is_highlighted_and_still_readable() {
         let theme = Theme::default();
-        // `aaa` sits at 0..3 on the cursor's own line; the cursor block owns
-        // column 0, so column 1 is a match cell that is not the cursor.
         let buffer = render_buffer(
             "aaa bbb aaa",
             30,
@@ -6413,7 +5674,6 @@ mod tests {
         let fg = cell.fg;
         assert_eq!(fg, theme.foreground);
         assert!((luminance(fg) - luminance(theme.selection_dim)).abs() > 0.3);
-        // Column 4 (`b`) is not part of any match and must not be tinted.
         assert_ne!(body_style(&buffer, 0, 4).bg, theme.selection_dim);
     }
 
@@ -6421,11 +5681,8 @@ mod tests {
     fn the_cursor_is_painted_over_a_search_match_and_a_selection() {
         let theme = Theme::default();
         let snapshot = DocumentBuffer::new("aaa bbb").snapshot();
-        // Every layer stacked on the same cell: the cursor is on the match
-        // start, which is also inside the selection.
-        // One match, because the search line matches once. `vec![0..3]` here
-        // is a set of ranges, not a mistaken range-to-vec conversion — the
-        // lint cannot tell the two apart, so the reason is stated instead.
+        // One match (`vec![0..3]`) is a set of ranges, not a range-to-vec mistake;
+        // the lint cannot tell, so this justifies `single_range_in_vec_init`.
         #[allow(clippy::single_range_in_vec_init)]
         let matches = vec![0..3];
         let buffer = render_buffer(
@@ -6446,8 +5703,6 @@ mod tests {
         assert_eq!(cursor_cell.bg, theme.foreground);
         assert_eq!(cursor_cell.fg, theme.background);
     }
-
-    // ── `/` search rendering ────────────────────────────────────────────
 
     #[test]
     fn the_search_line_appears_in_the_banner_while_it_is_open() {
@@ -6485,8 +5740,6 @@ mod tests {
                 ..defaults()
             },
         );
-        // The count shares the `ln/col` readout row, which is where the
-        // reader is already looking when a search resolves.
         let readout = &lines[readout_row(height) as usize];
         assert!(readout.contains("3 matches"), "{readout:?}");
         assert!(readout.contains("partial"), "{readout:?}");
@@ -6507,10 +5760,7 @@ mod tests {
         assert!(!plain_readout.contains("partial"), "{plain_readout:?}");
     }
 
-    // ── The jumplist picker ─────────────────────────────────────────────
-
-    /// The picker is a list of visited positions, newest first, with the
-    /// count against the bound in its title.
+    /// The picker lists visited positions newest first with the bound count in its title.
     #[test]
     fn the_jumplist_picker_lists_positions_newest_first() {
         use crate::document_session::{Jumplist, JumplistEntry, JumplistIdentity};
@@ -6538,8 +5788,6 @@ mod tests {
             painted.contains("jumplist · 2/32"),
             "the title carries the count against the named bound, got:\n{painted}"
         );
-        // The document paints those words too, so the rows are matched by
-        // their own gutter rather than by the text alone.
         let newest = painted
             .find("    3  gamma")
             .expect("the newest entry's row");
@@ -6556,8 +5804,7 @@ mod tests {
         );
     }
 
-    /// At the bound the picker states what the bound costs, so a history that
-    /// pruned is disclosed where the list is read rather than silently shorter.
+    /// At the bound the picker title discloses oldest-entry pruning.
     #[test]
     fn the_jumplist_picker_discloses_the_bound_it_holds_at() {
         use crate::document_session::{
@@ -6594,8 +5841,6 @@ mod tests {
             "at the bound the picker says what a further push costs, got:\n{painted}"
         );
     }
-
-    // ── The history cursor's position ───────────────────────────────────
 
     /// A time cursor nobody can see is a rename.
     #[test]
@@ -6655,11 +5900,7 @@ mod tests {
         );
     }
 
-    /// nothing is applied.
-    ///
-    /// The rendering exists, but a rendering nobody exercises is a
-    /// rendering nobody knows works, and "the preview shows the files" is
-    /// the whole point of the chord.
+    /// The rename preview renders the files it would change and says nothing is applied.
     #[test]
     fn the_rename_preview_names_the_files_it_would_change() {
         use codegg_protocol::lsp::{
@@ -6735,14 +5976,7 @@ mod tests {
         );
     }
 
-    /// The code-action panel lists what the server offered, and says which
-    /// of the offered actions can be applied.
-    ///
-    /// The reader has to be able to see *all* of the offer — including the
-    /// parts that cannot be applied — because the offer is the server's
-    /// answer, and hiding an action would hide the answer. Each line says
-    /// what would happen, so a command-only action is visibly not an
-    /// application and not a mystery.
+    /// The code-action panel lists every offered action and says which can be applied.
     #[test]
     fn the_code_action_panel_lists_the_offer_and_says_which_can_be_applied() {
         use codegg_protocol::lsp::{
@@ -6812,8 +6046,7 @@ mod tests {
         );
     }
 
-    /// The code-action panel shows the **selected** action, even when the
-    /// server offered more actions than the panel is tall.
+    /// The code-action panel keeps the selected action visible when the offer exceeds its height.
     #[test]
     fn the_code_action_panel_keeps_the_selected_action_visible() {
         use codegg_protocol::lsp::{

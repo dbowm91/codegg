@@ -385,7 +385,7 @@ impl SessionLaunchService {
         // the project the caller named.
         //
         // The binding is explicit rather than auto-provisioned: the
-        // catalog gives every previously unseen root its own logical
+        // catalog gives every new root its own logical
         // project, and a checkout is not a new project — it is a second
         // working directory of the project the launch names.
         let workspace = self

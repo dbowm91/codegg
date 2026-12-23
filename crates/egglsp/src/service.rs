@@ -57,11 +57,8 @@ where
     push().await
 }
 
-/// Authoritative process runtime paired with the generation that
-/// installed it. The explicit `generation` field is the source of
-/// truth for runtime-map safety: insertion, lookup, and removal
-/// all go through generation-aware helpers so a delayed old
-/// monitor cannot remove a newer generation's runtime.
+/// Process runtime tagged with the generation that installed it.
+/// Generation-aware map operations prevent stale monitors from removing newer runtimes.
 #[derive(Debug, Clone)]
 pub struct RuntimeEntry {
     pub(crate) generation: u64,
@@ -69,11 +66,7 @@ pub struct RuntimeEntry {
 }
 
 impl RuntimeEntry {
-    /// Test-only constructor that builds a `RuntimeEntry` with a
-    /// `dummy_for_test` `LspProcessRuntime`. Used by unit tests
-    /// that need to populate the runtime map without spawning a
-    /// real process. The runtime is safe to clone and inspect
-    /// but will never publish an exit event.
+    /// Builds a non-publishing runtime stub for map tests.
     #[cfg(test)]
     #[allow(dead_code)]
     pub(crate) fn stub_for_test() -> Self {
@@ -86,26 +79,7 @@ impl RuntimeEntry {
 
 type RuntimeMap = Arc<Mutex<HashMap<String, RuntimeEntry>>>;
 
-/// Outcome of a runtime installation attempt. Distinguishes
-/// the three observed states a caller must handle:
-///
-/// - `Installed`: the requested runtime is now the active
-///   entry. The caller can publish / observe.
-/// - `Replaced`: a prior entry with an older generation was
-///   removed and the requested runtime now owns the slot. The
-///   prior runtime should already have been terminated by its
-///   owner; if it is still live, the caller MUST treat that as
-///   an invariant violation and terminate it explicitly.
-/// - `Rejected`: an entry with the same or newer generation is
-///   already installed. The requested runtime MUST be
-///   terminated and reaped by the caller; it cannot be
-///   published and must not survive untracked.
-///
-/// `Option<RuntimeEntry>` (the previous return type) could not
-/// distinguish "replaced" from "rejected" — both produced
-/// `Some(...)`. Callers could silently ignore the distinction
-/// and leak a rejected runtime. The new enum forces exhaustive
-/// matching.
+/// Runtime installation outcome; rejected and replaced runtimes require caller cleanup.
 #[derive(Debug)]
 #[allow(dead_code)] // Variant fields are read by callers / tests; the enum itself is `pub(crate)`-style.
 pub(crate) enum RuntimeInstallResult {
@@ -130,15 +104,9 @@ struct RestartOwnerDiagnosticSnapshot {
     pre_wait_server_id: String,
 }
 
-/// Pass 5 — Options that differentiate manual and automatic
-/// restart flows within the unified `restart_client_owned`
-/// path. The two flows share lifecycle checks, lease
-/// acquisition, and coordinator handoff; they differ in
-/// whether to:
-/// - wait for an in-flight owner to release (manual only),
-/// - re-read generation and abort on advance (manual only),
-/// - terminate the old runtime before coordinator handoff
-///   (manual only).
+/// Options for manual and automatic restart flows. Manual restart waits for the
+/// current owner, rejects a newer generation, and terminates the old runtime;
+/// automatic restart coalesces with an in-flight owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OwnedRestartOptions {
     /// When true: cancel any in-flight owner and wait for its
@@ -165,21 +133,7 @@ impl OwnedRestartOptions {
     }
 }
 
-/// Install `runtime` for `key` if no entry exists with the same or
-/// newer generation. Returns the [`RuntimeInstallResult`] that
-/// distinguishes the three observable outcomes:
-///
-/// - **No existing entry** → [`RuntimeInstallResult::Installed`].
-/// - **Existing entry with older generation** →
-///   [`RuntimeInstallResult::Replaced { prior }`]. The prior
-///   entry's runtime should already have been terminated by its
-///   owning coordinator; if it is still live, the caller MUST
-///   treat that as an invariant violation and terminate it
-///   explicitly via [`terminate_runtime`].
-/// - **Existing entry with same or newer generation** →
-///   [`RuntimeInstallResult::Rejected { ... }`]. The requested
-///   runtime MUST be terminated and reaped by the caller; it
-///   cannot be installed and must not survive untracked.
+/// Install `runtime` only when no same-or-newer generation occupies the key.
 async fn install_runtime(
     runtime_map: &RuntimeMap,
     key: String,
@@ -313,43 +267,26 @@ enum RuntimeTerminationReason {
     ManualRestart,
     /// Operator-initiated manual stop.
     ManualStop,
-    /// Client constructed but never published (failure cleanup).
-    /// Pass 3 — `FailedPublication` is now used by the
-    /// monitor's runtime-install rejection path and by the
-    /// coordinator's post-spawn cancellation cleanup.
+    /// Client constructed but never published; used during failure cleanup.
     FailedPublication,
 }
 
 /// Outcome of a single runtime termination attempt.
 #[derive(Debug)]
 struct RuntimeTerminationOutcome {
-    /// Whether the runtime was found in the map (i.e. a runtime
-    /// matching the supplied generation was present at lookup time).
-    /// `false` means there was nothing to terminate.
+    /// Whether a runtime with the requested generation was present.
     runtime_present: bool,
-    /// Whether the process exited cleanly within the graceful
-    /// deadline. Read in test code.
+    /// Whether the process exited within the graceful deadline.
     #[allow(dead_code)]
     exited: bool,
     /// Whether a force kill was required.
     forced: bool,
-    /// The exit event captured (or `None` when no exit was observed
-    /// before the absolute deadline). Read in test code.
+    /// Exit event, if observed before the absolute deadline.
     #[allow(dead_code)]
     event: Option<LspProcessExitEvent>,
 }
 
-/// Terminate a single runtime according to the documented sequence:
-///
-/// 1. Look up the runtime only when the stored generation matches.
-/// 2. Set the runtime intent to `GracefulShutdownRequested` BEFORE
-///    sending the protocol shutdown request.
-/// 3. Send the protocol shutdown under the graceful deadline.
-/// 4. Await the runtime's exit event under the graceful deadline.
-/// 5. On timeout, set the intent to `ForceKillRequested` and re-await
-///    under the absolute deadline.
-/// 6. Remove the runtime from the map (only when the stored
-///    generation still matches).
+/// Gracefully stop a generation-matched runtime, force-killing it at the absolute deadline.
 async fn terminate_runtime(
     runtime_map: &RuntimeMap,
     key: &str,
@@ -379,14 +316,10 @@ async fn terminate_runtime(
         "terminating runtime"
     );
 
-    // Step 1: set the runtime intent to graceful BEFORE the
-    // protocol shutdown request, so the exit classifier marks
-    // the resulting exit as expected.
+    // Set intent first so the exit classifier treats shutdown as expected.
     runtime.request_graceful_shutdown();
 
-    // Step 2: send the protocol shutdown under the graceful
-    // deadline. Skip on test-only clients (the test stub
-    // short-circuits and counts via `test_shutdown_count`).
+    // Send protocol shutdown within the graceful deadline.
     if let Some(client) = &client {
         let remaining = graceful_deadline.saturating_duration_since(Instant::now());
         if !remaining.is_zero() {
@@ -416,9 +349,7 @@ async fn terminate_runtime(
         client.writer.close().await;
     }
 
-    // Step 3: await the runtime's exit event under the graceful
-    // deadline. The runtime publishes exactly one event per
-    // generation; we take the first one.
+    // Use the first exit event published for this generation.
     let mut exit_rx = runtime.exit_rx.clone();
     let mut event: Option<LspProcessExitEvent> = None;
     loop {
@@ -433,57 +364,29 @@ async fn terminate_runtime(
         let step = graceful_deadline
             .saturating_duration_since(now)
             .min(Duration::from_millis(50));
-        // Race the change notification against the step timeout.
+
         match tokio::time::timeout(step, exit_rx.changed()).await {
-            Ok(Ok(())) => {
-                // A change was observed. The next loop iteration
-                // will pick up the published value via
-                // `borrow_and_update`.
-            }
+            Ok(Ok(())) => {}
             Ok(Err(_closed)) => {
-                // Sender dropped without an event; treat as not
-                // exited.
                 break;
             }
-            Err(_) => {
-                // Step timeout fired; loop will re-check the
-                // deadline.
-            }
+            Err(_) => {}
         }
     }
 
     let mut forced = false;
     if event.is_none() {
-        // Step 4: graceful deadline expired; request force kill.
-        // Pass 8 — `request_force_kill()` is idempotent and
-        // transitions the runtime's `LspProcessIntent` to
-        // `ForceKillRequested`. We set this BEFORE the absolute
-        // deadline so the runtime always observes a force-kill
-        // intent when graceful shutdown times out, even if the
-        // process never exits.
+        // Request force kill after the graceful deadline; this transition is idempotent.
         runtime.request_force_kill();
         forced = true;
-        // Re-await under the absolute deadline. If the
-        // absolute deadline expires without an exit event,
-        // ensure the force-kill intent is still set (the
-        // runtime may have already received the request but
-        // not yet observed the process exiting).
+        // Wait for an exit event until the absolute deadline.
         loop {
             if let Some(e) = exit_rx.borrow_and_update().clone() {
                 event = Some(e);
                 break;
             }
             if Instant::now() >= absolute_deadline {
-                // Pass 8 — guarantee force-kill intent on
-                // absolute deadline exhaustion. `request_force_kill`
-                // is idempotent: re-setting it ensures the
-                // runtime's `LspProcessIntent` is
-                // `ForceKillRequested` regardless of any
-                // prior transitions. Without this guarantee,
-                // a pathological process whose exit event is
-                // dropped could leave the intent stuck at
-                // `Running` while the service considers the
-                // shutdown complete.
+                // Reassert force-kill intent if no exit event arrives by the deadline.
                 runtime.request_force_kill();
                 break;
             }
@@ -493,10 +396,7 @@ async fn terminate_runtime(
             match tokio::time::timeout(step, exit_rx.changed()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_closed)) => {
-                    // Sender dropped without an event; ensure
-                    // the force-kill intent is still set so a
-                    // pathological drop does not strand the
-                    // intent at `Running`.
+                    // Reassert force-kill intent when the channel closes.
                     runtime.request_force_kill();
                     break;
                 }
@@ -505,10 +405,7 @@ async fn terminate_runtime(
         }
     }
 
-    // Step 5: remove the runtime from the map only if the
-    // generation still matches. A concurrent restart that bumped
-    // the generation between our lookup and now must not be
-    // touched by this removal.
+    // Remove only the matching generation; a newer runtime must remain installed.
     remove_runtime_if_generation(runtime_map, key, generation).await;
 
     RuntimeTerminationOutcome {
@@ -698,9 +595,7 @@ type InitTaskExitTx = tokio::sync::oneshot::Sender<InitTaskExit>;
 /// holds the real `JoinHandle` via a forwarding task: it observes
 /// termination through this receiver.
 ///
-/// `abort_handle` is the `JoinHandle::abort_handle()` clone. It is
-/// used to forcibly abort stragglers that do not respond to
-/// cooperative cancellation within the grace deadline.
+/// `abort_handle` can stop tasks that exceed the cooperative-cancellation grace deadline.
 struct InitTaskControl {
     attempt_id: u64,
     cancellation: CancellationToken,
@@ -809,7 +704,7 @@ const INITIAL_LIFECYCLE_STATE: LifecycleState = LifecycleState {
     generation: 0,
 };
 
-/// Type alias for the test-only client factory closure.
+/// Type alias for the test-only client factory callback.
 #[cfg(test)]
 type TestInitFn = TestFactoryFn;
 
@@ -902,11 +797,7 @@ pub struct LspService {
     document_registry: Arc<OpenDocumentRegistry>,
     /// Per-server operational state (health, restart attempts).
     operational_state: Arc<RwLock<HashMap<String, OperationalServerState>>>,
-    /// Per-client generation map. Tracks the authoritative
-    /// generation for each client key. Updated whenever a client
-    /// is first published (set to `1`) and on every restart
-    /// (incremented). Read by `generation_for_key` and used to
-    /// reject stale process-exit events.
+    /// Authoritative per-key generation, read by `generation_for_key` and checked against process-exit events.
     generation_map: Arc<Mutex<HashMap<String, u64>>>,
     /// Channel for process exit events from monitor tasks.
     exit_tx: tokio::sync::mpsc::Sender<LspProcessExitEvent>,
@@ -966,8 +857,7 @@ pub struct LspService {
     /// signal. This forces the abort-after-grace path during shutdown.
     #[cfg(test)]
     test_force_stuck_after_inner: std::sync::Arc<AtomicBool>,
-    /// Per-key restart ownership (Pass 1 — Serialization).
-    /// One entry per key under active restart; entry is removed
+    /// Per-key restart ownership. One entry per key under active restart; it is removed
     /// when the owner releases its lease. Concurrent restart
     /// acquisitions for the same key resolve deterministically
     /// via [`acquire_restart_ownership`]. Different keys
@@ -979,7 +869,7 @@ pub struct LspService {
     /// Serializes managed push/close/save operations for one URI.
     managed_document_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// Monotonic counter that hands out unique restart owner
-    /// ids (Pass 1 — Serialization). Owners use their id to
+    /// ids. Owners use their id to
     /// verify they still own the entry at release time, so a
     /// delayed cleanup cannot remove a newer owner's lease.
     restart_owner_counter: AtomicU64,
@@ -1063,20 +953,9 @@ impl LspService {
             .sum()
     }
 
-    /// Build a new service. Returns the bare value; callers that
-    /// intend to use the auto-activation path should wrap the
-    /// result in `Arc::new_cyclic_back_ref` (or use
-    /// [`LspService::new_arc`] which sets up the back-reference
-    /// automatically).
-    /// Pass 7 — Bare constructor, **test-only**. Returns a
-    /// `Self` without the cyclic back-reference wired, so
-    /// the exit-receiver task is NOT auto-started. The
-    /// production constructor is [`LspService::new_arc`],
-    /// which always wires supervision. This constructor is
-    /// restricted to `pub(crate)` so production callers
-    /// cannot accidentally create an un-supervised service.
-    /// Tests that explicitly assert on the un-supervised
-    /// path use this constructor from inside the crate.
+    /// Test-only bare constructor without a cyclic back-reference; it does not
+    /// start the exit receiver. Production callers must use [`LspService::new_arc`]
+    /// so supervision is wired.
     #[cfg(test)]
     pub(crate) fn new(config: LspConfig) -> Self {
         let (lifecycle_tx, _rx) = watch::channel(INITIAL_LIFECYCLE_STATE);
@@ -1285,7 +1164,7 @@ impl LspService {
         }
     }
 
-    /// Create a service backed by a test factory closure. Returns
+    /// Create a service backed by a test factory callback. Returns
     /// an `Arc<Self>` with the back-reference wired up so
     /// `&self` callers (e.g. `get_or_create_client`) can activate
     /// the exit receiver automatically.
@@ -1420,11 +1299,10 @@ impl LspService {
         file_path: &Path,
         readiness_override: Option<LspReadinessPolicy>,
     ) -> Result<(String, PathBuf), LspError> {
-        // Phase 4: ensure the exit receiver is active before
-        // creating any client. No-op if it was already started.
+        // Start the exit receiver before creating a client.
         self.ensure_exit_receiver_started_self().await;
 
-        // Phase 6: reject new client acquisition after shutdown begins.
+        // Reject new client acquisition after shutdown begins.
         {
             let lc = self.lifecycle.read().await;
             if lc.phase != ServiceLifecycle::Running {
@@ -1604,7 +1482,7 @@ impl LspService {
 
                 if !slot_still_valid {
                     // Drop the start_tx to unblock the wrapper; the
-                    // wrapper will observe channel closure and exit
+                    // wrapper sees a closed channel and exits
                     // early. We also abort in case the wrapper has
                     // not yet hit the start_rx await.
                     drop(start_tx);
@@ -1691,7 +1569,7 @@ impl LspService {
             + 1;
         client.open_file(&uri, text, version).await?;
 
-        // Phase 4: record ownership after successful didOpen.
+        // Record ownership after successful didOpen.
         self.document_owners
             .write()
             .await
@@ -2008,7 +1886,7 @@ impl LspService {
             .map(|u| u.to_string())
             .unwrap_or_default();
 
-        // Phase 4: deterministic ownership lookup.
+        // Resolve ownership deterministically.
         let owner_key = {
             let owners = self.document_owners.read().await;
             owners.get(&uri_str).cloned()
@@ -2054,7 +1932,7 @@ impl LspService {
             .map(|u| u.to_string())
             .unwrap_or_default();
 
-        // Phase 4: deterministic ownership lookup.
+        // Resolve ownership deterministically.
         let owner_key = {
             let owners = self.document_owners.read().await;
             owners.get(&uri_str).cloned()
@@ -2634,15 +2512,9 @@ impl LspService {
     /// [`crate::diagnostics::LspDiagnosticFreshness::Stale`] until
     /// the new server emits its own first push.
     ///
-    /// Called by the restart coordinator (Pass 5 / Phase 17) right
-    /// after a fresh client is published and BEFORE document replay.
-    /// The new client's own `set_all_diagnostic_generations` (called
-    /// via the coordinator's call to `mark_diagnostics_stale_for_key`
-    /// before the new client is published) is what makes the
-    /// `Stale` classification stick.
-    ///
-    /// `received_at` and `content_version` are preserved per-entry.
-    /// No-op when no client is currently published for `key`.
+    /// Assign the previous generation and clear `post_restart` so the freshness
+    /// classifier reports retained diagnostics as stale until a new server push.
+    /// Preserves `received_at` and `content_version`; no-op without a client.
     pub async fn mark_diagnostics_stale_for_key(&self, key: &str) {
         let new_generation = self.generation_for_key(key).await;
         // Old generation = new - 1. Saturating subtract (key
@@ -3074,18 +2946,9 @@ impl LspService {
         map.insert(key.to_string(), generation);
     }
 
-    /// Compute the next authoritative generation for `key` from
-    /// the current authoritative value. Pass 3 — Single
-    /// Generation Owner. The restart coordinator is the only
-    /// caller; it calls this exactly once per restart attempt
-    /// and threads the result through the reinit closure so
-    /// generation is owned by a single decision point.
-    ///
-    /// Implementation: `current.saturating_add(1).max(1)` so the
-    /// first value is `1` even after restart attempts on a key
-    /// that has been forcibly reset to `0`. The store is NOT
-    /// updated — the reinit closure publishes the new value via
-    /// `set_generation` once the new client is in hand.
+    /// Compute the next generation without publishing it. The coordinator supplies
+    /// this value to the callback; `set_generation` publishes it after the
+    /// client is built. The first generation is always `1`.
     pub async fn next_generation_for_key(&self, key: &str) -> u64 {
         let map = self.generation_map.lock().await;
         let current = map.get(key).copied().unwrap_or(0);
@@ -3264,12 +3127,7 @@ impl LspService {
             None => false,
         };
 
-        // Pass 5 — Shared Restart Budget. Before scheduling a
-        // restart, lazily reset the counter if the previous
-        // run stayed healthy for `reset_after_healthy`. This
-        // makes the budget span rapid crash cycles: a server
-        // that survives for the full reset interval earns a
-        // fresh budget on the next crash.
+        // Reset the restart budget after a run stays healthy for `reset_after_healthy`.
         if let Some(d) = &descriptor {
             if let Some(prev) = self
                 .reset_restart_attempts_if_healthy_inherent(
@@ -3366,11 +3224,6 @@ impl LspService {
     /// `LspRestartMode::Disabled`). The old runtime is terminated
     /// BEFORE the replacement is started so a manual restart
     /// cannot leave two live processes.
-    ///
-    /// Pass 5 — This entry point delegates to the unified
-    /// [`Self::restart_client_owned`] path with manual-mode
-    /// options so manual and automatic restarts share the
-    /// same ownership + teardown + handoff logic.
     pub async fn manual_restart_client(&self, key: &str) -> Result<(), LspError> {
         self.restart_client_owned(
             key,
@@ -3455,39 +3308,10 @@ impl LspService {
         Ok(())
     }
 
-    /// Private restart entry point that applies a specific
-    /// `RestartTrigger` to the coordinator.
-    ///
-    /// Pass 5 — Single internal entry point for all restart
-    /// paths (manual and automatic). Manual callers pass
-    /// `OwnedRestartOptions::manual()`, automatic callers pass
-    /// `OwnedRestartOptions::automatic()`. The two flows share:
-    ///
-    /// 1. Lifecycle check (service must be `Running`).
-    /// 2. (Manual only) Cancel any existing owner and wait
-    ///    for its explicit completion signal under a bounded
-    ///    timeout — this is what makes cancellation-vs-completion
-    ///    observable.
-    /// 3. Acquire the per-key lease. Automatic callers
-    ///    coalesce with an in-flight automatic lease; manual
-    ///    callers reject collisions (manual-vs-manual and
-    ///    manual-vs-automatic raced-during-supersession).
-    /// 4. (Manual only) Re-read the live authoritative
-    ///    generation. If a newer generation appeared during the
-    ///    supersession wait, return `ServerRestarted` so the
-    ///    caller can re-issue. This prevents the manual
-    ///    teardown from targeting a runtime that the in-flight
-    ///    automatic restart has already replaced.
-    /// 5. Snapshot retained diagnostics from the live client.
-    /// 6. (Manual only) Terminate the old runtime via
-    ///    `terminate_runtime` with `RuntimeTerminationReason::ManualRestart`,
-    ///    then remove the old client from the live map.
-    /// 7. Hand off to the coordinator with the lease token,
-    ///    retained diagnostics, and a freshly built reinit
-    ///    closure.
-    /// 8. Release the lease — sends `Finished` on the
-    ///    completion channel so the next waiter observes
-    ///    completion.
+    /// Apply a restart trigger under a per-key lease. Manual restart waits for
+    /// the prior owner and rechecks generation before teardown; automatic restart
+    /// coalesces with an active owner. Both paths pass retained diagnostics and a
+    /// reinitialization callback to the coordinator, then release the lease on completion.
     async fn restart_client_owned(
         &self,
         key: &str,
@@ -3505,19 +3329,7 @@ impl LspService {
             }
         }
 
-        // 2. Manual supersession — cancel existing owner and
-        //    wait for completion under bounded timeout.
-        //
-        //    Pass 2 (Phase 3 final closure) — Capture the
-        //    pre-wait generation BEFORE cancelling the owner.
-        //    The previous implementation re-read the generation
-        //    AFTER the wait, which usually returned the same
-        //    value (no advance was observable because the
-        //    waiter already blocked until the in-flight owner
-        //    finished). To detect a generation advance that
-        //    occurs *during* the wait, we must snapshot the
-        //    generation immediately before cancelling, then
-        //    compare against the post-wait generation.
+        // 2. Cancel the current owner and wait under a bounded timeout. Capture the generation first so the post-wait check detects changes during the wait.
         let pre_wait_snapshot = if options.manual_supersession {
             self.capture_manual_supersession_snapshot(key).await
         } else {
@@ -3643,7 +3455,7 @@ impl LspService {
 
         // Reset generation-read sentinel after manual teardown
         // — the live client is gone so the coordinator will
-        // publish a fresh generation via its reinit closure.
+        // publish a fresh generation via its reinitialization callback.
         if options.manual_supersession {
             let _ = self.generation_for_key(key).await;
         }
@@ -3674,10 +3486,7 @@ impl LspService {
         // 8. Release the lease.
         let _ = lease.release().await;
 
-        // Pass 6 — Map RestartOutcome to Result<(), LspError>.
-        // Ready and Degraded are both success outcomes; Degraded
-        // is logged distinctly and does NOT bubble up as an
-        // error to the caller.
+        // Ready and Degraded are successful outcomes; the live degraded client is logged.
         match outcome {
             Ok(super::restart::RestartOutcome::Ready) => Ok(()),
             Ok(super::restart::RestartOutcome::Degraded { reason }) => {
@@ -3812,13 +3621,7 @@ impl LspService {
         let _ = self.exit_tx.send(event).await;
     }
 
-    /// Test-only: read the current process-intent for `key`'s
-    /// runtime, when one is present. Returns `None` if the
-    /// runtime is no longer tracked.
-    ///
-    /// Used by the supervisor integration tests to assert the
-    /// `LspProcessIntent` transitions for graceful-shutdown and
-    /// force-kill paths.
+    /// Read the tracked runtime's process intent for supervisor shutdown tests.
     #[cfg(feature = "lsp-test-support")]
     pub async fn test_runtime_intent(&self, key: &str) -> Option<super::runtime::LspProcessIntent> {
         let map = self.runtime_map.lock().await;
@@ -3848,29 +3651,20 @@ impl LspService {
         entry.state = state;
     }
 
-    /// Internal: build a reinit closure that creates a new client
-    /// from a `LspClientDescriptor`. The closure is consumed by
+    /// Internal: build a reinitialization callback that creates a new client
+    /// from a `LspClientDescriptor`. The callback is consumed by
     /// `restart::restart_client_coordinator` on every retry.
     ///
-    /// The closure spawns a fresh process from the descriptor's
+    /// The callback spawns a fresh process from the descriptor's
     /// launch spec, runs the LSP `initialize` / `initialized`
     /// handshake, inserts the new client into the global
     /// `clients` map, and spawns the process monitor. The old
     /// client is NOT shut down here — the coordinator removes it
-    /// from the map before calling the reinit closure.
+    /// from the map before calling the reinitialization callback.
     ///
-    /// The replacement generation is passed in by the
-    /// coordinator (Pass 3 — Single Generation Owner). The
-    /// closure does NOT calculate generation independently; the
-    /// coordinator's `next_generation_for_key` call is the
-    /// single source of truth.
-    ///
-    /// Pass 4 — The closure returns an
-    /// [`super::restart::UnpublishedReplacement`] wrapping the
-    /// freshly-built client and the closure-supplied
-    /// `generation`. The coordinator uses the generation to
-    /// scope post-spawn cancellation cleanup so a newer
-    /// replacement is never disturbed.
+    /// The coordinator supplies the generation and the callback returns an
+    /// [`super::restart::UnpublishedReplacement`] so cancellation cleanup cannot
+    /// disturb a newer replacement.
     fn build_reinit_fn(
         &self,
         key: String,
@@ -3960,7 +3754,7 @@ impl LspService {
                 }
 
                 // 6. Publish the coordinator-supplied
-                //    generation. The reinit closure is the
+                //    generation. The reinitialization callback is the
                 //    publication site; the coordinator owns the
                 //    calculation. This must happen BEFORE the
                 //    process monitor is spawned so the monitor
@@ -4002,18 +3796,7 @@ impl LspService {
         }
     }
 
-    /// Internal: capture the current authoritative state for
-    /// `key` BEFORE the manual supersession path cancels any
-    /// in-flight owner and waits for its completion.
-    ///
-    /// Pass 2 (Phase 3 final closure) — The snapshot is taken
-    /// *before* cancellation so the post-wait comparison can
-    /// detect a generation advance that occurs during the wait
-    /// (e.g. the in-flight owner successfully published a new
-    /// generation before the manual waiter resolved). The
-    /// previous helper was called AFTER the wait and almost
-    /// always read the same value as the post-wait check, so
-    /// the comparison was effectively a no-op.
+    /// Capture authoritative state before manual supersession so the post-wait comparison detects generation changes during the wait.
     async fn capture_manual_supersession_snapshot(
         &self,
         key: &str,
@@ -4030,13 +3813,8 @@ impl LspService {
         }
     }
 
-    /// Pass 5 — Shared Restart Budget. Reset the
-    /// `restart_attempts` counter to `0` if the previous
-    /// run stayed healthy for at least
-    /// `reset_after_healthy`. Returns the previous counter
-    /// value when the reset was applied, or `None` when the
-    /// service has not been healthy long enough (or there is
-    /// no prior healthy timestamp for the key).
+    /// Reset `restart_attempts` after a healthy interval; return the previous
+    /// counter when reset, or `None` when the interval has not elapsed.
     async fn reset_restart_attempts_if_healthy_inherent(
         &self,
         key: &str,
@@ -4069,8 +3847,6 @@ impl RestartShared for LspService {
         &self.document_registry
     }
     fn runtime_map(&self) -> &super::restart::SharedRuntimeMap {
-        // Pass 4 — the production runtime_map is the
-        // SharedRuntimeMap type alias.
         &self.runtime_map
     }
     async fn generation_for_key(&self, key: &str) -> u64 {
@@ -4103,9 +3879,8 @@ impl RestartShared for LspService {
         entry.restart_attempts
     }
     async fn reserve_restart_attempt(&self, key: &str, max_attempts: u32) -> Result<u32, LspError> {
-        // Pass 11 — atomic budget check + increment under one
-        // write lock so the coordinator can never spawn more
-        // than `max_attempts` replacement processes.
+        // Check and increment under one write lock so concurrent reservations cannot
+        // spawn more than `max_attempts` replacement processes.
         let mut states = self.operational_state.write().await;
         let entry = states
             .entry(key.to_string())
@@ -4150,20 +3925,16 @@ impl RestartShared for LspService {
         }
     }
     async fn mark_diagnostics_stale_for_key(&self, key: &str) {
-        // Pass 9 — coordinator no longer calls this helper.
-        // Retained for backward compatibility with any test
-        // paths that still depend on the destructive rewrite.
+        // Retained for tests that exercise destructive diagnostic staleness.
         self.mark_diagnostics_stale_for_key(key).await;
     }
     async fn wait_for_readiness(&self, key: &str, policy: &LspReadinessPolicy) -> ReadinessResult {
-        // Pass 4 — Cold start and restart share this helper so
-        // readiness semantics are consistent across both paths.
+        // Cold starts and restarts use the same readiness policy.
         LspService::wait_for_readiness(self, key, policy).await
     }
 }
 
-/// Process monitor task (formerly `LspServiceClone::restart_client`).
-/// See `LspService::restart_client` for the live restart path.
+/// Monitor a server process and handle its exit.
 // ── Process monitor ─────────────────────────────────────────────────
 ///
 /// This is a thin wrapper around
@@ -4261,18 +4032,9 @@ async fn spawn_process_monitor(
         }
     };
 
-    // Install the runtime handle so callers (e.g. the restart
-    // coordinator) can request graceful/forced shutdown
-    // and read the stderr snapshot. Installation goes through
-    // `install_runtime` so a delayed install (e.g. from a
-    // retry that already lost to a newer generation) cannot
-    // silently overwrite the active runtime. Pass 3 — The
-    // outcome is exhaustive: a `Rejected` install means the
-    // monitor raced with a newer generation and lost; the
-    // runtime is still live in this scope and MUST be
-    // terminated before the monitor returns, otherwise it
-    // leaks as an orphan process. We hold a clone for that
-    // explicit cleanup path.
+    // Install the runtime through the generation-aware helper so a stale
+    // monitor cannot overwrite a newer runtime. A rejected install still owns
+    // a live process, which must be terminated to avoid an orphan.
     let install_result =
         install_runtime(&runtime_map, key.clone(), generation, runtime.clone()).await;
     if matches!(install_result, RuntimeInstallResult::Rejected { .. }) {
@@ -4341,12 +4103,12 @@ async fn open_null_stderr() -> std::io::Result<tokio::process::ChildStderr> {
 
 // ── Spawned initialization attempt wrapper ───────────────────────────
 
-/// Type alias for the test factory closure return type.
+/// Type alias for the test factory callback result type.
 #[cfg(test)]
 type TestFactoryReturn =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<Arc<LspClient>, LspError>> + Send>>;
 
-/// Type alias for the test factory closure.
+/// Type alias for the test factory callback.
 #[cfg(test)]
 type TestFactoryFn = dyn Fn(&'static LspServerDef, &Path) -> TestFactoryReturn + Send + Sync;
 
@@ -5327,17 +5089,8 @@ async fn run_initialization_attempt(
                 (PublishOutcome::Published, Some(senders)) => {
                     // Compute the per-key generation. The
                     // service's `lifecycle.generation` tracks
-                    // shutdown/reset cycles and is NOT the
-                    // per-client restart generation. The
-                    // monitor must use the per-key generation
-                    // so its exit event matches the
-                    // `generation_for_key` lookup in the exit
-                    // handler. The generation is published
-                    // directly here because this is the
-                    // first-publish path, not a restart; the
-                    // restart-coordinator path uses
-                    // `next_generation_for_key` (Pass 3 —
-                    // Single Generation Owner).
+                    // Shutdown/reset cycles use a separate generation. First publication
+                    // advances the per-key generation here; restarts use `next_generation_for_key`.
                     let monitor_generation = {
                         let mut map = generation_map.lock().await;
                         let cur = map.get(&key).copied().unwrap_or(0);
@@ -6040,7 +5793,7 @@ mod tests {
         assert!(svc.initializing.lock().await.is_empty());
     }
 
-    // ── Phase 5 / Phase 9: Strengthened quiescence tests ────────────
+    // ── Shutdown quiescence tests ──────────────────────────────────
 
     /// Test: blocked factory is cancelled during shutdown, leader/waiters
     /// receive cancellation. The wrapper task's drop guard removes the
@@ -6089,7 +5842,7 @@ mod tests {
         // No client should have been published.
         assert!(svc.clients.read().await.is_empty());
         assert!(svc.initializing.lock().await.is_empty());
-        // Phase 2: active_init_tasks is empty after shutdown.
+        // The active-init task map is empty after shutdown.
         assert!(svc.active_init_tasks.lock().await.is_empty());
         assert_eq!(svc.lifecycle.read().await.phase, ServiceLifecycle::Stopped);
     }
@@ -6154,8 +5907,7 @@ mod tests {
         let result = await_join(handle).await;
         expect_init_cancelled(result).await;
 
-        // Phase 7: the factory future body must have been dropped
-        // before shutdown returned. The probe increments on drop.
+        // The probe confirms the factory future was dropped before shutdown returned.
         assert_eq!(
             future_dropped.load(Ordering::SeqCst),
             1,
@@ -6378,7 +6130,7 @@ mod tests {
         assert_eq!(svc.lifecycle.read().await.phase, ServiceLifecycle::Stopped);
     }
 
-    // ── Phase 9: New tests ──────────────────────────────────────────
+    // ── Active-task completion tests ───────────────────────────────
 
     /// Test: normal completion removes the active-task entry without
     /// requiring shutdown to drain the map.
@@ -6531,8 +6283,7 @@ mod tests {
         // awaits its completion.
         svc.shutdown_all().await;
 
-        // Phase 7: the factory future body must have been dropped
-        // before shutdown returned.
+        // The factory future is dropped before shutdown returns.
         assert_eq!(
             future_dropped.load(Ordering::SeqCst),
             1,
@@ -6649,7 +6400,7 @@ mod tests {
         assert!(svc.document_owners.read().await.is_empty());
     }
 
-    // ── Phase 9: New tests for the authoritative completion contract ──
+    // ── Authoritative completion tests ─────────────────────────────
 
     /// Test: a fast-completing factory cannot outrun its active-task
     /// registration. The start barrier ensures the wrapper task does
@@ -6747,8 +6498,7 @@ mod tests {
             expect_init_cancelled(result).await;
         }
 
-        // Phase 7: the factory future body was dropped (probe
-        // incremented) before shutdown returned.
+        // The probe confirms the factory future is dropped before shutdown returns.
         assert_eq!(
             state.future_dropped.load(Ordering::SeqCst),
             1,
@@ -6892,9 +6642,7 @@ mod tests {
         }
     }
 
-    /// Test: lock-order regression. Force concurrent registration
-    /// and shutdown to overlap via the test gate, and assert no
-    /// deadlock. Both complete within a bounded time.
+    /// Overlap registration and shutdown under the test gate; both must finish within the deadline.
     #[tokio::test(flavor = "current_thread")]
     async fn lock_order_no_deadlock_under_overlap() {
         let (leader_gate, mut leader_rx) = pause_gate();
@@ -7311,7 +7059,7 @@ mod tests {
         assert!(matches!(entry.state, LspOperationalState::Ready));
     }
 
-    // ── Pass 1: Generation-aware runtime map helpers ────────────
+    // ── Generation-aware runtime map helpers ───────────────────
 
     /// Direct unit test for the helper: removal requires an exact
     /// generation match. A stale monitor with a different generation
@@ -7325,9 +7073,7 @@ mod tests {
         let runtime1 = spawn_dummy_runtime("gen1").await;
         let runtime2 = spawn_dummy_runtime("gen2").await;
 
-        // Pass 3 — install_runtime now returns RuntimeInstallResult;
-        // assert the expected Installed / Replaced / Rejected states
-        // to lock down the exhaustive contract.
+        // Assert the exhaustive Installed / Replaced / Rejected outcomes.
         match install_runtime(&runtime_map, "k".to_string(), 1, runtime1).await {
             RuntimeInstallResult::Installed => {}
             other => panic!("first install must report Installed, got {other:?}"),
@@ -7389,10 +7135,8 @@ mod tests {
         assert_eq!(entry.generation, 2);
     }
 
-    /// Pass 3 — A same-generation install must be rejected. The
-    /// caller receives `RuntimeInstallResult::Rejected { ... }`
-    /// and MUST terminate the requested runtime itself; the
-    /// helper does not reap it.
+    /// A same-generation install is rejected. The caller receives
+    /// `RuntimeInstallResult::Rejected { ... }` and must terminate the runtime.
     #[tokio::test(flavor = "current_thread")]
     async fn same_generation_install_is_rejected() {
         let runtime_map: RuntimeMap = Arc::new(Mutex::new(HashMap::new()));
@@ -7442,12 +7186,8 @@ mod tests {
         let _ = runtime2_clone; // explicitly held by the caller
     }
 
-    /// Pass 3 — A newer-generation install is a valid
-    /// replacement. The helper returns
-    /// `Replaced { prior }` and the caller can inspect the
-    /// prior generation if it needs to terminate a still-live
-    /// prior runtime (the helper itself does NOT terminate
-    /// the prior runtime; that is the caller's responsibility).
+    /// A newer-generation install returns `Replaced { prior }`; the caller is
+    /// responsible for terminating the prior runtime if it is still live.
     #[tokio::test(flavor = "current_thread")]
     async fn older_generation_replacement_reports_prior_entry() {
         let runtime_map: RuntimeMap = Arc::new(Mutex::new(HashMap::new()));
@@ -7470,7 +7210,7 @@ mod tests {
         assert_eq!(entry.generation, 2);
     }
 
-    // ── Pass 2: Service shutdown terminates runtimes ────────────
+    // ── Service shutdown terminates runtimes ───────────────────
 
     /// `terminate_runtime` flips the intent to graceful BEFORE
     /// sending the protocol shutdown request. The runtime's exit
@@ -7622,7 +7362,7 @@ mod tests {
         assert!(runtime_map.lock().await.is_empty());
     }
 
-    // ── Pass 3: Single Generation Owner ──────────────────────────
+    // ── Generation ownership ────────────────────────────────────
 
     /// `next_generation_for_key` must produce strictly
     /// monotonically increasing values from the perspective of
@@ -7661,32 +7401,20 @@ mod tests {
         assert_eq!(other, 1, "per-key isolation is preserved");
     }
 
-    /// `restart_client_coordinator` is the single owner of
-    /// replacement generation. The reinit closure is given the
-    /// precomputed generation; the closure MUST publish that
-    /// exact value via `set_generation` so the service's
-    /// authoritative generation matches the closure's
-    /// expectation. This test exercises the closure's
-    /// publication step by simulating what the closure does
-    /// (the same `set_generation` call with the value
-    /// `next_generation_for_key` produced).
+    /// The coordinator selects replacement generations, and reinitialization must publish the supplied value.
     #[tokio::test(flavor = "current_thread")]
     async fn reinit_publishes_coordinator_supplied_generation() {
         let svc = LspService::new_arc(LspConfig::Disabled(false));
         let key = "pass3:coordinator_gen".to_string();
 
-        // Pre-seed the generation store with 1 to simulate a
-        // previously-published client.
+        // Seed generation 1 for an existing client.
         svc.set_generation(&key, 1).await;
 
-        // The coordinator's `next_generation_for_key` would
-        // supply `2` to the closure for a key at generation 1.
-        // The closure receives that value and publishes it via
-        // `set_generation`.
+        // The coordinator supplies generation 2 for a key currently at 1.
         let supplied = svc.next_generation_for_key(&key).await;
         assert_eq!(supplied, 2, "coordinator supplies 2 for a key at 1");
 
-        // The closure publishes the supplied generation.
+        // Publish the supplied generation.
         svc.set_generation(&key, supplied).await;
         let observed = svc.generation_for_key(&key).await;
         assert_eq!(
@@ -7694,10 +7422,7 @@ mod tests {
             "service generation matches the coordinator-supplied value"
         );
 
-        // The `build_reinit_fn` closure exists and accepts the
-        // new (descriptor, generation) signature; the type
-        // checker enforces this at the call site in
-        // `restart_client_coordinator`.
+        // Verify the factory accepts the descriptor and generation arguments.
         let _ = svc.build_reinit_fn(key);
     }
 
@@ -7731,7 +7456,7 @@ mod tests {
         assert_eq!(observed, 3, "no skipped generations");
     }
 
-    // ── Pass 4: Manual Restart API ───────────────────────────────
+    // ── Manual restart API ──────────────────────────────────────
 
     /// before invoking the coordinator. The runtime_map entry
     /// for the old generation is removed before any
@@ -7849,7 +7574,7 @@ mod tests {
             .expect("manual_restart_client did not return within 15s");
     }
 
-    // ── Pass 2 — Manual supersession generation timing ─────────────
+    // ── Manual supersession generation timing ───────────────────
 
     /// The manual supersession path captures the pre-wait
     /// generation BEFORE cancelling any in-flight owner. If the
@@ -8307,7 +8032,7 @@ mod tests {
         );
     }
 
-    // ── Pass 5: Shared Restart Budget ────────────────────────────
+    // ── Shared restart budget ──────────────────────────────────
 
     /// `reset_restart_attempts_if_healthy_inherent` resets
     /// the counter to `0` only when the service has been
@@ -8371,12 +8096,10 @@ mod tests {
         );
     }
 
-    // ── Pass 6: Transfer Diagnostics Across Restart ──────────────
+    // ── Diagnostic transfer across restart ─────────────────────
 
-    /// `DiagnosticCacheEntry::with_generation` must mark
-    /// `post_restart` only for generation `2` or higher
-    /// (Pass 6). Generation `1` is the cold-start publication
-    /// and is NEVER post-restart.
+    /// `DiagnosticCacheEntry::with_generation` marks `post_restart` only for
+    /// generation `2` or higher; generation `1` is a cold-start publication.
     #[tokio::test(flavor = "current_thread")]
     async fn generation_one_is_not_post_restart() {
         use crate::client::DiagnosticCacheEntry;
@@ -8440,7 +8163,7 @@ mod tests {
         assert!(snap.is_empty());
     }
 
-    // ── Pass 10: Single Public Constructor ──────────────────────
+    // ── Single public constructor ──────────────────────────────
 
     /// The supervised constructor `new_arc` returns an
     /// `Arc<LspService>` with the cyclic back-reference
@@ -8480,11 +8203,7 @@ mod tests {
         );
     }
 
-    /// Build an `LspProcessRuntime` whose child process is
-    /// `/bin/sh -c 'sleep 60'` (a long-running, idle process).
-    /// The runtime's intent is `Running`; only an explicit
-    /// `request_force_kill` will terminate it. Used to exercise
-    /// the force-kill reaping path.
+    /// Build a long-running process runtime for force-kill reaping tests.
     async fn spawn_hung_runtime(label: &'static str) -> LspProcessRuntime {
         use std::process::Stdio;
         use tokio::process::Command;

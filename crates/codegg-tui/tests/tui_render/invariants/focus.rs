@@ -180,8 +180,7 @@ fn every_dockable_dialog_changes_its_column_when_the_column_is_focused() {
 
     unhosted.sort_by_key(|(_, panel)| panel.label());
     unhosted.dedup();
-    // `Agent` used to be here; its box is deleted, so
-    // `Terminal` is now the only surface whose target panel is bespoke.
+    // `Terminal` is the only surface whose target panel owns a bespoke component.
     assert_eq!(
         unhosted,
         vec![("Terminal", SidePanelId::Terminal)],

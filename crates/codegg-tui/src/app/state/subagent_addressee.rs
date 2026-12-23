@@ -41,7 +41,7 @@ pub struct SubagentAddressee {
     /// The projected task this addressee was captured from.
     ///
     /// Present so a snapshot that stops reporting this task can clear the
-    /// addressee instead of leaving it aimed at a run that is no longer there.
+    /// addressee instead of leaving it aimed at a run absent from the projection.
     pub task_id: String,
     /// The subagent's agent type, e.g. `explore`.
     pub agent: String,
@@ -137,13 +137,13 @@ impl SubagentAddressee {
     }
 }
 
-/// Drop an addressee whose run the projection no longer vouches for.
+/// Drop an addressee when its run is absent or not running in the projection.
 ///
 /// Returns `true` when one was cleared.
 ///
 /// Two things invalidate an addressee, and both are read from the arriving
 /// snapshot rather than guessed: the row disappeared (the run left the tree),
-/// or the row is still there but no longer running (the run finished). The
+/// or the row is still there but not running (the run finished). The
 /// second case matters as much as the first — a run that completed while the
 /// user was typing still appears in the tree, so a check for presence alone
 /// would keep the addressee armed and the next submit would steer a finished

@@ -308,9 +308,7 @@ fn a_waiting_job_holds_no_permit() {
         AdmissionDecision::Admitted(guard) => guard,
         other => panic!("expected Admitted, got {other:?}"),
     };
-    // The second job is blocked on the quota. It must not have consumed
-    // any process slot, CPU weight or memory: a waiting job that holds a
-    // permit is exactly the deadlock the milestone forbids.
+    // A job waiting on quota must not hold a process, CPU, or memory permit.
     let before = controller.snapshot();
     assert!(matches!(
         controller.try_admit_arc(&dimensions),

@@ -101,8 +101,7 @@ pub struct Totals {
 pub struct AdvertisedKey {
     pub surface: String,
     pub key: String,
-    /// Why this key cannot become real without a decision this milestone does
-    /// not take.
+    /// Why this declared key remains unavailable without an explicit decision.
     ///
     /// Required, and required to be non-empty: the recorded set is the residue
     /// of a decision, so a row without a justification is an unexplained
@@ -265,8 +264,8 @@ impl Measured {
     }
 }
 
-/// Report the two directions separately: a failure that is not recorded, and a
-/// record that no longer fails.
+/// Report both mismatch directions: measured failures missing from the record,
+/// and recorded failures absent from the measurement.
 pub fn compare(
     section: &str,
     measured: &BTreeSet<String>,
@@ -1346,9 +1345,7 @@ fn the_i5_skip_report_counts_a_colour_the_theme_does_not_determine() {
 
 #[test]
 fn the_i4_measurement_takes_every_declared_key_from_the_declaration() {
-    // The milestone's property: a declared key reaches the press list through
-    // `advertised_hints()`, not through a parsed rendering. The floor is the
-    // measured 28 declaring surfaces, agents box included.
+    // Each declared key reaches the press list through `advertised_hints()`; the floor includes all 28 declaring surfaces.
     let theme = Arc::new(Theme::dark());
     let area = Rect::new(0, 0, 100, 30);
     let mut report = AdvertisedReport::default();

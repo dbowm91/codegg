@@ -1007,11 +1007,9 @@ async fn stream_once_inner(
                             .state
                             .run_output_tokens
                             .saturating_add(usage.output_tokens);
-                        // The hard token cap reads this counter. It used to be
-                        // initialised to zero and never assigned, so
-                        // `ExecutionLimits::max_tokens` could not fire. Mirror
-                        // the run accumulator the same usage report already
-                        // updates instead of adding a second usage parser.
+                        // The hard token cap reads this counter. Keeping it at zero would
+                        // stop `ExecutionLimits::max_tokens` from firing, so mirror
+                        // the run accumulator the same usage report already updates.
                         loop_.state.total_tokens = loop_
                             .state
                             .run_input_tokens

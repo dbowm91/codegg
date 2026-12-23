@@ -32,22 +32,15 @@ pub enum SidebarSection {
     Convergences,
 }
 
-/// Stable identity for one logical sidebar row. It is independent of the
-/// rendered line number, scroll offset, and collapse state.
+/// Stable identity for one logical sidebar row, independent of rendered line,
+/// scroll offset, and collapse state.
 ///
-/// Every variant here is a row the keyboard can focus **and that has an
-/// action** (invariant I5). A todo row is deliberately **not** one of them:
-/// `activate_focused` used to resolve a focused todo to
-/// `SidebarActivation::None`, so the selection highlight was painted on a row
-/// whose Enter did nothing. The variant was removed rather than left
-/// unreachable, so the model says what it means. `HoveredElement::Todo` is a
-/// different map — the mouse hit-test — and keeps its todo entries.
+/// Every variant is a row the keyboard can focus and activate; todo rows are
+/// mouse-only (see `HoveredElement::Todo`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SidebarFocusTarget {
     Section(SidebarSection),
-    /// The projection's task identity — the same string the subagent tab set
-    /// keys on, so activating a panel row and activating an overlay row
-    /// address one subject rather than two lookalikes.
+    /// The projection's task identity, matching the subagent tab key.
     Subagent(String),
     /// The job's durable id, not its position in the list.
     Job(String),
@@ -130,14 +123,8 @@ pub struct SidebarConvergence {
 
 /// One subagent advertised by the `Subagents` section.
 ///
-/// `task_id` is the projection's canonical task identity and the same string
-/// [`crate::app::state::center_tabs::SubagentTabs`] keys on, so
-/// activating this row opens *the* tab rather than a second one that merely
-/// looks similar. `name` is the curated display name when the projection
-/// carried one and the agent type otherwise — the same fallback rule
-/// [`crate::app::state::subagents::SubagentRow::label`] applies, so the
-/// panel, the `Ctrl+T` overlay, and the tab bar never disagree about what a
-/// subagent is called.
+/// `task_id` is the canonical task identity `SubagentTabs` keys on; `name` is
+/// the curated display name when present, otherwise the agent type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SidebarSubagent {
     pub task_id: String,
@@ -145,11 +132,8 @@ pub struct SidebarSubagent {
     pub name: String,
     pub agent: String,
     pub status: String,
-    /// The pool's description of this agent, copied from the projection.
-    ///
-    /// `None` for a node recorded before descriptors existed. The row is
-    /// unchanged when it is `None` — a descriptor that did not arrive must not
-    /// leave a gap or an ellipsis where nothing used to be.
+    /// The pool's description of this agent, copied from the projection;
+    /// `None` draws the row unchanged.
     pub profile: Option<String>,
 }
 
@@ -162,11 +146,8 @@ impl SidebarSubagent {
     }
 }
 
-/// One in-flight job advertised by the `Jobs` section.
-///
-/// Only jobs the session is still waiting on reach here; the caller filters
-/// with [`crate::app::state::tasks::is_live_state`] so the panel and the
-/// `Ctrl+T` overlay apply one rule rather than two that can drift.
+/// One in-flight job advertised by the `Jobs` section; callers keep only jobs
+/// the session is still waiting on via `is_live_state`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SidebarJob {
     pub job_id: String,
@@ -176,13 +157,8 @@ pub struct SidebarJob {
     pub error_class: Option<String>,
 }
 
-/// Rows one section may contribute before it is truncated.
-///
-/// A sidebar is a fixed column on a shared terminal, so an unbounded section
-/// would push the sections below it off-screen — and the sections below it are
-/// the ones a user scrolls to find. The count in the header stays the true
-/// total, and truncation adds an explicit `… N more` line, so a truncated list
-/// never silently reads as a complete one.
+/// Rows one section may contribute before truncation. The header count stays
+/// the true total and truncation adds an explicit `… N more` line.
 pub const MAX_SIDEBAR_SUBAGENT_ROWS: usize = 16;
 pub const MAX_SIDEBAR_JOB_ROWS: usize = 12;
 pub const MAX_SIDEBAR_MCP_ROWS: usize = 64;
@@ -248,13 +224,11 @@ pub struct SidebarWidget {
     pub provider: String,
     pub model: String,
     pub todos: Vec<TodoEntry>,
-    /// Subagent rows, derived from the same `SubagentRow` set the main
-    /// buffer's strip and the `Ctrl+T` overlay read.
+    /// Subagent rows, shared with the main buffer's strip and the `Ctrl+T` overlay.
     pub subagents: Vec<SidebarSubagent>,
     /// Live jobs the session is still waiting on.
     pub jobs: Vec<SidebarJob>,
-    /// Total subagent count before [`MAX_SIDEBAR_SUBAGENT_ROWS`] truncation, so
-    /// the header can report the truth while the list stays bounded.
+    /// Total subagent count before truncation, so the header reports the truth.
     pub subagent_total: usize,
     /// Total job count before [`MAX_SIDEBAR_JOB_ROWS`] truncation.
     pub job_total: usize,
@@ -308,11 +282,8 @@ pub struct SidebarWidget {
     focused_target: Option<SidebarFocusTarget>,
     focused_position: Option<usize>,
     scope_project_id: Option<String>,
-    /// Whether a multi-setter population is in progress.
-    ///
-    /// While it is, the setters that used to reconcile focus individually
-    /// leave that to one call at the end of the population. A setter called
-    /// from anywhere else still reconciles as before.
+    /// Whether a multi-setter population is in progress; row setters defer
+    /// focus reconciliation to `end_population`.
     population_in_progress: bool,
 }
 
@@ -322,26 +293,20 @@ pub enum SidebarLiveWorkStatus {
     Unavailable,
 }
 
-/// The inputs a frame's population step would copy into the sidebar.
-///
-/// Every field is borrowed, so [`SidebarWidget::population_is_current`] can
-/// answer "would the population change anything?" without cloning what it
-/// exists to clone. The projection-derived sections are absent: one snapshot
-/// backs them, gated on its `(stream_id, event_seq)`.
+/// The inputs a frame's population step would copy into the sidebar; every
+/// field is borrowed so `population_is_current` can compare without cloning.
 pub struct SidebarPopulationInputs<'a> {
     pub project_scope: Option<&'a str>,
     pub session: Option<&'a Session>,
     pub agent: &'a str,
     pub provider: &'a str,
     pub model: &'a str,
-    /// The reasoning label the vitals row paints, `None` with no session. A
-    /// `/reasoning` answer arrives on a core event, never a projection revision.
+    /// The reasoning label the vitals row paints, `None` with no session.
     pub thinking: Option<&'a str>,
     pub file_changes: &'a [ChangedFile],
     /// The cached git state, or `None` when there is no session to show.
     pub git: Option<&'a GitSidebarState>,
-    /// The root shown when the git cache has not reported one: the session's
-    /// project id.
+    /// The root shown when the git cache has not reported one.
     pub git_fallback_root: Option<&'a str>,
     pub goal: Option<&'a str>,
     pub plan: Option<&'a AgentPlan>,
@@ -458,25 +423,15 @@ impl SidebarWidget {
         self.live_work_status = status;
     }
 
-    /// Replace the subagent rows.
-    ///
-    /// Only *called* with the rows an arriving snapshot reported. A missing
-    /// snapshot is not evidence that no subagents exist — it means the
-    /// projection has not spoken yet — so the caller keeps the rows rather than
-    /// handing in an empty list and blanking the section mid-turn.
-    ///
-    /// The truncated remainder is remembered in `subagent_total` rather than
-    /// dropped, so the header count and the `… N more` line both stay honest.
+    /// Replace the subagent rows with rows an arriving snapshot reported; a
+    /// missing snapshot keeps the current rows. The truncated remainder is
+    /// remembered in `subagent_total`.
     pub fn set_subagents(&mut self, subagents: Vec<SidebarSubagent>) {
         let total = subagents.len();
         self.set_subagents_with_total(subagents, total);
     }
 
     /// Replace the subagent rows, reporting the total before the bound.
-    ///
-    /// The population knows the full length before it clones a row, so the
-    /// header count stays honest while the copy is bounded: the tail this
-    /// truncates was never displayed, but it used to be cloned first.
     pub fn set_subagents_with_total(&mut self, subagents: Vec<SidebarSubagent>, total: usize) {
         self.subagent_total = total;
         self.subagents = subagents
@@ -509,9 +464,8 @@ impl SidebarWidget {
         self.job_total.saturating_sub(self.jobs.len())
     }
 
-    /// Snapshot the daemon-backed MCP list currently held by the panel.
-    /// `None` means the read is unavailable or has not completed; `Some` with
-    /// no rows is an authoritative empty list.
+    /// Snapshot the daemon-backed MCP list; `None` is unavailable or
+    /// incomplete, `Some` with no rows an authoritative empty list.
     pub fn mcp_server_list(&self) -> Option<codegg_protocol::core::McpServerListDto> {
         let total_count = self.mcp_server_total?;
         Some(codegg_protocol::core::McpServerListDto {
@@ -637,9 +591,8 @@ impl SidebarWidget {
         self.file_changes = changes;
     }
 
-    /// Record the probe's in-flight/failed state. Kept out of
-    /// [`GitSidebarInfo`] because it describes the *cache* rather than the
-    /// repository snapshot.
+    /// Record the probe's in-flight/failed state, describing the cache rather
+    /// than the repository snapshot.
     pub fn set_git_status(&mut self, loading: bool, error: Option<String>) {
         self.git_loading = loading;
         self.git_error = error;
@@ -684,11 +637,8 @@ impl SidebarWidget {
         }
     }
 
-    /// Begin one frame's population.
-    ///
-    /// Focus reconciliation runs once, at [`Self::end_population`], instead
-    /// of after each of the four row setters. The setters' other callers are
-    /// unaffected: outside a population they still reconcile themselves.
+    /// Begin one frame's population; focus reconciliation runs once at
+    /// `end_population` rather than after each row setter.
     pub fn begin_population(&mut self) {
         self.population_in_progress = true;
     }
@@ -706,16 +656,12 @@ impl SidebarWidget {
         }
     }
 
-    /// Whether populating from `inputs` would change anything this widget renders.
-    ///
-    /// Equality means the population is a no-op, so a frame whose inputs did not
-    /// move can skip it, and anything that differs forces it — the gate cannot
-    /// drop an update it did not account for.
+    /// Whether populating from `inputs` would change anything this widget
+    /// renders; equality means a frame can skip the population step.
     pub fn population_is_current(&self, inputs: &SidebarPopulationInputs<'_>) -> bool {
         self.scope_project_id.as_deref() == inputs.project_scope
             && match inputs.session {
-                // The population only writes a session when one exists; a
-                // missing session leaves the last known one in place.
+                // A missing session leaves the last known one in place.
                 Some(session) => self.session.as_ref() == Some(session),
                 None => true,
             }
@@ -733,11 +679,8 @@ impl SidebarWidget {
             && self.live_work_status == inputs.live_work_status
     }
 
-    /// Compare the session's changed files with the rows already copied.
-    ///
-    /// The comparison is against the sidebar's own copy, so an unchanged
-    /// list costs no allocation — which is exactly the work the population
-    /// step exists to avoid repeating.
+    /// Compare changed files against the sidebar's own copy, avoiding allocation
+    /// when unchanged.
     fn file_changes_match(&self, changes: &[ChangedFile]) -> bool {
         self.file_changes.len() == changes.len()
             && self
@@ -789,8 +732,7 @@ impl SidebarWidget {
             && self.git_error.as_deref() == git.error.as_deref()
     }
 
-    /// Compare the plan's displayed fields. `updated_at` is not displayed,
-    /// so a clock-only change is not a reason to repopulate.
+    /// Compare the plan's displayed fields; `updated_at` is not displayed.
     fn plan_matches(&self, plan: Option<&AgentPlan>) -> bool {
         match (self.plan.as_ref(), plan) {
             (None, None) => true,
@@ -1007,8 +949,7 @@ impl SidebarWidget {
 
     fn focus_targets(&self) -> Vec<SidebarFocusTarget> {
         let mut targets = Vec::new();
-        // Focus follows the same ordered selection the panel paints, so the
-        // rows a user walks are the rows they see.
+        // Focus follows the same ordered selection the panel paints.
         for id in self.sections.ids() {
             match id.as_str() {
                 "goal" => {
@@ -1176,15 +1117,8 @@ impl SidebarWidget {
             HoveredElement::Section(section) => Some(SidebarFocusTarget::Section(*section)),
             HoveredElement::Snippet(id) => Some(SidebarFocusTarget::Snippet(id.clone())),
             HoveredElement::Skill(name) => Some(SidebarFocusTarget::Skill(name.clone())),
-            // A todo row is not a focus target, so a hovered todo must resolve
-            // to something that **is** one — the section header that owns the
-            // todo rows. Resolving it to `None` would be worse than either:
-            // `focus_hovered` would clear the focus outright, and the next
-            // navigation key would fall through `move_focus`'s no-current
-            // branch and jump to index 0, yanking the panel to the top.
-            //
-            // The header is in the focus list whenever there are todos to
-            // show, and a hovered todo can only exist while there are.
+            // A hovered todo resolves to the Todos section header; resolving to
+            // `None` would clear focus and reset navigation to the top.
             HoveredElement::Todo(_) => Some(SidebarFocusTarget::Section(SidebarSection::Todos)),
             HoveredElement::Subagent(task_id) => {
                 Some(SidebarFocusTarget::Subagent(task_id.clone()))
@@ -1660,17 +1594,13 @@ impl SidebarWidget {
                 lines.push(Line::from(sync_spans));
             }
         } else if self.git_loading {
-            // A probe is in flight. "not a git repo" would be a lie here,
-            // and it was what made a dropped or slow probe look like a
-            // repository detection failure.
+            // A probe is in flight; do not report "not a git repo".
             lines.push(Line::from(Span::styled(
                 "checking git…",
                 Style::default().fg(self.theme.muted),
             )));
         } else if let Some(ref err) = self.git_error {
-            // Report the actual failure. Collapsing every error into "not a
-            // git repo" hid probe timeouts and spawn failures behind a
-            // wrong answer.
+            // Report the actual failure rather than collapsing it into "not a git repo".
             let detail: String = err.chars().take(width).collect();
             lines.push(Line::from(Span::styled(
                 format!("git: {}", detail.trim()),
@@ -1827,12 +1757,7 @@ impl SidebarWidget {
                     let agent = clean_inline_text(&row.agent, 16);
                     let status = clean_inline_text(&row.status, 12);
                     let name = clean_inline_text(&row.name, 24);
-                    // Three scannable facts and nothing else: name, agent type,
-                    // status. The persona is prose, and a one-line column spent
-                    // on prose pushes the facts a reader scans for to the left.
-                    // The persona moved to the tab strip, which is the surface
-                    // that has room for it — the row still says which run it
-                    // is, and the tab says what kind of run it is.
+                    // Name, agent type, status; the persona lives on the tab strip.
                     let tail = format!(" ({agent}) {status}");
                     let spans = vec![
                         Span::styled(format!("  {icon} "), style),
@@ -2390,15 +2315,8 @@ impl SidebarWidget {
         }
     }
 
-    /// Status glyph for a subagent row.
-    ///
-    /// Matches on the lowercase token rather than an exact string, because the
-    /// projection spells statuses inconsistently across producers — the same
-    /// tolerance [`crate::app::state::subagents::SubagentRow::is_running`]
-    /// applies, so the glyph and the tab bar's running marker cannot disagree
-    /// about the same row. Anything not recognised as terminal draws as live: an
-    /// unrecognised or empty token means the producer has not reported a terminal
-    /// state, and claiming otherwise would hide work that is still running.
+    /// Status glyph for a subagent row, matched on the lowercase token; an
+    /// unrecognised or empty status draws as live.
     fn subagent_glyph(&self, status: &str) -> (&'static str, Style) {
         let status = status.trim().to_ascii_lowercase();
         if status.contains("fail") || status.contains("error") {
@@ -2410,11 +2328,8 @@ impl SidebarWidget {
         }
     }
 
-    /// Status glyph for a job row.
-    ///
-    /// `error_class` is checked first because a job can report a failure class and
-    /// still be listed while its state string is something this build does not
-    /// recognize; the classification is the stronger signal.
+    /// Status glyph for a job row; a failure class takes precedence over the
+    /// state string.
     fn job_glyph(&self, job: &SidebarJob) -> (&'static str, Style) {
         if job.error_class.is_some() {
             ("✗", Style::default().fg(self.theme.error))
@@ -2426,10 +2341,8 @@ impl SidebarWidget {
     }
 
     fn section_header(&self, label: &str) -> Line<'static> {
-        // Section titles share the muted (placeholder) text color so the
-        // sidebar reads with a single text hue. `theme.primary` is often
-        // a near-background accent in Halloy themes (e.g. Cyber Red's
-        // #230202) which renders the title invisible.
+        // Muted text keeps titles visible across themes where `theme.primary`
+        // is a near-background accent.
         let style = Style::default()
             .fg(self.theme.muted)
             .add_modifier(Modifier::BOLD);
@@ -2511,12 +2424,8 @@ impl Widget for &SidebarWidget {
 }
 
 impl SidebarWidget {
-    /// Render the body inside `chrome`, which owns the border and its title.
-    ///
-    /// The side column is a swappable panel host now, so the border title has
-    /// to name whichever panel is active. The body, scrollbar, and tooltip
-    /// logic is identical to the plain `Widget` path — this only moves the
-    /// title and the border colour to the panel's one chrome producer.
+    /// Render the body inside `chrome`, which owns the border and the active
+    /// panel's title.
     pub fn render_with_title(
         &self,
         area: Rect,
@@ -2524,9 +2433,7 @@ impl SidebarWidget {
         chrome: &PanelChrome<'_>,
     ) {
         let inner = chrome.draw(area, buf);
-        // One build of the line model serves the paragraph, the scroll clamp
-        // and the scrollbar's extent. `max_scroll` used to rebuild the whole
-        // model for the clamp and again for the scrollbar's presence guard.
+        // One line-model build serves the paragraph, scroll clamp, and scrollbar extent.
         let lines = self.content_lines(inner.width);
         let content_len = lines.len();
         let viewport_height = inner.height as usize;
@@ -2618,8 +2525,7 @@ pub fn clean_inline_text(value: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
-    /// The row carries the three facts a reader scans for: name, agent type,
-    /// status. The persona is prose and lives on the tab strip now.
+    /// The row carries name, agent type, and status; the persona lives on the tab strip.
     #[test]
     fn a_subagent_row_shows_its_name_agent_type_and_status() {
         let mut sidebar = SidebarWidget::default();
@@ -2642,9 +2548,7 @@ mod tests {
         );
     }
 
-    /// The row no longer depends on the column's width: the descriptor is
-    /// gone, so there is nothing left to squeeze. A narrow column shows the
-    /// same three facts, not a three-character stub of the persona.
+    /// A narrow column still shows the same three facts.
     #[test]
     fn a_subagent_row_shows_the_same_facts_in_a_narrow_column() {
         let mut with_descriptor = SidebarWidget::default();
@@ -2673,9 +2577,7 @@ mod tests {
         );
     }
 
-    /// The row is a **scan** surface: name, agent type, status. Rendered into
-    /// a real buffer, because a claim about what a reader sees is a claim
-    /// about the painted row, not about the model behind it.
+    /// The row is a scan surface; render into a real buffer to check the painted row.
     #[test]
     fn a_rendered_subagent_row_shows_the_facts_and_not_the_prose() {
         let mut sidebar = SidebarWidget::default();
@@ -2702,12 +2604,8 @@ mod tests {
         );
     }
 
-    /// The old order put a todo row between the Todos header and the
-    /// Subagents header, and the todo row had no action behind it: Enter on it
-    /// resolved to `SidebarActivation::None`, so the selection highlight was
-    /// painted on a row where nothing happened. The section **header** stays —
-    /// the request is to skip the rows, not the header, and the header is what
-    /// folds the section.
+    /// A todo row is not focusable; the Todos section header remains and folds
+    /// the section.
     #[test]
     fn focus_walks_the_todos_header_then_subagent_then_job_rows_without_collapsing() {
         let mut sidebar = SidebarWidget::default();
@@ -2737,17 +2635,12 @@ mod tests {
                 SidebarFocusTarget::Section(SidebarSection::Snippets),
             ]
         );
-        // Walking is not collapsing: every remaining body row is still
-        // reachable afterwards, which is what the exit condition asks for.
+
         assert_eq!(sidebar.focus_targets().len(), 8);
     }
 
-    /// A todo row is never the focused target, in either direction.
-    ///
-    /// The focus list is the only thing that can produce a focused target, so
-    /// the shape of the guarantee is the list's own shape: with two todos
-    /// rendered, the list holds **one** Todos entry — the header — and not
-    /// three. The walk then confirms that every stop is on the list.
+    /// A todo row is never a focused target; with two todos the focus list
+    /// holds one Todos entry.
     #[test]
     fn a_todo_row_is_never_the_focused_target() {
         let mut sidebar = SidebarWidget::default();
@@ -2756,8 +2649,6 @@ mod tests {
         sidebar.set_jobs(vec![job("j1", "test", "cargo test", "running", None)]);
         sidebar.focus_sidebar();
 
-        // Eight stops: six selected section headers plus one subagent and one
-        // job row — not nine, which is what two rendered todo rows would add.
         assert_eq!(sidebar.focus_targets().len(), 8);
         assert_eq!(
             sidebar
@@ -2810,17 +2701,8 @@ mod tests {
         );
     }
 
-    /// Clicking a todo row must not clear the keyboard focus.
-    ///
-    /// A todo row is not a focus target, so the hover path resolves it to the
-    /// section header. Resolving it to *nothing* would clear the focus
-    /// outright, and the next navigation key would fall through `move_focus`'s
-    /// no-current branch and jump to index 0 — the panel yanking to the top
-    /// on every click of a todo row.
-    ///
-    /// The assertions are properties, not identities: the walk's shape is
-    /// another test's business, and a test that hard-coded it would fail for
-    /// wrong reason the moment another section changed.
+    /// Clicking a todo row resolves to the Todos header and keeps the focus
+    /// walk's position.
     #[test]
     fn clicking_a_hovered_todo_leaves_a_valid_focus() {
         let mut sidebar = SidebarWidget::default();
@@ -2848,8 +2730,6 @@ mod tests {
             "the focused target must be one the focus list can produce: {focused:?}"
         );
 
-        // The next navigation key must move *on* from where the focus is, not
-        // restart the walk at the top of the panel.
         let first = sidebar.focus_targets().first().cloned();
         sidebar.focus_next();
         assert_ne!(
@@ -2859,11 +2739,7 @@ mod tests {
         );
     }
 
-    /// The mouse map is not the keyboard map.
-    ///
-    /// `line_targets()` is the hit-test and tooltip map: a todo row is still
-    /// hovered, still shows its tooltip, and still resolves to the todo on
-    /// click. Only the *focus* list changed.
+    /// The mouse hit-test map still includes todo rows; only the focus list omits them.
     #[test]
     fn the_mouse_map_still_resolves_todo_rows() {
         let mut sidebar = SidebarWidget::default();
@@ -2923,22 +2799,17 @@ mod tests {
         );
     }
 
-    /// They arrive by different routes — the mouse through `focus_hovered`,
-    /// the keyboard through an already-focused row — so they are only
-    /// guaranteed to agree if both end at the same `SidebarFocusTarget`.
+    /// Mouse and keyboard focus must resolve to the same `SidebarFocusTarget`.
     #[test]
     fn click_and_enter_resolve_the_same_subagent_activation() {
         let mut sidebar = SidebarWidget::default();
         sidebar.set_subagents(vec![subagent("42", "Sally", "explore", "running")]);
 
-        // Keyboard: focus the row directly.
         sidebar.focus_sidebar();
         sidebar.focus_next();
         sidebar.focus_next();
         let from_key = sidebar.activate_focused();
 
-        // Mouse: hover the row the widget reports for its line, then let the
-        // click path take over focus.
         let hovered = sidebar
             .line_targets()
             .into_iter()
@@ -3009,9 +2880,6 @@ mod tests {
     }
 
     /// A truncated section says so, and its header keeps counting truthfully.
-    ///
-    /// The failure this guards is a bounded list that reads as complete: the
-    /// user sees four subagents and concludes there are four.
     #[test]
     fn truncated_sections_report_the_true_total_in_the_header() {
         let mut sidebar = SidebarWidget::default();
@@ -3050,7 +2918,6 @@ mod tests {
             Some(&SidebarFocusTarget::Job("j2".to_string()))
         );
 
-        // `j1` reaches a terminal state and drops out of the live set.
         sidebar.set_jobs(vec![job("j2", "build", "second", "running", None)]);
         assert_eq!(
             sidebar.focused_target(),
@@ -3068,8 +2935,7 @@ mod tests {
         sidebar.set_subagents(vec![subagent("t1", "Sally", "explore", "running")]);
         sidebar.focus_sidebar();
         sidebar.focus_next();
-        // The selected empty Todos header precedes Subagents; the section
-        // header itself is still the target that folds its rows.
+
         assert_eq!(
             sidebar.focused_target(),
             Some(&SidebarFocusTarget::Section(SidebarSection::Subagents))
@@ -3086,7 +2952,6 @@ mod tests {
                 SidebarFocusTarget::Section(SidebarSection::Snippets),
             ]
         );
-        // The header line still renders; only the body is gone.
         assert!(sidebar_text(&sidebar, 60).contains("Subagents (1)"));
     }
 
@@ -3369,13 +3234,8 @@ mod tests {
         );
     }
 
-    /// The hover map and the rendered lines must stay the same length.
-    ///
-    /// `element_at` maps a terminal `y` straight into `line_targets`, so a
-    /// section that renders a line without registering a hover target shifts
-    /// every row below it onto the wrong subject — clicking one subagent
-    /// opens another. The two functions are maintained separately, so their
-    /// agreement is an invariant to assert rather than assume.
+    /// The hover map and the rendered lines must stay the same length; `element_at`
+    /// maps a terminal `y` straight into `line_targets`.
     #[test]
     fn hover_targets_stay_aligned_with_rendered_lines() {
         let mut sidebar = SidebarWidget::default();
@@ -3393,8 +3253,6 @@ mod tests {
             sidebar.content_lines(60).len()
         );
 
-        // …and the same holds once a bound starts truncating, since the
-        // `… N more` line is the easiest one to forget to register.
         let many: Vec<SidebarSubagent> = (0..MAX_SIDEBAR_SUBAGENT_ROWS + 3)
             .map(|index| subagent(&format!("t{index}"), "Sally", "explore", "running"))
             .collect();

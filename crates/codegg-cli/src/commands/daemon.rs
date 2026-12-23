@@ -665,11 +665,8 @@ pub(crate) async fn cmd_server(
     standalone_core: bool,
 ) -> Result<(), AppError> {
     if !standalone_core {
-        // Phase 1 invariant: the HTTP server must not silently construct a
-        // second production core. Proxying to the singleton daemon is the
-        // preferred default, but the full ServerState/CoreClient adapter
-        // lands in a later phase; until then we refuse to start the server
-        // without an explicit standalone opt-in.
+        // Refuse implicit startup to avoid constructing a second production core;
+        // standalone mode requires an explicit opt-in.
         eprintln!("Server mode requires an explicit --standalone-core flag in Phase 1.");
         eprintln!(
             "  --standalone-core : construct an independent server-side core (development only)."

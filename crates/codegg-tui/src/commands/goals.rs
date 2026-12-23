@@ -676,7 +676,7 @@ pub(crate) fn dispatch_goal(app: &mut App, argument: &str) {
             }
         }
         _ => {
-            // Treat bare text as goal set (e.g., /goal fix the bug)
+            // Treat bare text as a goal set.
             if !subcmd.is_empty()
                 && subcmd != "set"
                 && subcmd != "from-file"

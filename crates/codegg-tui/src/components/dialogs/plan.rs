@@ -57,14 +57,8 @@ impl PlanDialog {
         }
     }
 
-    /// A third, chrome-owning render path, kept exactly as it was.
-    ///
-    /// Nothing in this crate calls it — `crates/codegg-tui/src/app/modal.rs` hands the dialog
-    /// to the focus manager as a `Box<dyn Component>`, so both the modal and
-    /// the panel go through [`Component::render`] / [`Component::render_in_panel`]
-    /// and therefore both go through [`Self::render_body`]. It is left alone
-    /// rather than folded in, because folding paths is de-duplication and this
-    /// milestone only owns the chrome split.
+    /// Direct chrome-owning render path. Modal and panel rendering use the
+    /// `Component` entry points and delegate through [`Self::render_body`].
     pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
         let chunks = Layout::vertical([
             Constraint::Length(4),
@@ -230,15 +224,8 @@ impl PlanDialog {
     }
 }
 
-/// The legacy single-border layout, converted from
-/// `impl ratatui::widgets::Widget for &PlanDialog`.
-///
-/// A trait method cannot receive the live theme, which is the only reason this
-/// path needed a cached field in the first place. It no longer renders
-/// byte-identically to the widget it replaced: the verbs are chrome, so they
-/// ride this frame's bottom edge as they do on the live path, instead of being
-/// a third line inside the options box. Still dead code — deleting it belongs
-/// to the legacy-path cleanup — so it is given a theme rather than removed.
+/// Legacy single-border renderer used by compatibility tests.
+/// The live theme is explicit, and verbs share the frame's bottom edge.
 impl PlanDialog {
     pub fn render_legacy(
         &self,
@@ -485,11 +472,7 @@ mod tests {
         );
     }
 
-    /// That options title was the worst copy of the defect in this milestone: it
-    /// is a keymap painted into chrome the host overwrites, and **both** verbs in
-    /// it are ones a column cannot deliver — `↑/↓` are host panel directions and
-    /// `Enter`'s `CloseDialog` runs against an empty modal stack. A hosted `/plan`
-    /// must therefore name neither, which leaves `j`/`k` and nothing else.
+    /// Hosted `/plan` omits keys handled by the host while preserving its choices.
     #[test]
     fn the_hosted_path_never_names_a_key_the_host_answers() {
         let mut d = dialog();
@@ -577,8 +560,7 @@ mod dialog_frame {
         );
     }
 
-    /// The legacy path's rows. It takes a buffer rather than a `Frame`, because
-    /// that is what the path is.
+    /// Paint the legacy path into a string grid for assertions.
     fn legacy_rows(dialog: &PlanDialog, width: u16, height: u16) -> Vec<String> {
         let theme = Arc::new(Theme::dark());
         let area = Rect::new(0, 0, width, height);
@@ -589,9 +571,7 @@ mod dialog_frame {
             .collect()
     }
 
-    /// `render_legacy` is dead code kept until the legacy-path cleanup, but it is
-    /// still a path a reader may revive, so it keeps the frame contract: the
-    /// verbs ride the bottom edge and no body row carries them.
+    /// Direct rendering keeps the verbs on the frame edge and out of the body.
     #[test]
     fn the_legacy_path_puts_the_verbs_on_the_frame_edge() {
         let dialog = PlanDialog::new("plan-1".into(), "ship the thing".into());

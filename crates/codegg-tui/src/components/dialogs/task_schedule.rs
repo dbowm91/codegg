@@ -736,9 +736,7 @@ fn render_sheet(
             Style::default().fg(theme.error),
         )));
     }
-    // The Confirm row is a control, not an advertisement: it keeps its focus
-    // marker and its label, and the verbs it used to spell here are on the
-    // box's bottom edge.
+    // Confirm keeps its focus marker and label; the frame edge carries the verbs.
     lines.push(Line::from(vec![
         marker(TaskSheetField::Confirm),
         Span::styled(

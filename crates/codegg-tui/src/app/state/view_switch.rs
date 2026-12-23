@@ -212,8 +212,8 @@ impl ViewSwitchCoordinator {
         true
     }
 
-    /// Commit a previously-started load only if the identity tuple and
-    /// epoch still match. Records the active view as ready.
+    /// Commit a pending load only if the identity tuple and epoch still match.
+    /// Records the active view as ready.
     pub fn commit_if_matches(
         &mut self,
         to_tab: &ProjectTabId,
@@ -245,7 +245,7 @@ impl ViewSwitchCoordinator {
         }
     }
 
-    /// Mark a previously-started load as replaced by a new transaction.
+    /// Mark a pending load as replaced by a new transaction.
     /// Bumps the active-view epoch. Returns the new epoch.
     pub fn replace_active(&mut self) -> u64 {
         self.bump_epoch()

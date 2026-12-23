@@ -1734,24 +1734,7 @@ async fn migrate_v21(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Phase 2 of the single-daemon plan: introduce a typed `workspace` table
-/// and backfill the previously-NULL `session.workspace_id` column.
-///
-/// Migration strategy:
-/// 1. Create the `workspace` table (id PK, canonical_root UNIQUE,
-///    display_name, time_created, time_last_opened, time_archived).
-/// 2. Backfill one workspace per distinct, *canonicalizable* `directory`
-///    referenced by at least one session. Sessions whose directory does
-///    not resolve to a real directory are left unbound; their
-///    `workspace_id` remains NULL and the daemon must reject turn
-///    submission until an explicit workspace command rebinds them.
-/// 3. Add the `idx_session_workspace_repair` index for cheap lookup of
-///    unbound sessions.
-///
-/// We deliberately use only `directory` (filesystem path) and not
-/// `project_id`: the latter is a stable string identity, while `directory`
-/// carries the filesystem intent. Legacy compatibility fields stay in
-/// place; new code reads `workspace_id`.
+/// Backfill canonicalizable session directories into workspaces; leave unresolved sessions unbound.
 async fn migrate_v22(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
         r#"
@@ -1782,9 +1765,7 @@ async fn migrate_v22(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Phase 4 of the single-daemon plan: introduce durable jobs, attempts,
-/// dependencies, schedules, and schedule occurrences. This migration
-/// creates the full set of tables required by [`crate::jobs`].
+/// Create the durable job, attempt, dependency, schedule, and occurrence tables.
 async fn migrate_v23(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
         r#"
@@ -2056,9 +2037,7 @@ async fn migrate_v24(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Domain Identity Milestone 002: additive canonical project/repository
-/// authority. The historical `project` table and string-backed session
-/// fields intentionally remain untouched compatibility projections.
+/// Add canonical project and repository authority; legacy project and session fields remain compatibility projections.
 async fn migrate_v25(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2172,9 +2151,7 @@ async fn migrate_v25(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Provider Connections Milestone 2: crash-recoverable provisioning state
-/// and bounded health/model catalog metadata. No credential material is
-/// stored in these tables.
+/// Add provisioning state and bounded health/model metadata; credentials are never stored here.
 async fn migrate_v26(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2236,11 +2213,7 @@ async fn migrate_v26(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Provider Connections Milestone 3: additive session selection fields.
-/// The legacy `agent`/`model` strings are now persisted alongside the
-/// authoritative connection ID + revision + model catalog revision + model
-/// ID. All columns are nullable; existing rows migrate unchanged and the
-/// legacy compatibility adapter resolves them lazily on read.
+/// Add nullable provider-selection fields; legacy agent/model values remain readable through the compatibility adapter.
 async fn migrate_v27(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         "ALTER TABLE session ADD COLUMN provider_connection_id TEXT",
@@ -2260,10 +2233,7 @@ async fn migrate_v27(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Project Catalog Milestone 1: catalog-specific tables, archive timestamp,
-/// description/tags/registration-source columns on logical_project, and the
-/// legacy catalog association marker table. All tables and columns are
-/// additive and idempotent across restart.
+/// Add project catalog metadata and association tables; the migration is additive and idempotent.
 async fn migrate_v28(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         "ALTER TABLE logical_project ADD COLUMN archived_at INTEGER",
@@ -2336,9 +2306,7 @@ async fn migrate_v28(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Project Catalog Milestone 2: bounded discovery roots, scan generations,
-/// and metadata-only observations. The tables are additive and retain catalog
-/// authority when a root becomes unavailable or a scan is cancelled.
+/// Add bounded discovery roots, scan generations, and metadata-only observations; catalog authority survives unavailable roots and cancelled scans.
 async fn migrate_v29(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2425,10 +2393,7 @@ async fn migrate_v29(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Runtime Assets Milestone 3: bounded publication metadata. Snapshot bodies
-/// remain reconstructible from an explicit workspace context; this table only
-/// preserves the last successful generation, fingerprint, and diagnostics
-/// needed for restart/operator continuity.
+/// Store bounded runtime-asset publication metadata; snapshot bodies remain reconstructible from workspace context.
 async fn migrate_v30(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2453,10 +2418,7 @@ async fn migrate_v30(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Provider Connections Milestone 5: additive lifecycle, reference,
-/// tombstone, and audit metadata. The historical provider_connections.state
-/// CHECK constraint remains a compatibility projection; extended lifecycle
-/// states are authoritative in provider_connection_lifecycle.
+/// Add lifecycle, reference, tombstone, and audit metadata; the legacy state column remains a compatibility projection.
 async fn migrate_v31(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2812,8 +2774,7 @@ async fn migrate_v44(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
 }
 
-/// Add a durable monotonic goal revision used to reject stale
-/// host-verification proposals after progress, pause, cancel, or replacement.
+/// Add a monotonic goal revision that rejects stale host-verification proposals.
 async fn migrate_v45(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     add_column_ignore_duplicate(
         &mut *tx,
@@ -3113,14 +3074,8 @@ async fn migrate_v56(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Durable continuation-checkpoint candidates.
-///
-/// A dedicated additive table rather than the historical `checkpoints`
-/// table (a different full-session snapshot contract) or the user-facing
-/// goal Markdown journal. Rows move `prepared -> installed | aborted`;
-/// only `installed` rows are resume authority. The install path commits
-/// the status change together with the durable `ContextCompacted` event
-/// in one transaction, so restart never observes one without the other.
+/// Prepared continuation checkpoints are not resume authority; installation commits with the durable
+/// `ContextCompacted` event in one transaction.
 async fn migrate_v57(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -3361,12 +3316,7 @@ async fn migrate_v66(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Eggplan repository Plan binding: durable mirror identity,
-/// reconciliation state, the per-item id map, and the host-authored
-/// work-order binding request. Purely additive tables — no historical
-/// plan, work order, job, or item row is modified, and no row is
-/// backfilled. Absent rows mean "unbound", which is exactly the
-/// older behavior.
+/// Add repository-plan binding and reconciliation tables without backfilling existing rows; absent rows mean unbound.
 async fn migrate_v68(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in crate::work_plan::WORK_PLAN_REPOSITORY_BINDING_SCHEMA_STATEMENTS {
         sqlx::query(statement)
@@ -3377,21 +3327,8 @@ async fn migrate_v68(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Provider connection qualification axis.
-///
-/// Catalog reachability (`status`) and credential verification are separate
-/// facts. Historically `status = 'healthy'` was written whenever a catalog
-/// probe succeeded, which asserted both reachability *and* that a credential
-/// had been accepted — false for every provider whose `models()` returns a
-/// local/static array, for best-effort compatible discovery that falls back
-/// instead of proving auth, and for publicly readable `/models` endpoints.
-///
-/// `credential_status` makes the second axis explicit and durable. The
-/// default is `'unverified'`, which is the conservative mapping for every
-/// pre-existing row: nothing in the v68 schema recorded authenticated
-/// evidence, so no historical row can be honestly promoted to `'verified'`.
-/// The CHECK constraint values are the persisted contract shared with
-/// `codegg_providers::qualification::CredentialVerification::code()`.
+/// Catalog reachability and credential verification are separate persisted facts.
+/// Missing authentication evidence defaults to `unverified`; it cannot be inferred from a catalog probe.
 async fn migrate_v69(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     add_column_ignore_duplicate(
         &mut *tx,
@@ -3527,8 +3464,7 @@ async fn migrate_v71(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
 /// - `job_notification`: one row per logical terminal (`notice_id = job_id`),
 ///   with CAS claim/ack state, bounded payload, and durable injection key.
 ///
-/// No historical job row is backfilled: absent subscription means "not a
-/// background job", which is exactly the older behavior.
+/// Existing jobs remain unsubscribed; only explicit subscriptions are background jobs.
 async fn migrate_v73(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -3586,8 +3522,7 @@ async fn migrate_v73(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
 /// the lease exactly once via CAS; expiry/cancel/revocation suppresses it.
 /// No inference is ever spent by the lease row itself — consumption only
 /// authorizes one bounded continuation at the next safe, user-authorized
-/// turn boundary. No historical row is backfilled: absent lease means
-/// `notify_only`, the conservative default.
+/// Absent leases default to `notify_only`.
 async fn migrate_v74(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -3688,8 +3623,8 @@ async fn migrate_v75(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
 /// - `claim_until` — wall-clock expiry (ms) of that lease (NULL when
 ///   unclaimed). Expired claims are recoverable by any live service.
 /// - `generation` — monotonically increasing claim epoch. Each successful
-///   CAS claim bumps it; a slow old holder whose generation no longer
-///   matches the durable row must fail its stale final update instead of
+///   CAS claim bumps it; a slow holder whose generation differs from the
+///   durable row must fail its stale final update instead of
 ///   overwriting a newer terminal state.
 ///
 /// Existing rows keep `NULL, NULL, 0` (unclaimed, generation zero), which
@@ -3978,25 +3913,8 @@ async fn migrate_v80(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M002b (ADR-0037, Option B): the durable session-scoped queue-owner binding.
-///
-/// Additive only, and it carries **nothing but** the owner row. v80 is closed
-/// and is never edited; ADR-0037's Compatibility section moved this binding out
-/// of v80 precisely so the shipped queue migration stayed untouched.
-///
-/// The owner row is the authority for queue mutation while the session is
-/// **idle** — the case the turn-scoped controller lease structurally cannot
-/// express, because that row exists only while a turn runs. It is deliberately a
-/// second identity concept sitting beside the turn controller lease; see
-/// `architecture/core.md` for which question each one answers.
-///
-/// `revision` is the concurrency fence for ownership transfer, mirroring
-/// `session_turn_controller.revision`: a transfer carries `expected_revision`
-/// and exactly one of two concurrent transfers wins. `revision >= 0` is a
-/// validation constraint, so it cannot execute wrongly.
-///
-/// `ON DELETE CASCADE` removes the authorization with the session, so a deleted
-/// session cannot leave a dangling mutator behind.
+/// The idle-session queue owner is distinct from the turn controller lease.
+/// Its revision fences transfers, and deletion cascades with the session (ADR-0037).
 async fn migrate_v81(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
         r#"
@@ -4016,31 +3934,8 @@ async fn migrate_v81(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// The optional due time for delayed queue delivery (ADR-0039).
-///
-/// This is the column v80's own comment reserved for this milestone, added
-/// through the in-place `ALTER TABLE … ADD COLUMN` that comment specified. v80
-/// and v81 are closed and are never edited.
-///
-/// **No `CHECK`, because none is needed.** A nullable column with no sentinel
-/// admits every value the writer can produce, so there is no invalid state to
-/// constrain. This matters structurally: v80's `status` CHECK cannot be altered
-/// at all by SQLite without a table rebuild, so a design that had wanted a
-/// "scheduled" status could not have got one additively.
-///
-/// **`NULL` means "no due time", not a sentinel.** A pre-v82 row reads back as
-/// an ordinary immediate entry rather than as epoch 0, which is what lets the
-/// eligibility predicate stay a single `(run_at_ms IS NULL OR run_at_ms <= ?)`
-/// with no third case to special-case.
-///
-/// The partial index backs only the *cross-session* advance sweep
-/// (`earliest_due_now` / `sessions_with_due_entries`), which is the one query
-/// that cannot be answered by v80's existing `(session_id, status, ordinal)`
-/// index. It is partial on purpose: its rows are exactly the scheduled pending
-/// entries, bounded per session by `USER_PROMPT_QUEUE_MAX_PENDING`, so a queue
-/// that never schedules anything pays nothing for it. The per-session claim
-/// still filters due-ness through v80's index, scanning at most one queue's
-/// worth of pending rows.
+/// `NULL` means immediate delivery; due times are validated against expiry (ADR-0039).
+/// The partial index covers scheduled pending entries for cross-session due scans.
 async fn migrate_v82(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     add_column_ignore_duplicate(
         &mut *tx,
@@ -4461,8 +4356,7 @@ async fn migrate_v46(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Session Projections Milestone 2: durable projection stream,
-/// event, and checkpoint tables for scoped subscriptions and replay.
+/// Create projection stream, event, and checkpoint tables for scoped subscriptions and replay.
 async fn migrate_v32(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"

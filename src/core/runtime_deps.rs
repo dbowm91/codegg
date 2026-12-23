@@ -645,7 +645,7 @@ impl CoreRuntimeDeps {
     }
 
     /// Builder-style setter for the shared LSP service.
-    /// Install the daemon-owned run store used to audit
+    /// Install the daemon-owned run store for auditing
     /// daemon-effect commands as canonical `Run`s.
     /// Point the habit candidates at an explicit root.
     pub fn with_habit_root(mut self, root: std::path::PathBuf) -> Self {

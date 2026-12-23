@@ -110,10 +110,7 @@ pub enum Dialog {
 impl Dialog {
     /// True when a dialog of any variant is on screen.
     ///
-    /// The predicate covers **every** variant of the enum. An earlier
-    /// version matched 50 of 53 and omitted `PanelManager` and `Control`.
-    /// `scripts/check_command_argument_contract.py`
-    /// fails when a variant is missing from this list.
+    /// Keep this exhaustive; `scripts/check_command_argument_contract.py` checks coverage.
     pub fn is_open(&self) -> bool {
         matches!(
             self,
@@ -659,8 +656,7 @@ pub enum TuiMsg {
     RunCopyId {
         run_id: String,
     },
-    /// Provider Connections Milestone 3: user confirms a connection +
-    /// model selection update from the dialog.
+    /// User-confirmed connection and model selection update from the dialog.
     SubmitSelectionUpdate {
         session_id: String,
         connection_id: String,
@@ -668,28 +664,22 @@ pub enum TuiMsg {
         model_id: String,
         catalog_revision: Option<String>,
     },
-    /// Provider Connections Milestone 3: the daemon reported the
-    /// current selection state for the dialog.
+    /// The daemon reported the current connection selection state.
     SessionSelectionUpdated {
         selection: codegg::protocol::provider::SessionSelectionDto,
     },
-    /// Provider Connections Milestone 3: the daemon reported the
-    /// updated list of selectable connections.
+    /// The daemon reported the selectable provider connections.
     ProviderConnectionsUpdated {
         connections: Vec<codegg::protocol::provider::ProviderConnectionSummaryDto>,
     },
-    /// Provider Connections Milestone 3: the daemon reported the
-    /// bounded model catalog for a connection.
+    /// The daemon reported a connection's bounded model catalog.
     ProviderConnectionModelsUpdated {
         connection_id: String,
         catalog_revision: Option<String>,
         models: Vec<codegg::protocol::provider::SelectedModelDto>,
     },
-    /// The connection highlight moved in the selection dialog. The model
-    /// pane is scoped to one connection, so the app refetches that
-    /// connection's catalog; without this the previously focused
-    /// connection's models stayed on screen and Enter could pair them with
-    /// the wrong connection.
+    /// The focused connection changed; refresh its catalog before selection
+    /// so a model cannot be committed for a different connection.
     ConnectionFocusChanged {
         connection_id: String,
     },

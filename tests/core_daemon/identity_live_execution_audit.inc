@@ -1,7 +1,7 @@
 //! Live execution audit qualification.
 //!
 //! Deterministic single-host trajectory across the three corrected live
-//! hooks plus guard-closure negatives:
+//! hooks plus negative checks for each guard:
 //!
 //! 1. Authenticated project Owner submits a turn/job (trusted context).
 //! 2. Model/tool path executes a command through `ToolBroker` (bash).

@@ -1,6 +1,6 @@
 //! Notification lifecycle SQLite authority tests.
 //!
-//! Covers closure criteria related to F03 / C1-C5:
+//! Verifies SQLite notification lifecycle authority:
 //! - C1: One canonical textual state representation in SQLite (no JSON-quoted enum strings).
 //! - C2: SQLite compare-and-set transitions are authoritative for all state changes.
 //! - C3: Durable injection identity is persisted with uniqueness constraint.

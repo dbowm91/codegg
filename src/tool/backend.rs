@@ -1,9 +1,4 @@
-//! Backend-aware tool execution contract.
-//!
-//! Existing tools continue to implement only the legacy `execute()`
-//! method on the `Tool` trait. New wrappers can opt into structured
-//! execution by overriding `execute_structured()` (which has a default
-//! implementation that simply wraps `execute()`).
+//! Backend-aware tool execution and provenance types.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,22 +7,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::provider::ProviderRequestContext;
 
-/// The kind of backend that produced a tool result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolBackendKind {
-    /// Direct in-process Rust call (e.g. `read`, `grep`, `bash`).
     Native,
-    /// External MCP server call.
     Mcp,
-    /// Tightly permissioned shell/process execution.
     Shell,
-    /// Compatibility label for older in-process tool implementations.
     BuiltinLegacy,
 }
 
 impl ToolBackendKind {
-    /// Short, human-readable label for diagnostics.
     pub fn label(self) -> &'static str {
         match self {
             ToolBackendKind::Native => "Native",
@@ -37,11 +26,6 @@ impl ToolBackendKind {
         }
     }
 
-    /// Parse a backend kind from a config string.
-    ///
-    /// Accepts "native", "mcp", "shell", "builtin" / "builtin_legacy",
-    /// "disabled". Unknown values resolve to `Native` (conservative
-    /// default — caller can override with a more specific backend).
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_lowercase().as_str() {
             "native" => Some(ToolBackendKind::Native),
@@ -53,14 +37,7 @@ impl ToolBackendKind {
     }
 }
 
-/// Per-call context passed alongside an execution request.
-///
-/// This is optional and additive; legacy callers can pass `None`.
-///
-/// The `decision_*` fields carry the actual accepted
-/// permission/path-policy decision from the agent loop's permission
-/// boundary. They are populated only after the direct invocation is
-/// accepted and must never be synthesized from identity strings.
+/// Per-call context. Decision provenance is populated only after permission acceptance.
 #[derive(Debug, Clone)]
 pub struct ToolExecutionContext {
     pub backend: ToolBackendKind,
@@ -76,123 +53,47 @@ pub struct ToolExecutionContext {
     pub parent_attempt_id: Option<String>,
     pub provider_name: Option<String>,
     pub backend_policy: Option<String>,
-    /// A6: the session's active `provider/model` string (e.g.
-    /// `openai/gpt-4o`) when the calling turn is bound to a durable session
-    /// selection. Threaded like `session_id`: the daemon/session layer sets
-    /// it, tools prefer it over config, and `None` means fall back to
-    /// `Config::model` (legacy/local callers). Never synthesized from model
-    /// output or tool input.
+    /// Daemon-bound session model; never synthesized from tool input.
     pub session_model: Option<String>,
     /// Cancellation propagated from the owning scheduler attempt.
     pub cancellation: Option<tokio_util::sync::CancellationToken>,
     /// Absolute parent deadline, when the caller is scheduler-owned.
     pub deadline: Option<chrono::DateTime<chrono::Utc>>,
-    // ── Real accepted permission/path-policy decision ───────────────
-    /// Opaque identifier of the accepted permission decision. Populated
-    /// by the agent loop after the permission boundary accepts the call.
     pub decision_id: Option<String>,
-    /// Outcome of the accepted decision: "allowed" only for submission.
     pub decision_outcome: Option<String>,
-    /// Canonical workspace path-policy identifier (not synthesized).
     pub workspace_path_policy_id: Option<String>,
-    /// Revision of the workspace path policy at decision time.
     pub workspace_path_policy_revision: Option<String>,
-    /// Revision of the permission policy at decision time.
     pub permission_policy_revision: Option<String>,
-    /// Principal identity resolved by the permission boundary.
     pub principal_identity: Option<String>,
-    /// Canonical originating principal for this execution, as a
-    /// [`codegg_core::identity::PrincipalId`] string. Set by the daemon
-    /// boundary from the transport-bound principal; never from a request
-    /// payload or model output. `principal_identity` remains the
-    /// compatibility projection.
+    /// Canonical daemon-bound origin; `principal_identity` is the compatibility projection.
     pub origin_principal: Option<String>,
-    /// Authentication method that bound the origin principal
-    /// (`local_owner`, `personal_token`, ...). Diagnostic only.
+    /// Diagnostic authentication method for the origin principal.
     pub origin_auth_method: Option<String>,
-    /// Authorization decision id that admitted the owning
-    /// request. Links tool receipts to the daemon decision context.
     pub origin_decision_id: Option<String>,
-    /// Trusted execution-audit
-    /// context threaded from the daemon admission boundary. Carries the
-    /// cloned transport-bound principal, gate-copied decision
-    /// provenance, and chain locators for structural audit builders.
-    /// Set only from daemon-owned state; never synthesized from
-    /// `principal_ref`, tool input, model output, or a grant string.
-    /// `None` for legacy/local callers without team attribution (those
-    /// paths use explicit `legacy_local`/LocalOwner provenance when
-    /// they need audit emission).
+    /// Daemon-built audit provenance; tools must not synthesize it from request data.
     pub execution_audit: Option<codegg_core::audit_instrumentation::TrustedExecutionAuditContext>,
-    /// Shared bounded audit
-    /// emitter paired with [`Self::execution_audit`]. Canonical
-    /// execution owners (shell/test/process tools, Git executor,
-    /// interactive create) emit structural events only when BOTH the
-    /// trusted context and this emitter are present; `None` preserves
-    /// the older silent behavior. Threaded per-invocation from the
-    /// broker context, never constructed inside tools.
+    /// Broker-threaded emitter; audit owners emit only when this and trusted context are present.
     pub audit_emitter: Option<codegg_core::audit_instrumentation::ExecutionAuditEmitter>,
-    /// Caller class resolved by the permission boundary (agent/program/etc).
     pub caller_class: Option<String>,
-    /// Maximum effect class the caller is authorized for.
     pub max_effect_class: Option<String>,
-    /// Issued-at timestamp (millis since epoch) of the decision.
     pub decision_issued_at: Option<i64>,
-    /// Expiry timestamp (millis since epoch) of the decision, if any.
     pub decision_expires_at: Option<i64>,
-    /// Revocation reference, if the decision has been revoked.
     pub decision_revoked_at: Option<i64>,
-    /// Frozen contracts resolved from the same runtime Broker catalog that
-    /// admitted the direct `tool_program` invocation.
     pub program_contract_snapshot: Option<Vec<crate::tool::tool_program_context::ContractEntry>>,
-    /// Sandbox profile from the captured batch snapshot
-    /// (`read_only`/`workspace_write`/`full_host`). Never mutated by
-    /// approval mode. Subagent construction reads this as the parent
-    /// ceiling; missing means the older default (`workspace_write`).
+    /// Captured sandbox ceiling; approval mode must not mutate it.
     pub sandbox_profile: Option<String>,
-    /// Authorization state accepted at the tool-batch boundary.
-    /// This immutable value is threaded through the broker and every retry;
-    /// tools must not reconstruct authority from model input or live mode.
+    /// Immutable batch authorization; never rebuild authority from model input or live mode.
     pub execution_authorization: Option<crate::tool::authorization::ExecutionAuthorizationContext>,
-    /// The checkout writer fence for this execution.
-    ///
-    /// The fence is the daemon's authority over the run's checkout: it
-    /// contains the effect inside the run's own scope and, when the
-    /// checkout is shared by more than one run, holds the checkout's writer
-    /// permit across the effect.
-    ///
-    /// `None` means no scope was resolved for this execution — a legacy or
-    /// test path. Such a path performs no containment and mints no permit,
-    /// which is exactly the older behavior.
+    /// Run-scoped checkout authority; `None` preserves legacy behavior without containment.
     pub writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
-    /// The process admission policy for this execution.
-    ///
-    /// The fence answers "may this execution write?"; this answers "may
-    /// this execution start a process?". A process's write set is not
-    /// enumerable at the call site, so under the restricted shared
-    /// profile the answer is a refusal rather than a permit, and the
-    /// refusal happens before any process exists.
-    ///
-    /// `None` means the execution is not under the restricted shared
-    /// profile — an ordinary session, a CLI run, a test harness — and
-    /// processes behave exactly as an ordinary session does.
+    /// Restricted shared-profile process gate; refusal occurs before spawn.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
-    /// P2: whether plan mode is active for this execution. Populated from
-    /// `AgentLoop::is_plan_mode()` at the tool-batch boundary and threaded
-    /// through the broker into every attempt. When `true`, the execution
-    /// gate refuses mutating tools via `disclosure::plan_allowed`.
+    /// Plan-mode state captured at the tool-batch boundary.
     pub plan_mode: bool,
 }
 
 impl ToolExecutionContext {
-    /// Build a context with the given backend and the current
-    /// working directory. Other fields default to `None`.
-    ///
-    /// Test / fallback constructor only: the CWD fallback inherits wherever
-    /// the process happened to start and bypasses
-    /// [`codegg_core::workspace::ExecutionContext`] (`workspace_root`,
-    /// `workspace_id`). Production daemon paths must overwrite `cwd` from
-    /// the resolved workspace root / `WorkspacePathPolicy` (as `TurnRunInput`
-    /// already carries) instead of relying on this default.
+    /// Test/fallback constructor. Production callers must set `cwd` from the resolved workspace.
     pub fn with_backend(backend: ToolBackendKind) -> Self {
         Self {
             backend,
@@ -235,12 +136,7 @@ impl ToolExecutionContext {
         }
     }
 
-    /// Attach originating-principal attribution from transport-bound
-    /// authority plus its authorization decision.
-    ///
-    /// Both inputs come from the daemon boundary, never from a request
-    /// payload or model output. Overwrites any previous origin: the
-    /// outermost daemon decision owns attribution for the execution.
+    /// Apply daemon-bound attribution; request payloads cannot set origin identity.
     pub fn apply_origin(
         &mut self,
         principal: &codegg_core::transport_auth::AuthenticatedPrincipal,
@@ -251,13 +147,7 @@ impl ToolExecutionContext {
         self.origin_decision_id = Some(decision.decision_id.clone());
     }
 
-    /// Attach the trusted execution-audit context.
-    ///
-    /// Clones the daemon-owned context and projects its trusted origin
-    /// into the legacy `origin_*` string fields so existing receipts
-    /// keep working. Never synthesizes from `principal_ref`, tool
-    /// input, model output, or a grant string: the caller must supply
-    /// the daemon-built context.
+    /// Apply daemon-built audit context and project its origin into legacy receipt fields.
     pub fn apply_execution_audit(
         &mut self,
         ctx: &codegg_core::audit_instrumentation::TrustedExecutionAuditContext,
@@ -268,24 +158,17 @@ impl ToolExecutionContext {
         self.execution_audit = Some(ctx.clone());
     }
 
-    /// Canonical origin principal, when attributed.
     pub fn origin_principal_id(&self) -> Option<&str> {
         self.origin_principal.as_deref()
     }
 
-    /// Trusted execution-audit context, when the daemon threaded one.
     pub fn execution_audit(
         &self,
     ) -> Option<&codegg_core::audit_instrumentation::TrustedExecutionAuditContext> {
         self.execution_audit.as_ref()
     }
 
-    /// Attach the shared bounded audit emitter.
-    ///
-    /// Paired with [`Self::apply_execution_audit`]: tools emit only
-    /// when both are present. The emitter is cloned from the
-    /// broker/daemon seam per invocation; tools never construct one
-    /// from a pool or synthesize attribution.
+    /// Attach the broker-provided emitter; audit requires it and trusted context.
     pub fn apply_audit_emitter(
         &mut self,
         emitter: &codegg_core::audit_instrumentation::ExecutionAuditEmitter,
@@ -293,19 +176,13 @@ impl ToolExecutionContext {
         self.audit_emitter = Some(emitter.clone());
     }
 
-    /// Shared bounded audit emitter, when the broker threaded one.
     pub fn audit_emitter(
         &self,
     ) -> Option<&codegg_core::audit_instrumentation::ExecutionAuditEmitter> {
         self.audit_emitter.as_ref()
     }
 
-    /// Live-audit hook: the trusted context plus the shared
-    /// emitter, when both were threaded for this invocation.
-    ///
-    /// Canonical execution owners (shell/test/process tools, Git
-    /// executor, interactive create) emit structural events only
-    /// through this pair. `None` means older silent behavior.
+    /// Return the trusted context/emitter pair used by canonical audit owners.
     pub fn live_audit_hook(
         &self,
     ) -> Option<(
@@ -319,9 +196,7 @@ impl ToolExecutionContext {
     }
 }
 
-/// Project the owning tool invocation's identity into provider request
-/// context. Legacy callers without a session receive one identity for the
-/// whole invocation; callers must not generate a value per provider request.
+/// Project one stable identity for the owning invocation into provider context.
 pub(crate) fn provider_request_context(
     context: Option<&ToolExecutionContext>,
 ) -> ProviderRequestContext {
@@ -337,20 +212,13 @@ pub(crate) fn provider_request_context(
     }
 }
 
-/// Trust framing for a tool's output.
-///
-/// This is consumed by log output and the `/tool-backends` report,
-/// not by the model itself.
+/// Trust framing used by logs and the `/tool-backends` report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolTrust {
-    /// Local deterministic, no I/O across boundaries.
     LocalTrusted,
-    /// Local but untrusted (e.g. runs a user-supplied script).
     LocalUntrusted,
-    /// Crossed a process or network boundary (third-party MCP, HTTP).
     ExternalUntrusted,
-    /// Mutating tool with side effects (write, bash, etc.).
     MutatingSideEffect,
 }
 
@@ -365,29 +233,17 @@ impl ToolTrust {
     }
 }
 
-/// Provenance metadata attached to a structured result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolProvenance {
-    /// Backend kind, as a stable string ("native", "mcp", "shell",
-    /// "builtin_legacy"). String form is used (rather than the enum)
-    /// so the JSON serialization is stable across schema revisions.
     pub backend: String,
-    /// Human-readable implementation name (e.g. "eggsearch" or
-    /// "codegg/read").
     pub implementation: String,
-    /// Optional version string from the backend (e.g. MCP server
-    /// version, or crate version for native calls).
     pub version: Option<String>,
-    /// Wall-clock duration of the call.
     pub elapsed_ms: Option<u64>,
-    /// Whether the output was truncated before being returned.
     pub truncated: bool,
-    /// Trust framing.
     pub trust: ToolTrust,
 }
 
 impl ToolProvenance {
-    /// Construct a minimal provenance record for a legacy tool call.
     pub fn legacy(tool_name: &str) -> Self {
         Self {
             backend: ToolBackendKind::BuiltinLegacy.label().to_lowercase(),
@@ -408,27 +264,17 @@ pub struct ToolAttachment {
     pub name: Option<String>,
 }
 
-/// A structured tool result that pairs the legacy string output
-/// with provenance metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StructuredToolResult {
-    /// The string output that would have been returned by `execute()`.
     pub output: String,
-    /// Whether the call succeeded.
     pub success: bool,
-    /// Optional structured value returned by the tool.
     pub value: Option<serde_json::Value>,
     #[serde(skip)]
     pub attachments: Vec<ToolAttachment>,
-    /// Provenance. `None` for tools that don't supply structured
-    /// metadata (e.g. legacy tools that only override `execute()`).
     pub provenance: Option<ToolProvenance>,
 }
 
 impl StructuredToolResult {
-    /// Build a legacy structured result from a tool name and a raw
-    /// string output. Marks success as `true`; callers that need to
-    /// mark a failure should construct the struct directly.
     pub fn legacy(tool_name: &str, output: String) -> Self {
         Self {
             output,
@@ -439,7 +285,6 @@ impl StructuredToolResult {
         }
     }
 
-    /// Build a structured result with explicit provenance.
     pub fn with_provenance(output: String, success: bool, provenance: ToolProvenance) -> Self {
         Self {
             output,
@@ -450,8 +295,6 @@ impl StructuredToolResult {
         }
     }
 
-    /// Build a structured result with a JSON value, success flag, and
-    /// optional provenance.
     pub fn with_value(
         output: String,
         value: serde_json::Value,
@@ -467,33 +310,24 @@ impl StructuredToolResult {
         }
     }
 
-    /// Drop provenance and return just the string output. Use this
-    /// when handing the result back to code that only knows about the
-    /// legacy `String` contract.
     pub fn into_legacy_output(self) -> String {
         self.output
     }
 
-    /// Borrow the string output without consuming provenance.
     pub fn legacy_output(&self) -> &str {
         &self.output
     }
 }
 
-/// Runtime view of per-domain backend choices, built from config or sensible defaults.
-/// Only domains with non-trivial backend choices are represented.
+/// Runtime per-domain backend choices.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolBackendConfig {
-    /// Backend for the LSP domain (currently always native).
     pub lsp: Option<ExternalToolBackendConfig>,
-    /// Backend for the deterministic security domain.
     pub security: Option<ExternalToolBackendConfig>,
-    /// Backend for context-packing helpers.
     pub context: Option<ExternalToolBackendConfig>,
 }
 
 impl ToolBackendConfig {
-    /// Convenience: build an all-native backend config.
     pub fn all_native() -> Self {
         Self {
             lsp: Some(ExternalToolBackendConfig {
@@ -511,8 +345,6 @@ impl ToolBackendConfig {
         }
     }
 
-    /// Resolve the effective backend for a given domain, defaulting
-    /// to `Native` when unset.
     pub fn backend_for(&self, domain: BackendDomain) -> ToolImplementationBackend {
         let cfg = match domain {
             BackendDomain::Lsp => self.lsp.as_ref(),
@@ -523,8 +355,6 @@ impl ToolBackendConfig {
             .unwrap_or(ToolImplementationBackend::Native)
     }
 
-    /// Borrow the per-domain config entry. Returns `None` for
-    /// domains that have no `[tool_backends.<domain>]` section.
     pub fn cfg_for(&self, domain: BackendDomain) -> Option<&ExternalToolBackendConfig> {
         match domain {
             BackendDomain::Lsp => self.lsp.as_ref(),
@@ -534,7 +364,6 @@ impl ToolBackendConfig {
     }
 }
 
-/// Which tool domain a backend lookup targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BackendDomain {
     Lsp,
@@ -542,29 +371,16 @@ pub enum BackendDomain {
     Context,
 }
 
-/// Resolved per-domain backend configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ExternalToolBackendConfig {
-    /// Which backend kind to use.
     pub backend: Option<ToolImplementationBackend>,
-    /// Whether to expose raw `mcp__*__tool` definitions in the model
-    /// catalog when a native wrapper exists. Defaults to `false` for
-    /// Codegg-managed backends.
     pub expose_raw_mcp_tools: Option<bool>,
-    /// Whether to fall back to the in-tree implementation if the
-    /// configured backend is unavailable.
     pub fallback_to_native: Option<bool>,
-    /// MCP server name (when `backend = Mcp`).
     pub server_name: Option<String>,
-    /// Command to spawn (when `backend = Mcp` and the server is
-    /// local stdio).
     pub command: Option<String>,
-    /// Args for the spawned process.
     pub args: Option<Vec<String>>,
-    /// Per-call timeout in milliseconds.
     pub timeout_ms: Option<u64>,
-    /// Environment variables to set on the spawned process.
     pub env: Option<std::collections::HashMap<String, String>>,
 }
 
@@ -582,18 +398,12 @@ impl ExternalToolBackendConfig {
     }
 }
 
-/// Which implementation backs a given tool domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolImplementationBackend {
-    /// Direct in-process Rust implementation.
     Native,
-    /// External MCP server.
     Mcp,
-    /// In-tree built-in / legacy implementation.
     Builtin,
-    /// The tool domain is disabled; the wrapper tool should hide
-    /// itself or return a clear "disabled" error.
     Disabled,
 }
 
@@ -790,23 +600,15 @@ mod tests {
     }
 }
 
-/// One row of the `/tool-backends` diagnostics table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolBackendReportRow {
-    /// Model-facing tool name (e.g. `websearch`).
     pub tool: String,
-    /// Backend kind label (`Native`, `MCP`, ...).
     pub backend: String,
-    /// Implementation name (e.g. `eggsearch`, `codegg/grep`).
     pub implementation: String,
-    /// Short status string (e.g. `ready`, `disabled`, `unavailable`).
     pub status: String,
-    /// Whether raw `mcp__*__*` tools from the same backend are
-    /// exposed to the model. `n/a` for non-MCP rows.
     pub raw_mcp_exposed: String,
 }
 
-/// Full report for `/tool-backends` (rows + warnings).
 #[derive(Debug, Clone, Default)]
 pub struct ToolBackendReport {
     pub rows: Vec<ToolBackendReportRow>,
@@ -814,9 +616,6 @@ pub struct ToolBackendReport {
 }
 
 impl ToolBackendReport {
-    /// Render as a plain-text table suitable for a toast / info
-    /// notification. The string is intentionally compact: it is
-    /// shown inline in the TUI toasts.
     pub fn render(&self) -> String {
         let mut out = String::new();
         out.push_str("Tool         Backend   Implementation    Status       Raw MCP\n");
@@ -853,17 +652,7 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-/// Build a `/tool-backends` report from the resolved `SearchConfig`
-/// and the resolved `ToolBackendConfig` schema mirror.
-///
-/// The optional `mcp_server_names` argument is the list of MCP server
-/// names currently registered with `McpService`. When `None`, MCP
-/// status is reported as `unknown`. The function never reads
-/// environment variables or filesystem state.
-///
-/// The optional `integrated_config` provides resolved runtime configs
-/// for evidence, deterministic, and preflight subsystems. When `Some`,
-/// additional rows for eggsact/deterministic/preflight are appended.
+/// Build a backend report from resolved config and optional runtime evidence.
 pub fn build_report(
     search: &crate::config::schema::SearchConfig,
     tool_backends: Option<&crate::config::schema::ToolBackendConfigSchema>,

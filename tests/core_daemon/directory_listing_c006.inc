@@ -15,7 +15,7 @@
 //!   A sole oversized nested root is dropped, never emitted.
 //!
 //! Also re-exercises daemon dispatch + authorization (no weakened gates)
-//! and records the ADR-0022 provenance note by reference (see closure).
+//! and verifies ADR-0022 provenance by reference.
 
 use codegg::core::daemon::CoreDaemon;
 use codegg::core::daemon_documents::{
@@ -887,7 +887,7 @@ fn busy_and_unavailable_responses_respect_the_budget() {
     }
 }
 
-// ---- Integration / regression: authorization + containment unchanged ----
+// ---- Integration / authorization and containment ----
 
 #[tokio::test]
 async fn authorization_and_containment_unchanged() {

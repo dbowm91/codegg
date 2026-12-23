@@ -724,11 +724,8 @@ fn a_collapsed_column_does_not_swallow_the_gesture_that_names_it() {
 
 // ── Opening the manager must not change the frame ──────────────────────────
 
-/// The reported bug. `/chat` on the right, Terminal on the left, `Ctrl+B` puts
-/// the left column away — and `Shift+S`, a box that exists only to *describe*
-/// the layout, brought it straight back. The manager used to force the selected
-/// edge visible; a box cannot be the reason a column the user deliberately
-/// collapsed reappears.
+/// With `/chat` on the right and Terminal on the left, collapsing the left
+/// column with `Ctrl+B` keeps it hidden when `Shift+S` opens the manager.
 #[test]
 fn opening_the_manager_does_not_uncollapse_an_edge() {
     let mut app = two_column_app();

@@ -516,9 +516,8 @@ fn select_chat(app: &mut codegg_tui::app::App) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn ctrl_b_works_repeatedly_while_a_panel_is_focused() {
-    // Regression: the toggle used to work exactly once. The first press
-    // focused a panel, and because a focused panel consumed every key the
-    // second press was swallowed by the panel that press had just focused.
+    // Ctrl+B remains actionable while a panel is focused, so repeated presses
+    // hide and restore the side column.
     let mut app = test_app();
     select_chat(&mut app);
     to_normal(&mut app);
@@ -1099,10 +1098,8 @@ async fn selecting_the_terminal_panel_takes_the_keyboard() {
 
 /// Walking the panel list **loads** the panel it lands on.
 ///
-/// The walk used to change only the slot, so stopping on a hosted panel showed
-/// "Nothing loaded. Open it from the panel manager" and sent the user on the
-/// trip the gesture exists to save. A step must materialize its panel exactly
-/// as a manager commit does.
+/// Walking the panel list loads the panel at the active slot, as a manager
+/// commit does.
 #[tokio::test(flavor = "current_thread")]
 async fn walking_the_panel_list_loads_the_panel_it_lands_on() {
     let mut app = test_app();
@@ -1123,10 +1120,8 @@ async fn walking_the_panel_list_loads_the_panel_it_lands_on() {
 /// A session the daemon created already names its project, and that is what
 /// the Chat panel binds to.
 ///
-/// The tab surface populates `project_id` only once it has been bound, so a
-/// fresh session — nothing sent yet — used to leave Chat permanently
-/// "unavailable". The panel has to work before a turn, so the session's own
-/// project is the fallback.
+/// A fresh session may have no active tab project, so the Chat panel uses its
+/// session project as the fallback before the first turn.
 #[tokio::test(flavor = "current_thread")]
 async fn the_chat_panel_binds_the_session_project_without_an_active_tab_project() {
     let mut app = test_app();

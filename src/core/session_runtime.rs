@@ -36,7 +36,7 @@ pub struct SessionRuntime {
     /// Compatibility projection of the session's stored `directory`. This
     /// is always equal to `workspace_root` for sessions created or
     /// rebound through `WorkspaceRegistry`. May differ for legacy
-    /// sessions whose directory no longer exists on disk.
+    /// sessions whose directory is missing from disk.
     pub directory: PathBuf,
     pub status: RwLock<RuntimeSessionStatus>,
     pub selected_model: RwLock<Option<String>>,

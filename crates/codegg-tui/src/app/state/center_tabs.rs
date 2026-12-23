@@ -1,44 +1,8 @@
-//! The center tab set over the main LLM buffer.
+//! Subagent tabs in the center conversation buffer.
 //!
-//! The center shows one surface at a time: the main conversation, a delegated
-//! run, or an open document. This module owns that sequence - the delegated
-//! runs and the open documents alike - so the strip, the cycle and the close
-//! key all speak about the same set. It deliberately mirrors
-//! [`crate::app::state::project_tabs::ProjectTabs`] rather than inventing a
-//! second convention. It is a **sibling** of project tabs, not a replacement:
-//! project tabs live in the header, center tabs live in the main buffer, and
-//! the two axes never consult each other.
-//!
-//! # Identity is the projection's, and it is not durable
-//!
-//! A [`SubagentTabId`] *is* the projection's canonical `task_id`. That is a
-//! conscious departure from `ProjectTabId`, which mints a fresh UUID: a
-//! subagent already carries a stable, snapshot-derived identity, and inventing
-//! a second one would mean carrying a mapping between the two for no benefit.
-//!
-//! It is also the reason this module cannot promise anything across a restart.
-//! `task_id` is a daemon-local `u64` minted per dispatched job, and the per-turn
-//! agent tree is cleared when the turn ends (roadmap defect D-b). A tab id is
-//! valid for exactly as long as this process remembers it, and nothing may
-//! persist one.
-//!
-//! # "The subject left the snapshot" is a state, not an error
-//!
-//! Because the tree is per-turn, a tab's subject can vanish while the tab is
-//! still open — the turn ended, or the 16-node per-turn cap evicted the node.
-//! [`SubagentTabLiveness::Detached`] is that state, and it is load-bearing
-//! rather than cosmetic: [`SubagentTabState::is_running`] refuses to report
-//! `true` for a detached tab, so the buffer can never keep claiming a run is
-//! live after the projection stopped vouching for it.
-//!
-//! # The main conversation is the absence of an active tab
-//!
-//! `active_tab_id == None` *is* the main conversation. That is the direct
-//! analogue of `ProjectTabs::close_fallback_tab`: projects must always have
-//! some tab to render, so removing the last one mints a fresh empty compat tab.
-//! The main buffer already has a surface, so the fallback is to stop selecting
-//! a subagent. Closing the last subagent tab therefore needs no special case and
-//! cannot leave the renderer with nothing to draw.
+//! Tab IDs reuse projection task IDs and are process-local. Detached tabs stay
+//! visible but are not running; `active_tab_id == None` selects the main
+//! conversation, including after the last subagent tab closes.
 
 use std::collections::HashMap;
 
@@ -53,11 +17,7 @@ use crate::app::state::transcript_cache::TranscriptCache;
 /// failure than declining the open.
 pub const MAX_OPEN_SUBAGENT_TABS: usize = 16;
 
-/// Label for the always-present main-conversation entry in the tab bar.
-///
-/// Named for what it *is* rather than for what it used to be called. `Chat`
-/// described a chat pane, but this entry is the main **conversation** — the
-/// root of the tab set, and the thing every other tab is a departure from.
+/// Label for the main-conversation entry in the tab bar.
 pub const MAIN_TAB_LABEL: &str = "Main";
 
 /// Glyph on the always-present main-conversation entry.
@@ -326,14 +286,8 @@ impl SubagentTabs {
     }
     /// Scroll the active tab's view by `delta` rows.
     ///
-    /// The offset never goes below zero. The **lower** end is the renderer's
-    /// to clamp: only the renderer knows how tall the content is, and a tab
-    /// that guessed would either stop short of the end or run past it.
-    ///
-    /// Scrolling **upward** releases the bottom pin: the user is reading
-    /// something other than the live edge, and newly recorded rows must not
-    /// pull the view away from them. Scrolling downward keeps the pin, so a
-    /// reader who is already at the bottom stays at the bottom.
+    /// Scrolling up releases the live-edge pin; scrolling down preserves it.
+    /// The renderer clamps the lower end against the content height.
     pub fn scroll_active(&mut self, delta: i16) {
         let Some(tab) = self.active_mut() else {
             return;
@@ -384,17 +338,8 @@ impl SubagentTabs {
         self.tabs.get_mut(tab_id)
     }
 
-    /// Drop every tab's fetched transcript rows.
-    ///
-    /// The cached rows are **bodies** the daemon authorized for one session
-    /// and one project. A session switch, a project switch, or a reconnect
-    /// changes who owns the view, so the bodies go with it: keeping them
-    /// would leave one session's conversation on screen under another
-    /// session's header.
-    ///
-    /// The tabs themselves stay open — a tab outlives its subject by design
-    /// — but they keep only the last-known metadata, which the projection
-    /// refreshes or drops on its own terms.
+    /// Drop session/project-owned transcript bodies while keeping tab metadata.
+    /// The projection refreshes or removes the surviving subjects.
     pub fn clear_transcript_caches(&mut self) {
         for tab in self.tabs.values_mut() {
             tab.transcript = None;
@@ -513,20 +458,8 @@ impl SubagentTabs {
         Some(id)
     }
 
-    /// Move `offset` places through the tab cycle and return the new active tab.
-    ///
-    /// Cycle order is stable — the display order in `order`, plus the main
-    /// conversation as position 0 — and wraps in both directions.
-    ///
-    /// Modelling the main conversation as an explicit *position* rather than as
-    /// "no active tab" is what makes the wrap correct. Treating it as position
-    /// −1 and taking a remainder would send "previous" from the main buffer to
-    /// the second tab instead of the last; position 0 with an explicit
-    /// wraparound puts it on the last tab, which is what a user stepping
-    /// backwards out of the transcript expects.
-    ///
-    /// Returns `None` when there are no subagent tabs: with nothing to cycle
-    /// to, the main conversation stays selected.
+    /// Cycle through subagent tabs and the main conversation, wrapping both ways.
+    /// Returns `None` when no subagent tabs are open.
     pub fn cycle(&mut self, offset: isize) -> Option<&SubagentTabState> {
         let len = self.order.len() as isize;
         if len == 0 {
@@ -1346,9 +1279,6 @@ mod tests {
         tabs.open_or_focus(row("1", "running"));
         tabs.open_or_focus(row("2", "running"));
 
-        // Wrap forward off the end to reach the main conversation. Deliberately
-        // *not* `close_active`: that removes a tab, so it would leave a
-        // one-tab set and quietly turn this into a different test.
         assert!(
             tabs.cycle(1).is_none(),
             "off the end wraps to the transcript"

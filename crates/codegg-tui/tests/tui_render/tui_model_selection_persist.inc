@@ -1,11 +1,5 @@
-//! `/model` selection must reach the daemon's durable session selection.
-//!
-//! The daemon resolves every turn from its durable `SessionSelection`,
-//! not from what the TUI displays. The `/model` dialog used to mutate
-//! `App::agent_state` and nothing else, so committing a choice changed
-//! the status line while the next turn still ran whatever the daemon had
-//! stored. That is the divergence behind the live report "I selected
-//! mimo 2.6 flash and it ran muse-spark 1.3".
+//! The `/model` dialog persists the session selection through the daemon.
+//! Each turn resolves from durable `SessionSelection`, not display state.
 //!
 //! These tests drive the real dialog-commit path against a fake
 //! `CoreClient` and assert the daemon was actually told, and that a

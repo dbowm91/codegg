@@ -1235,14 +1235,7 @@ async fn user_prompt_queue_a_reorder_holds_a_delivering_row_at_its_rank() {
     );
 }
 
-/// A released delivery resumes **at its own position** — and, precisely because
-/// the reorder no longer moved it, the release moves nothing at all.
-///
-/// This is the sharpest form of the invariant: the released queue is identical
-/// to the queue the reorder produced. The control test
-/// (`..._a_release_without_a_reorder_keeps_its_place`) established that a release
-/// with no reorder is order-preserving; the reorder case behaves the same way,
-/// which is what removes the documented workaround.
+/// A released delivery retains its position after queue reordering.
 #[tokio::test]
 async fn user_prompt_queue_a_released_delivery_resumes_at_its_own_position() {
     let pool = isolated_pool().await;
@@ -1356,31 +1349,8 @@ async fn user_prompt_queue_a_reconciled_delivery_resumes_at_its_own_position() {
     );
 }
 
-/// ** stop condition, reported rather than patched.**
-///
-/// `retry_failed` is the one return path Option A does *not* reach, and the
-/// reason is structural rather than an oversight: it revives a row that was
-/// **terminal** (`failed`) while the reorder ran. A terminal row is not in the
-/// live set, so the merge never gave it a dense ordinal, and reviving it restores
-/// a status it no longer owns an ordinal for.
-///
-/// The claims all three return paths are fixed with no change to those
-/// functions. That claim holds for `release_delivery` and for
-/// `resolve_stranded_delivery(Retry)`, and this test is the measurement that
-/// falsifies it for `retry_failed`.
-///
-/// Two facts bound the severity, and both are why this is reported rather than
-/// fixed here:
-/// 1. `retry_failed` has **no production caller** — the daemon's non-terminal
-///    path is `release_delivery`, and reconciliation uses
-///    `resolve_stranded_delivery`. Only a store-level test calls it today.
-/// 2. A `failed` entry is not in the client's projection, so no user ever saw it
-///    move. There is no observed position to preserve.
-///
-/// What a maintainer decision still has to choose is where a revived `failed`
-/// entry *should* land: its stale ordinal, the head, or the tail of the band.
-/// Until that is chosen this test pins the measured truth, so whoever chooses is
-/// met by a red test rather than by a silent behaviour change.
+/// `retry_failed` can revive a terminal row that the live-entry reorder did not
+/// assign a dense ordinal.
 #[tokio::test]
 async fn user_prompt_queue_a_retried_failure_is_not_reached_by_the_c001_merge() {
     let pool = isolated_pool().await;

@@ -2,10 +2,7 @@
 //!
 //! # One read-only route
 //!
-//! ADR-0100 retired the chord-opened copy route: `?`, `/help` and the docked
-//! panel all open the same read-only box, and the composer's copy verb lives
-//! in the composer's contextual space menu. The route type remains on the
-//! open request for the dialog map, with a single `Command` variant.
+//! ADR-0100: `?`, `/help` and the docked panel share one read-only box; copy stays in the composer's contextual space menu.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -63,8 +60,7 @@ impl HelpRow {
         })
     }
 
-    /// The single rendered line for this row, matching `build_help_lines`
-    /// formatting so an unfiltered row looks exactly as it used to.
+    /// Render this row with `build_help_lines` formatting.
     ///
     /// A row with no key is a header line (the profile banner) and renders its
     /// action verbatim, so the filtered view matches the unfiltered one.
@@ -799,9 +795,7 @@ mod tests {
 
     #[test]
     fn the_retired_switcher_chord_is_not_advertised() {
-        // `Ctrl+Alt+W` was retired in favour of `Shift+S`. Help must not
-        // keep naming a key that no longer does anything, or it teaches a
-        // binding that silently fails.
+        // Do not advertise `Ctrl+Alt+W`; `Shift+S` is the switcher binding.
         let rows: Vec<_> = [
             crate::input::HelpMode::Insert,
             crate::input::HelpMode::Normal,

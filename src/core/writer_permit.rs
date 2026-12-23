@@ -723,7 +723,7 @@ impl WriterPermitAuthority for WorktreePermitAuthority {
             }
         }
 
-        // A terminal group no longer reserves this checkout.
+        // A terminal group does not reserve this checkout.
         if let (Some(groups), Some(group_id)) = (self.groups.as_ref(), request.group_id.as_ref()) {
             let member_groups = groups
                 .groups_for_member(requesting_run)

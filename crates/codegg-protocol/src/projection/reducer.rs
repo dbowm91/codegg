@@ -122,8 +122,8 @@ pub enum ApplyOutcome {
         current_seq: u64,
     },
     /// The reducer failed to apply the event because the envelope is
-    /// fundamentally incompatible (wrong protocol version or seq
-    /// regression with replay disabled). The snapshot is unchanged.
+    /// fundamentally incompatible (wrong protocol version or a sequence
+    /// number moving backward with replay disabled). The snapshot is unchanged.
     Error(ReducerError),
 }
 

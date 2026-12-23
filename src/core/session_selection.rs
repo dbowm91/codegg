@@ -1,29 +1,11 @@
-//! Daemon-owned session selection service.
+//! Daemon-owned typed service for session connection/model selection.
 //!
-//! This module exposes the typed operations that the protocol uses to
-//! read, list, and update a session's connection + model selection. The
-//! service is owned by the daemon; the TUI and remote clients never
-//! construct providers or resolve secrets — they only call into this
-//! module.
+//! Clients read and update durable selection through the protocol; frontends do not
+//! construct providers or resolve secrets. Updates are revision-checked, and missing,
+//! disabled, or credentialless connections return typed diagnostics without fallback.
 //!
-//! Convergence: `CoreRequest::ModelSelect` is a compatibility
-//! adapter over [`update_selection`]. The runtime `selected_model`
-//! cache is only a projection of the durable row, and the principal's
-//! last-used preference is only a convenience default for otherwise
+//! Explicit durable selection wins; the principal's last-used preference defaults only
 //! unselected sessions.
-//!
-//! ## Invariants
-//!
-//! - A session resolves only the selected connection ID and model
-//!   revision; it never receives a different credentialed endpoint.
-//! - Stale selection updates return a typed conflict and leave the stored
-//!   selection unchanged.
-//! - A missing, disabled, or credential-missing connection returns a
-//!   typed diagnostic; it never chooses another connection.
-//! - The TUI never constructs providers or resolves secrets.
-//! - An explicit durable session selection always wins over the
-//!   last-used preference; the preference never reroutes an established
-//!   binding or silently falls back to another model.
 
 use std::sync::Arc;
 
@@ -48,46 +30,33 @@ use crate::core::eggpool::EggpoolProvisioner;
 pub const CONFIG_BACKED_SELECTION_REASON: &str =
     "Selected config-backed provider without a stored connection.";
 
-/// Outcome of a session selection update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)]
 pub enum SelectionUpdateOutcome {
     Updated(SessionSelectionDto),
-    /// The supplied `expected_connection_revision` did not match the
-    /// stored value. The stored selection is unchanged.
     StaleRevision {
         current_connection_id: String,
-        /// The connection own name, empty when the row published none. The
-        /// operator picked a row they could read, so a refusal that answers with
-        /// a UUID names nothing they can act on.
+        /// Operator-facing connection name, empty when none was published.
         current_connection_name: String,
         current_revision: u64,
         current_selected_model_id: Option<String>,
     },
-    /// The supplied `expected_catalog_revision` did not match the
-    /// catalog at the current revision. The stored selection is
-    /// unchanged.
     StaleCatalog {
         current_revision: u64,
         current_catalog_revision: Option<String>,
         current_selected_model_id: Option<String>,
     },
     StaleSessionSelection,
-    /// The targeted connection is not active (disabled, credential
-    /// missing, or deleted). The stored selection is unchanged.
     ConnectionNotSelectable {
         connection_id: String,
         state: String,
     },
-    /// The targeted model is not in the connection's bounded catalog.
     UnknownModel {
         connection_id: String,
         model_id: String,
     },
 }
 
-/// Errors raised by the selection service that are not the typed
-/// outcomes above. These map to `CoreResponse::Error` with a stable code.
 #[derive(Debug, thiserror::Error)]
 pub enum SelectionError {
     #[error("session not found: {0}")]
@@ -102,8 +71,6 @@ pub enum SelectionError {
     MissingProjectContext,
 }
 
-/// Result of resolving a session's effective selection, including the
-/// bounded catalog row used.
 #[derive(Debug, Clone)]
 struct ResolvedSelection {
     connection: ProviderConnection,
@@ -111,12 +78,6 @@ struct ResolvedSelection {
     model: SelectedModelDto,
 }
 
-/// Resolve the current selection for `session_id` against the durable
-/// connection store. Returns a typed [`SessionSelectionDto`] suitable
-/// for direct protocol projection.
-///
-/// The resolver is intentionally read-only and never mutates the session
-/// or connection tables.
 pub async fn get_selection(
     session_store: &SessionStore,
     connection_store: &ProviderConnectionStore,
@@ -131,7 +92,6 @@ pub async fn get_selection(
     resolve_for_session(session_store, connection_store, &session).await
 }
 
-/// Resolve the selection for a session that is already in memory.
 async fn resolve_for_session(
     session_store: &SessionStore,
     connection_store: &ProviderConnectionStore,
@@ -164,10 +124,7 @@ async fn resolve_for_session(
                 });
             }
             None => {
-                // Preserve the durable selection as an explicit lifecycle
-                // diagnostic. Never reinterpret it through the legacy
-                // provider/model resolver, which could silently choose a
-                // different credentialed endpoint.
+                // Preserve the pinned endpoint; legacy resolution must not substitute credentials.
                 if let Some(connection) = connection_store
                     .get(&connection_id)
                     .await
@@ -216,8 +173,6 @@ async fn resolve_for_session(
         });
     }
 
-    // Legacy compatibility path: resolve the stored `provider/model`
-    // string against the connection catalog.
     let resolution =
         legacy_resolution::resolve_legacy_model_string(connection_store, session.model.as_deref())
             .await
@@ -246,7 +201,6 @@ async fn resolve_selection_by_connection(
     if connection.revision != expected_revision {
         return Ok(None);
     }
-    // Look up the catalog at the connection's current revision.
     let models = list_models(connection_store, connection_id).await?;
     let Some(model_row) = models.into_iter().find(|m| m.0 == expected_model_id) else {
         return Ok(None);
@@ -275,21 +229,8 @@ async fn resolve_selection_by_connection(
     }))
 }
 
-/// The reasoning capability of one model, as the wire payload.
-///
-/// Resolved from the **effective** record: the compiled adapter baseline,
-/// narrowed by the operator's override (the profile resolver applies it
-/// first). Use the overlay-aware form where a catalog published a contract.
-///
-/// The provider segment is the connection's provider kind. An endpoint that
-/// is not the vendor itself matches no adapter contract, so its capability
-/// is **not established**: whether it honours `reasoning_effort` is a
-/// deployment fact, not a compiled-in universal.
-///
-/// The payload is always produced. An **absent** payload on the wire means
-/// the peer predates the capability; a present payload whose axes are all
-/// `unknown` means this peer publishes capabilities and this model has none
-/// established.
+/// Published reasoning capabilities are narrowed by operator override and catalog contract.
+/// An unknown provider/model remains `unknown`, never inferred from another adapter.
 pub fn reasoning_capability_dto(
     config: &crate::config::schema::Config,
     provider_kind: &ProviderKind,
@@ -306,16 +247,13 @@ pub fn reasoning_capability_dto_for_model(
     reasoning_capability_dto_with_overlay(config, model, None)
 }
 
-/// Resolve one model's capability, narrowed by what its own catalog published.
-/// The overlay is untrusted: one that widens is rejected whole, as everywhere.
+/// Resolve one model's capability; reject an untrusted catalog overlay that widens it.
 pub fn reasoning_capability_dto_with_overlay(
     config: &crate::config::schema::Config,
     model: &str,
     overlay: Option<&codegg_config::schema::ReasoningCapabilityRecord>,
 ) -> ReasoningCapabilityDto {
     let profile = codegg_core::model_profile::ModelProfileResolver::new(config).resolve(model);
-    // A model with no published record has no established dimension. The
-    // record's own default is exactly that: every axis unknown.
     let baseline = profile.reasoning_capability;
     let record = codegg_core::model_profile::capability::resolve_reasoning_capability(
         baseline.as_ref(),
@@ -334,8 +272,6 @@ pub fn reasoning_capability_dto_with_overlay(
     }
 }
 
-/// Every discovered model's capability, each narrowed by its own published
-/// record, keyed by the `provider/model` name the picker lists.
 pub fn discovered_model_capabilities(
     config: &crate::config::schema::Config,
     models: &[crate::provider::ModelInfo],
@@ -356,10 +292,7 @@ pub fn discovered_model_capabilities(
         .collect()
 }
 
-/// Map one capability status onto the wire axis.
-///
-/// The wire axis keeps the five statuses distinct so a frontend can tell
-/// "nobody published this dimension" from "the model refuses it".
+/// Keep unknown and unsupported capabilities distinct on the wire.
 fn capability_axis(
     status: codegg_config::schema::ReasoningCapabilityStatus,
 ) -> ReasoningCapabilityAxis {
@@ -373,9 +306,6 @@ fn capability_axis(
     }
 }
 
-/// Load the bounded catalog row set for a connection at its current
-/// revision. Returns tuples of `(model_id, model_name, context_window,
-/// max_output_tokens, supports_tools, supports_vision)`.
 async fn list_models(
     connection_store: &ProviderConnectionStore,
     connection_id: &ProviderConnectionId,
@@ -385,15 +315,11 @@ async fn list_models(
     let pool = store.pool().clone();
     let _ = id_string;
     let _ = pool;
-    // Use the existing read seam directly via the store's pool so we
-    // don't have to depend on the eggpool provisioner for read paths.
     codegg_core::session::selection_catalog::list_models_for_connection(&store, connection_id)
         .await
         .map_err(|e| SelectionError::ConnectionStore(e.to_string()))
 }
 
-/// Fetch the catalog revision string for a connection revision, when
-/// present. Reads the `provider_connection_health` table.
 async fn catalog_revision_for(
     connection_store: &ProviderConnectionStore,
     connection_id: &ProviderConnectionId,
@@ -415,9 +341,7 @@ fn legacy_resolution_to_dto(
     match resolution {
         LegacyResolution::Unset => SessionSelectionDto::Unselected {},
         LegacyResolution::Resolved { .. } => {
-            // Caller should already have applied the selection via a
-            // selection update. This branch surfaces as Unselected to
-            // avoid implying persistence.
+            // Do not project this as selected without a durable row.
             SessionSelectionDto::Unselected {}
         }
         LegacyResolution::UnresolvedLegacyProvider { provider_kind } => {
@@ -463,14 +387,7 @@ fn legacy_resolution_to_dto(
     }
 }
 
-/// Build a redacted [`ProviderConnectionSummaryDto`] for a connection.
-/// The summary never includes credential material.
-///
-/// `credential_hint` is therefore absent here: this path has no credential
-/// store — decryption belongs to the provisioning service — so it reports no
-/// discriminator rather than reaching for the secret. The connections list,
-/// which is what the picker renders, is built by the provisioning service and
-/// does carry the bounded tail.
+/// Build a redacted connection summary; credential material is owned by provisioning.
 async fn summary_dto_for(
     connection: &ProviderConnection,
     connection_store: &ProviderConnectionStore,
@@ -519,10 +436,7 @@ fn scope_label(scope: &ProviderScope) -> String {
     }
 }
 
-/// List connections available for selection for the supplied session
-/// scope. The list is always redacted; credentials never appear. Personal
-/// scope returns all connections; project/deployment scope filters by
-/// matching scope.
+/// List redacted connections available in the session's scope.
 pub async fn list_selection(
     session_store: &SessionStore,
     connection_store: &ProviderConnectionStore,
@@ -552,9 +466,7 @@ pub async fn list_selection(
     Ok(out)
 }
 
-/// List the bounded model catalog for a connection at its current
-/// revision, scoped to the session's authoritative context. The catalog
-/// revision is returned so stale revisions are detected.
+/// List the bounded model catalog and its current revision for stale-update checks.
 pub async fn list_selection_models(
     session_store: &SessionStore,
     connection_store: &ProviderConnectionStore,
@@ -580,8 +492,6 @@ pub async fn list_selection_models(
         .ok_or_else(|| SelectionError::ConnectionStore("connection missing".to_string()))?;
     let catalog_revision = catalog_revision_for(connection_store, connection_id, revision).await?;
     let rows = list_models(connection_store, connection_id).await?;
-    // The capability is a property of the model *and* of the provider it is
-    // served by, so it is resolved against the connection's provider kind.
     let provider_kind = connection_store
         .get(connection_id)
         .await
@@ -608,7 +518,6 @@ pub async fn list_selection_models(
     Ok((catalog_revision, models))
 }
 
-/// Apply a session selection update with optimistic revision checks.
 pub async fn update_selection(
     session_store: &SessionStore,
     connection_store: &ProviderConnectionStore,
@@ -731,9 +640,6 @@ pub async fn update_selection(
     ))
 }
 
-/// Adapter that exposes a typed selection service over an `Arc<CoreDaemon>`-style
-/// façade. The protocol layer can call this without holding a direct
-/// reference to the daemon struct.
 async fn update_config_selection(
     session_store: &SessionStore,
     connection_store: &ProviderConnectionStore,
@@ -882,9 +788,7 @@ impl SelectionService {
         .await
     }
 
-    /// Classify the session's durable model selection against the live
-    /// connection catalog. The turn path uses this to reject a stale model
-    /// before it reaches a provider.
+    /// Reject stale or unknown durable models before provider dispatch.
     pub async fn classify_model(
         &self,
         session_id: &str,
@@ -898,7 +802,6 @@ impl SelectionService {
     }
 }
 
-/// Durable config-provider identity: canonical `provider/model` plus an explicit model id.
 fn config_selection_identity(session: &Session) -> Option<(String, String)> {
     if session
         .provider_connection_id
@@ -922,9 +825,7 @@ fn config_selection_identity(session: &Session) -> Option<(String, String)> {
     (!provider_kind.is_empty()).then(|| (provider_kind.to_string(), model_id))
 }
 
-/// `True` when the session row already carries an explicit durable
-/// connection-backed or config-backed selection. Explicit selections are
-/// authoritative over the last-used preference.
+/// Explicit durable selections take precedence over the last-used preference.
 pub fn has_explicit_selection(session: &Session) -> bool {
     session
         .provider_connection_id
@@ -937,16 +838,12 @@ pub fn has_explicit_selection(session: &Session) -> bool {
         || config_selection_identity(session).is_some()
 }
 
-/// Canonical runtime cache form for a durable selection:
-/// `provider_kind/model_id` (e.g. `openai/gpt-4o`). The runtime cache
-/// is a projection of this string, never an independent source.
+/// Runtime cache projection of durable `provider_kind/model_id` selection.
 pub fn canonical_runtime_model(provider_kind: &str, model_id: &str) -> String {
     format!("{provider_kind}/{model_id}")
 }
 
-/// Project the runtime cache value for a durable selection DTO.
-/// Returns `None` for unselected/legacy-unresolved states so callers
-/// keep the prior cache instead of inventing a model.
+/// Return no cache value for unresolved states; never invent a model.
 pub fn durable_selected_runtime_model(
     selection: &codegg_protocol::provider::SessionSelectionDto,
 ) -> Option<String> {
@@ -968,9 +865,7 @@ pub fn durable_selected_runtime_model(
     }
 }
 
-/// Typed failure resolving a legacy `ModelSelect` model string
-/// (`provider/model`) to an explicit connection + model pair. No
-/// variant ever selects a different credentialed endpoint.
+/// Legacy resolution refusal; no variant selects a different credentialed endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelSelectResolveError {
     EmptyModel,
@@ -1115,8 +1010,7 @@ impl ModelSelectResolveError {
     }
 }
 
-/// Resolve a `ModelSelect` model string to a connection-backed or
-/// config-backed target. Connections remain authoritative when present.
+/// Resolve a model string without substituting a connection when one is named.
 fn config_backed_provider_id(
     config: &crate::config::schema::Config,
     provider_kind: &str,
@@ -1151,9 +1045,7 @@ fn config_backed_target(
     }))
 }
 
-/// The target one [`QualifiedResolution`] names, with the config-backed fallback
-/// the legacy `provider/model` form has always had. A qualified address is never
-/// answered by configuration: it asked for a connection by name.
+/// Qualified addresses require the named connection; only legacy forms allow config fallback.
 async fn target_from_resolution(
     resolution: QualifiedResolution,
     address: &ModelAddress,
@@ -1189,8 +1081,6 @@ async fn target_from_resolution(
         }),
         QualifiedResolution::UnknownProvider { provider_kind } => {
             if let Some(name) = address.connection_name() {
-                // The kind itself has no rows, so there is no name list to
-                // offer: the provider is the missing piece, not the name.
                 return Err(ModelSelectResolveError::UnknownConnectionName {
                     provider_kind,
                     name: name.to_string(),
@@ -1231,7 +1121,6 @@ async fn target_from_resolution(
     }
 }
 
-/// Map a grammar refusal onto the resolver's wire-shaped error.
 fn qualified_model_error(error: QualifiedModelError) -> ModelSelectResolveError {
     match error {
         QualifiedModelError::EmptyModel | QualifiedModelError::EmptyProvider => {
@@ -1261,25 +1150,10 @@ pub async fn resolve_model_select_target(
     target_from_resolution(resolution, &address, model, config).await
 }
 
-/// Storage-key prefix [`codegg_core::provider_connections::ProviderKind`]
-/// writes for `ProviderKind::Other(id)`. A durable row keeps the exact
-/// catalog implementation identity (`other:opencode_go`), while
-/// [`ProviderKind::as_str`] — the registry provider id, and the value the
-/// legacy resolver matches on — is the bare `opencode_go`.
+/// Convert a durable provider storage key to the registry id used by legacy resolution.
 const PROVIDER_KIND_OTHER_PREFIX: &str = "other:";
 
-/// Provider implementation id for a canonical `<provider>/<model>` runtime
-/// model string.
-///
-/// This is the *string* half of provider identity and is only correct when
-/// no durable connection speaks for the session: a durable model id is
-/// built by [`canonical_runtime_model`] from the connection-scoped
-/// [`codegg_core::provider_connections::ProviderKind`], so the connection
-/// row — not this string — is the authority. Callers holding a live durable
-/// selection must resolve through [`resolve_turn_provider`] instead.
-///
-/// A storage-key segment (`other:opencode_go`) is normalised to the bare
-/// registry id, matching [`ProviderKind::from_storage_key`] in reverse.
+/// Extract the registry provider id only when no durable connection supplies authority.
 pub fn runtime_model_provider_segment(model: &str) -> &str {
     let segment = match model.trim().split_once('/') {
         Some((provider, _)) => provider,
@@ -1290,22 +1164,11 @@ pub fn runtime_model_provider_segment(model: &str) -> &str {
         .unwrap_or(segment)
 }
 
-/// The registry key a model string names, without consulting any store.
-///
-/// The sibling of [runtime_model_provider_segment] a registry lookup needs: it
-/// asks the grammar where a provider segment ends instead of splitting at the
-/// slash, so `openai:work/gpt-4o` and `other:opencode_go/x` answer the segment
-/// the grammar wrote.
 pub fn runtime_provider_key(model: &str) -> &str {
     qualified_model::provider_segment(model)
 }
 
-/// The key one **pinned** connection registers under, given the locators the
-/// process already produces.
-///
-/// The locator set has decided bare-versus-named for every connection it could
-/// see; the pin answers only for a kind it speaks for by name, so a second
-/// connection of that kind cannot collide with it.
+/// A pin names only its own provider kind, avoiding collisions with other connections.
 pub fn pinned_registration_key(
     locators: &[(String, crate::provider::TurnCredentialLocator)],
     provider_kind: &str,
@@ -1319,20 +1182,10 @@ pub fn pinned_registration_key(
     if !display_name.is_empty() && speaks_by_name && !bare {
         return qualified_model::qualify(provider_kind, display_name);
     }
-    // The bare kind is the answer in every other case, including an empty locator
-    // set: nothing registered from a connection means configuration, the
-    // environment or the store registered the bare kind, and a name the registry
-    // never heard of would make the pin unreachable.
     provider_kind.to_string()
 }
 
-/// The registry key a model string names, resolved through a pool the caller
-/// already holds.
-///
-/// The two keys for one connection are not interchangeable — a kind with a single
-/// active connection registers under the bare kind, so `openai:work/gpt-4o` must
-/// look up `openai`. A string the catalog cannot place keeps the key as written,
-/// and the exact lookup that follows refuses rather than guessing.
+/// Resolve the grammar's provider key against the registry; never guess a fallback key.
 pub async fn pool_resolved_provider_key(pool: &sqlx::SqlitePool, model: &str) -> String {
     let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
     resolve_turn_provider(&store, model)
@@ -1340,8 +1193,7 @@ pub async fn pool_resolved_provider_key(pool: &sqlx::SqlitePool, model: &str) ->
         .unwrap_or_else(|_| runtime_provider_key(model).to_string())
 }
 
-/// The same answer for a surface with no pool, read from the user-scoped
-/// catalog, **read-only**: a write lock would contend with the daemon.
+/// Read the user-scoped provider catalog without taking a write lock against the daemon.
 pub async fn user_resolved_provider_key(model: &str) -> String {
     let db_path = codegg_core::storage::DaemonPaths::default().catalog_db_path();
     if !db_path.exists() {
@@ -1356,16 +1208,7 @@ pub async fn user_resolved_provider_key(model: &str) -> String {
     key
 }
 
-/// The registry **key** one concrete turn model resolves to.
-///
-/// The grammar owns both forms, so a caller cannot "resolve" a provider by
-/// splitting a string: each [`ModelSelectResolveError`] variant carries its own
-/// wire code, and an unresolvable provider is never reported as a generic
-/// `provider_not_found` nor substituted with another provider.
-///
-/// The answer is the key the registry holds, not the implementation id: a kind
-/// with several connections registers each under `KIND:NAME`, so the
-/// implementation id would look up the wrong instance.
+/// Resolve a grammar-owned registry key; an ambiguous or missing provider is never substituted.
 pub async fn resolve_turn_provider(
     connection_store: &ProviderConnectionStore,
     model: &str,
@@ -1408,31 +1251,7 @@ pub async fn resolve_turn_provider(
     }
 }
 
-/// The credential locator for a turn whose session carries **no** durable model
-/// selection, resolved from the provider connections themselves.
-///
-/// A session is not bound to a provider connection until the user picks a model
-/// in `/connections`, but that is not the same as having *no* connection
-/// authority: the user connected this provider, and that connection names the
-/// exact credential-store account the turn must authenticate with. Without this
-/// the turn passes `None` down to the credential-store fallback, which counts
-/// every usable record for the provider and refuses when more than one exists.
-/// A rotated connection therefore made its own store permanently unusable: the
-/// live record sat beside the orphan the rotation replaced, the count reached
-/// two, and *every* turn for that provider died with `provider_credential_ambiguous`
-/// while the connection carrying the working key sat `active` in the database.
-///
-/// The rule is deliberately narrow, and it is the same rule the credential-store
-/// fallback already applies to unbound records — one usable answer, otherwise a
-/// typed refusal rather than a guess:
-///
-/// - Only [`ProviderConnectionState::Active`] connections speak. A disabled,
-///   tombstoned, error, or credential-missing row is not authority for a turn.
-/// - Only connections whose [`ProviderKind::as_str`] equals the turn's registry
-///   provider id, so `other:opencode_go` matches the `opencode_go` registry entry.
-/// - Exactly one such connection, and it must carry a secret binding. Two active
-///   connections for one provider is a genuine ambiguity and returns `None`,
-///   leaving the existing refusal in place rather than picking a winner.
+/// Select one active credential binding for an unpinned provider; ambiguity stays a refusal.
 pub async fn unbound_turn_credential_locator(
     connection_store: &ProviderConnectionStore,
     provider_name: &str,
@@ -1444,22 +1263,7 @@ pub async fn unbound_turn_credential_locator(
         .map(|(_, locator)| locator)
 }
 
-/// Every provider that has exactly one `Active` connection with a secret binding,
-/// paired with the credential-store account that connection speaks for.
-///
-/// This is the single implementation of "a connection is the authority for its
-/// own provider". [`unbound_turn_credential_locator`] reads one entry out of it
-/// for a turn; the process-wide registration path feeds the whole map in so
-/// `codegg exec`, `codegg models`, and the model pickers stop depending on
-/// credential-store *file order* the moment a rotation leaves an orphan behind.
-///
-/// The exclusion rules are the turn's rules, unchanged: only `Active`
-/// connections speak, and two active connections for one provider stay a
-/// genuine ambiguity that yields no entry rather than a coin flip.
-/// The connection row's provider route for provider registration.
-///
-/// The implementation id comes from [`ProviderKind::as_str`] so a row stored
-/// as `other:openscale` routes to the catalog id `openscale`.
+/// Active, uniquely bound credentials are the only provider-registration authority.
 pub fn connection_route(connection: &ProviderConnection) -> crate::provider::TurnConnectionRoute {
     crate::provider::TurnConnectionRoute {
         provider_id: connection.provider_kind.as_str().to_string(),
@@ -1468,8 +1272,6 @@ pub fn connection_route(connection: &ProviderConnection) -> crate::provider::Tur
     }
 }
 
-/// The credential locator a connection row owns, carrying its construction
-/// route so a turn or process-wide listing can register catalog-only providers.
 pub fn connection_credential_locator(
     connection: &ProviderConnection,
 ) -> Option<crate::provider::TurnCredentialLocator> {
@@ -1500,11 +1302,7 @@ pub async fn connection_credential_locators(
             continue;
         };
         let kind = connection.provider_kind.as_str().to_string();
-        // Only a connection whose store ref *is* the provider kind becomes a pin
-        // for that kind — `resolve_provider_credential` matches a pin on its
-        // provider id. A binding naming a different store provider never
-        // registers this one, so it must not decide this kind's key either, or
-        // the key would name a registration that never happens.
+        // A binding for another provider kind cannot choose this kind's registry key.
         let active_siblings = if binding.provider_ref == kind {
             active
                 .iter()
@@ -1531,12 +1329,7 @@ pub async fn connection_credential_locators(
     locators
 }
 
-/// Read connection locators from a pool the caller already holds.
-///
-/// Preferred over [`user_connection_credential_locators`] whenever a pool is
-/// already in hand — the daemon, and the in-process core — because it reuses
-/// the existing connection instead of opening a second one against a database
-/// another process is actively writing.
+/// Reuse the caller's pool for connection locators instead of opening another database handle.
 pub async fn pool_connection_credential_locators(
     pool: &sqlx::SqlitePool,
 ) -> Vec<(String, crate::provider::TurnCredentialLocator)> {
@@ -1544,26 +1337,7 @@ pub async fn pool_connection_credential_locators(
     connection_credential_locators(&store).await
 }
 
-/// The credential locator a delegated child inherits from its originating
-/// session's durable provider connection.
-///
-/// A subagent is not a new user decision: it is the *same* turn's delegation.
-/// The parent turn already resolved its credential through this exact chain
-/// (`session.provider_connection_id` → connection → `secret_binding`,
-/// `daemon_turns.rs`), so the child must resolve the same row or it silently
-/// falls back to the ambient registry — where a provider with several stored
-/// accounts is permanently ambiguous and the turn dies at
-/// `AmbiguousCredential` before a request is ever built.
-///
-/// `parent_session_id` is the *originating* session (`agent_task.
-/// originating_session_id`), which stays stable across nesting depth, so a
-/// grandchild inherits the root user's connection rather than the child
-/// session's empty one.
-///
-/// Best-effort by design, like [`unbound_turn_credential_locator`]: every
-/// failure degrades to `None`, which leaves registration on the existing
-/// ambiguity-checked store fallback. That is the same authority an unbound
-/// parent turn gets, so a missing row can never be worse than not looking.
+/// Delegated children inherit the originating session's pinned credential; failures use the bounded fallback.
 pub async fn session_connection_credential_locator(
     pool: &sqlx::SqlitePool,
     parent_session_id: &str,
@@ -1607,18 +1381,7 @@ pub async fn session_connection_credential_locator(
     }
 }
 
-/// Read connection locators straight from the user-scoped daemon catalog.
-///
-/// Process-wide paths — `codegg exec`, `/models`, `codegg models` — have no
-/// session, no turn, and no pool handed to them, yet they still need the same
-/// connection authority a turn already has. This opens the catalog **read-only**
-/// and never migrates or writes it: the daemon owns those rows, and a CLI read
-/// that took a write lock would contend with the daemon actually serving the
-/// user.
-///
-/// Every failure here degrades to "no locators", which is exactly the
-/// pre-existing unbound resolution order. Read-only means it cannot make
-/// anything worse than it found.
+/// Process-wide reads use the user-scoped catalog read-only; failures preserve fallback resolution.
 pub async fn user_connection_credential_locators(
 ) -> Vec<(String, crate::provider::TurnCredentialLocator)> {
     let db_path = codegg_core::storage::DaemonPaths::default().catalog_db_path();
@@ -1635,16 +1398,7 @@ pub async fn user_connection_credential_locators(
     locators
 }
 
-/// Turn-path classification of a session's durable model selection.
-///
-/// [`get_selection`] reports a persisted `selected_model_id` that is absent
-/// from the connection's bounded catalog as a fully populated
-/// [`SessionSelectionDto::Selected`] whose model row is *synthesised*
-/// (`context_window: 0`, no tool or vision support). That projection is
-/// correct for display and fatal for execution: the turn path would send a
-/// model the connection cannot serve and the user would only ever see the
-/// provider's upstream 404. This classification keeps the two failure modes
-/// apart so a gone model is never reported as a gone connection.
+/// Turn admission distinguishes an unknown pinned model from a missing connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DurableModelSelection {
     /// The session carries no durable connection/model selection. The
@@ -1687,9 +1441,7 @@ pub enum DurableModelSelection {
     },
 }
 
-/// Classify a session's durable model selection against the live
-/// connection catalog. Read-only: it never mutates the session row or
-/// substitutes another model.
+/// Classify durable selection without mutating or substituting a model.
 pub async fn classify_durable_model_selection(
     session_store: &SessionStore,
     connection_store: &ProviderConnectionStore,
@@ -1761,10 +1513,7 @@ pub async fn classify_durable_model_selection(
     })
 }
 
-/// Error applying a last-used preference. Preference-store
-/// failures are distinct from selection-store failures so callers can
-/// report "preference unavailable" without implying the session is
-/// broken.
+/// Preference-store failures are distinct from session-selection failures.
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyPreferenceError {
     #[error("selection error: {0}")]
@@ -1785,26 +1534,7 @@ pub fn apply_preference_error_code(error: &ApplyPreferenceError) -> &'static str
     }
 }
 
-/// Apply a principal's last-used connection/model preference to
-/// an otherwise unselected session.
-///
-/// Contract:
-/// 1. load the session; an explicit durable selection wins immediately
-///    (`ExplicitSelectionPresent`);
-/// 2. load the principal preference; absent/incomplete rows yield
-///    `NoPreference`;
-/// 3. resolve the exact remembered connection (active + credential
-///    state via the selection service path);
-/// 4. verify the remembered model exists in the current bounded
-///    catalog;
-/// 5. apply the durable selection with current revisions (CAS against
-///    the just-read connection/catalog revision so a concurrent bump
-///    surfaces `StaleCatalog` instead of overwriting);
-/// 6. on any invalid state keep the session unselected/legacy and
-///    return the bounded diagnostic.
-///
-/// Project/admin/model restrictions, when present, override the
-/// preference (hook point: check before `update_selection`).
+/// Apply the remembered connection/model only to an unselected session, with current revisions.
 pub async fn apply_last_used_preference(
     session_store: &SessionStore,
     connection_store: &ProviderConnectionStore,
@@ -1909,8 +1639,6 @@ pub async fn apply_last_used_preference(
     }
 }
 
-/// Stable error code for [`SelectionError`]. Returned alongside
-/// `CoreResponse::Error` so callers can branch on the failure type.
 pub fn selection_error_code(error: &SelectionError) -> &'static str {
     match error {
         SelectionError::SessionNotFound(_) => "session_not_found",
@@ -1925,12 +1653,7 @@ pub fn selection_error_message(error: &SelectionError) -> String {
     error.to_string()
 }
 
-/// The refusal for a session pinned to a connection that left the active state.
-///
-/// The session was bound to a connection the operator named, so the sentence
-/// names it too and keeps the id as the detail: a UUID is not something anyone
-/// selected. An empty name falls back to the id alone rather than printing the
-/// same UUID twice.
+/// Name the operator-selected connection in inactive-pin refusals.
 pub fn pinned_connection_state_message(
     connection_id: &str,
     display_name: &str,
@@ -1943,17 +1666,11 @@ pub fn pinned_connection_state_message(
     }
 }
 
-/// The refusal for a session pinned to a connection row that is gone.
-///
-/// There is no row left to read a name from, so the id is the only identity the
-/// sentence can carry. It says the row is absent rather than implying the
-/// connection is broken, because nothing about it can be read.
+/// State that a missing connection row is absent, not broken.
 pub fn pinned_connection_missing_message(connection_id: &str) -> String {
     format!("selected provider connection {connection_id} is no longer present")
 }
 
-/// Stable outcome code for [`SelectionUpdateOutcome`]. Returned in the
-/// `code` field of `CoreResponse::Error` when the variant is not `Updated`.
 pub fn selection_outcome_code(outcome: &SelectionUpdateOutcome) -> &'static str {
     match outcome {
         SelectionUpdateOutcome::Updated(_) => "selection_updated",
@@ -2012,16 +1729,9 @@ pub fn selection_outcome_message(outcome: &SelectionUpdateOutcome) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! Pure-resolution seams the turn path depends on. The database-backed
-    //! behaviour of `resolve_turn_provider` and
-    //! `classify_durable_model_selection` is covered end to end through the
-    //! turn path in `crate::core::daemon_turns::tests`.
 
     use super::{runtime_model_provider_segment, ModelSelectResolveError};
 
-    /// A durable model id carries the connection-scoped provider kind, whose
-    /// storage-key form (`other:{id}`) is not a registry id. Both spellings
-    /// must read as the same provider.
     #[test]
     fn provider_segment_is_the_registry_id_not_the_storage_key() {
         assert_eq!(
@@ -2035,8 +1745,6 @@ mod tests {
         assert_eq!(runtime_model_provider_segment("openai/gpt-4o"), "openai",);
     }
 
-    /// There is no "fall back to openai" default: a model with no provider
-    /// segment names no provider, and must not silently borrow one.
     #[test]
     fn provider_segment_never_invents_a_default() {
         assert_eq!(runtime_model_provider_segment("gpt-4o"), "gpt-4o");
@@ -2044,10 +1752,6 @@ mod tests {
         assert_eq!(runtime_model_provider_segment("   "), "");
     }
 
-    /// "Provider not installed", "provider name ambiguous across
-    /// connections" and "no model given" are three different failures, so
-    /// each keeps its own wire code and none collapses into the
-    /// registry-miss `provider_not_found`.
     #[test]
     fn resolve_failures_keep_distinct_codes() {
         let cases = [
@@ -2264,12 +1968,6 @@ mod tests {
         );
     }
 
-    /// A disabled pin is refused by the name the operator chose.
-    ///
-    /// The session was bound to a connection they named, so a refusal that
-    /// answers with a UUID names nothing they can act on. The id stays as the
-    /// detail. (The helper is new: before it the sentence was built inline with
-    /// the id alone, so this assertion had no seam to stand on.)
     #[test]
     fn a_disabled_pin_is_refused_by_the_connection_name() {
         let message = super::pinned_connection_state_message(
@@ -2291,7 +1989,6 @@ mod tests {
         );
     }
 
-    /// A name-less row is refused by the id alone, printed once.
     #[test]
     fn a_pin_with_no_name_is_refused_by_the_id_once() {
         let message = super::pinned_connection_state_message(
@@ -2306,8 +2003,6 @@ mod tests {
         );
     }
 
-    /// A pinned row that is gone can only be named by its id, and the sentence
-    /// says the row is absent rather than implying the connection is broken.
     #[test]
     fn a_missing_pin_says_the_row_is_absent() {
         let message = super::pinned_connection_missing_message("conn-7");
@@ -2317,11 +2012,6 @@ mod tests {
         );
     }
 
-    /// A moved revision names the connection the operator picked.
-    ///
-    /// The variant gained the name field with this sentence; before it the
-    /// message could only print the UUID, so the assertion had nothing to
-    /// stand on.
     #[test]
     fn a_moved_revision_is_refused_by_the_connection_name() {
         let outcome = super::SelectionUpdateOutcome::StaleRevision {

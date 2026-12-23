@@ -22,8 +22,7 @@
 //!
 //! No new production semantics: harness-only qualification. Any defect found
 //! here that violates a stated invariant would require a production fix
-//! recorded in the evidence; none was found (see
-//! `plans/closure/team-collaboration-corrective/006-status.md`).
+//! recorded in the evidence; none was found.
 
 use std::sync::Arc;
 

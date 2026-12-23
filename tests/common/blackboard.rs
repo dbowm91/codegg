@@ -209,9 +209,7 @@ impl Blackboard {
         }
     }
 
-    /// The count of rows in a blackboard table, used to measure the durable
-    /// writes a configuration performs and to prove that the no-blackboard
-    /// path writes nothing.
+    /// Counts blackboard rows to verify durable writes and no-blackboard paths.
     pub async fn row_count(&self, table: &str) -> i64 {
         let query = format!("SELECT COUNT(*) FROM {table}");
         sqlx::query_scalar(&query)

@@ -79,11 +79,7 @@ impl App {
 
         let result = self.plugin_ui_state.apply_effect(effect);
 
-        // If a plugin dialog was just opened and no first-party modal
-        // is active, open it in the FocusManager. Use the dialog ID
-        // captured by `apply_effect` (the one this effect just
-        // opened) rather than the lexicographically-last entry in
-        // `dialogs`, which may be a stale previously-opened dialog.
+        // Use the ID returned by `apply_effect`; the dialog map can contain stale entries.
         if matches!(result, PluginUiApplyResult::Applied) {
             if closing_plugin_dialog {
                 // CloseDialog removed the spec; drop the matching
@@ -174,10 +170,7 @@ impl App {
         }
     }
 
-    /// Produce a short summary string for an unsupported [`UiEffect`],
-    /// used to degrade gracefully when the client cannot render the
-    /// full effect. Returns an empty string for effects that should
-    /// be silently omitted (e.g. status items).
+    /// Summarize unsupported [`UiEffect`] values; return empty for silently omitted effects.
     fn degrade_effect_to_summary(effect: &codegg::protocol::ui::UiEffect) -> String {
         use codegg::protocol::ui::UiEffect;
         match effect {

@@ -19,11 +19,7 @@ use std::sync::Arc;
 use super::super::theme::Theme;
 use super::status_segments::{Emphasis, RenderedSegment, Slot};
 
-/// The former name of the typed fact set.
-///
-/// build_status_summary returns StatusFacts; this alias keeps the one import of
-/// the old name (app/mod.rs) meaningful while that file is owned by a
-/// different step of the milestone. It is a name, not a second type.
+/// Compatibility alias for the typed status facts; it is not a separate type.
 pub use super::status_segments::StatusFacts as TuiStatusSummary;
 
 /// The cached selection the row paints and the box edits.

@@ -406,8 +406,7 @@ async fn target_owner_disconnect_grants_no_control_and_observer_survives() {
     let (sub_after, _d, _c) =
         subscribed_parts(subscribe_as(&daemon, "client-watcher", "session-owned").await);
     assert!(!sub_after.0.is_empty());
-    // The disconnected owner can no longer act; the watcher still cannot
-    // invoke (Viewer) — disconnect transferred no authority.
+    // Disconnect does not transfer authority; the watcher cannot invoke (Viewer).
     let denied = Box::pin(daemon.handle_request_for_client(
         new_request(
             "req-watcher-turn".to_owned(),

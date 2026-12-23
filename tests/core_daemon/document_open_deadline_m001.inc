@@ -6,10 +6,8 @@
 //! path can produce. The open answers `Pending` instead, which is reachable
 //! only when the response did not await publication at all.
 //!
-//! Nothing here claims a live server, a measured 800-line open, or that a
-//! warm open is fast. A warm open that is still slow is a repository-lock
-//! wait in `refresh_external_disk`, which this milestone deliberately kept
-//! on the response path.
+//! This does not claim a live server, a measured 800-line open, or a fast warm open.
+//! Warm opens may still wait on the repository lock in `refresh_external_disk` on the response path.
 
 use std::sync::Arc;
 

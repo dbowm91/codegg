@@ -68,18 +68,13 @@ impl DatePreset {
     }
 }
 
-/// One live subagent, as the dialog renders it.
-///
-/// An owned copy rather than a borrowed
-/// [`crate::app::state::subagents::SubagentRow`] so the row survives a
-/// snapshot refresh that replaces the shared vector, and so `Clone` (which the
-/// focus-manager push depends on) does not have to reconstruct it. Every field
-/// is projection-derived; nothing here is minted.
+/// One live subagent, as the dialog renders it; an owned copy of the
+/// projection row, so it survives a snapshot refresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubagentListRow {
-    /// Actual task identity used to open its transcript.
+    /// Task identity for opening its transcript.
     pub task_id: String,
-    /// Generation-safe identity used to preserve row selection across refresh.
+    /// Generation-safe identity for preserving row selection across refresh.
     pub child_instance_id: Option<String>,
     /// Durable execution identity linked to this child, when available.
     pub run_id: Option<String>,
@@ -91,18 +86,14 @@ pub struct SubagentListRow {
     pub agent: String,
     /// What the subagent was asked to do.
     pub description: String,
-    /// The pool's descriptor for this subagent's agent, or `None` for a node
-    /// recorded before descriptors existed.
-    ///
-    /// Rendered in place of `description` when present, so this dialog and the
-    /// `Ctrl+T` overlay — which this row is derived from — stay in step.
+    /// The pool's descriptor for this subagent's agent, or `None` when absent;
+    /// rendered in place of `description` when present.
     pub profile: Option<String>,
     /// Raw status from the projection.
     pub status: String,
 }
 
-/// One live job, as the dialog renders it. Read-only: there is no job detail
-/// view to open, so the row carries its identity and its text and nothing else.
+/// One live job, as the dialog renders it; read-only identity and text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobListRow {
     /// Canonical job identity. Keys the cursor; never the list position.
@@ -114,13 +105,8 @@ pub struct JobListRow {
     pub error_class: Option<String>,
 }
 
-/// One line of the dialog's flat row space.
-///
-/// Flat on purpose: the cursor is a single `usize` walking this vector, and a
-/// nested shape would buy nothing here because there is no per-section
-/// collapsing. Session rows **lead** the vector, so a session's row index is
-/// also its index into `sorted_sessions()` — which is what keeps
-/// `selected_session()` and every bulk-mode gesture working unchanged.
+/// One line of the dialog's flat row space. Session rows lead, so a session
+/// row index is also its `sorted_sessions()` index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionDialogRow {
     /// A session; `index` addresses [`SessionDialog::sorted_sessions`].
@@ -129,8 +115,7 @@ pub enum SessionDialogRow {
     Subagent(SubagentListRow),
     /// A live job.
     Job(JobListRow),
-    /// A section heading. **Never selectable** — `j`/`k` skip these, so the
-    /// cursor can never come to rest on a line `Enter` has nothing to do with.
+    /// A section heading; never selectable.
     Header(TaskGroup),
 }
 
@@ -141,12 +126,8 @@ impl SessionDialogRow {
     }
 }
 
-/// A row's identity, independent of where it sits in the vector.
-///
-/// Used to carry focus across a refresh. An index is not a focus: the moment
-/// one subagent finishes, every row below it shifts up by one, and a cursor
-/// held as an index silently lands on a *different* entity — the user presses
-/// Enter believing they are reopening the subagent they were looking at.
+/// A row's identity, independent of position, for preserving focus across a
+/// refresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RowIdentity {
     Session(String),
@@ -154,23 +135,13 @@ enum RowIdentity {
     Job(String),
 }
 
-/// What the TUI knows about the checkout a session runs in.
-///
-/// A session's *directory* is where it runs, but a directory is
-/// not an answer. The answer is "a CodeGG-managed checkout on branch
-/// `feature/x`", or "the project's own root". This is the small fact
-/// the session dialog needs to answer that, and the fact a launch
-/// action needs to name a checkout it may reuse.
+/// What the TUI knows about the checkout a session runs in: its launching
+/// workspace, managed checkout, branch, and state.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CheckoutInfo {
-    /// The workspace the checkout was launched from.
-    ///
-    /// This is the lineage key: a session in a managed checkout runs in the
-    /// checkout's own workspace, so this is what ties it back to the workspace
-    /// a reader thinks of as "the" chat list.
+    /// The workspace the checkout was launched from (the lineage key).
     pub workspace_id: Option<String>,
-    /// The managed checkout's id. `None` for a session that runs in the
-    /// project's own root.
+    /// The managed checkout's id; `None` for a session in the project root.
     pub worktree_id: Option<String>,
     /// The checkout's branch.
     pub branch: Option<String>,
@@ -181,17 +152,8 @@ pub struct CheckoutInfo {
 }
 
 impl CheckoutInfo {
-    /// Whether the checkout needs an operator's attention.
-    ///
-    /// A checkout that is not `ready` is one an operator has to look at: a
-    /// failed `git worktree add` leaves an *orphaned* record with a
-    /// `git_error` health, and the directory it names may or may not
-    /// exist. That is the cleanup state the plan asks the surface to
-    /// show.
-    ///
-    /// A **dirty** checkout is a normal working state — the agent has
-    /// uncommitted changes — and is not marked. A *conflicted*,
-    /// *missing* or *failed* one is.
+    /// Whether the checkout needs attention: any non-`ready` state, or a
+    /// conflicted, missing, or failed health. A *dirty* checkout is normal.
     pub fn needs_attention(&self) -> bool {
         let state = self.state.as_deref().unwrap_or_default();
         let health = self.health.as_deref().unwrap_or_default();
@@ -202,11 +164,8 @@ impl CheckoutInfo {
     }
 }
 
-/// Which sessions the list shows.
-///
-/// A session launched into a managed checkout runs in the *checkout's*
-/// workspace, not the project's. Grouping by lineage puts it back under the
-/// workspace it was launched from without rewriting any row.
+/// Which sessions the list shows; workspace scope groups a managed checkout
+/// under the workspace that launched it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SessionScope {
     /// The workspace the tab is bound to, plus the checkouts launched from it.
@@ -246,12 +205,11 @@ pub struct SessionDialog {
     pub search_messages: bool,
     pub message_preview: HashMap<String, String>,
     pub loading: bool,
-    /// When refresh removes the selected entity, the nearest row may be
-    /// highlighted for navigation but cannot be activated until the user
-    /// chooses a row explicitly.
+    /// When refresh removes the selected entity, the nearest row is highlighted
+    /// for navigation but cannot be activated until the user chooses explicitly.
     selection_invalidated: bool,
-    /// Availability of the active session's live projection. Session rows
-    /// remain usable when the projection is loading or unavailable.
+    /// Availability of the active session's live projection; session rows stay
+    /// usable while it loads or is unavailable.
     projection_status: Option<crate::app::state::projection_client::PrimaryProjectionStatus>,
     pub scroll: CenteredScroll,
     pub bulk_mode: bool,
@@ -384,8 +342,8 @@ impl SessionDialog {
         self.sorted_cache = RefCell::new(None);
     }
 
-    /// Focus the listed session matching the active session when `/sessions`
-    /// first loads, so its work section is immediately bound to that session.
+    /// Focus the listed session matching the active session, so its work
+    /// section is bound on first load.
     pub fn select_session_id(&mut self, session_id: &str) -> bool {
         let Some(index) = self
             .sorted_sessions()
@@ -402,8 +360,7 @@ impl SessionDialog {
 
     pub fn set_message_count(&mut self, session_id: &str, count: usize) {
         self.message_counts.insert(session_id.to_string(), count);
-        // The count decides whether a row is listed at all, so it
-        // invalidates the row cache whatever the current sort is.
+        // The count decides whether a row is listed, so clear the row cache.
         self.sorted_cache = RefCell::new(None);
     }
 
@@ -414,12 +371,8 @@ impl SessionDialog {
         self.sorted_cache = RefCell::new(None);
     }
 
-    /// Set the managed checkouts the sessions may run in.
-    ///
-    /// Keyed by the checkout's path, because that is what a session
-    /// records: a session's `directory` is the checkout's path when the
-    /// session runs in a managed checkout, and the project's own root
-    /// otherwise. A session with no entry runs in the root.
+    /// Set the managed checkouts, keyed by path; a session with no entry runs
+    /// in the project root.
     pub fn set_checkouts(&mut self, checkouts: HashMap<String, CheckoutInfo>) {
         self.checkouts = checkouts;
         // The checkout decides which workspace a row groups under.
@@ -454,18 +407,9 @@ impl SessionDialog {
         self.message_preview.clear();
     }
 
-    /// Replace the live subagent and job sections.
-    ///
-    /// Focus is carried by identity, not by index: the previously selected
-    /// row's identity is remembered, and after the swap the cursor is placed
-    /// on the row that *same* entity now occupies. A row that vanished (a
-    /// subagent that finished mid-scroll) therefore leaves the cursor on the
-    /// nearest remaining selectable row rather than on whatever entity slid up
-    /// into the old index.
-    ///
-    /// An empty pair is not the same as "nothing is live", so there is no
-    /// clearing path here — the caller simply stops passing rows it no longer
-    /// has, which is what the projection-sync rule requires.
+    /// Replace the live subagent and job sections, carrying focus by row
+    /// identity; a vanished row lands on the nearest selectable row. An empty
+    /// pair does not clear anything.
     pub fn set_pending_rows(&mut self, subagents: Vec<SubagentListRow>, jobs: Vec<JobListRow>) {
         let previous = self.selected_identity();
         self.subagents = subagents;
@@ -479,8 +423,7 @@ impl SessionDialog {
         self.restore_identity(previous);
     }
 
-    /// Live subagents currently shown, for tests and for callers that need to
-    /// assert on the section without rendering.
+    /// Live subagents currently shown, without rendering.
     pub fn subagent_rows(&self) -> &[SubagentListRow] {
         &self.subagents
     }
@@ -490,13 +433,8 @@ impl SessionDialog {
         &self.jobs
     }
 
-    /// The flat row space: sessions, then each non-empty section behind its
-    /// own heading.
-    ///
-    /// A section contributes **nothing at all** when empty — no heading, no
-    /// placeholder. A heading with no rows under it is a row that teaches the
-    /// user to ignore headings, which is the same rule the overlay applies and
-    /// the reason the two surfaces read alike.
+    /// The flat row space: sessions, then each non-empty section behind its own
+    /// heading; an empty section contributes nothing.
     pub fn rows(&self) -> Vec<SessionDialogRow> {
         let session_count = self.sorted_sessions().len();
         let mut rows: Vec<SessionDialogRow> =
@@ -518,11 +456,7 @@ impl SessionDialog {
         rows
     }
 
-    /// The row under the cursor, owned.
-    ///
-    /// Owned rather than borrowed because [`SessionDialog::rows`] builds a
-    /// fresh vector on every call; handing out a reference into it would
-    /// outlive the temporary.
+    /// The row under the cursor, owned because `rows()` builds a fresh vector.
     pub fn selected_row(&self) -> Option<SessionDialogRow> {
         self.rows().into_iter().nth(self.selected)
     }
@@ -533,13 +467,11 @@ impl SessionDialog {
         row_identity(&row, &self.sorted_sessions())
     }
 
-    /// Put the cursor back on `identity`, or on the nearest selectable row if
-    /// that entity is gone.
+    /// Put the cursor back on `identity`, or the nearest selectable row if gone.
     fn restore_identity(&mut self, identity: Option<RowIdentity>) {
         let rows = self.rows();
         let Some(identity) = identity else {
-            // Nothing was focused (or the cursor sat on a heading). Fall back
-            // to the first selectable row rather than leaving it on a header.
+            // Nothing focused or on a heading: fall back to the first selectable row.
             self.select_first_selectable();
             return;
         };
@@ -561,8 +493,7 @@ impl SessionDialog {
         self.sync_scroll(rows.len());
     }
 
-    /// Bring `selected` back inside the selectable range after the row space
-    /// changed shape underneath it.
+    /// Bring `selected` back inside the selectable range after a row-space change.
     fn clamp_selection(&mut self, rows: &[SessionDialogRow]) {
         if rows.is_empty() {
             self.selected = 0;
@@ -607,13 +538,7 @@ impl SessionDialog {
     pub fn select_up(&mut self) {
         let previous = self.selected;
         let rows = self.rows();
-        // Normalise first: `self.selected` is a public field, so a caller (or
-        // a stale index left by a shrink that did not go through
-        // `set_pending_rows`) can leave it past the end. Walking from a
-        // clamped start is what keeps `rows[index]` in bounds — and the clamp
-        // is *assigned*, not just used as the walk's origin, so a cursor that
-        // cannot move still ends up on a real row instead of staying invisible
-        // at index 99.
+        // `selected` is public and may be past the end; clamp before walking.
         self.selected = self.selected.min(rows.len().saturating_sub(1));
         let mut index = self.selected;
         while index > 0 {
@@ -650,28 +575,16 @@ impl SessionDialog {
     pub fn selected_session(&self) -> Option<&Session> {
         match self.selected_row()? {
             SessionDialogRow::Session(index) => self.sorted_sessions().get(index).copied(),
-            // A subagent, a job, or a heading is not a session, and must never
-            // be resolved as one. Sessions lead the vector, so a bare
-            // `sorted_sessions().get(self.selected)` would be right by
-            // coincidence rather than by construction — this matches on the
-            // row type instead.
+            // Match on row type: a subagent, job, or heading is not a session.
             SessionDialogRow::Subagent(_)
             | SessionDialogRow::Job(_)
             | SessionDialogRow::Header(_) => None,
         }
     }
 
-    /// What `Enter` does, per row type.
-    ///
-    /// Three row types, three honest answers:
-    ///
-    /// - **Session** → `SelectSession`, as before.
-    /// - **Subagent** → `OpenSubagentTab`, the *same* message the sidebar and
-    ///   the overlay's working strip send for the same `task_id`. Dispatching
-    ///   the shared message rather than opening a tab from here is what makes
-    ///   "the same tab every surface opens" true by construction instead of by
-    ///   three call sites agreeing. It opens a view; it cancels nothing.
-    /// - **Job** → fetches the daemon-owned record and attempts by stable id.
+    /// What `Enter` does per row type: Session selects, Subagent sends
+    /// `OpenSubagentTab` (the shared message every surface uses), Job fetches
+    /// its daemon record by stable id.
     pub fn activate_selected(&self) -> Option<TuiMsg> {
         if self.selection_invalidated {
             return None;
@@ -692,11 +605,6 @@ impl SessionDialog {
     }
 
     /// Number of sessions currently loaded into this dialog.
-    ///
-    /// Exposed so the reload path can assert that the *painted* instance
-    /// (the focus-manager clone) received the rows, not just the App-owned
-    /// field — filling only the latter is exactly the defect that left
-    /// `/sessions` showing an empty list.
     pub fn session_count(&self) -> usize {
         self.sessions.len()
     }
@@ -716,14 +624,10 @@ impl SessionDialog {
             sessions.retain(|s| s.time_archived.is_none());
         }
 
-        // The lineage projection. A session launched into a managed
-        // checkout runs in the checkout's workspace; it belongs to the
-        // workspace that launched it. No row is rewritten — this is a filter.
+        // Workspace scope filters to the launching workspace without rewriting rows.
         if self.scope == SessionScope::Workspace {
             if let Some(active) = self.active_workspace_id.clone() {
-                // A row with no recorded workspace is unattributable, not
-                // foreign: keeping it is the conservative reading, and dropping
-                // it would look like a deletion the reader never asked for.
+                // No recorded workspace is unattributable; keep it conservatively.
                 sessions.retain(|s| match self.lineage_workspace(s) {
                     Some(workspace) => workspace == active.as_str(),
                     None => true,
@@ -731,12 +635,8 @@ impl SessionDialog {
             }
         }
 
-        // A durable session with no messages is a historical empty. The
-        // active session is never hidden, because hiding the row a reader is
-        // sitting in reads as a deletion.
-        // A missing count is not evidence of an empty session: the count
-        // request is best-effort, and treating "unknown" as zero would hide the
-        // whole list whenever it failed.
+        // Hide message-less historical rows except the active session; a missing
+        // count is not evidence of an empty session.
         if !self.show_empty && !self.message_counts.is_empty() {
             let active = self.active_session_id.clone();
             sessions.retain(|s| {
@@ -846,10 +746,8 @@ impl SessionDialog {
         self.scope.label()
     }
 
-    /// The workspace a session belongs to for grouping.
-    ///
-    /// A session in a managed checkout answers with the workspace the checkout
-    /// was launched from; every other session answers with its own.
+    /// The workspace a session belongs to for grouping: the launching workspace
+    /// for a managed checkout, otherwise its own.
     fn lineage_workspace<'a>(&'a self, session: &'a Session) -> Option<&'a str> {
         self.checkouts
             .get(session.directory.as_str())
@@ -857,10 +755,8 @@ impl SessionDialog {
             .or(session.workspace_id.as_deref())
     }
 
-    /// The empty rows a cleanup would delete, excluding the active session.
-    ///
-    /// Empty when no counts have been loaded: an unanswered count request must
-    /// never be read as "every session is empty".
+    /// Empty rows a cleanup would delete, excluding the active session; empty
+    /// when no counts are loaded.
     pub fn empty_session_ids(&self) -> Vec<String> {
         if self.message_counts.is_empty() {
             return Vec::new();
@@ -901,11 +797,8 @@ impl SessionDialog {
     }
 
     pub fn toggle_selection(&mut self) {
-        // Bulk mode selects *sessions*. A subagent or job row carries no
-        // session id, and the old positional lookup would have silently
-        // resolved one — ticking a box against a subagent that bulk-archive
-        // then cannot act on. Route through `selected_session()` so the
-        // cursor's row type decides.
+        // Bulk mode acts on sessions; route through `selected_session()` so
+        // the cursor's row type decides.
         if let Some(session) = self.selected_session() {
             let id = session.id.clone();
             let entry = self.selected_ids.entry(id).or_insert(false);
@@ -996,12 +889,8 @@ impl Default for SessionDialog {
 }
 
 impl SessionDialog {
-    /// The verbs this box dispatches, as the one row its bottom edge carries.
-    ///
-    /// Bulk mode and the ordinary list are different surfaces and advertise
-    /// different verbs. Both are ordered by priority because `HintLine`
-    /// truncates at an item boundary: at a narrow width the tail is dropped,
-    /// never a half-spelled key, and the exit item leads.
+    /// The verbs this box dispatches as its bottom edge row; bulk mode and the
+    /// list advertise different verbs.
     fn footer_hint(&self) -> HintLine {
         let mut hint = HintLine::new();
         if self.bulk_mode {
@@ -1019,16 +908,12 @@ impl SessionDialog {
                 .push("↑/↓", "navigate")
                 .push("Enter", "open")
                 .push("b", "bulk mode");
-            // Only claim the sections when they exist. A hint that advertises
-            // `Enter opens a subagent` over a list with no subagents teaches
-            // the user to look for something that is not there.
+            // Advertise sections only when they exist.
             if !self.subagents.is_empty() || !self.jobs.is_empty() {
                 hint.push("Enter", "open child transcript")
                     .push("i", "inspect linked run/job");
             }
-            // The launch actions are on the edge because a key nobody
-            // can find is a feature nobody has. `f` and `F` are different
-            // acts, so the hint says which is which.
+            // `f` and `F` are distinct launch actions; say which is which.
             hint.push("d", "delete")
                 .push("a", "archive")
                 .push("f", "fork")
@@ -1051,9 +936,7 @@ impl Component for SessionDialog {
         crate::components::component::DialogEscDisposition::CloseInNormal
     }
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
-        // The panel docking gesture, under the same "filter is empty"
-        // guard that keeps `j`/`k` as navigation below. While a query is
-        // being typed, `Shift+L` is the letter `L` and must reach the buffer.
+        // Docking gesture only while the filter is empty so `Shift+L` reaches the buffer.
         if self.filter.is_empty() {
             if let Some(dir) = crate::panels::direction_of(key) {
                 return Some(TuiMsg::MoveDirection(dir));
@@ -1076,9 +959,7 @@ impl Component for SessionDialog {
                 self.select_down();
                 None
             }
-            // `j`/`k` move the session list only while the filter is empty;
-            // once the user is typing a query they are ordinary characters,
-            // exactly as `d`/`a` below already yield to the filter.
+            // `j`/`k` navigate only while the filter is empty; typing makes them text.
             crossterm::event::KeyCode::Char('k') if self.filter.is_empty() => {
                 self.select_up();
                 None
@@ -1137,15 +1018,8 @@ impl Component for SessionDialog {
             crossterm::event::KeyCode::Char('w') => Some(TuiMsg::ToggleSessionScope),
             crossterm::event::KeyCode::Char('e') => Some(TuiMsg::ToggleSessionShowEmpty),
             crossterm::event::KeyCode::Char('C') => Some(TuiMsg::CleanupEmptySessions),
-            // The launch actions.
-            //
-            // `n` places a *new* session in a *new* managed checkout.
-            // `W` places a new session in the selected session's
-            // *existing* checkout — starting a session in a linked
-            // worktree must not create another one. `F` forks the
-            // selected session into a new checkout; the lowercase `f`
-            // above stays the plain fork into the *same* workspace, so
-            // neither meaning silently takes the other's key.
+            // `n` creates a checkout, `W` reuses the selected session's checkout,
+            // `F` forks into a new checkout, and `f` forks in the same workspace.
             crossterm::event::KeyCode::Char('n') if !self.bulk_mode && self.filter.is_empty() => {
                 Some(TuiMsg::LaunchSession {
                     parent_session_id: None,
@@ -1161,9 +1035,7 @@ impl Component for SessionDialog {
                         parent_session_id: None,
                         worktree_id: Some(worktree_id),
                     }),
-                    // The selected session runs in the project's own root:
-                    // there is no checkout to reuse, and reusing "nothing"
-                    // would silently allocate a checkout instead.
+                    // No checkout to reuse; do not silently allocate one.
                     None => Some(TuiMsg::LaunchNeedsCheckout),
                 }
             }
@@ -1253,8 +1125,7 @@ impl Component for SessionDialog {
         self.set_theme(theme);
         let mut lines: Vec<Line> = Vec::new();
 
-        // The section's border title is the box's only title; the body does not
-        // repeat it.
+        // The section's border title is the box's only title.
         if let Some(status) = &self.projection_status {
             let label = match status {
                 crate::app::state::projection_client::PrimaryProjectionStatus::Loading => {
@@ -1342,9 +1213,7 @@ impl Component for SessionDialog {
                 if i < scroll {
                     continue;
                 }
-                // Headings are never selectable, so they take no stripe and no
-                // selection style — a highlighted heading would read as a row
-                // the cursor is on.
+                // Headings take no stripe or selection style.
                 if let SessionDialogRow::Header(group) = row {
                     lines.push(Line::from(Span::styled(
                         format!(" ── {} ──", group.title()),
@@ -1375,9 +1244,7 @@ impl Component for SessionDialog {
                             .unwrap_or_else(|| "unknown".to_string());
                         let msg_count = self.message_counts.get(&s.id).unwrap_or(&0);
 
-                        // Fork ancestry. The parent's title is
-                        // what the user recognises; the parent's id is
-                        // what they cannot.
+                        // Show the parent's title; its id is not recognisable.
                         let parent_title = s
                             .parent_id
                             .as_ref()
@@ -1402,10 +1269,7 @@ impl Component for SessionDialog {
                             String::new()
                         };
 
-                        // Where the session actually runs. A
-                        // managed checkout shows its branch; the
-                        // project's own root shows `root`; a checkout
-                        // that needs an operator is marked.
+                        // Where the session runs: branch, `root`, or an attention marker.
                         let checkout_note = match self.checkouts.get(s.directory.as_str()) {
                             Some(checkout) => {
                                 let branch = checkout.branch.as_deref().unwrap_or("checkout");
@@ -1441,9 +1305,7 @@ impl Component for SessionDialog {
                         } else {
                             Style::default().fg(theme.foreground).bg(bg)
                         };
-                        // The bulk checkbox replaces the cursor marker: a
-                        // checkbox column and a `▸` in the same cell is a
-                        // column that means two things.
+                        // The bulk checkbox replaces the cursor marker.
                         let prefix = if self.bulk_mode {
                             checkbox.to_string()
                         } else {
@@ -1459,17 +1321,13 @@ impl Component for SessionDialog {
                         continue;
                     }
                     SessionDialogRow::Subagent(subagent) => {
-                        // Name and agent type together, exactly as the overlay
-                        // renders them: the name is what the user is looking
-                        // for, the type is what it actually is.
+                        // Show the name, and the agent type when distinct.
                         let name = if subagent.label == subagent.agent {
                             subagent.label.clone()
                         } else {
                             format!("{} ({})", subagent.label, subagent.agent)
                         };
-                        // Descriptor when the projection carried one, the task description
-                        // otherwise: same rule the `Ctrl+T` overlay applies to the
-                        // row this was derived from.
+                        // Descriptor when present, task description otherwise.
                         let topic = subagent
                             .profile
                             .as_deref()
@@ -1516,10 +1374,7 @@ impl Component for SessionDialog {
         }
 
         if self.search_messages && !self.filter.is_empty() {
-            // The preview belongs to the selected *session*. With the cursor
-            // parked on a subagent or job row there is no session to preview,
-            // and indexing the session list by a row index that now addresses
-            // a different entity would show another session's messages.
+            // Preview belongs only to a selected session row; a row index is not a session index.
             if let Some(selected_s) = self.selected_session() {
                 if let Some(preview) = self.message_preview.get(&selected_s.id) {
                     let lines_preview: Vec<&str> = preview.lines().take(3).collect();
@@ -1543,10 +1398,7 @@ impl Component for SessionDialog {
             }
         }
 
-        // The modal's verbs ride the box's bottom edge, one row of them, in
-        // the order the box ranks them: the exit first, because the edge
-        // drops whole items from its tail. The docked column keeps no edge of
-        // its own — the host's status line carries its keymap.
+        // Modal verbs ride the bottom edge; the docked column uses the host status line.
         let inner = if self.chrome {
             let budget = usize::from(area.width.saturating_sub(4)).max(1);
             let hint_text = self.footer_hint().render(budget);
@@ -1734,8 +1586,6 @@ mod pending_section_tests {
             "2 sessions + 2 headings + 1 subagent row + 1 job row"
         );
 
-        // A refresh that reports nothing live withdraws the whole section,
-        // heading included — not a heading stranded over an empty list.
         d.set_pending_rows(Vec::new(), Vec::new());
         assert!(headers(&d).is_empty());
         assert_eq!(d.rows().len(), 2, "only the sessions remain");
@@ -1760,10 +1610,6 @@ mod pending_section_tests {
             vec![job("j1", "test")],
         );
 
-        // Driven through `handle_key`, not through `select_down`, because the
-        // requirement is about the keys: `j` is only navigation while the
-        // filter is empty, and a call to the method would pass even if the
-        // binding were gone.
         // rows: S0 S1 [Subagents] t1 t2 [Jobs] j1  == 7 rows.
         let seen: Vec<String> = (0..7)
             .map(|_| {
@@ -1788,7 +1634,6 @@ mod pending_section_tests {
             "the cursor came to rest on a section heading"
         );
 
-        // And back up, which is where an off-by-one on the headings shows.
         for _ in 0..7 {
             d.handle_key(key('k'));
         }
@@ -1860,11 +1705,10 @@ mod pending_section_tests {
     fn enter_on_a_subagent_row_opens_the_shared_tab_message() {
         let mut d = loaded(1);
         d.set_pending_rows(vec![subagent("t7", "Sally")], Vec::new());
-        d.select_down(); // s0 -> the subagent (heading skipped)
+        d.select_down();
 
         match d.handle_key(enter()) {
-            // The same message `TuiMsg::OpenSubagentTab` the sidebar and the
-            // working strip send, so all three routes open one tab.
+            // Same `OpenSubagentTab` the sidebar and working strip send.
             Some(TuiMsg::OpenSubagentTab { task_id }) => assert_eq!(task_id, "t7"),
             other => panic!("expected the shared OpenSubagentTab message, got {other:?}"),
         }
@@ -1923,7 +1767,6 @@ mod pending_section_tests {
             d.selected_session().is_none(),
             "a subagent row must not resolve to the session sitting above it"
         );
-        // The same for a job row, and for the heading in between.
         d.select_down();
         assert!(d.selected_session().is_none(), "a job row is not a session");
         d.select_down();
@@ -1941,7 +1784,6 @@ mod pending_section_tests {
             ],
             Vec::new(),
         );
-        // Park the cursor on the middle subagent: s0, [Sub], t1, t2.
         d.select_down();
         d.select_down();
         assert!(matches!(
@@ -1949,14 +1791,11 @@ mod pending_section_tests {
             Some(SessionDialogRow::Subagent(ref r)) if r.task_id == "t2"
         ));
 
-        // t2 finishes: its row goes, everything below it shifts up one.
         d.set_pending_rows(
             vec![subagent("t1", "Sally"), subagent("t3", "Ida")],
             Vec::new(),
         );
 
-        // t3 is still live, so focus follows it rather than holding an index
-        // that now points at a different subagent.
         assert!(
             matches!(
                 d.selected_row(),
@@ -1977,7 +1816,6 @@ mod pending_section_tests {
             Some(SessionDialogRow::Subagent(_))
         ));
 
-        // The subagent finishes and its whole section disappears.
         d.set_pending_rows(Vec::new(), Vec::new());
         let row = d.selected_row().expect("the session list still has a row");
         assert!(
@@ -2045,9 +1883,7 @@ mod pending_section_tests {
 
     #[test]
     fn a_stale_selection_index_past_the_end_does_not_panic_or_strand_the_cursor() {
-        // `selected` is a public field the click handlers assign directly, so an
-        // index past the end of the row space is reachable; `select_up` walks
-        // backwards from it, the shape that indexes out of bounds.
+        // A stale public index past the end is reachable; `select_up` walks backward.
         let mut d = loaded(1);
         d.set_pending_rows(vec![subagent("t1", "Sally")], vec![job("j1", "test")]);
         d.selected = 99;
@@ -2070,9 +1906,6 @@ mod pending_section_tests {
 
     #[test]
     fn a_sessions_only_dialog_renders_exactly_as_before() {
-        // With no pending rows the row space is the session list, so the
-        // pre-existing rendering is untouched — that is the regression guard
-        // for every other `/sessions` test in the suite.
         let d = loaded(2);
         assert_eq!(d.rows().len(), 2);
         assert_eq!(d.selected_row(), Some(SessionDialogRow::Session(0)));
@@ -2083,13 +1916,8 @@ mod pending_section_tests {
     }
 }
 
-/// The checkout surface.
-///
-/// A session's row has to say *where the session runs* — a CodeGG-managed
-/// checkout on a branch, or the project's own root — and *when that
-/// checkout needs an operator*. A row that only shows a title and a
-/// timestamp makes a checkout invisible, and an invisible checkout is
-/// where a session's "which directory is this?" question goes to die.
+/// The checkout surface: rows show where a session runs and when a checkout
+/// needs attention.
 #[cfg(test)]
 mod checkout_surface_tests {
     use super::*;
@@ -2175,9 +2003,6 @@ mod checkout_surface_tests {
 
     #[test]
     fn a_dirty_checkout_is_not_marked() {
-        // A dirty checkout is a normal working state — the agent has
-        // uncommitted changes — and marking it would make the marker
-        // meaningless.
         let mut d = SessionDialog::new(Arc::new(Theme::default()));
         d.load_sessions(vec![session("s1", "/wt/dirty")]);
         d.set_checkouts(HashMap::from([(
@@ -2270,8 +2095,6 @@ mod checkout_surface_tests {
 
     #[test]
     fn the_reuse_action_refuses_when_the_session_has_no_checkout() {
-        // Reusing "nothing" would quietly allocate a checkout instead,
-        // which is the opposite of what the key asked for.
         let mut d = SessionDialog::new(Arc::new(Theme::default()));
         d.load_sessions(vec![session("s1", "/repo")]);
 
@@ -2296,8 +2119,6 @@ mod checkout_surface_tests {
 
     #[test]
     fn the_plain_fork_key_still_forks_into_the_same_workspace() {
-        // The lowercase `f` is the pre-existing plain fork; the fork
-        // into a checkout is `F`; neither may take the other's key.
         let mut d = SessionDialog::new(Arc::new(Theme::default()));
         d.load_sessions(vec![session("s1", "/repo")]);
 
@@ -2315,8 +2136,6 @@ mod checkout_surface_tests {
     #[test]
     fn a_checkout_session_groups_under_the_workspace_that_launched_it() {
         let mut d = SessionDialog::new(Arc::new(Theme::default()));
-        // A session in another workspace, stated outright rather than inferred
-        // from a checkout; and one that records no workspace at all.
         let mut elsewhere = session("elsewhere", "/other");
         elsewhere.workspace_id = Some("ws-other".to_string());
         d.load_sessions(vec![
@@ -2331,9 +2150,6 @@ mod checkout_surface_tests {
             "/wt/feature-x".to_string(),
             checkout("/wt/feature-x", "feature-x", "ready", "clean"),
         )]));
-        // The helper names a checkout's source workspace `ws-<path>`, and the
-        // checkout session's own workspace is left unset — so a row that
-        // survives this filter did not survive on its own `workspace_id`.
         d.set_active_scope(Some("ws-/wt/feature-x".to_string()), None);
 
         let text = rendered(&mut d);

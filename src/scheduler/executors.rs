@@ -1,8 +1,4 @@
-//! Concrete `JobExecutor` implementations backed by the existing
-//! canonical subsystems. The scheduler is the single authority that
-//! invokes them; tool-level callers (e.g. `tool::test`,
-//! `tool::bash` test submission path) route jobs through the
-//! scheduler instead of calling these subsystems directly.
+//! Scheduler-owned adapters for canonical execution subsystems.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -37,9 +33,7 @@ pub enum ExecutorImplError {
     Subagent(String),
 }
 
-/// Sink adapter: routes `JobProgressSink` callbacks into the
-/// scheduler's event sink so progress events land in the same stream
-/// as `Submit`/`Admitted`/`Completed`/`Failed`.
+/// Routes executor progress into the scheduler event stream.
 pub struct SchedulerEventProgress {
     pub sink: Arc<dyn Fn(SchedulerEvent) + Send + Sync>,
 }
@@ -54,17 +48,11 @@ impl JobProgressSink for SchedulerEventProgress {
     }
 }
 
-/// Plain no-op progress sink used when the scheduler has no event
-/// sink wired.
 pub struct NullProgressSink;
 
 #[async_trait]
 impl JobProgressSink for NullProgressSink {}
 
-/// Canonical executor for `JobKind::Test`. Delegates to the existing
-/// `test_runner::resolve_and_run_test` subsystem so all test-run
-/// semantics (RunStore persistence, projection, supervisor, sink)
-/// continue to flow through the same path the daemon used pre-Phase 5.
 pub struct TestJobExecutor {
     run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
     sink: Option<Arc<dyn crate::test_runner::types::TestEventSink>>,
@@ -79,12 +67,7 @@ impl TestJobExecutor {
     }
 }
 
-/// Refuse a process-class job at the final executor.
-///
-/// The submission boundary already refuses a process-class job for a
-/// reserved checkout, but a job can be admitted while the checkout is free
-/// and dispatched after it became reserved. The final executor is the
-/// last point before a process exists, so it re-checks.
+/// Recheck checkout reservation immediately before process creation.
 async fn admit_process_class(
     ctx: &JobExecutionContext,
     kind: codegg_core::process_admission::ProcessKind,
@@ -135,8 +118,6 @@ impl JobExecutor for TestJobExecutor {
 
     async fn execute(&self, ctx: JobExecutionContext) -> ExecutorCompletion {
         let started = std::time::Instant::now();
-        // The final executor refuses a process-class
-        // job for a checkout reserved by a live agent-run group.
         // c005-denial: test-job-executor
         if let Err(error) =
             admit_process_class(&ctx, codegg_core::process_admission::ProcessKind::Command).await
@@ -266,10 +247,7 @@ fn failure_completion(
     }
 }
 
-/// Record an attempt's outcome in the run's append-only attempt record.
-///
-/// The attempt record is append-only: the outcome is a new row, never an
-/// update of the row that created the attempt.
+/// Append the outcome as a new attempt record.
 async fn record_attempt_outcome(
     store: &dyn codegg_core::agent_run::AgentRunStore,
     run_id: &codegg_core::identity::AgentRunId,
@@ -305,9 +283,6 @@ async fn record_attempt_outcome(
 }
 
 /// Scheduler adapter for managed argv, shell, build, lint, and format jobs.
-/// Process policy lives
-/// in [`crate::managed_process::ManagedProcessService`]; this adapter only
-/// translates the durable payload and maps the result to executor status.
 pub struct ManagedArgvExecutor {
     label: &'static str,
 }
@@ -362,8 +337,6 @@ impl JobExecutor for ManagedArgvExecutor {
 
     async fn execute(&self, ctx: JobExecutionContext) -> ExecutorCompletion {
         let started = std::time::Instant::now();
-        // The final executor refuses a process-class
-        // job for a checkout reserved by a live agent-run group.
         // c005-denial: managed-argv-executor
         if let Err(error) =
             admit_process_class(&ctx, codegg_core::process_admission::ProcessKind::Command).await
@@ -415,12 +388,7 @@ impl JobExecutor for ManagedArgvExecutor {
         };
 
         let Some(cwd) = cwd else {
-            // production path: fall back to workspace root via
-            // ExecutionContext was used by callers submitting; here we
-            // best-effort to the job's session's recorded workspace
-            // dir if available. For Phase 5 the bash tool wires cwd
-            // explicitly into the payload, so missing cwd is a
-            // configuration error.
+            // Shell payloads must carry their cwd; absence is a configuration error.
             return failure_completion(
                 started,
                 ExecutorStatus::Failed,
@@ -447,10 +415,7 @@ impl JobExecutor for ManagedArgvExecutor {
                 },
             ),
         );
-        // The durable route carries the accepted profile ceiling and the
-        // authenticated network intent. Without them the owner sees an
-        // unconstrained request and cannot tell that the principal asked for
-        // offline execution, so the intent would be silently dropped.
+        // Preserve the accepted sandbox ceiling and authenticated network intent in the durable route.
         let (sandbox_profile, network_intent) = match &ctx.job.payload {
             JobPayload::ManagedArgv {
                 sandbox_profile,
@@ -479,18 +444,7 @@ impl JobExecutor for ManagedArgvExecutor {
                     "managed argv has no executable to launch".into(),
                 );
             };
-            // The durable route rebuilds the same containment the direct route
-            // would have used. A constrained job whose host cannot provide it
-            // fails closed here instead of running uncontained.
-            //
-            // The config comes from the shared durable-payload
-            // helper, which requests the process/filesystem tier for an
-            // offline intent *while the config is still being built*. That
-            // ordering is the whole point: the tier's protected mount view
-            // captures the path identities the helper re-verifies at launch,
-            // and the owner can only turn the offline flag on after the spec
-            // exists. Asking for the tier afterwards produced a spec with no
-            // captured identity, and the launch failed closed.
+            // Build containment with the offline tier before capturing paths; refuse if unavailable.
             let Some(config) = crate::security::sandbox::sandbox_config_for_durable_payload(
                 profile,
                 &ctx.workspace_root,
@@ -560,11 +514,7 @@ impl JobExecutor for ManagedArgvExecutor {
         let output = match crate::managed_process::ManagedProcessService::run(request).await {
             Ok(o) => o,
             Err(e) => {
-                // F3: classify the typed failure variant (never string-match
-                // the message) so the completion summary carries a stable
-                // code plus the actionable reason. The ReadOutput arm names
-                // the F2 hazard explicitly: a surviving descendant holding
-                // the pipe open after `&`/detachment inside a background job.
+                // Map typed failures to stable codes, never by matching error text.
                 use crate::managed_process::ManagedProcessError as SpawnError;
                 let (code, reason) = match &e {
                     SpawnError::Spawn(_) => (
@@ -654,44 +604,22 @@ impl JobExecutor for ManagedArgvExecutor {
     }
 }
 
-/// The daemon-side authority a delegated run needs beyond its payload.
-///
-/// The scheduler owns the *shape* of a delegated run; the
-/// daemon owns the *authority* over that run's checkout. Bundling the
-/// authority keeps the executor's constructor chain from growing another
-/// positional parameter for every milestone.
+/// Daemon-owned authority inherited by a delegated run.
 #[derive(Clone, Default)]
 pub struct SubagentAuthority {
-    /// The process admission policy the child inherits.
-    ///
-    /// A child that runs on a shared checkout must refuse every unqualified
-    /// process surface, exactly as its parent does. When this is absent the
-    /// child runs with no process profile, which is the older behaviour:
-    /// the shared profile is never enabled by the absence of a policy.
+    /// Shared-checkout children inherit process admission policy.
     pub process_admission: Option<Arc<codegg_core::process_admission::ProcessAdmissionService>>,
-    /// The shared-checkout coordinator.
     pub shared_checkout: Option<Arc<codegg_core::shared_checkout::SharedCheckoutCoordinator>>,
-    /// The writer-fence factory.
     pub writer_fences: Option<Arc<dyn crate::tool::writer_fence::WriterFenceFactory>>,
-    /// The daemon's session pool.
-    ///
-    /// A delegated child has no turn of its own, so the executor restores the
-    /// dispatching turn's durable origin attribution from the daemon's own
-    /// store and carries it into the child. When this is absent the child's
-    /// write stays unattributed, which the shared-checkout fence refuses on
-    /// a daemon with a team policy.
+    /// Restores dispatching-turn attribution; unattributed shared-checkout writes are refused.
     pub origin_attribution_pool: Option<sqlx::SqlitePool>,
 }
 
-/// Canonical executor for `JobKind::Subagent`. Hands the work off to
-/// `SubAgentPool`, which is the existing durable entry point for
-/// subagent execution.
 pub struct SubagentJobExecutor {
     pool: Arc<crate::agent::worker::SubAgentPool>,
     agent_runs: Option<Arc<dyn codegg_core::agent_run::AgentRunStore>>,
     run_control: Option<Arc<crate::agent::run_control::RunControlService>>,
     worktree_service: Option<Arc<codegg_core::worktree_service::WorktreeService>>,
-    /// The daemon-side authority the delegated run inherits.
     authority: SubagentAuthority,
 }
 
@@ -748,23 +676,12 @@ impl SubagentJobExecutor {
         }
     }
 
-    /// Attach the daemon-side authority the delegated run inherits.
     pub fn with_authority(mut self, authority: SubagentAuthority) -> Self {
         self.authority = authority;
         self
     }
 
-    /// Release the lease on a managed checkout this run holds for **itself**.
-    ///
-    /// An **isolated** checkout belongs to one
-    /// run, so its lease is released exactly as it always was.
-    ///
-    /// A **shared** checkout belongs to the **group**. In the shared case
-    /// `owned_worktree` names that same shared checkout — the run that
-    /// allocated it holds the lease — so releasing it here would strip the
-    /// group of its write authority. The shared lease is released by
-    /// [`Self::release_shared_checkout`], and only once the group's
-    /// liveness is settled.
+    /// Release this run's isolated lease; a shared lease remains group-owned.
     async fn release_isolated_checkout(
         &self,
         owned_worktree: Option<&(
@@ -787,25 +704,10 @@ impl SubagentJobExecutor {
         }
     }
 
-    /// Release the lease on a **shared** managed checkout, once the group has
-    /// finished.
+    /// Release a shared-checkout lease after the group reaches a terminal state.
     ///
-    /// The shared checkout's lease belongs to the
-    /// **group**: its lease is released only once the group has reached a
-    /// terminal status.
-    ///
-    /// The lease used to be released unconditionally when the run that
-    /// allocated it ended. That stripped the surviving member of its write
-    /// authority — the fence reads `managed_worktree.owner_run_id`, and a
-    /// released lease clears it — lapsed the group's reservation, and let the
-    /// group split across two checkouts, because a checkout with no lease
-    /// holder is skipped by the coordinator's resolution.
-    ///
-    /// This is called
-    /// **after** the run's terminal transition is durable. The group's
-    /// liveness is derived from its members' durable statuses, so a release
-    /// decided before this run is terminal sees the group as live and
-    /// retains the lease for good.
+    /// The lease belongs to the group, whose liveness is derived from durable member
+    /// statuses. Check only after this run's terminal transition is durable.
     async fn release_shared_checkout(
         &self,
         shared_checkout: Option<&codegg_core::shared_checkout::SharedCheckout>,
@@ -814,8 +716,6 @@ impl SubagentJobExecutor {
             return;
         };
         let group_id = checkout.group_id.clone();
-        // The lease belongs to the group, so the coordinator decides
-        // whether it goes back: a live group keeps it.
         let released = match self.authority.shared_checkout.as_ref() {
             Some(coordinator) => coordinator.release_group_lease(checkout).await,
             None => Err(
@@ -824,8 +724,6 @@ impl SubagentJobExecutor {
         };
         match released {
             Ok(true) => {
-                // The group has finished: the lease goes back and the
-                // checkout returns to `ready`.
                 tracing::info!(
                     group_id = %group_id,
                     worktree_id = %checkout.worktree_id,
@@ -833,9 +731,7 @@ impl SubagentJobExecutor {
                 );
             }
             Ok(false) => {
-                // The group is still live: the lease belongs to the
-                // group, so it is held. Releasing it here would strip the
-                // group's remaining members of their write authority.
+                // A live group retains the lease for its remaining members.
                 tracing::info!(
                     group_id = %group_id,
                     worktree_id = %checkout.worktree_id,
@@ -843,11 +739,8 @@ impl SubagentJobExecutor {
                 );
             }
             Err(error) => {
-                // The group's state cannot be read, so the lease is HELD.
-                // Releasing it on an unreadable group state would strip
-                // the group's members of their write authority; the
-                // reconcile path releases it once the owner run is
-                // terminal and the group is no longer live.
+                // Hold the lease when group state is unreadable; reconciliation releases it
+                // after the owner run is terminal and the group is inactive.
                 tracing::warn!(
                     ?error,
                     group_id = %group_id,
@@ -858,9 +751,7 @@ impl SubagentJobExecutor {
         }
     }
 
-    /// Publish a bounded, store-derived projection after an authoritative
-    /// run transition. The event is observational only; all identity,
-    /// status, worktree, and result fields come from their canonical stores.
+    /// Publish an observational projection from canonical run state.
     async fn publish_run_projection(&self, run_id: &codegg_core::identity::AgentRunId) {
         let Some(store) = self.agent_runs.as_ref() else {
             return;
@@ -1120,23 +1011,7 @@ impl JobExecutor for SubagentJobExecutor {
             .bytes()
             .take(8)
             .fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
-        // A delegated child's workspace root is daemon-owned job state,
-        // never the daemon process's working directory. An explicit
-        // `allowed_paths` entry narrows it; an **empty** list means "the
-        // job's own workspace", which the scheduler lease has already
-        // resolved into `ctx.workspace_root` — whose own field docs state
-        // that executors "must use this instead of consulting process-global
-        // CWD".
-        //
-        // Deriving the root from the payload alone left a legitimate job with
-        // no root at all: the daemon's chat-collaboration dispatch and the
-        // schedule materializer both emit `allowed_paths: Vec::new()`, and
-        // `SubAgentPool` then refuses the run ("subagent execution requires
-        // an explicit workspace root") even though the daemon was holding the
-        // correct root the whole time. This is the same binding the sibling
-        // scheduler executors already perform — see `PythonJobExecutor` and
-        // `ToolProgramExecutor::job_tool_context`, which documents the same
-        // daemon-has-no-session-root hazard.
+        // Use the scheduler-bound workspace root, never process CWD; explicit allowed paths narrow it.
         let mut workspace_root = match allowed_paths.first() {
             Some(path) => {
                 let candidate = std::path::PathBuf::from(path);
@@ -1157,9 +1032,7 @@ impl JobExecutor for SubagentJobExecutor {
             }
             None => ctx.workspace_root.clone(),
         };
-        // Fail closed on an unresolved root. Substituting the process cwd
-        // here would silently retarget the entire child run into whatever
-        // tree the daemon happened to be launched from.
+        // An unresolved root is a refusal; process CWD is not workspace authority.
         if workspace_root.as_os_str().is_empty() {
             return failure_completion(
                 started,
@@ -1173,15 +1046,9 @@ impl JobExecutor for SubagentJobExecutor {
         }
         let mut owned_worktree = None;
         let mut child_workspace_id = ctx.workspace_id.clone();
-        // The group's shared checkout is tracked
-        // apart from an isolated one, because the two differ in what happens
-        // to the lease when this run ends. An isolated checkout's lease
-        // belongs to the run; a shared checkout's lease belongs to the
-        // **group**.
+        // Shared leases belong to the group; isolated leases belong to the run.
         let mut shared_checkout: Option<codegg_core::shared_checkout::SharedCheckout> = None;
-        // Once a delegated placement has claimed a checkout, every failure
-        // before provider dispatch must release that exact run-owned lease.
-        // The ordinary terminal path below owns release after dispatch.
+        // Failures before dispatch release this run's lease.
         macro_rules! fail_before_child_dispatch {
             ($detail:expr) => {{
                 self.release_isolated_checkout(owned_worktree.as_ref(), shared_checkout.as_ref())
@@ -1192,12 +1059,8 @@ impl JobExecutor for SubagentJobExecutor {
         let needs_isolation = self.pool.requires_isolation(&agent, &denied_tools);
         let wants_isolated_new = placement.requires_new_isolated_checkout();
         let existing_read_only = placement.existing_worktree_id().is_some();
-        // The shared branch is entered on the
-        // **placement**, not on `needs_isolation`. The placement used to be
-        // honoured only when the run's own tool profile happened to need
-        // isolation, so a shared placement could be dropped in favour of the
-        // parent's workspace root — with no writer fence, because the run's
-        // durable record carried no `worktree_id`.
+        // Shared placement is independent of `needs_isolation`; dropping it would
+        // run in the parent's workspace without the durable worktree fence.
         let shared_placement = placement.shared_group_id().cloned();
         let wants_shared_checkout = shared_placement.is_some();
         if (needs_isolation || wants_shared_checkout || wants_isolated_new || existing_read_only)
@@ -1221,9 +1084,6 @@ impl JobExecutor for SubagentJobExecutor {
         }
 
         let run_id_for_lifecycle = run_id.clone();
-        // The attempt's ordinal. A durable delegated run reaches a provider
-        // entry only as its original attempt or as a claimed continuation, and
-        // the attempt record is where that is decided.
         let mut attempt_ordinal = 1i64;
         if let (Some(store), Some(run_id)) = (&self.agent_runs, run_id.as_ref()) {
             let attempt_store = store.attempt_store().await;
@@ -1279,9 +1139,6 @@ impl JobExecutor for SubagentJobExecutor {
                     let _ = row.attempt_kind;
                 }
                 None => {
-                    // The run's first attempt. Its ceiling is the payload the
-                    // attempt runs under, recorded verbatim so a continuation
-                    // can carry it through unchanged.
                     let task = match run.as_ref() {
                         Some(run) => store.get_task(&run.task_id).await.ok().flatten(),
                         None => None,
@@ -1342,20 +1199,12 @@ impl JobExecutor for SubagentJobExecutor {
                     format!("agent run preparation failed: {error}"),
                 );
             }
-            // Fix 3.1: the parent's `task get` showed no progress while the
-            // child was live. The durable sink records a heartbeat per call;
-            // the event sink forwards the message. Same sink the
-            // python/tool-program executors already use.
+            // Persist heartbeat and forward progress through the scheduler sink.
             let _ = ctx
                 .progress
                 .progress(ctx.job_id(), "subagent: preparing delegated run")
                 .await;
-            // The shared branch is entered on the
-            // **placement**, not on `needs_isolation`. A run that asked for
-            // the shared profile gets the shared checkout even when its own
-            // tool profile would not have needed isolation — and a placement
-            // that cannot be honoured is refused with a typed error rather
-            // than silently dropped in favour of the parent's workspace root.
+            // Honor shared placement independently of tool isolation; never silently drop it.
             if needs_isolation || wants_shared_checkout || wants_isolated_new || existing_read_only
             {
                 let Some(worktree_service) = self.worktree_service.as_ref() else {
@@ -1420,36 +1269,10 @@ impl JobExecutor for SubagentJobExecutor {
                         )
                     }
                 };
-                // No repository identity means the workspace root is not a git
-                // repository, or carries no usable unique remote evidence — there
-                // is simply no worktree to isolate in. That is a different
-                // situation from isolation being *unavailable*, and it used to
-                // be reported identically: every delegated run in a non-repo
-                // workspace failed `isolation_unavailable` with an empty
-                // result and no explanation to the parent model.
-                //
-                // A workspace that IS a repository now gets real repository
-                // identity at registration (see
-                // `ProjectCatalog::resolve_repository_lineage`), so this arm is
-                // reached only for genuinely repo-less roots. Such a run
-                // executes in place. The sandbox profile and the permission
-                // layer are unchanged: they are orthogonal to isolation.
-                //
-                // A **shared** placement is not
-                // "executes in place". A repo-less root has no managed
-                // checkout to share, so the placement cannot be honoured and
-                // the run is refused. The isolated arm below keeps the
-                // repo-less "execute in place" behaviour it always had.
-                //
-                // A shared placement joins the group's checkout
-                // instead of allocating a second one.
-                //
-                // The group's checkout is resolved *and* created under the
-                // group's own lock, so two members that reach this point
-                // together end up on one checkout: the first allocates it,
-                // the second joins it. The placement is opt-in, so the
-                // default path below is untouched.
-                //
+                // Without repository identity, no managed worktree is available for isolation.
+                // Such runs execute in place unless shared placement was requested; that is
+                // refused because a repository-less workspace has no checkout to join.
+                // Concurrent shared members resolve or create one checkout under the group lock.
                 // c006-shared-placement: the group's shared checkout
                 if let Some(worktree_id) = placement.existing_worktree_id() {
                     let _repository_guard = match worktree_service
@@ -1621,9 +1444,7 @@ impl JobExecutor for SubagentJobExecutor {
                         }
                     };
 
-                    // A non-archived session is a potential writer even when
-                    // no agent turn is running at this instant. Missing or
-                    // unreadable session authority is not an empty result.
+                    // Missing or unreadable session authority is not an empty result.
                     let session_count = match sqlx::query_scalar::<_, i64>(
                         "SELECT COUNT(*) FROM session WHERE workspace_id = ? AND time_archived IS NULL",
                     )
@@ -1837,13 +1658,6 @@ impl JobExecutor for SubagentJobExecutor {
                         owner_run_id: run_id.clone(),
                     };
                     let Some(coordinator) = self.authority.shared_checkout.as_ref() else {
-                        // The
-                        // run is finished here, exactly as its neighbours
-                        // finish it. The arm returned a failure without
-                        // recording the terminal transition, so the run
-                        // stayed in `Preparing` for good — and a group
-                        // whose member never finishes never terminates,
-                        // which holds the shared checkout's lease.
                         if let Err(finish_error) = store
                             .finish(
                                 run_id,
@@ -1899,11 +1713,6 @@ impl JobExecutor for SubagentJobExecutor {
                         .attach_worktree(run_id, checkout.worktree_id.clone())
                         .await
                     {
-                        // The
-                        // run is finished here too. A linkage failure that
-                        // returns without a terminal transition leaves the
-                        // run in `Preparing`, and a group whose member never
-                        // finishes never terminates.
                         if let Err(finish_error) = store
                             .finish(
                                 run_id,
@@ -1924,11 +1733,7 @@ impl JobExecutor for SubagentJobExecutor {
                     }
                     allowed_paths = vec![checkout.path.to_string_lossy().into_owned()];
                     workspace_root = checkout.path.clone();
-                    // The shared checkout's lease
-                    // belongs to the **group**, so the run tracks the
-                    // checkout itself — not only the lease it happens to
-                    // hold. A joiner holds no lease of its own and must
-                    // still be able to release it once the group is done.
+                    // Track the shared checkout so any group member can release it at completion.
                     shared_checkout = Some(checkout.clone());
                     if let codegg_core::shared_checkout::SharedCheckoutOutcome::Created {
                         record,
@@ -1945,10 +1750,7 @@ impl JobExecutor for SubagentJobExecutor {
                         "delegated run placed on the group's shared checkout",
                     );
                 } else if needs_isolation || wants_isolated_new {
-                    // No repository identity means there is no worktree to
-                    // isolate in, so the run executes in place. The
-                    // sandbox profile and the permission layer are
-                    // unchanged: they are orthogonal to isolation.
+                    // Repo-less runs execute in place; sandbox and permission policy still apply.
                     if task.repository_id.is_none() && wants_isolated_new {
                         let reason = "explicit isolated placement requires a registered repository";
                         if let Err(error) = store
@@ -2075,11 +1877,6 @@ impl JobExecutor for SubagentJobExecutor {
                 fail_before_child_dispatch!(format!("agent run start failed: {error}"));
             }
             self.publish_run_projection(run_id).await;
-            // Fix 3.1: heartbeat the Running transition, same sink as above.
-            // Per-delegated-tool-call progress is not cheap from here — the
-            // model loop lives in the worker pool behind `send_and_wait` —
-            // so the lifecycle transitions plus the terminal outcome below
-            // are the progress trail.
             let _ = ctx
                 .progress
                 .progress(ctx.job_id(), "subagent: running delegated run")
@@ -2116,15 +1913,7 @@ impl JobExecutor for SubagentJobExecutor {
         } else {
             None
         };
-        // The child's writer fence is resolved from the
-        // run's own durable record, so a child on a shared checkout takes
-        // that checkout's writer permit and a child on an isolated checkout
-        // keeps the containment-only profile it always had.
-        //
-        // An unreadable run
-        // record is not "this run holds no checkout". The old `.ok()` chain
-        // discarded the error and the attribution silently became empty; the
-        // run is refused instead.
+        // Resolve the writer fence from the durable run record; unreadable authority is refused.
         let attached_worktree_id = match (self.agent_runs.as_ref(), run_id.as_ref()) {
             (Some(store), Some(run)) => match store.get_run(run).await {
                 Ok(record) => record.and_then(|record| record.worktree_id),
@@ -2157,13 +1946,7 @@ impl JobExecutor for SubagentJobExecutor {
             }
             None => None,
         };
-        // The child inherits the process admission
-        // policy, so a child on a shared checkout refuses every unqualified
-        // process surface exactly as its parent does.
-        //
-        // The child's scope is its **own** checkout: the policy is rebuilt
-        // over the checkout the run actually holds, never over the parent's
-        // workspace.
+        // Rebuild inherited process admission for the child's own checkout.
         let child_process_admission = crate::tool::process_admission::build_process_admission(
             self.authority.process_admission.clone(),
             &workspace_root,
@@ -2171,11 +1954,7 @@ impl JobExecutor for SubagentJobExecutor {
                 .as_ref()
                 .map(|worktree| worktree.as_str().to_owned()),
         );
-        // The child's writes run on behalf of the actor
-        // that admitted the dispatching turn. The child has no turn of its
-        // own, so the executor restores that turn's durable origin attribution
-        // and carries it in. An unreadable or absent row leaves the child
-        // unattributed, which is the refusal direction.
+        // Restore the dispatching turn's durable actor; absent attribution refuses writes.
         let execution_audit = match (
             self.authority.origin_attribution_pool.as_ref(),
             ctx.job.turn_id.as_deref(),
@@ -2237,27 +2016,13 @@ impl JobExecutor for SubagentJobExecutor {
             workspace_root: Some(workspace_root),
             remote_execution: None,
             default_working_directory,
-            // The scheduler bound this job to a workspace; the child runs
-            // under that identity rather than inventing one.
             workspace_id: Some(child_workspace_id),
             workspace_locks: None,
-            // Scheduler-owned children inherit the default ceiling;
-            // isolated worktree roots become their writable sandbox roots
-            // via the registry wiring in the worker.
             parent_sandbox_profile: None,
             parent_approval_mode,
             sandbox_profile: None,
-            // The child inherits the process admission
-            // policy, so a child on a shared checkout refuses every
-            // unqualified process surface exactly as its parent does.
-            //
-            // The child's scope is its **own** checkout: the policy is
-            // rebuilt over the checkout the run actually holds, never over
-            // the parent's workspace.
             process_admission: child_process_admission,
-            // The resolved writer fence.
             writer_fence,
-            // The dispatching turn's actor.
             execution_audit,
         };
         let effective_workspace_root = request.workspace_root.clone();
@@ -2313,11 +2078,7 @@ impl JobExecutor for SubagentJobExecutor {
         }
         match result {
             Ok(result) => {
-                // An isolated checkout's lease is
-                // the run's own and is released exactly as it always was. A
-                // shared checkout's lease belongs to the group, so it is
-                // released **after** this run's terminal transition is
-                // durable — see `release_shared_checkout` below.
+                // Shared lease release waits until this run's terminal transition is durable.
                 self.release_isolated_checkout(owned_worktree.as_ref(), shared_checkout.as_ref())
                     .await;
                 let status = if result.success {
@@ -2398,19 +2159,11 @@ impl JobExecutor for SubagentJobExecutor {
                         }
                     }
                 }
-                // The shared
-                // lease is released **after** this run's terminal transition
-                // is durable. The group's liveness is derived from its
-                // members' durable statuses, so a release decided before the
-                // transition would see the group as live and retain the
-                // lease for good — the checkout would never return to
-                // `ready`.
+                // Determine group liveness only after the terminal transition is durable.
                 self.release_shared_checkout(shared_checkout.as_ref()).await;
                 if let Some(run_id) = run_id_for_lifecycle.as_ref() {
                     self.publish_run_projection(run_id).await;
                 }
-                // Fix 3.1: heartbeat the terminal outcome so a finished run
-                // is observable even before the parent polls `task get`.
                 let outcome_word = match status {
                     ExecutorStatus::Completed => "completed",
                     ExecutorStatus::Cancelled => "cancelled",
@@ -2435,11 +2188,7 @@ impl JobExecutor for SubagentJobExecutor {
                 }
             }
             Err(e) => {
-                // An isolated checkout's lease is
-                // the run's own and is released exactly as it always was. A
-                // shared checkout's lease belongs to the group, so it is
-                // released **after** this run's terminal transition is
-                // durable — see `release_shared_checkout` below.
+                // Shared lease release waits until this run's terminal transition is durable.
                 self.release_isolated_checkout(owned_worktree.as_ref(), shared_checkout.as_ref())
                     .await;
                 if let (Some(store), Some(run_id)) =
@@ -2517,17 +2266,8 @@ impl JobExecutor for SubagentJobExecutor {
                     }
                     self.publish_run_projection(run_id).await;
                 }
-                // The shared
-                // lease is released **after** this run's terminal transition
-                // is durable. The group's liveness is derived from its
-                // members' durable statuses, so a release decided before the
-                // transition would see the group as live and retain the
-                // lease for good — the checkout would never return to
-                // `ready`.
+                // Determine group liveness only after the terminal transition is durable.
                 self.release_shared_checkout(shared_checkout.as_ref()).await;
-                // Fix 3.1: heartbeat the error-path outcome too, with the
-                // pool error bounded — the message is observational, not a
-                // second result record.
                 let detail: String = e.chars().take(200).collect();
                 let outcome_word = if ctx.cancellation.is_cancelled() {
                     "cancelled"
@@ -2746,9 +2486,6 @@ async fn collect_agent_run_result(
     .bounded()
 }
 
-/// Canonical executor for `JobKind::Python`. Validates source integrity,
-/// begins a RunStore record, executes via the Python subsystem with
-/// cancellation support, and persists artifacts.
 pub struct PythonJobExecutor {
     run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
 }
@@ -2758,13 +2495,7 @@ impl PythonJobExecutor {
         Self { run_store }
     }
 
-    /// Resolve the RunStore that owns this attempt's run record.
-    ///
-    /// The scheduler injects the workspace lease's store through
-    /// [`JobExecutionContext::run_store`], so a constructor-injected store is
-    /// only a fallback for direct construction. Registering this executor with
-    /// `None` therefore still produces a real RunStore record instead of
-    /// silently dropping run ownership evidence.
+    /// Prefer the scheduler-injected workspace store so run ownership is always persisted.
     fn store_for<'a>(
         &'a self,
         ctx: &'a JobExecutionContext,
@@ -2828,8 +2559,6 @@ impl JobExecutor for PythonJobExecutor {
 
     async fn execute(&self, ctx: JobExecutionContext) -> ExecutorCompletion {
         let started = std::time::Instant::now();
-        // The final executor refuses a process-class
-        // job for a checkout reserved by a live agent-run group.
         // c005-denial: python-job-executor
         if let Err(error) =
             admit_process_class(&ctx, codegg_core::process_admission::ProcessKind::Command).await
@@ -2869,9 +2598,7 @@ impl JobExecutor for PythonJobExecutor {
                 }
             };
 
-        // Resolve source: inline source required; legacy script_path payloads
-        // without inline source are rejected (plan: arbitrary or missing
-        // paths fail with a typed migration/validation error).
+        // Inline source is required; paths are not a source fallback.
         let resolved_source = match source {
             Some(s) => s,
             None => {
@@ -2910,9 +2637,7 @@ impl JobExecutor for PythonJobExecutor {
             }
         };
 
-        // Workspace-bound default: never fall back to process CWD,
-        // which is wherever the daemon was launched rather than the
-        // job's workspace.
+        // Workspace-bound jobs never fall back to process CWD.
         let exec_cwd = match cwd.map(PathBuf::from) {
             Some(cwd) => cwd,
             None => {
@@ -2937,13 +2662,11 @@ impl JobExecutor for PythonJobExecutor {
             intent: ctx.job.labels.get("intent").cloned(),
         };
 
-        // Emit progress: materializing
         let _ = ctx
             .progress
             .progress(ctx.job_id(), "python: materializing source")
             .await;
 
-        // Check cancellation before launching
         if ctx.cancellation.is_cancelled() {
             return failure_completion(
                 started,
@@ -2952,8 +2675,6 @@ impl JobExecutor for PythonJobExecutor {
             );
         }
 
-        // Build a pre-execution result for the RunStore draft. The actual
-        // result will be written after execution completes.
         let pre_result = crate::python_script::types::PythonRunResult {
             status: crate::python_script::types::PythonRunStatus::Success,
             stdout: String::new(),
@@ -2982,29 +2703,24 @@ impl JobExecutor for PythonJobExecutor {
             enforcement_warnings: vec![],
         };
 
-        // Begin RunStore record BEFORE execution (plan: RunStore owns raw
-        // stdout, stderr, diff, source hash, sandbox evidence, and terminal
-        // status — ownership begins before process launch).
+        // Persist the RunStore record before launching the process.
         let run_handle = if let Some(store) = self.store_for(&ctx) {
             crate::python_script::tool::begin_python_run(store, &request, &pre_result).await
         } else {
             None
         };
 
-        // Emit progress: policy resolution
         let _ = ctx
             .progress
             .progress(ctx.job_id(), "python: resolving policy")
             .await;
 
-        // Emit progress: starting process
         let _ = ctx
             .progress
             .progress(ctx.job_id(), "python: launching process")
             .await;
 
-        // The canonical process service owns cancellation and descendant
-        // cleanup; do not drop an in-flight execution future as a substitute.
+        // The process service owns cancellation and descendant cleanup.
         let result =
             crate::python_script::executor::execute_python_script_with_profile_and_network(
                 &request,
@@ -3014,13 +2730,11 @@ impl JobExecutor for PythonJobExecutor {
             )
             .await;
 
-        // Emit progress: persisting artifacts
         let _ = ctx
             .progress
             .progress(ctx.job_id(), "python: persisting artifacts")
             .await;
 
-        // Persist to RunStore: write artifacts and complete the run
         let run_id = if let Some(handle) = run_handle {
             if let Some(store) = self.store_for(&ctx) {
                 crate::python_script::tool::write_python_run_artifacts(store, &handle, &result)
@@ -3033,13 +2747,11 @@ impl JobExecutor for PythonJobExecutor {
             None
         };
 
-        // Emit progress: completed
         let _ = ctx
             .progress
             .progress(ctx.job_id(), &format!("python: {}", result.status.label()))
             .await;
 
-        // Map result to executor completion
         let status = match &result.status {
             crate::python_script::types::PythonRunStatus::Success => ExecutorStatus::Completed,
             crate::python_script::types::PythonRunStatus::Failed(code) => {
@@ -3053,7 +2765,6 @@ impl JobExecutor for PythonJobExecutor {
             crate::python_script::types::PythonRunStatus::SpawnError => ExecutorStatus::Failed,
         };
 
-        // Build summary
         let mut summary = crate::python_script::projection::project_python_run(&result);
         if let Some(rid) = &run_id {
             summary.push_str(&format!("\nrun_id: {rid}"));
@@ -3072,19 +2783,7 @@ impl JobExecutor for PythonJobExecutor {
     }
 }
 
-/// Scheduler executor for `JobKind::AgentTurn`.
-///
-/// The coordinator never executes agent work directly and never constructs
-/// an `AgentLoop` itself (stop condition). Admission still flows through the
-/// existing global scheduler: this scheduler-owned executor validates the
-/// durable payload, holds the admission permit for the dispatch window, and
-/// records admission so the materialized ordinary session becomes drivable
-/// through the existing `TurnSubmit` runtime.
-///
-/// Completion here means "initial turn admitted; session <id> is an ordinary
-/// session" — not "the agent responded". The occurrence stays `Running`
-/// until the canonical session/job terminal state is projected back by the
-/// coordinator; job completion alone never completes an occurrence.
+/// Admits an ordinary session turn through the scheduler; completion means admitted, not responded.
 pub struct AgentTurnExecutor;
 
 #[async_trait]
@@ -3159,8 +2858,6 @@ impl JobExecutor for AgentTurnExecutor {
     }
 }
 
-/// Convenience constructor: register the standard executor set
-/// against a registry.
 pub fn register_default_executors(
     registry: &mut crate::scheduler::executor::ExecutorRegistry,
     run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
@@ -3358,10 +3055,6 @@ mod tests {
 
     #[test]
     fn subagent_executor_kind_is_subagent() {
-        // The validate() path is exercised at construction time by
-        // production wiring; we only need to verify the trait surface
-        // here (requires a full SubAgentPool which is environment-
-        // heavy in unit tests).
         let registry = crate::scheduler::executor::ExecutorRegistry::new();
         assert!(registry.get(ExecutorKind::Subagent).is_none());
     }

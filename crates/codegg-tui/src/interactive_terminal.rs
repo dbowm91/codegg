@@ -1,50 +1,26 @@
 //! TUI interactive-terminal controller.
 //!
-//! This module is the reference TUI interactive-terminal experience over the
-//! Bounded attach/resume protocol. It is a **projection** of daemon
-//! Handles and output: it owns no PTY, no process, and no scheduler
-//! admission. The single canonical PTY owner remains
-//! [`codegg::interactive_process::InteractiveProcessService`]; attachment
-//! authority remains with
-//! [`codegg::interactive_process_attach::InteractiveProcessProtocol`].
+//! A projection of daemon handles and output: it owns no PTY, no process, and no
+//! scheduler admission. [`codegg::interactive_process::InteractiveProcessService`]
+//! remains the canonical PTY owner and
+//! [`codegg::interactive_process_attach::InteractiveProcessProtocol`] holds
+//! attachment authority.
 //!
-//! ```text
-//! daemon engine -- protocol--> CoreRequest/CoreResponse
-//!        (PTY/process owner)                    |
-//!                                               v
-//!                              InteractiveTerminalController
-//!                              (bounded VT screen + scrollback + focus + link state)
-//!                                               |
-//!                                               v
-//!                                   TUI dialog rendering (lines only)
-//! ```
-//!
-//! # Invariants
-//!
-//! - The TUI never owns PTY/process state: every mutation goes through a
-//!   `CoreRequest::InteractiveProcess*` operation and every state change is
-//!   applied from a `CoreResponse` (or a typed transport notice).
-//! - Keyboard bytes reach a terminal only when that terminal has explicit
-//!   focus ([`TerminalFocus::Focused`]). Esc is forwarded; a second Esc
-//!   (or Ctrl-]) leaves focus without sending bytes to the child.
-//! - Client disconnect drops attachments only (`handle_disconnect`
-//!   semantics): scrollback is retained locally and the link moves to
-//!   [`TerminalLinkState::Reconnecting`]. A daemon restart invalidates the
-//!   ephemeral handles: every view moves to [`TerminalLinkState::Gone`].
-//! - Raw terminal bytes never become session observation: this module has
-//!   no dependency on session, projection, observer, or model-context
-//!   types. Rendering exposes bounded lossy lines only.
-//!
-//! # Bounds
-//!
-//! Size/input/chunk bounds mirror the canonical constants
-//! (`MAX_INPUT_WRITE_BYTES`,
-//! `MAX_INTERACTIVE_CHUNK_BYTES`) rather than re-declaring them. The
-//! per-view scrollback window ([`TERMINAL_VIEW_BYTES`]) matches the
-//! default read size so one attach chunk always fits. The per-controller
-//! terminal cap ([`MAX_TERMINALS_PER_VIEW`]) matches the per-client
-//! attachment cap so the TUI cannot hold more terminals than the daemon
-//! lets one client attach to.
+//! - Every mutation goes through a `CoreRequest::InteractiveProcess*` operation
+//!   and every state change is applied from a `CoreResponse` (or typed transport
+//!   notice).
+//! - Keyboard bytes reach a terminal only while it has explicit focus
+//!   ([`TerminalFocus::Focused`]). `Esc` leaves focus without sending bytes;
+//!   `Ctrl+]` forwards a literal escape byte and stays in focus.
+//! - Client disconnect drops attachments only (`handle_disconnect` semantics),
+//!   retaining scrollback and moving the link to
+//!   [`TerminalLinkState::Reconnecting`]. A daemon restart invalidates ephemeral
+//!   handles and moves every view to [`TerminalLinkState::Gone`].
+//! - Raw terminal bytes never become session observation; rendering exposes
+//!   bounded lossy lines only.
+//! - Size/input/chunk bounds mirror the canonical constants rather than
+//!   re-declaring them. [`TERMINAL_VIEW_BYTES`] matches the default read size and
+//!   [`MAX_TERMINALS_PER_VIEW`] matches the per-client attachment cap.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -54,57 +30,42 @@ use codegg::protocol::interactive_process::{
     MAX_INTERACTIVE_CHUNK_BYTES, MAX_INTERACTIVE_INPUT_BYTES,
 };
 
-/// Bytes of decoded terminal output retained per viewed terminal.
-///
-/// Matches the default read size so a single attach/resume chunk
-/// always fits without truncation.
+/// Bytes of decoded terminal output retained per viewed terminal. Matches the
+/// default read size so one attach/resume chunk always fits without truncation.
 pub const TERMINAL_VIEW_BYTES: usize = 64 * 1024;
 
-/// Maximum rendered lines per terminal view. Rendering takes the newest
-/// lines within the retained byte window.
+/// Maximum rendered lines per terminal view; the newest lines are taken.
 pub const TERMINAL_VIEW_LINES: usize = 500;
 
-/// Maximum bytes per rendered line. Longer lines are truncated with a
-/// marker so one escape-heavy line cannot dominate the dialog.
+/// Maximum bytes per rendered line; longer lines are truncated with a marker.
 pub const MAX_TERMINAL_LINE_BYTES: usize = 8 * 1024;
 
-/// Maximum terminals tracked by one controller.
-///
-/// Mirrors the per-client attachment cap: the TUI never tracks more
-/// terminals than the daemon permits one client to attach to.
+/// Maximum terminals tracked by one controller, matching the per-client attachment cap.
 pub const MAX_TERMINALS_PER_VIEW: usize = MAX_ATTACHMENTS_PER_CLIENT;
 
-/// Maximum bytes accepted by one [`InteractiveTerminalController::queue_input`]
-/// call. Mirrors the per-write input bound.
+/// Maximum bytes accepted by one [`InteractiveTerminalController::queue_input`] call.
 pub const MAX_TERMINAL_INPUT_BYTES: usize = MAX_INTERACTIVE_INPUT_BYTES;
 
 /// Maximum bytes rendered from one terminal in a single dialog refresh.
-/// Bounded by the per-read chunk cap.
 pub const MAX_TERMINAL_RENDER_BYTES: usize = MAX_INTERACTIVE_CHUNK_BYTES;
 pub const MAX_TERMINAL_SCREEN_COLS: u16 = 300;
 pub const MAX_TERMINAL_SCREEN_ROWS: u16 = 120;
 
 /// Retained VT scrollback rows per terminal.
 ///
-/// Bounded rather than unbounded: this is a long-lived daemon-backed process
-/// view, and unbounded history is an unbounded per-terminal allocation. When
-/// the oldest rows age out, viewport coordinates shift with them — which is
-/// why the selection is anchored in viewport space (see
-/// [`crate::helix_selection`]).
+/// Bounded so long-lived views cannot grow an unbounded per-terminal allocation.
+/// Eviction shifts viewport coordinates, which is why selection is anchored in
+/// viewport space (see [`crate::helix_selection`]).
 pub const TERMINAL_SCROLLBACK_LINES: usize = 5_000;
 
-/// Scrubbed column ranges one view remembers after `d`.
-///
-/// Bounded because the overlay is a convenience, not a second document: a
-/// reader redacting a build log redacts a handful of lines, and an unbounded
-/// list would let repeated `d` grow a per-view allocation forever.
+/// Scrubbed column ranges one view remembers after `d`, bounded so repeated
+/// redaction cannot grow a per-view allocation without limit.
 pub const MAX_TERMINAL_REDACTIONS: usize = 64;
 
 /// A terminal selection point: a viewport `(row, col)` cell.
 ///
-/// Row-major `Ord` is what lets the shared selection machine treat this as a
-/// flat reading order, and `Line = u16` is what lets it answer "which lines
-/// does this span" without knowing how wide the screen is.
+/// Row-major `Ord` gives the shared selection machine a flat reading order, and
+/// `Line = u16` lets it answer which lines a span covers without the screen width.
 pub type TerminalPoint = (u16, u16);
 
 impl SelectionPoint for TerminalPoint {
@@ -118,12 +79,9 @@ impl SelectionPoint for TerminalPoint {
 /// One scrubbed column range, remembered by the *text* of its row rather than
 /// by its position.
 ///
-/// Keyed on content because the VT emulator is read-only (there is no API to
-/// remove a row) and, more to the point, because a bounded scrollback has no
-/// stable row identity to key on: output arriving shifts every row below it,
-/// and eviction removes rows from the top. Remembering what the row *said*
-/// keeps a deletion attached to the text it was applied to, so scrolling away
-/// and back does not silently un-delete it.
+/// Keyed on content because the VT emulator is read-only and bounded scrollback
+/// has no stable row identity: output shifts rows and eviction removes them from
+/// the top. Remembering what the row said keeps a deletion attached to its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Redaction {
     text: String,
@@ -161,9 +119,7 @@ impl Redactions {
     /// Match remembered redactions onto the rows currently in view.
     ///
     /// Returns one entry per viewport row, each a list of `[from, to)` column
-    /// ranges. Entries claim rows in order and never claim the same row
-    /// twice, so deleting two identical lines blanks the two of them rather
-    /// than the same line twice.
+    /// ranges; entries claim rows in order and never claim the same row twice.
     fn resolve(&self, row_text: &[String]) -> Vec<Vec<(u16, u16)>> {
         let mut by_row: Vec<Vec<(u16, u16)>> = vec![Vec::new(); row_text.len()];
         if self.entries.is_empty() {
@@ -186,9 +142,8 @@ impl Redactions {
 
     /// Copy `text` with every redacted column replaced by a space.
     ///
-    /// Applied on the yank path as well as the render path: a selection made
-    /// *after* a deletion must not be able to copy back the text that was
-    /// deleted, or `d` would be a visual effect rather than a deletion.
+    /// Applied on the yank path as well as the render path so a selection cannot
+    /// copy back deleted text.
     fn scrub(text: &str, ranges: &[(u16, u16)]) -> String {
         if ranges.is_empty() {
             return text.to_string();
@@ -213,15 +168,8 @@ impl Redactions {
 /// Explicit keyboard-focus state for one terminal view.
 ///
 /// Input bytes are produced by [`classify_key`] only in
-/// [`TerminalFocus::Focused`].
-///
-/// Where a terminal *starts* depends on the surface, and the difference is
-/// deliberate. The terminal **box** opens in [`TerminalFocus::Focused`]: it is
-/// a modal the user opened to run a command, and a focus gesture in front of
-/// the first keystroke swallowed characters with nowhere for them to go. The
-/// docked **panel** opens in [`TerminalFocus::Viewing`]: it is a surface the
-/// user is looking at beside their work, so it must not take the keyboard
-/// until they ask with `i`.
+/// [`TerminalFocus::Focused`]. The terminal **box** opens `Focused`; the docked
+/// **panel** opens `Viewing` until the user asks with `i`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalFocus {
     /// Terminal is not the active view; keys belong to the prompt/dialog.
@@ -245,9 +193,8 @@ impl TerminalFocus {
 
 /// Daemon-link state for one terminal view.
 ///
-/// Mirrors the lifecycle from the TUI side: attach/detach never kill
-/// the process; disconnect drops the attachment only; restart invalidates
-/// the ephemeral handle; exit is terminal and rejects input.
+/// Attach/detach never kill the process; disconnect releases the attachment only;
+/// restart invalidates the ephemeral handle; exit is terminal and rejects input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalLinkState {
     /// Attached (or attachable) and the process is live.
@@ -256,8 +203,8 @@ pub enum TerminalLinkState {
     /// `handle_disconnect`. Scrollback is retained; re-attach resumes
     /// from the last cursor when the process still lives.
     Reconnecting,
-    /// The cursor can no longer resume incrementally; the embedded
-    /// [`InteractiveResync`] tells the UX where to resume from.
+    /// The cursor cannot resume incrementally; the embedded [`InteractiveResync`]
+    /// tells the UX where to resume from.
     ResyncRequired(InteractiveResync),
     /// The process exited. Post-mortem scrollback remains readable;
     /// input is rejected.
@@ -349,10 +296,8 @@ impl std::fmt::Display for TerminalResizeError {
     }
 }
 
-/// Framework-neutral keyboard event for terminal focus handling.
-///
-/// The App layer maps crossterm key events to this enum so this
-/// controller stays free of raw-terminal types.
+/// Framework-neutral keyboard event for terminal focus handling, mapped from
+/// crossterm events so this controller stays free of raw-terminal types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalKey {
     Char(char),
@@ -370,11 +315,8 @@ pub enum TerminalKey {
     Esc,
     /// A literal `ESC` **for the child process** — `Ctrl+]`.
     ///
-    /// Split from [`TerminalKey::Esc`] because the two want opposite things,
-    /// and folding them together is what made this unusable. `Esc` is the
-    /// mode key: a host that swallows it can never let full-screen programs
-    /// (vim, less, tmux) see their own escape. `Ctrl+]` is what a user presses
-    /// when the escape is meant for the program instead of for the host.
+    /// Split from [`TerminalKey::Esc`] because `Esc` is the host mode key and
+    /// `Ctrl+]` forwards a real escape byte to full-screen programs.
     LiteralEscape,
     Other,
 }
@@ -392,24 +334,12 @@ pub enum TerminalKeyAction {
 
 /// Route one key through the terminal focus gate.
 ///
-/// The gate is deliberately **stateless**, which is the whole point of this
-/// revision. It used to carry a `pending_escape` flag so a lone `Esc` could be
-/// forwarded to vim while *two* of them left focus. That made escape the
-/// answer to two contradictory questions — "leave insert" and "pass an escape
-/// byte through" — and users could not tell which one a press would do. There
-/// is now one key per meaning:
-///
-/// - `Esc` leaves insert ([`TerminalKeyAction::EscapeFocus`]). It is the mode
-///   key, and the reader it returns to is where the cursor moves and text can
-///   be selected.
-/// - `Ctrl+]` ([`TerminalKey::LiteralEscape`]) forwards a real `0x1b` for
-///   full-screen programs, and stays in insert.
-/// - Any key while unfocused yields [`TerminalKeyAction::Ignored`]: the
-///   prompt owns the keyboard until focus is explicit.
-/// - While focused, printable input and the explicit control bytes
-///   (`Enter` as carriage return, `Backspace` as DEL, `Tab`, arrows as
-///   ANSI sequences, `Ctrl-C`/`Ctrl-D`) yield
-///   [`TerminalKeyAction::Forward`]. Everything else is ignored.
+/// Stateless: `Esc` leaves insert ([`TerminalKeyAction::EscapeFocus`]); `Ctrl+]`
+/// ([`TerminalKey::LiteralEscape`]) forwards a real `0x1b` and stays in insert;
+/// any key while unfocused is [`TerminalKeyAction::Ignored`]. While focused,
+/// printable input and the explicit control bytes (`Enter`, `Backspace`, `Tab`,
+/// arrows, `Ctrl-C`/`Ctrl-D`, and `Ctrl+]`) yield [`TerminalKeyAction::Forward`];
+/// everything else is ignored.
 pub fn classify_key(focused: bool, key: TerminalKey) -> TerminalKeyAction {
     if !focused {
         return TerminalKeyAction::Ignored;
@@ -436,11 +366,9 @@ pub fn classify_key(focused: bool, key: TerminalKey) -> TerminalKeyAction {
 
 /// Bounded scrollback window for one terminal view.
 ///
-/// Holds the newest [`TERMINAL_VIEW_BYTES`] of terminal output plus the
-/// Sequence cursors (`base_seq`/`next_seq`). A discontinuous chunk
-/// (gap flag or cursor mismatch) replaces the window and records a
-/// resync notice: the view shows the newest retained bytes and tells the
-/// user history expired, mirroring the typed resync contract.
+/// Holds the newest [`TERMINAL_VIEW_BYTES`] plus sequence cursors
+/// (`base_seq`/`next_seq`). A discontinuous chunk (gap flag or cursor mismatch)
+/// replaces the window and records a resync notice.
 #[derive(Debug, Clone)]
 struct BoundedScrollback {
     bytes: VecDeque<u8>,
@@ -500,10 +428,9 @@ impl BoundedScrollback {
 
 /// One TUI terminal view: projection state for a single handle.
 ///
-/// Carries no PTY and no process: `attachment_id` names the
-/// caller-owned attachment (resolved server-side by the daemon),
-/// `workspace_id` routes the view to its multi-project owner, and
-/// `scrollback` holds the newest bounded output window.
+/// Carries no PTY or process: `attachment_id` names the caller-owned attachment,
+/// `workspace_id` routes the view to its multi-project owner, and `scrollback`
+/// holds the newest bounded output window.
 #[derive(Debug)]
 pub struct InteractiveTerminalView {
     handle: String,
@@ -521,16 +448,12 @@ pub struct InteractiveTerminalView {
     rows: u16,
     /// Rows the viewport is parked above the live bottom; 0 means "following".
     viewport_offset: usize,
-    /// Helix cursor and any held selection, in viewport coordinates.
-    ///
-    /// Coordinates are **viewport** `(row, col)` — row 0 is the top visible
-    /// row once a scrollback offset is applied. Viewport rather than absolute
-    /// buffer coordinates is what keeps a selection on the *same text* while
-    /// the user scrolls: a scroll of `delta` rows moves the viewport by
-    /// `delta`, so every stored point is moved by the same `delta` through
-    /// [`SelectionState::translate`]. Absolute coordinates would instead drift
-    /// whenever the bounded scrollback evicted its oldest row underneath a
-    /// live selection.
+    /// Helix cursor and any held selection, in **viewport** `(row, col)`
+    /// coordinates: row 0 is the top visible row once scrollback offset is
+    /// applied. Viewport space keeps a selection on the same text while scrolling:
+    /// a scroll of `delta` rows moves stored points by `delta` through
+    /// [`SelectionState::translate`], rather than drifting when bounded scrollback
+    /// evicts an oldest row underneath the selection.
     nav: SelectionState<TerminalPoint>,
     /// Columns scrubbed by `d`, resolved against the viewport on every read.
     redactions: Redactions,
@@ -578,9 +501,8 @@ impl InteractiveTerminalView {
     /// inside the screen.
     ///
     /// Called at the head of every read and navigation entry point so a stale
-    /// offset can never reach the emulator: `Grid::visible_rows` computes
-    /// `scrollback.len() - scrollback_offset` unguarded, so an offset that
-    /// outgrew the retained history would underflow rather than clamp.
+    /// offset cannot reach `Grid::visible_rows`, which subtracts the offset
+    /// unguarded and would underflow.
     fn sync_viewport(&mut self) {
         let max = self.screen.max_offset();
         if self.viewport_offset > max {
@@ -590,9 +512,8 @@ impl InteractiveTerminalView {
         let max_row = self.rows.saturating_sub(1);
         let (row, col) = self.nav.cursor();
         if row > max_row {
-            // `set_cursor`, not `move_to`: a clamp is bookkeeping, and letting
-            // it count as deliberate movement would disarm line-select growth
-            // every time the screen shrank under the cursor.
+            // `set_cursor`, not `move_to`: a clamp is bookkeeping, and must not
+            // count as deliberate movement that disarms line-select growth.
             self.nav.set_cursor((max_row, col));
         }
     }
@@ -609,27 +530,12 @@ impl InteractiveTerminalView {
 
     /// Put the reader's cursor where the reader was working.
     ///
-    /// Called on the way *out* of Insert, and the only place the cursor is
-    /// placed rather than kept — while Insert is live the program's cursor is
-    /// the truth and the reader's is parked at whatever the last clear left it
-    /// on, which is the bottom row. `Esc` then handed back a keyboard and a
-    /// cursor parked at the bottom of a mostly-empty screen, so the first `k`
-    /// appeared to do nothing and the first `x` armed a line the reader could
-    /// not see.
-    ///
-    /// **The rule: the last row that has content, or row 0 when nothing has.**
-    /// A fixed "one row above the bottom" was rejected because the common case
-    /// is a shell whose prompt sits on row 0 of a 24-row screen — the cursor
-    /// would have been parked in blank space *below* the only line on screen,
-    /// trading one wrong place for another. Anchoring on content instead puts
-    /// it on the prompt line after a short command and on the last line of the
-    /// block after a long one, which is where the reader was either way.
-    ///
-    /// `sync_viewport` first, so the row is measured against the offset the
-    /// screen is actually parked at; `set_cursor` rather than `move_to`, because
-    /// placement is bookkeeping and must not count as a deliberate movement
-    /// that extends a `v` selection. An armed selection keeps its own anchor:
-    /// the reader built it, and Esc from Insert is not a gesture against it.
+    /// Called on the way out of Insert. The rule: the last row that has content,
+    /// or row 0 when nothing has. Anchoring on content puts it on the prompt line
+    /// after a short command and the last line of a block after a long one.
+    /// `sync_viewport` runs first so the row is measured against the actual
+    /// offset; `set_cursor` rather than `move_to` because placement is bookkeeping
+    /// and must not extend a `v` selection. An armed selection keeps its anchor.
     fn place_reader_cursor_after_insert(&mut self) {
         self.sync_viewport();
         let max_row = self.rows.saturating_sub(1);
@@ -694,12 +600,10 @@ impl TerminalScreen {
 
     /// How many rows the viewport may scroll back.
     ///
-    /// `Screen::scrollback()` reports the *current* offset, not how far back
-    /// the history reaches, and the filled length of the underlying deque is
-    /// not exposed — only its allocated capacity is. Parking the offset at
-    /// `usize::MAX` and reading it back asks `set_scrollback` to clamp against
-    /// the real length, which is the only way to learn the true maximum; the
-    /// saved offset is restored so a read never disturbs the view.
+    /// `Screen::scrollback()` reports the current offset, not history length, and
+    /// the underlying deque's length is not exposed. Parking at `usize::MAX` asks
+    /// `set_scrollback` to clamp to the true maximum; the saved offset is restored
+    /// so a read never disturbs the view.
     fn max_offset(&mut self) -> usize {
         let saved = self.0.screen().scrollback();
         self.0.screen_mut().set_scrollback(usize::MAX);
@@ -740,15 +644,9 @@ impl TerminalScreen {
 
     /// Extract the selected text as clipboard-ready text.
     ///
-    /// Honours row wrapping: a row that is a wrap continuation contributes no
-    /// newline, so a selection spanning a wrapped command reads back as one
-    /// line rather than as a stack of fragments. Line mode trims each row's
-    /// trailing blanks and joins with `\n`.
-    ///
-    /// `redactions` are the columns `d` has already scrubbed. They are applied
-    /// here as well as on the render path, because a yank is the one route by
-    /// which deleted text could otherwise leave the view — and a deletion the
-    /// user can copy straight back out is not a deletion.
+    /// A wrap-continuation row contributes no newline. Line mode trims trailing
+    /// blanks and joins rows with `\n`. `redactions` are applied here as well as
+    /// on the render path so deleted text cannot be copied back out.
     fn selection_text(
         &self,
         selection: &Selection<TerminalPoint>,
@@ -761,13 +659,9 @@ impl TerminalScreen {
         let mut out = String::new();
         for row in start..=end {
             // Line mode takes whole rows. Character mode takes the start row
-            // from the first selected column to the end of the row, the end row
-            // from column 0 through the last selected column, and everything
-            // between in full — which is what makes a selection dragged down
-            // two lines read back as whole middle lines instead of a diagonal.
-            // Deriving both cuts from the *ordered bounds* rather than from the
-            // anchor and head separately is what makes a backwards selection
-            // read the same as a forwards one.
+            // from the first selected column to the end, the end row through the
+            // last selected column, and full middle rows. Cuts derive from the
+            // ordered bounds so a backwards selection reads like a forwards one.
             let (from, to) = match selection.mode {
                 SelectionMode::Line => (0, cols),
                 SelectionMode::Char if single_row => (first.1, last.1.saturating_add(1)),
@@ -780,8 +674,7 @@ impl TerminalScreen {
                 Some(ranges) if !ranges.is_empty() => Redactions::scrub(&text, ranges),
                 _ => text,
             };
-            // A wrapped row is a continuation of the row above, so it must not
-            // be newline-separated; an unwrapped one is a real line boundary.
+            // A wrapped row continues the row above, so it is not newline-separated.
             if !out.is_empty() && row > start && !self.row_wrapped(row) {
                 out.push('\n');
             }
@@ -850,14 +743,12 @@ impl TerminalScreen {
             .collect()
     }
 
-    /// Render the visible viewport as styled lines, honouring the current
-    /// scrollback offset plus any active selection, scrub and cursor.
+    /// Render the visible viewport as styled lines, honouring scrollback
+    /// offset, selection, scrub and cursor.
     ///
-    /// `cursor_visible` is the *blink* phase, and it changes the modifier only
-    /// — never the caret's position. The cell stays painted while the caret is
-    /// dark, because a cursor that stops reserving its own cell would let the
-    /// line trim back to its last character and then re-extend on the next
-    /// phase: the text would appear to flicker instead of the caret.
+    /// `cursor_visible` is the blink phase and changes only the modifier, never
+    /// the caret's position: the cell stays painted so trimming does not flicker
+    /// the text.
     fn styled_lines(
         &self,
         max_lines: usize,
@@ -892,11 +783,8 @@ impl TerminalScreen {
                     last_visible = last_visible.max(cols);
                 }
             }
-            // The cursor has to be painted even when its cell is empty. A shell
-            // prompt sits on a blank cell by definition — the cursor is the one
-            // cell with nothing in it — so trimming trailing blanks and then
-            // drawing the cursor "only where a cell matched" hid the caret
-            // exactly when the user was typing.
+            // The cursor is painted even when its cell is empty: a shell prompt
+            // sits on a blank cell by definition.
             if let Some((cur_row, cur_col)) = cursor {
                 if cur_row == row {
                     last_visible = last_visible.max(cur_col.saturating_add(1).min(cols));
@@ -915,8 +803,7 @@ impl TerminalScreen {
                     continue;
                 }
                 // A scrubbed cell renders as a blank with default styling: the
-                // deletion has to read as *gone*, so it must not keep the
-                // colours it happened to be printed in.
+                // deletion must read as gone, not keep its printed colours.
                 if scrubbed
                     .is_some_and(|ranges| ranges.iter().any(|&(from, to)| col >= from && col < to))
                 {
@@ -994,11 +881,8 @@ fn vt_color(color: vt100::Color) -> ratatui::style::Color {
     }
 }
 
-/// Shift a stored viewport row by `delta`, clamping inside the screen.
-///
-/// Never panics on a negative intermediate: the cursor and the selection
-/// anchor are `u16` and the scroll delta is `i32`, so an upward scroll near
-/// row 0 is ordinary rather than exceptional.
+/// Shift a stored viewport row by `delta`, clamping inside the screen; upward
+/// scrolls near row 0 are ordinary.
 fn shift_row(row: u16, delta: i32, rows: u16) -> u16 {
     let max = i32::from(rows.saturating_sub(1));
     (i32::from(row) + delta).clamp(0, max) as u16
@@ -1006,13 +890,8 @@ fn shift_row(row: u16, delta: i32, rows: u16) -> u16 {
 
 /// Column of the last character of the next word, or `None` at end of line.
 ///
-/// Helix `e`, landing *on* the final character rather than one past it. That
-/// matters here more than it does in an editor: `v` then `e` is how a reader
-/// grabs one word out of a build log, and a cursor parked on the following
-/// space would copy the space with it every time.
-///
-/// Already sitting on a word's last character takes the *next* word, so
-/// repeated `e` advances instead of stalling.
+/// Helix `e`, landing *on* the final character. Sitting on a word's last
+/// character takes the *next* word, so repeated `e` advances.
 fn next_word_end(text: &str, from: u16) -> Option<usize> {
     let chars: Vec<char> = text.chars().collect();
     let mut index = usize::from(from).min(chars.len());
@@ -1036,10 +915,7 @@ fn next_word_end(text: &str, from: u16) -> Option<usize> {
 
 /// Column of the first character of the previous word, or `None` at BOL.
 ///
-/// Helix `b`, the mirror of [`next_word_end`]. Landing on a word's first
-/// character steps back over the whitespace to the word *before* it, so
-/// repeated `b` walks the line rather than stalling on the boundary it just
-/// arrived at.
+/// Helix `b`, the mirror of [`next_word_end`]; repeated `b` walks the line.
 fn previous_word_start(text: &str, from: u16) -> Option<usize> {
     let chars: Vec<char> = text.chars().collect();
     let mut index = usize::from(from).min(chars.len());
@@ -1072,12 +948,10 @@ fn previous_word_start(text: &str, from: u16) -> Option<usize> {
 
 /// Reference TUI controller over handles.
 ///
-/// Owns a bounded set of [`InteractiveTerminalView`]s keyed by daemon
-/// handle plus the currently active handle. All mutating operations are
-/// applied from daemon answers; the async command layer (which owns the
-/// `CoreClient`) translates controller intent into
-/// `CoreRequest::InteractiveProcess*` calls and feeds the responses back
-/// here.
+/// Owns a bounded set of [`InteractiveTerminalView`]s keyed by daemon handle plus
+/// the active handle. Mutating operations are applied from daemon answers; the
+/// async command layer translates controller intent into
+/// `CoreRequest::InteractiveProcess*` calls and feeds responses back here.
 #[derive(Debug, Default)]
 pub struct InteractiveTerminalController {
     views: BTreeMap<String, InteractiveTerminalView>,
@@ -1141,8 +1015,8 @@ impl InteractiveTerminalController {
 
     /// Track a freshly created process (from `InteractiveProcessCreated`).
     ///
-    /// Returns `false` (and tracks nothing) when the per-controller cap
-    /// is reached or the handle is already tracked.
+    /// Returns `false` (tracking nothing) when the per-controller cap is reached
+    /// or the handle is already tracked.
     pub fn apply_created(
         &mut self,
         handle: String,
@@ -1164,10 +1038,9 @@ impl InteractiveTerminalController {
 
     /// Apply a metadata list snapshot (from `InteractiveProcessList`).
     ///
-    /// Known handles keep their scrollback/attachments and refresh their
-    /// size; unknown handles are registered up to the cap; handles absent
-    /// from the list keep their views (the daemon list is a point-in-time
-    /// snapshot, not a deletion signal — removal is explicit).
+    /// Known handles keep their scrollback/attachments and refresh size; unknown
+    /// handles are registered up to the cap; absent handles keep their views
+    /// (the list is a point-in-time snapshot; removal is explicit).
     pub fn apply_list(
         &mut self,
         processes: &[codegg::protocol::interactive_process::InteractiveProcessMetadata],
@@ -1214,10 +1087,9 @@ impl InteractiveTerminalController {
 
     /// Apply a successful attach (from `InteractiveProcessAttached`).
     ///
-    /// Decodes `chunk.data_b64` (invalid base64 is reported as an error
-    /// string, never panicked on) and projects the bytes into the bounded
-    /// scrollback. A `resync` on the attach response moves the link to
-    /// [`TerminalLinkState::ResyncRequired`]; otherwise the link is
+    /// Decodes `chunk.data_b64` (invalid base64 becomes an error string, never a
+    /// panic) and projects bytes into the bounded scrollback. A `resync` moves the
+    /// link to [`TerminalLinkState::ResyncRequired`]; otherwise the link is
     /// [`TerminalLinkState::Live`] with the new attachment recorded.
     pub fn apply_attached(
         &mut self,
@@ -1232,9 +1104,8 @@ impl InteractiveTerminalController {
             .get_mut(handle)
             .ok_or_else(|| format!("unknown terminal handle: {handle}"))?;
         view.attachment_id = Some(attachment_id);
-        // A fresh attachment is a fresh read: the slot is re-armed and any
-        // refusal recorded against the previous one no longer describes this
-        // link.
+        // A fresh attachment is a fresh read: re-arm the slot and clear any
+        // refusal recorded against the previous attachment.
         view.read = TerminalReadState {
             attachment_id: None,
             in_flight: None,
@@ -1295,9 +1166,8 @@ impl InteractiveTerminalController {
                     reason: "handle gone: removed or daemon restarted".to_string(),
                 };
                 view.attachment_id = None;
-                // A gone handle has no attachment to resume. The cadence stops
-                // on its own here rather than by being refused one poll later,
-                // which is the same outcome with one fewer doomed round trip.
+                // A gone handle has no attachment to resume; stop the cadence now
+                // rather than refusing one poll later.
                 view.read = TerminalReadState::default();
             } else {
                 view.screen.reset(view.rows, view.cols);
@@ -1313,18 +1183,16 @@ impl InteractiveTerminalController {
         if let Some(view) = self.views.get_mut(handle) {
             view.attachment_id = None;
             view.focus = TerminalFocus::Viewing;
-            // The attachment a read was issued against is gone, so its
-            // completion is superseded whatever id it carries. Clearing the
-            // slot stops a stale answer from landing on the next attachment.
+            // The attachment a read was issued against is gone, so its completion
+            // is superseded; clear the slot so a stale answer cannot land on the next.
             view.read = TerminalReadState::default();
         }
     }
 
     /// Apply a terminate answer (from `InteractiveProcessTerminated`).
     ///
-    /// Post-mortem scrollback stays readable; the attachment is retained
-    /// so remaining output can still be resumed per the contract;
-    /// input is rejected from here on.
+    /// Post-mortem scrollback stays readable and the attachment is retained so
+    /// remaining output can still be resumed; input is rejected from here on.
     pub fn apply_terminated(
         &mut self,
         handle: &str,
@@ -1347,9 +1215,8 @@ impl InteractiveTerminalController {
 
     /// Apply the daemon exit event (`CoreEvent::InteractiveProcessExited`).
     ///
-    /// Carries no output bytes: remaining scrollback is picked up through
-    /// the attach/resume operations, exactly as the event contract
-    /// requires.
+    /// Carries no output bytes: remaining scrollback is picked up through the
+    /// attach/resume operations.
     pub fn apply_exited_event(
         &mut self,
         handle: &str,
@@ -1372,11 +1239,9 @@ impl InteractiveTerminalController {
 
     /// Note a transport disconnect.
     ///
-    /// Attachments are dropped (the daemon releases them server-side) but
-    /// processes are unaffected: live views move to
-    /// [`TerminalLinkState::Reconnecting`] with scrollback retained so a
-    /// later re-attach resumes from the last cursor. Exited and gone
-    /// views are untouched.
+    /// Attachments are dropped but processes are unaffected: live views move to
+    /// [`TerminalLinkState::Reconnecting`] with scrollback retained. Exited and
+    /// gone views are untouched.
     pub fn note_transport_disconnect(&mut self) {
         for view in self.views.values_mut() {
             view.attachment_id = None;
@@ -1392,9 +1257,8 @@ impl InteractiveTerminalController {
         }
     }
 
-    /// Note a daemon restart: ephemeral handles are invalidated (the
-    /// restart fixture), so every non-exited view moves to
-    /// [`TerminalLinkState::Gone`] with scrollback retained for reading.
+    /// Note a daemon restart: ephemeral handles are invalidated, so every
+    /// non-exited view moves to [`TerminalLinkState::Gone`] with scrollback retained.
     pub fn note_daemon_restart(&mut self) {
         for view in self.views.values_mut() {
             view.attachment_id = None;
@@ -1412,10 +1276,8 @@ impl InteractiveTerminalController {
 
     /// Whether `handle` still has a process that can take input.
     ///
-    /// Distinct from [`Self::focus`] succeeding, which additionally demands a
-    /// live attachment. The two failure modes need opposite answers — a
-    /// detached process is re-attached, an exited one is replaced — so callers
-    /// that are recovering need to tell them apart.
+    /// Distinct from [`Self::focus`] succeeding, which additionally demands a live
+    /// attachment: a detached process is re-attached, an exited one is replaced.
     pub fn is_live(&self, handle: &str) -> bool {
         self.views
             .get(handle)
@@ -1451,12 +1313,10 @@ impl InteractiveTerminalController {
         true
     }
 
-    /// Leave keyboard focus on `handle` (back to viewing). Never forwards
-    /// bytes and never submits anything: this is the escape path.
+    /// Leave keyboard focus on `handle` (back to viewing). Never forwards bytes
+    /// and never submits anything: this is the escape path.
     ///
-    /// Leaving Insert is the one moment the reader's cursor is placed rather
-    /// than merely kept, and it is placed here so both surfaces get it from
-    /// one call. See [`TerminalView::place_reader_cursor_after_insert`].
+    /// Places the reader's cursor via [`TerminalView::place_reader_cursor_after_insert`].
     pub fn escape(&mut self, handle: &str) {
         if let Some(view) = self.views.get_mut(handle) {
             if view.focus == TerminalFocus::Focused {
@@ -1464,11 +1324,9 @@ impl InteractiveTerminalController {
                 view.place_reader_cursor_after_insert();
             }
         }
-        // The sweep stays a second, separate pass and deliberately never
-        // touches `nav`. A hidden view becoming visible is not a gesture the
-        // reader made, so it must not move a cursor they did not move — and
-        // folding this into the block above is how one gesture's placement ends
-        // up being applied to every view on screen.
+        // The sweep stays a separate pass and deliberately never touches `nav`:
+        // a hidden view becoming visible is not a reader gesture and must not move
+        // a cursor the reader did not move.
         for other in self.views.values_mut() {
             if other.focus == TerminalFocus::Hidden {
                 other.focus = TerminalFocus::Viewing;
@@ -1496,15 +1354,10 @@ impl InteractiveTerminalController {
 
     /// Drop the scrollback window and reset the emulator for `handle`.
     ///
-    /// The clear a user asks for is **local**: the daemon keeps streaming
-    /// from wherever it was, and the PTY keeps running. So `next_seq` is
-    /// deliberately preserved — resetting it would make the very next honest
-    /// chunk fail the gap check and print a "history expired" notice the user
-    /// did not cause and cannot act on. A clear must not manufacture a
-    /// resync event.
-    ///
-    /// Returns `false` for an unknown handle so a stale keypress cannot
-    /// silently do nothing.
+    /// The clear is **local**: the daemon keeps streaming and the PTY keeps
+    /// running, so `next_seq` is deliberately preserved — resetting it would make
+    /// the next honest chunk fail the gap check and manufacture a resync notice.
+    /// Returns `false` for an unknown handle.
     pub fn clear_scrollback(&mut self, handle: &str) -> bool {
         let Some(view) = self.views.get_mut(handle) else {
             return false;
@@ -1514,16 +1367,13 @@ impl InteractiveTerminalController {
         view.scrollback.notice = None;
         view.screen.reset(view.rows, view.cols);
         view.screen_degraded = false;
-        // The emulator was rebuilt, so every coordinate the reader was holding
-        // — cursor, selection anchor, scroll offset — now names different text
-        // or nothing. Resetting the viewport and dropping the selection is the
-        // only truthful option: keeping them would silently move a yank to
-        // whatever happens to occupy those cells on the fresh screen.
+        // The emulator was rebuilt, so every held coordinate — cursor, selection
+        // anchor, scroll offset — names different text or nothing. Reset the
+        // viewport and drop the selection rather than silently retarget a yank.
         view.viewport_offset = 0;
         view.nav = SelectionState::new((view.rows.saturating_sub(1), 0));
-        // The scrub overlay is keyed on row text, and the text it was keyed on
-        // is gone. Carrying it forward would hide whichever new output happens
-        // to reuse the deleted line's wording.
+        // The scrub overlay is keyed on row text, which is gone; carrying it
+        // forward would hide new output that reuses the deleted line's wording.
         view.redactions.clear();
         view.pending_prefix = false;
         true
@@ -1531,10 +1381,9 @@ impl InteractiveTerminalController {
 
     /// Queue bounded input for a live terminal.
     ///
-    /// Rejects input after exit, while gone/reconnecting/resyncing, for
-    /// unknown handles, and over the per-write bound. Rapid keystrokes
-    /// coalesce in the pending buffer; the command layer drains it with
-    /// [`Self::take_pending_input`] into bounded input operations.
+    /// Rejects input after exit, while gone/reconnecting/resyncing, for unknown
+    /// handles, and over the per-write bound. Rapid keystrokes coalesce and the
+    /// command layer drains them with [`Self::take_pending_input`].
     pub fn queue_input(&mut self, handle: &str, bytes: &[u8]) -> Result<(), TerminalInputError> {
         let view = self
             .views
@@ -1573,14 +1422,10 @@ impl InteractiveTerminalController {
 
     /// Claim the single input slot for `handle`.
     ///
-    /// Returns the attachment to write to, or `None` when an input operation
-    /// is already outstanding. Input is ordered: every keystroke the user
-    /// typed between two ticks becomes one operation, and the next one waits
-    /// for this one to land. Without this, each keystroke spawned its own
-    /// concurrent daemon request, so fast typing arrived **scrambled** —
-    /// `ls -la` could reach the shell as `lsa- l`. That is the same silent
-    /// character loss as the resize storm above, and it is not something the
-    /// user can see the cause of.
+    /// Returns the attachment to write to, or `None` when an input operation is
+    /// already outstanding. Input is ordered: every keystroke typed between two
+    /// ticks becomes one operation and the next waits for it to land, so fast
+    /// typing cannot arrive scrambled.
     pub fn begin_input(&mut self, handle: &str) -> Option<String> {
         let view = self.views.get_mut(handle)?;
         if view.input_in_flight || !view.link.allows_mutation() {
@@ -1627,14 +1472,10 @@ impl InteractiveTerminalController {
         if !view.link.allows_mutation() {
             return Err(TerminalResizeError::NotLive(view.link.label()));
         }
-        // Resizing to the size you are already at is a no-op, and it must be a
-        // *client-side* no-op: the render path queues the panel's geometry on
-        // every frame, so queueing unconditionally turns a steady surface into
-        // a resize storm. A PTY resize flushes the tty's pending input, which
-        // drops the half-typed word the user is in the middle of — the keystroke
-        // is lost with no error anywhere, and the shell looks like it is eating
-        // characters. Coalescing here is what makes the geometry track the panel
-        // without standing between the user and their own typing.
+        // Resizing to the current size is a client-side no-op: the render path
+        // queues geometry every frame, and an unconditional resize would storm the
+        // PTY. A PTY resize flushes pending input, dropping a half-typed word with
+        // no error, so coalesce here instead.
         if view.pending_resize == Some((cols, rows)) || (view.cols, view.rows) == (cols, rows) {
             return Ok(());
         }
@@ -1656,12 +1497,9 @@ impl InteractiveTerminalController {
         }
     }
 
-    // ── Viewport and Helix-style selection ─────────────────────────────
-    //
-    // Navigation state lives on the controller rather than on either surface,
-    // so the box and the docked panel cannot disagree about where the cursor
-    // is or what is selected. Nothing here forwards to the PTY: these are
-    // read/navigation verbs only.
+    // Navigation state lives on the controller so the box and docked panel agree
+    // on cursor and selection. These are read/navigation verbs only; nothing here
+    // forwards to the PTY.
 
     /// Rows the viewport is parked above the live bottom; 0 means following.
     pub fn viewport_offset(&self, handle: &str) -> Option<usize> {
@@ -1688,8 +1526,7 @@ impl InteractiveTerminalController {
 
     /// Scroll by `delta` rows; positive walks toward older output.
     ///
-    /// The cursor and any selection anchor ride along with the content rather
-    /// than staying pinned to a row, so a selection survives scrolling.
+    /// The cursor and any selection anchor ride along with the content.
     pub fn scroll_by(&mut self, handle: &str, delta: i32) -> bool {
         let Some(view) = self.views.get_mut(handle) else {
             return false;
@@ -1702,10 +1539,8 @@ impl InteractiveTerminalController {
         view.viewport_offset = usize::try_from(next).unwrap_or(0);
         view.screen.set_offset(view.viewport_offset);
         if shift != 0 {
-            // Scrolling toward older output moves the content *down*, so every
-            // stored point increases by the same amount. Riding along with the
-            // content is what keeps a cursor and a selection pointing at the
-            // same text instead of at the same cells.
+            // Scrolling toward older output moves content down, so every stored
+            // point increases by the same amount and stays on the same text.
             view.translate_rows(shift);
         }
         true
@@ -1737,9 +1572,8 @@ impl InteractiveTerminalController {
 
     /// Move the Helix cursor, scrolling the viewport when it hits an edge.
     ///
-    /// The move goes through [`SelectionState::move_to`], which is the one
-    /// place that knows a movement extends a character selection but must not
-    /// extend a line one.
+    /// Moves through [`SelectionState::move_to`], which knows a movement extends
+    /// a character selection but must not extend a line one.
     pub fn move_cursor(&mut self, handle: &str, drow: i32, dcol: i32) -> bool {
         let Some(view) = self.views.get_mut(handle) else {
             return false;
@@ -1753,11 +1587,9 @@ impl InteractiveTerminalController {
             let max_row = i32::from(view.rows.saturating_sub(1));
             if !(0..=max_row).contains(&next) {
                 next_row = next.clamp(0, max_row) as u16;
-                // Walking off an edge scrolls the viewport by the *opposite*
-                // sign: `k` past the top row must reveal older output, which is
-                // a *larger* scrollback offset, not a smaller one. Copying the
-                // movement sign here pinned the viewport at offset 0 and made
-                // `k` do nothing exactly where scrolling matters most.
+                // Walking off an edge scrolls the viewport by the *opposite* sign:
+                // `k` past the top row reveals older output, a *larger* scrollback
+                // offset.
                 scroll = -drow;
             } else {
                 next_row = next as u16;
@@ -1770,10 +1602,8 @@ impl InteractiveTerminalController {
         }
         view.nav.move_to((next_row, next_col));
         if scroll != 0 {
-            // The scroll translated the selection along with the content, which
-            // is right; only the cursor needs re-pinning to the edge it walked
-            // off, so that edge now names the line the scroll just revealed
-            // instead of bouncing back to row 1 and stalling the viewport there.
+            // The scroll translated the selection with the content; only the
+            // cursor needs re-pinning to the edge it walked off.
             let edge = view.nav.cursor();
             self.scroll_by(handle, scroll);
             let Some(view) = self.views.get_mut(handle) else {
@@ -1786,10 +1616,8 @@ impl InteractiveTerminalController {
 
     /// Helix `e` / `b`: jump the cursor to the next/previous word boundary.
     ///
-    /// A deliberate movement like any other, so it extends a character
-    /// selection and disarms line-select growth — which is the whole reason
-    /// the shared state machine owns the "does this extend?" rule rather than
-    /// each motion deciding for itself.
+    /// A deliberate movement: it extends a character selection and disarms
+    /// line-select growth through the shared state machine.
     pub fn word_motion(&mut self, handle: &str, forward: bool) -> bool {
         let Some(view) = self.views.get_mut(handle) else {
             return false;
@@ -1833,14 +1661,11 @@ impl InteractiveTerminalController {
         true
     }
 
-    /// Helix `x`: select the cursor's whole line, and grow by one more line on
+    /// Helix `x`: select the cursor's whole line, growing by one more line on
     /// every further press.
     ///
-    /// Growth moves the *head* one row down, not the selection by whatever the
-    /// cursor happens to be sitting on. That distinction is the whole feature:
-    /// "press `x` again for the next line" and "press `x` on the line I moved
-    /// to" are the same key, and only the shared state machine's `growing`
-    /// flag can tell them apart.
+    /// Growth moves the *head* one row down; the shared state machine's `growing`
+    /// flag distinguishes a repeat press from `x` on a newly moved-to line.
     pub fn toggle_line_selection(&mut self, handle: &str) -> bool {
         {
             let Some(view) = self.views.get_mut(handle) else {
@@ -1865,9 +1690,8 @@ impl InteractiveTerminalController {
             return false;
         };
         // At the last visible row there is nothing below to select until the
-        // viewport reveals it. Scrolling toward *newer* output translates every
-        // stored point up by one, so the growth below lands on the row that was
-        // just revealed. At offset 0 there is no newer output, so growth stops.
+        // viewport reveals it. Scrolling toward newer output translates stored
+        // points up by one; at offset 0 there is no newer output, so growth stops.
         if head_row >= max_row && offset > 0 {
             self.scroll_by(handle, -1);
         }
@@ -1888,15 +1712,10 @@ impl InteractiveTerminalController {
 
     /// Helix `d`: delete the held selection from this view.
     ///
-    /// The VT emulator is read-only, so "delete" means the selected cells stop
-    /// being shown and stop being copyable — it does not touch the daemon-side
-    /// process or its real scrollback. Rows are remembered by their text so a
-    /// deletion stays attached to the line it was applied to instead of
-    /// drifting onto whatever scrolls into the same cells later.
-    ///
-    /// Returns whether anything was deleted; a bare `d` with no selection is
-    /// a no-op, which is why it is still consumed by the caller — an unclaimed
-    /// `d` would fall through to the global `OpenDiff` binding.
+    /// The VT emulator is read-only, so delete means selected cells stop being
+    /// shown and copyable; rows are remembered by text so the deletion stays
+    /// attached to its line. Returns whether anything was deleted; a bare `d`
+    /// is still consumed so it does not fall through to `OpenDiff`.
     pub fn delete_selection(&mut self, handle: &str) -> bool {
         let Some(view) = self.views.get_mut(handle) else {
             return false;
@@ -1934,9 +1753,7 @@ impl InteractiveTerminalController {
 
     /// Drop any active selection and disarm the `space` prefix.
     ///
-    /// Deliberately leaves the scrub overlay alone: cancelling a selection is
-    /// not an undo, and a reader who deleted three lines then mis-selected
-    /// should not get them back.
+    /// Leaves the scrub overlay alone: cancelling is not an undo.
     pub fn cancel_selection(&mut self, handle: &str) -> bool {
         let Some(view) = self.views.get_mut(handle) else {
             return false;
@@ -1984,21 +1801,16 @@ impl InteractiveTerminalController {
     /// Render the visible viewport with selection highlight, scrub and cursor
     /// applied.
     ///
-    /// The cursor is mode-dependent, and this is the whole difference between
-    /// "the terminal is where I type" reading as true and reading as a claim:
+    /// The cursor is mode-dependent:
     ///
-    /// - **INS** draws the *program's* cursor, the cell the child process is
-    ///   accepting the next character at.
-    /// - **NOR** draws the *reader's* cursor, which `hjkl`/`v`/`x` move and
-    ///   select with.
+    /// - **INS** draws the *program's* cursor, the cell the child is accepting
+    ///   the next character at.
+    /// - **NOR** draws the *reader's* cursor, which `hjkl`/`v`/`x` move and select
+    ///   with.
     ///
-    /// Both cells exist at once; showing the wrong one is what made an
-    /// otherwise-correct focus flag look like a lie.
-    ///
-    /// `caret_blink_on` is the phase from the one frame clock, and it is
-    /// consulted **only** in INS. The reader's cursor is a selection anchor, so
-    /// a NOR surface ignores the phase entirely and keeps a solid cursor: a
-    /// blinking anchor makes `x` and `d` guesswork about which line is armed.
+    /// `caret_blink_on` is consulted **only** in INS; the reader's cursor is a
+    /// selection anchor and stays solid so blinking does not make `x` and `d`
+    /// guesswork.
     pub fn render_view(
         &mut self,
         handle: &str,
@@ -2026,18 +1838,15 @@ impl InteractiveTerminalController {
     }
 
     /// Render the newest lines from the bounded VT screen for one view.
-    /// Escape sequences have already been interpreted and are never returned
-    /// to the host TUI. Returns `None` for unknown handles.
+    /// Escape sequences are already interpreted; `None` for unknown handles.
     pub fn render_lines(&self, handle: &str, max_lines: usize) -> Option<Vec<String>> {
         let view = self.views.get(handle)?;
         let max_lines = max_lines.min(TERMINAL_VIEW_LINES);
         Some(view.screen.lines(max_lines))
     }
 
-    /// Render interpreted screen cells with their safe SGR styles applied.
-    ///
-    /// Honours the parked viewport offset but draws no selection highlight;
-    /// prefer [`Self::render_view`] for anything a human is looking at.
+    /// Render interpreted screen cells with safe SGR styles applied, honouring
+    /// scrollback offset but no selection highlight. Prefer [`Self::render_view`].
     pub fn render_styled_lines(
         &mut self,
         handle: &str,
@@ -2053,13 +1862,9 @@ impl InteractiveTerminalController {
         )
     }
 
-    /// Header lines describing one terminal for the dialog view, never
-    /// including raw terminal output.
-    ///
-    /// The compact form is the default: one line naming the command and the
-    /// thing a reader actually needs to know (is it live, is it taking my
-    /// keys). The full diagnostics dump stays one `D` away because it is what
-    /// a bug report needs, not what an everyday shell needs.
+    /// Header lines describing one terminal for the dialog view, never including
+    /// raw terminal output. The compact form is the default; the full diagnostics
+    /// dump stays one `D` away.
     pub fn header_lines(&self, handle: &str) -> Option<Vec<String>> {
         let view = self.views.get(handle)?;
         if view.diagnostics {
@@ -2076,9 +1881,8 @@ impl InteractiveTerminalController {
                 TerminalFocus::Hidden => "",
             }
         )];
-        // Anything the reader must not miss stays visible even when the dump
-        // is folded away: a degraded screen, a resync, or an exit all change
-        // what the rows on screen mean.
+        // Anything the reader must not miss stays visible when the dump is
+        // folded away: a degraded screen, a resync, or an exit changes the meaning.
         if view.screen_degraded {
             lines.push(
                 "VT display reset after an output gap; current screen may be incomplete"
@@ -2105,10 +1909,8 @@ impl InteractiveTerminalController {
             TerminalLinkState::Gone { reason } => lines.push(format!("gone: {reason}")),
             TerminalLinkState::Live | TerminalLinkState::Reconnecting => {}
         }
-        // A live link with no attachment reads as a live session on screen and
-        // is not one: nothing is reading the PTY, so no output can arrive. Say
-        // so rather than leaving an empty box that looks merely quiet, and
-        // keep the recovery on the same line as the diagnosis.
+        // A live link with no attachment means nothing reads the PTY, so no output
+        // can arrive: say so and keep the recovery on the same line.
         if view.attachment_id.is_none() && !view.link.is_exited() {
             lines.push(format!(
                 "no attachment — output is not being read; use /terminal attach {}",
@@ -2241,18 +2043,14 @@ impl InteractiveTerminalController {
             .and_then(|view| view.attachment_id.clone())
     }
 
-    // ── Cadence output read ───────────────────────────────────────────
-    //
-    // The read is bounded by construction: it is an
-    // `InteractiveProcessResume` at an explicit cursor. There is no
-    // "read everything" entry point here, no second byte cap, and no path
-    // that shifts history silently — a cursor the daemon no longer retains
-    // comes back as its own typed resync and is applied as one.
+    // The read is bounded by construction: an `InteractiveProcessResume` at an
+    // explicit cursor. A cursor the daemon does not retain comes back as a typed
+    // resync and is applied as one.
 
     /// Mint the next read id.
     ///
-    /// Monotonic and never zero: `0` is what a caller that has no read to
-    /// identify passes, and a wrapped counter must not be able to produce it.
+    /// Monotonic and never zero: `0` identifies no read, so a wrapped counter must
+    /// not produce it.
     pub fn next_read_id(&mut self) -> u64 {
         self.read_counter = self.read_counter.wrapping_add(1).max(1);
         self.read_counter
@@ -2267,11 +2065,10 @@ impl InteractiveTerminalController {
 
     /// Claim the read slot for `handle` and return what to resume.
     ///
-    /// Returns `None` — issuing nothing — when the view is unknown, has no
-    /// attachment, is not [`TerminalLinkState::Live`], has been refused by the
-    /// daemon (see [`Self::note_read_refusal`]), or already has a read
-    /// outstanding. One read per attachment at a time is what keeps a cadence
-    /// poll from racing itself.
+    /// Returns `None` when the view is unknown, has no attachment, is not
+    /// [`TerminalLinkState::Live`], was refused by the daemon (see
+    /// [`Self::note_read_refusal`]), or already has a read outstanding. One read
+    /// per attachment keeps a cadence poll from racing itself.
     pub fn begin_output_read(&mut self, handle: &str, read_id: u64) -> Option<TerminalOutputRead> {
         let view = self.views.get_mut(handle)?;
         if view.read.in_flight.is_some() || view.read.refused.is_some() {
@@ -2291,14 +2088,13 @@ impl InteractiveTerminalController {
         Some(read)
     }
 
-    /// Release the read slot for `handle`, reporting whether the completion
-    /// still owns it.
+    /// Release the read slot for `handle`, reporting whether the completion still
+    /// owns it.
     ///
-    /// `false` means the read was superseded: a different read holds the slot,
-    /// or the attachment changed under it. The caller must then discard the
-    /// answer — applying it would mix one attachment's output into another.
-    /// The slot is cleared either way that it owns, so a lost completion can
-    /// never pin the cadence off permanently.
+    /// `false` means the read was superseded (a different read holds the slot or
+    /// the attachment changed) and the caller must discard the answer. The slot is
+    /// cleared whenever this read still owns it so no lost completion pins the
+    /// cadence off.
     pub fn finish_output_read(&mut self, handle: &str, read_id: u64, attachment_id: &str) -> bool {
         let Some(view) = self.views.get_mut(handle) else {
             return false;
@@ -2313,11 +2109,9 @@ impl InteractiveTerminalController {
 
     /// Record a typed daemon refusal against `handle` and stop the cadence.
     ///
-    /// A pull that keeps re-issuing against a process that has exited, or a
-    /// handle that is gone, is the silent retry loop this state exists to end:
-    /// the error is kept verbatim — code and message — so the surface can
-    /// report the class it actually got, and the cadence stays off until a
-    /// user-driven action re-arms it.
+    /// The error is kept verbatim — code and message — so the surface can report
+    /// the class it got; the cadence stays off until a user-driven action re-arms
+    /// it.
     pub fn note_read_refusal(&mut self, handle: &str, error: String) {
         if let Some(view) = self.views.get_mut(handle) {
             view.read.refused = Some(error);
@@ -2326,9 +2120,7 @@ impl InteractiveTerminalController {
 
     /// Re-arm a refused cadence read.
     ///
-    /// Only reached from user-driven recovery — a fresh attach, or the
-    /// documented `/terminal resume`. The cadence never re-arms itself,
-    /// because a self-re-arming refusal is the retry loop.
+    /// Reached only from user-driven recovery — a fresh attach or `/terminal resume`.
     pub fn clear_read_refusal(&mut self, handle: &str) {
         if let Some(view) = self.views.get_mut(handle) {
             view.read.refused = None;
@@ -2345,9 +2137,7 @@ impl InteractiveTerminalController {
 
 /// One bounded output read the cadence is permitted to issue.
 ///
-/// `from_seq` is the view's own cursor, so the read is always incremental from
-/// what is already on screen. It is not an adjustable knob: the cadence cannot
-/// widen its own window.
+/// `from_seq` is the view's own cursor; the cadence cannot widen its window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalOutputRead {
     /// The caller-owned attachment to resume.
@@ -2360,16 +2150,15 @@ pub struct TerminalOutputRead {
 
 /// Per-attachment output-read bookkeeping.
 ///
-/// Deliberately **not** `dialog_state.terminal_request`: that is one shared
-/// slot behind a single generation counter for all nine terminal operations, so
-/// a cadence read that called `begin()` there would supersede an in-flight
-/// input, resize, detach or terminate completion and drop it on the floor.
-/// Keeping the read's identity here makes "a background read must not
-/// invalidate a user action" structural rather than a matter of timing.
+/// Deliberately **not** `dialog_state.terminal_request`: that shared slot has one
+/// generation counter for all terminal operations, so a cadence read there would
+/// supersede and drop an in-flight input, resize, detach or terminate completion.
+/// Keeping the read identity here makes "a background read must not invalidate a
+/// user action" structural rather than a matter of timing.
 #[derive(Debug, Clone, Default)]
 struct TerminalReadState {
-    /// Attachment this slot is currently reading. A completion whose
-    /// attachment no longer matches is superseded whatever its id.
+    /// Attachment this slot is currently reading. A completion whose attachment
+    /// does not match is superseded whatever its id.
     attachment_id: Option<String>,
     /// Id of the outstanding read, if any.
     in_flight: Option<u64>,
@@ -2469,7 +2258,7 @@ mod tests {
             80,
             24
         ));
-        // Duplicates never alias.
+
         assert!(!controller.apply_created(
             "h-0".to_string(),
             "ws-1".to_string(),
@@ -2496,11 +2285,7 @@ mod tests {
         }
     }
 
-    /// `Esc` is the mode key and nothing else. It used to be a prefix: one
-    /// `Esc` went to the program, a second one left. That made the answer to
-    /// "what does this key do" depend on a hidden latch, which is why the
-    /// surface read as unusable — there was no way to tell, from what you
-    /// pressed, where your keystrokes were going.
+    /// `Esc` is the mode key and nothing else: it leaves insert without a latch.
     #[test]
     fn escape_leaves_focus_and_never_forwards_or_submits() {
         assert_eq!(
@@ -2512,11 +2297,8 @@ mod tests {
         assert!(!matches!(action, TerminalKeyAction::Forward(_)));
     }
 
-    /// The child still gets a real escape, on its own key.
-    ///
-    /// vim, less and tmux readline need `0x1b`, so the capability cannot just
-    /// be dropped — `Ctrl+]` is the chord that carries it, and it keeps the
-    /// user in insert rather than leaving.
+    /// The child still gets a real escape on its own key: `Ctrl+]` forwards `0x1b`
+    /// and keeps the user in insert.
     #[test]
     fn literal_escape_is_forwarded_on_its_own_key() {
         assert_eq!(
@@ -2531,11 +2313,6 @@ mod tests {
     }
 
     /// One `Esc` leaves insert on any keyboard.
-    ///
-    /// This replaces the `Esc Esc` rule, whose only motivation was that
-    /// `Ctrl-]` is unreachable on a US Mac keyboard. `Esc` is on every
-    /// keyboard, so making it the mode key gives everyone a one-press exit and
-    /// removes the need for the latch entirely.
     #[test]
     fn a_single_escape_leaves_focus_on_any_keyboard() {
         let mut controller = live_attached();
@@ -2547,8 +2324,7 @@ mod tests {
         );
         controller.escape(handle);
         assert!(!controller.is_focused(handle));
-        // And pressing it again does not re-arm anything: unfocused, it is
-        // simply not ours.
+
         assert_eq!(
             controller.classify_focused(handle, TerminalKey::Esc),
             TerminalKeyAction::Ignored
@@ -2582,8 +2358,7 @@ mod tests {
         }
     }
 
-    /// The header is the only place the exit is advertised, and `Esc` is now
-    /// that exit — so the box must say so.
+    /// The header advertises the exit; the box must name `Esc`.
     #[test]
     fn the_focused_header_advertises_a_typeable_exit() {
         let mut controller = live_attached();
@@ -2691,7 +2466,7 @@ mod tests {
             80,
             24,
         );
-        // No attachment yet: focus is refused so keys cannot be misrouted.
+
         assert!(!controller.focus("h"));
         assert!(!controller.focus("missing"));
     }
@@ -2703,7 +2478,7 @@ mod tests {
         assert!(controller.is_focused("h"));
         controller.escape("h");
         assert!(!controller.is_focused("h"));
-        // Escaping twice is harmless.
+
         controller.escape("h");
         assert!(!controller.is_focused("h"));
     }
@@ -2840,7 +2615,6 @@ mod tests {
         assert!(!lines.is_empty());
         assert!(lines.join("\n").len() <= TERMINAL_VIEW_BYTES + 1024);
 
-        // A gapped chunk replaces the window and reports history expiry.
         let gapped = chunk(0, 999, true, "newest\n");
         let notice = controller
             .apply_resumed("h", &gapped)
@@ -2902,7 +2676,7 @@ mod tests {
         let view = controller.view("h").expect("view");
         assert!(matches!(view.link, TerminalLinkState::Reconnecting));
         assert!(view.attachment_id.is_none());
-        // Scrollback survives the disconnect.
+
         assert!(controller
             .render_lines("h", 10)
             .expect("render")
@@ -2910,7 +2684,6 @@ mod tests {
             .contains("hello"));
         assert!(controller.queue_input("h", b"x").is_err());
 
-        // Re-attach resumes from the retained cursor.
         assert_eq!(controller.resume_cursor("h"), Some(3));
         let body = chunk(3, 6, false, "back\n");
         assert!(controller
@@ -2974,7 +2747,7 @@ mod tests {
         controller.apply_list(&[metadata("h-9", "running"), metadata("h-10", "exited")]);
         assert_eq!(controller.len(), 2);
         assert!(controller.view("h-10").expect("view").link.is_exited());
-        // Re-listing is idempotent and never duplicates handles.
+
         controller.apply_list(&[metadata("h-9", "running")]);
         assert_eq!(controller.len(), 2);
     }
@@ -3027,13 +2800,10 @@ mod tests {
         );
     }
 
-    // ── Scrollback, viewport, and Helix selection ────────────────────
-
     /// A controller whose live screen holds `lines`, one per row.
     ///
-    /// Tests below index rows against this rather than counting CRLFs, because a
-    /// trailing newline would scroll the screen by one and silently shift every
-    /// row index by one.
+    /// Tests index rows against this rather than counting CRLFs, because a trailing
+    /// newline would scroll the screen and shift every row index.
     fn scrolled_history(rows: u16, lines: &[&str]) -> InteractiveTerminalController {
         let mut controller = InteractiveTerminalController::new();
         assert!(controller.apply_created(
@@ -3059,7 +2829,6 @@ mod tests {
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let mut controller = scrolled_history(rows, &refs);
 
-        // Following the tail: only the newest page-one lines are on screen.
         let tail = controller.render_lines("h", 50).expect("render").join("\n");
         assert!(tail.contains("page-39"));
         assert!(
@@ -3067,8 +2836,7 @@ mod tests {
             "with zero scrollback the oldest output is gone"
         );
 
-        // Scrolling back brings the aged-out rows back into reach. This is the
-        // behaviour the previous zero-length scrollback made impossible.
+        // Scrolling back brings aged-out rows within reach.
         assert!(controller.scroll_by("h", 100));
         assert!(controller
             .viewport_offset("h")
@@ -3082,8 +2850,7 @@ mod tests {
             "scrolled-back viewport must expose retained scrollback"
         );
 
-        // And the offset is bounded: scrolling past the end stops at the top
-        // of the retained history rather than running away.
+        // The offset stops at the top of retained history.
         let settled = controller.viewport_offset("h").expect("offset");
         controller.scroll_by("h", 10_000);
         assert_eq!(controller.viewport_offset("h"), Some(settled));
@@ -3098,15 +2865,13 @@ mod tests {
         let lines: Vec<String> = (0..40).map(|n| format!("line-{n:02}")).collect();
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let mut controller = scrolled_history(rows, &refs);
-        // Park the cursor well above the bottom so a downward shift has room.
         controller.move_cursor("h", -3, 0);
         controller.begin_selection("h", SelectionMode::Char);
         let text_before = controller.selected_text("h");
         let cursor_before = controller.cursor("h").expect("cursor");
         let anchor_before = controller.selection("h").expect("selection").anchor;
 
-        // Scrolling up moves the content down, so both rows increase — the
-        // selection stays on the same text instead of drifting.
+        // Scrolling up moves selection points with the content, keeping the text.
         controller.scroll_by("h", 2);
         let selection_after = controller.selection("h").expect("selection");
         let cursor_after = controller.cursor("h").expect("cursor");
@@ -3124,22 +2889,19 @@ mod tests {
         let rows = 6;
         let lines = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
         let mut controller = scrolled_history(rows, &lines);
-        // Row 4 is "echo", row 5 is "foxtrot"; the cursor starts on row 5.
-        controller.move_cursor("h", -1, 0); // row 4 = "echo"
+        controller.move_cursor("h", -1, 0);
         assert!(controller.begin_selection("h", SelectionMode::Char));
-        controller.move_cursor("h", 0, 3); // head col 3 on "echo"
-        controller.move_cursor("h", 1, 0); // head row 5
+        controller.move_cursor("h", 0, 3);
+        controller.move_cursor("h", 1, 0);
 
-        // The anchor is a whole-cell boundary, so the row it starts on is taken
-        // from its first column: (row 4, col 0) → (row 5, col 3) covers all of
-        // "echo" and the first four characters of "foxtrot".
+        // The anchor is a whole-cell boundary, so the span covers all of "echo"
+        // and the first four characters of "foxtrot".
         assert_eq!(
             controller.selected_text("h").as_deref(),
             Some("echo\nfoxt"),
             "char selection runs anchor→head inclusively, taking the anchor row whole"
         );
 
-        // Dragging back up shortens the selection rather than reordering it.
         controller.move_cursor("h", -1, 0);
         assert_eq!(controller.selected_text("h").as_deref(), Some("echo"));
     }
@@ -3149,19 +2911,16 @@ mod tests {
         let rows = 6;
         let lines = ["one", "two", "three", "four", "five", "six"];
         let mut controller = scrolled_history(rows, &lines);
-        // Cursor starts on the bottom row (5 = "six"); row 3 is "four".
-        controller.move_cursor("h", -2, 0); // row 3 = "four"
+        controller.move_cursor("h", -2, 0);
 
         assert!(controller.toggle_line_selection("h"));
         assert_eq!(controller.selected_text("h").as_deref(), Some("four"));
 
-        // Pressing `x` again extends the selection by exactly one line, which
-        // is what makes "hit x repeatedly to take the next line" work.
+        // A second `x` extends the selection by exactly one line.
         assert!(controller.toggle_line_selection("h"));
         assert_eq!(controller.selected_text("h").as_deref(), Some("four\nfive"));
 
-        // The third press reaches the bottom screen row, which still holds a real
-        // line, so it is included. A fourth has nowhere left to go.
+        // A third press reaches the bottom row; a fourth has nowhere to go.
         assert!(controller.toggle_line_selection("h"));
         assert_eq!(
             controller.selected_text("h").as_deref(),
@@ -3180,13 +2939,13 @@ mod tests {
         let rows = 6;
         let lines = ["one", "two", "three", "four", "five", "six"];
         let mut controller = scrolled_history(rows, &lines);
-        controller.move_cursor("h", -4, 0); // row 1 = "two"
+        controller.move_cursor("h", -4, 0);
         assert!(controller.toggle_line_selection("h"));
         assert_eq!(controller.selected_text("h").as_deref(), Some("two"));
 
-        // Moving the cursor ends growth, so the next `x` re-anchors on the line
-        // the reader moved to rather than extending the old selection.
-        controller.move_cursor("h", 1, 0); // row 2 = "three"
+        // Moving the cursor ends growth, so the next `x` re-anchors on the
+        // moved-to line.
+        controller.move_cursor("h", 1, 0);
         assert!(controller.toggle_line_selection("h"));
         assert_eq!(
             controller.selected_text("h").as_deref(),
@@ -3194,7 +2953,6 @@ mod tests {
             "x after a move selects the cursor's line, not a grown range"
         );
 
-        // And growth resumes from there.
         assert!(controller.toggle_line_selection("h"));
         assert_eq!(
             controller.selected_text("h").as_deref(),
@@ -3207,9 +2965,8 @@ mod tests {
         let rows = 4;
         let lines = ["  indented", "tail", "x", "y"];
         let mut controller = scrolled_history(rows, &lines);
-        // Cursor starts on row 3 ("y"); row 0 is the indented line.
-        controller.move_cursor("h", -3, 0); // row 0 = "  indented"
-        controller.move_cursor("h", 0, 7); // mid-line
+        controller.move_cursor("h", -3, 0);
+        controller.move_cursor("h", 0, 7);
         assert!(controller.begin_selection("h", SelectionMode::Line));
         assert_eq!(
             controller.selected_text("h").as_deref(),
@@ -3217,7 +2974,7 @@ mod tests {
             "the cursor column must not narrow a whole-line selection"
         );
 
-        controller.move_cursor("h", 0, 7); // past the end of the line
+        controller.move_cursor("h", 0, 7);
         assert_eq!(
             controller.selected_text("h").as_deref(),
             Some("  indented"),
@@ -3245,14 +3002,9 @@ mod tests {
         assert_eq!(controller.viewport_offset("h"), Some(0));
     }
 
-    // ── Caret blink ─────────────────────────────────────────────────────
-
     /// Cells carrying the caret's `REVERSED` modifier in one rendered frame.
     ///
-    /// Counted rather than addressed: the blink's contract is "a phase changes
-    /// whether the caret is painted", and a count says that directly. Nothing
-    /// here paints an inverse cell of its own — the fixtures are plain text —
-    /// so a reversed cell can only be the caret.
+    /// The fixtures are plain text, so a reversed cell can only be the caret.
     fn reversed_cells(lines: &[ratatui::text::Line<'_>]) -> usize {
         lines
             .iter()
@@ -3273,13 +3025,8 @@ mod tests {
             .expect("render")
     }
 
-    /// The reported defect: the caret was painted `REVERSED` and nothing
-    /// changed it, so a user could not tell from the terminal that the PTY was
-    /// live — the one thing the `[INS]` badge claims on the frame above.
-    ///
-    /// Both phases are *pinned*, so this pins the production decision rather
-    /// than sampling a live clock: `render_view` takes the phase as an input,
-    /// which is the only reason a blink can be asserted at all.
+    /// The caret's blink phase changes whether it is painted; both phases are
+    /// pinned as inputs rather than sampled from a live clock.
     #[test]
     fn the_insert_caret_blinks_on_the_phase_it_is_given() {
         assert_eq!(
@@ -3294,13 +3041,8 @@ mod tests {
         );
     }
 
-    /// The dark phase must not change the *text*.
-    ///
-    /// A cursor that stopped reserving its cell would let `styled_lines` trim
-    /// the line back to its last character, and the next visible phase would
-    /// re-extend it — the line would appear to flicker instead of the caret,
-    /// and at the end of a prompt the whole line would vanish for half of every
-    /// second.
+    /// The dark phase must not change the *text*: the cursor keeps reserving its
+    /// cell so trimming does not flicker the line.
     #[test]
     fn the_hidden_phase_keeps_the_caret_cell_it_reserves() {
         let on = rendered(true);
@@ -3312,9 +3054,7 @@ mod tests {
         );
     }
 
-    /// NOR is a selection anchor, not a caret: `x`, `v` and `d` all act from
-    /// wherever it sits, so a blinking anchor would make "which line am I about
-    /// to delete" a coin flip. The phase is ignored there entirely.
+    /// NOR is a selection anchor, not a caret: the blink phase is ignored there.
     #[test]
     fn the_reader_cursor_never_blinks() {
         let mut controller = scrolled_history(3, &["alpha", "bravo"]);
@@ -3331,14 +3071,8 @@ mod tests {
         }
     }
 
-    // ── Leaving Insert ────────────────────────────────────────────────
-
-    /// The reported defect: `Esc` handed the keyboard back and left the reader's
-    /// cursor where the last clear had parked it — the bottom row — so the
-    /// first `k` looked inert and the first `x` armed a line nobody could see.
-    ///
-    /// Anchored on *content*, so a short command puts the cursor on the prompt
-    /// line rather than in the blank space under it.
+    /// `Esc` places the reader's cursor on the last row with content (or row 0),
+    /// so a short command leaves it on the prompt line rather than below.
     #[test]
     fn leaving_insert_lands_the_reader_cursor_on_the_last_line_with_content() {
         let mut controller = scrolled_history(6, &["one", "two", "three"]);
@@ -3359,9 +3093,8 @@ mod tests {
         );
     }
 
-    /// A full screen is the other end of the same rule: the block's last line
-    /// *is* the last row, so placement must not underflow past it or stop one
-    /// row short of the output the reader just produced.
+    /// A full screen places the cursor on the last row without underflowing or
+    /// stopping one row short.
     #[test]
     fn leaving_insert_on_a_full_screen_lands_on_the_last_row() {
         let rows = 4;
@@ -3372,9 +3105,7 @@ mod tests {
         assert_eq!(controller.cursor("h"), Some((3, 0)));
     }
 
-    /// Nothing has been printed yet — a shell that has not echoed its prompt,
-    /// or a screen cleared a moment ago. Row 0 is the only honest answer; the
-    /// bottom row is the placement this rule exists to stop.
+    /// With no content, row 0 is the only answer.
     #[test]
     fn leaving_insert_on_an_empty_screen_lands_on_row_zero() {
         let mut controller = scrolled_history(5, &["", "", "", "", ""]);
@@ -3383,8 +3114,7 @@ mod tests {
         assert_eq!(controller.cursor("h"), Some((0, 0)));
     }
 
-    /// A one-row screen is the degenerate geometry: `rows.saturating_sub(1)` is
-    /// 0 and the cursor must stay there rather than wrapping.
+    /// A one-row screen keeps the cursor at row 0.
     #[test]
     fn leaving_insert_cannot_underflow_on_a_one_row_screen() {
         let mut controller = scrolled_history(1, &["only"]);
@@ -3393,14 +3123,10 @@ mod tests {
         assert_eq!(controller.cursor("h"), Some((0, 0)));
     }
 
-    /// The sweep that reveals a hidden view is not a gesture the reader made,
-    /// so it must not move a cursor they did not move. A hidden view reaching
-    /// `Viewing` is the one part of `escape` with no user behind it.
+    /// The hidden-view sweep is not a reader gesture and must not move a cursor.
     #[test]
     fn an_unrelated_escape_does_not_move_a_hidden_views_cursor() {
         let mut controller = scrolled_history(4, &["one", "two", "three"]);
-        // A second view, focused, so the first one is hidden by the sweep's
-        // own rule.
         assert!(controller.apply_created(
             "h2".to_string(),
             "ws-1".to_string(),
@@ -3416,7 +3142,6 @@ mod tests {
         assert!(controller.focus("h2"));
         assert!(!controller.is_focused("h"));
 
-        // The reader presses Esc in the *box*, aimed at nothing this view did.
         controller.escape("h2");
         assert!(
             !controller.is_focused("h"),
@@ -3429,8 +3154,7 @@ mod tests {
         );
     }
 
-    /// Placement is bookkeeping, so it must not read as a deliberate movement.
-    /// A `v` selection armed before Insert is still armed after it, anchored
+    /// Placement is bookkeeping: a `v` selection armed before Insert stays armed
     /// where the reader put it.
     #[test]
     fn leaving_insert_keeps_the_selection_the_reader_built() {
@@ -3459,37 +3183,29 @@ mod tests {
 
     #[test]
     fn viewport_cannot_underflow_when_history_shrinks_under_it() {
-        // `Grid::visible_rows` computes `scrollback.len() - offset` unguarded,
-        // so an offset left larger than the retained history is a panic, not a
-        // clamp. A clear is exactly how that happens.
+        // `Grid::visible_rows` subtracts the offset unguarded, so an offset larger
+        // than retained history panics; clearing is how that happens.
         let rows = 5;
         let lines: Vec<String> = (0..40).map(|n| format!("page-{n:02}")).collect();
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let mut controller = scrolled_history(rows, &refs);
         controller.scroll_by("h", 100);
         assert!(controller.clear_scrollback("h"));
-        // Reading after the clear must be safe, and must report the fresh
-        // bottom rather than the offset the reader had before it.
         assert!(controller.render_lines("h", 20).is_some());
         assert_eq!(controller.viewport_offset("h"), Some(0));
     }
 
-    // ── Word motion ────────────────────────────────────────────────────
-
     #[test]
     fn word_motion_walks_word_boundaries_within_the_cursor_row() {
-        // "cargo build --release --target x86_64"
         let rows = 3;
         let lines = ["cargo build --release --target x86_64", "", ""];
         let mut controller = scrolled_history(rows, &lines);
-        // The cursor starts on the last row, which the fixture leaves blank;
-        // word motions are about the row the reader is actually on.
+        // Word motions act on the row the reader is on, not the blank last row.
         controller.move_cursor("h", -2, 0);
         assert_eq!(controller.cursor("h"), Some((0, 0)));
 
-        // `e` lands *on* the last character of a word, not one past it, so
-        // `v` then `e` copies "cargo" rather than "cargo ". Repeated `e`
-        // advances because a cursor already at a word's end takes the next one.
+        // `e` lands *on* a word's last character; repeated `e` advances from a
+        // word's end to the next.
         for end in [4u16, 10, 20, 29, 36] {
             assert!(
                 controller.word_motion("h", true),
@@ -3507,7 +3223,7 @@ mod tests {
             "a refused jump must leave the cursor alone rather than resetting it"
         );
 
-        // `b` is the mirror: the first character of each word, walking back.
+        // `b` walks back to each word's first character.
         for start in [31u16, 22, 12, 6, 0] {
             assert!(
                 controller.word_motion("h", false),
@@ -3581,16 +3297,14 @@ mod tests {
         assert_ne!(controller.cursor("h").expect("cursor"), parked);
     }
 
-    // ── Delete ──────────────────────────────────────────────────────────
-
     #[test]
     fn delete_blanks_the_selection_and_takes_it_back_out_of_the_clipboard() {
         let rows = 3;
         let lines = ["secret token abc", "keep me", ""];
         let mut controller = scrolled_history(rows, &lines);
-        controller.move_cursor("h", -2, 0); // row 0
+        controller.move_cursor("h", -2, 0);
         controller.begin_selection("h", SelectionMode::Char);
-        controller.move_cursor("h", 0, 6); // covers "secret"
+        controller.move_cursor("h", 0, 6);
 
         assert!(controller.delete_selection("h"));
         assert!(
@@ -3603,8 +3317,7 @@ mod tests {
             "only the start row is inside a single-row selection"
         );
 
-        // Deleted text must not come back through the yank path — that is the
-        // difference between a deletion and a visual effect.
+        // Deleted text must not come back through the yank path.
         controller.begin_selection("h", SelectionMode::Line);
         assert_eq!(
             controller.selected_text("h").as_deref(),
@@ -3619,9 +3332,9 @@ mod tests {
         let rows = 4;
         let lines = ["one", "two", "three", "four"];
         let mut controller = scrolled_history(rows, &lines);
-        controller.move_cursor("h", -3, 0); // row 0 = "one"
+        controller.move_cursor("h", -3, 0);
         controller.toggle_line_selection("h");
-        controller.toggle_line_selection("h"); // rows 0..=1
+        controller.toggle_line_selection("h");
         assert!(controller.delete_selection("h"));
         assert_eq!(controller.redaction_count("h"), 2);
 
@@ -3641,8 +3354,8 @@ mod tests {
         let before = controller.selected_text("h").expect("text");
         assert!(controller.delete_selection("h"));
 
-        // Scroll away and come back. The overlay is keyed on row *text*
-        // precisely so this round trip does not resurrect the line.
+        // The overlay is keyed on row *text*, so scrolling away and back does not
+        // resurrect it.
         controller.scroll_by("h", 4);
         controller.scroll_by("h", -4);
         controller.begin_selection("h", SelectionMode::Line);

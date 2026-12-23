@@ -1,7 +1,7 @@
 //! The TUI render invariants (I1–I6), executable in one place.
 //!
-//! `plans/subsystems/tui-modularity-and-render-invariants-roadmap.md` names
-//! six presentation invariants; this module is where each one runs. Three
+//! Six presentation invariants belong to the TUI render surface; this module
+//! is where each one runs. Three
 //! assert and pass today and live here as tests:
 //!
 //! * **I1** — nothing is painted outside the rect a widget was given

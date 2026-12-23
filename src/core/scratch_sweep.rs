@@ -1,32 +1,9 @@
-//! The daemon-owned scratch retention sweep.
+//! Daemon-owned retention for per-session scratch trees.
 //!
-//! The daemon owns one disposable scratch tree per session. Scratch contents
-//! are disposable by contract, but "disposable" is not "bounded": a session
-//! that is never soft-deleted keeps its tree forever. This module bounds
-//! that growth, and nothing else.
-//!
-//! ## The decision is durable, not filesystem-derived
-//!
-//! The sweep reads durable timestamps — the session's `time_updated` — and
-//! never walks a tree to decide. There is no size traversal on the sweep
-//! path, and the sweep never runs on the agent hot path.
-//!
-//! ## The lease
-//!
-//! A tree is reclaimable only when nothing is using it. The lease is derived
-//! from durable state that already exists: an accepted turn admission
-//! receipt, a non-terminal agent run, or a non-terminal job. There is no new
-//! table, no lease column, and no migration.
-//!
-//! ## The shape
-//!
-//! Each candidate is decided inside one immediate transaction: take the
-//! writer lock, re-read the session's activity and liveness inside that lock,
-//! reclaim only if the recheck still says the tree is reclaimable, then
-//! commit. This is the pattern generalised from "deleted" to "idle by
-//! age", and it uses the same shared `begin_immediate` helper: a deferred
-//! transaction would have to upgrade a shared read lock at its first write,
-//! which SQLite refuses without waiting.
+//! Eligibility comes from durable session state, not tree contents. Accepted
+//! turn receipts, non-terminal runs, and non-terminal jobs lease a tree. Each
+//! candidate is rechecked and reclaimed under one immediate writer transaction;
+//! pass bounds and retry limits keep the sweep finite.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -37,12 +14,7 @@ use codegg_core::jobs::{JobState, JobStore, JobStoreError, JobStoreQuery};
 use codegg_core::storage::immediate::begin_immediate;
 use sqlx::SqlitePool;
 
-/// What can go wrong while one sweep candidate is decided.
-///
-/// The reclaim validator's refusal is its **own** variant, because it is not
-/// a failure: the tree is quarantined under a tombstone, the automatic path
-/// will never accept it, and the operator disposition exists for it. Counting
-/// a refusal as a failure would report a healthy sweep as broken.
+/// Errors from deciding a candidate; validator refusals are quarantined for operator disposition, not counted as failures.
 #[derive(Debug)]
 pub enum SweepError {
     /// The durable store could not be read or written.
@@ -91,10 +63,7 @@ impl std::fmt::Display for SweepError {
 }
 
 impl SweepError {
-    /// Whether this is the reclaim validator refusing the tree.
-    ///
-    /// A refusal is not a failure: the tree is quarantined and the operator
-    /// disposition is how a human disposes of it.
+    /// Whether the validator quarantined the tree for operator disposition.
     fn is_refusal(&self) -> bool {
         matches!(
             self,
@@ -106,36 +75,19 @@ impl SweepError {
 /// How many trees one sweep pass will examine.
 pub const SWEEP_MAX_TREES: usize = 512;
 
-/// How many trees one sweep pass will reclaim.
-///
-/// A separate bound from the candidate count: a pass that finds a thousand
-/// reclaimable trees must not spend the whole pass removing them.
+/// Maximum trees reclaimed per pass, independent of the candidate limit.
 pub const SWEEP_MAX_RECLAIMS: usize = 256;
 
-/// The wall-clock budget for one sweep pass, in milliseconds.
-///
-/// The sweep holds SQLite's writer lock while it reclaims, so a pass that
-/// ran unbounded would hold that lock against every other writer.
+/// Per-pass time limit in milliseconds; reclamation holds SQLite's writer lock.
 pub const SWEEP_WALL_CLOCK_MS: u64 = 30_000;
 
-/// How long the sweep waits before retrying a pass that failed.
-///
-/// A pass that could not reach the durable store — a transient lock, a
-/// database still migrating — is not a reason to wait the whole interval.
-/// Without this, one unlucky pass would defer the next sweep by six hours.
+/// Delay after a failed pass before its short retry.
 pub const SWEEP_RETRY_SECONDS: u64 = 15;
 
-/// How many times in a row the sweep retries a failed pass before it goes
-/// back to waiting for the interval.
-///
-/// A store that is broken stays broken, and a broken store must not turn the
-/// sweep into a busy loop.
+/// Consecutive failed-pass retries before waiting for the regular interval.
 pub const SWEEP_MAX_CONSECUTIVE_RETRIES: u32 = 3;
 
-/// The bounds one sweep pass works within.
-///
-/// A pass that hits a bound stops and records that it stopped: a truncated
-/// pass is never presented as a complete sweep.
+/// Per-pass limits; a reached limit is reported as a truncated sweep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SweepBudget {
     /// The maximum number of candidate trees the pass examines.
@@ -156,10 +108,7 @@ impl Default for SweepBudget {
     }
 }
 
-/// Which bound stopped a sweep pass.
-///
-/// A truncated pass is never presented as a complete sweep: the bound that
-/// stopped it is named, so the report says what it did *not* look at.
+/// The limit that truncated a sweep pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SweepStop {
     /// The pass examined its maximum number of candidates.
@@ -181,12 +130,7 @@ impl SweepStop {
     }
 }
 
-/// The daemon's scratch retention policy.
-///
-/// The defaults are **specified**, not measured: they are derived from the
-/// disposal contract. A prior synthetic census did not contradict the default,
-/// but its measured population was synthetic, so the number itself remains
-/// contract-derived.
+/// Scratch retention limits; defaults derive from the disposal contract, not population measurements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScratchRetentionPolicy {
     /// Whether the sweep runs at all. Off means the sweep never fires; the
@@ -229,13 +173,9 @@ impl From<&codegg_config::ScratchConfig> for ScratchRetentionPolicy {
 pub struct ScratchSweepReport {
     /// The candidates the sweep examined.
     pub candidates: usize,
-    /// Trees reclaimed because their session had been idle past the window.
+    /// Trees reclaimed after their session exceeds the idle-retention window.
     pub reclaimed_idle: usize,
-    /// Trees reclaimed because their session had been soft-deleted.
-    ///
-    /// The event-driven reclaimer owns that case at delete time. This is the
-    /// sweep's retry for the tree it had to refuse because work was still
-    /// running when the session was deleted.
+    /// Trees reclaimed after deletion-time cleanup was blocked by active work.
     pub reclaimed_deleted: usize,
     /// Trees reclaimed because no durable session matched them.
     pub reclaimed_orphan: usize,
@@ -243,20 +183,13 @@ pub struct ScratchSweepReport {
     pub skipped_leased: usize,
     /// Candidates refused because the session was not idle yet.
     pub skipped_active: usize,
-    /// Candidates whose tree was already gone when the sweep reached it.
-    ///
-    /// A concurrent reclaim removed it. That is not a failure, and it does
-    /// not fail the pass.
+    /// Trees already removed by a concurrent reclaimer.
     pub vanished: usize,
     /// Candidates the sweep could not reclaim.
     pub failed: usize,
-    /// Candidates the reclaim validator refused — a tree holding a planted
-    /// symlink, for instance. That is the residual the operator disposition
-    /// exists for, not a sweep failure.
+    /// Validator refusals quarantined for operator disposition.
     pub refused: usize,
-    /// Which bound stopped the pass, when one did.
-    ///
-    /// `None` means the pass examined everything it set out to examine.
+    /// Bound that stopped the pass, if any.
     pub stopped: Option<SweepStop>,
 }
 
@@ -280,9 +213,9 @@ struct SessionRow {
 enum IdleOutcome {
     /// The tree was reclaimed.
     Reclaimed,
-    /// The tree was reclaimed, and its session had been soft-deleted.
+    /// The tree was reclaimed from a soft-deleted session.
     ReclaimedDeleted,
-    /// The session is gone or no longer live.
+    /// The session is absent or not live.
     Gone,
     /// The session was active again by the time the lock was held.
     NotIdle,
@@ -292,10 +225,7 @@ enum IdleOutcome {
     Vanished,
 }
 
-/// Run one sweep pass with the production bounds.
-///
-/// The pass is bounded and idempotent: a tree that was reclaimed is simply
-/// absent the next time, and a tree that was refused is examined again.
+/// Run one bounded, idempotent pass with production limits.
 pub async fn sweep_scratch_once(
     pool: &SqlitePool,
     runs: &dyn AgentRunStore,
@@ -306,11 +236,7 @@ pub async fn sweep_scratch_once(
     sweep_scratch_once_with_budget(pool, runs, jobs, policy, now_ms, SweepBudget::default()).await
 }
 
-/// Run one sweep pass with an explicit bound.
-///
-/// The bound is a parameter so the bound itself is testable: a pass that hit
-/// it must say so, and a test has to be able to reach it without planting
-/// hundreds of trees.
+/// Run one pass with explicit limits and report the first reached bound.
 pub async fn sweep_scratch_once_with_budget(
     pool: &SqlitePool,
     runs: &dyn AgentRunStore,
@@ -336,19 +262,13 @@ pub async fn sweep_scratch_once_with_budget(
         }
     };
 
-    // The trees the durable sessions own. The digest is one-way, so this map
-    // is built forward — the durable session ids are hashed — rather than by
-    // inverting a tree's name.
+    // Hash durable session IDs to match owned trees; the one-way digest cannot be inverted.
     let owned: HashSet<String> = sessions
         .iter()
         .map(|session| crate::scratch::session_scratch_digest_hex(&session.id))
         .collect();
 
     for session in sessions.iter() {
-        // A soft-deleted session's tree is dead weight: the event-driven
-        // reclaimer tries it at delete time, and the sweep is the retry for
-        // the tree it had to refuse because work was still running. It does
-        // not wait out the retention window — the session is gone.
         if !session.deleted && now_ms.saturating_sub(session.time_updated) < retention_ms {
             report.skipped_active += 1;
             continue;
@@ -386,9 +306,7 @@ pub async fn sweep_scratch_once_with_budget(
         }
     }
 
-    // Orphans: a tree whose digest matches no durable session. The grace
-    // period absorbs the window in which a tree exists before its durable
-    // session row is visible to the sweeper.
+    // The orphan grace period covers trees whose durable session row is not yet visible.
     let trees = match crate::scratch::enumerate_session_scratch_trees(true, SWEEP_MAX_TREES) {
         Ok(trees) => trees,
         Err(error) => {
@@ -397,10 +315,7 @@ pub async fn sweep_scratch_once_with_budget(
             return report;
         }
     };
-    // A digest is attempted at most once per pass. A digest can be named by
-    // more than one entry — the live tree and a tombstone left by an earlier
-    // pass — and those are one tree, not two: attempting it twice reported
-    // the same digest twice in a single pass.
+    // A live tree and its tombstone share a digest, so attempt each digest once per pass.
     let mut attempted: HashSet<String> = HashSet::new();
     for tree in trees {
         if owned.contains(&tree.digest) {
@@ -429,9 +344,7 @@ pub async fn sweep_scratch_once_with_budget(
             Ok(true) => report.reclaimed_orphan += 1,
             Ok(false) => report.vanished += 1,
             Err(crate::scratch::ScratchError::Unreclaimable { .. }) => {
-                // The automatic path refuses this tree — a planted symlink,
-                // say. That is the residual the operator disposition exists
-                // for, not a sweep failure.
+                // Quarantine validator refusals for operator disposition, not as sweep failures.
                 report.refused += 1;
             }
             Err(error) => {
@@ -448,10 +361,7 @@ pub async fn sweep_scratch_once_with_budget(
     report
 }
 
-/// Check the pass's bounds before it takes on another candidate.
-///
-/// `Err` carries the bound that stopped the pass, which the pass records:
-/// a truncated pass is never presented as a complete sweep.
+/// Return the first reached limit so the caller can report a truncated pass.
 fn check_sweep_bounds(
     report: &mut ScratchSweepReport,
     started: std::time::Instant,
@@ -469,10 +379,7 @@ fn check_sweep_bounds(
     Ok(())
 }
 
-/// Read the durable session set.
-///
-/// Soft-deleted sessions are included: the event-driven reclaimer owns their
-/// trees, so the sweep must not mistake them for orphans.
+/// Read durable sessions, including deleted sessions whose trees remain owned.
 async fn load_sessions(pool: &SqlitePool) -> Result<Vec<SessionRow>, sqlx::Error> {
     let rows: Vec<(String, i64, Option<i64>)> =
         sqlx::query_as("SELECT id, time_updated, time_deleted FROM session")
@@ -488,12 +395,7 @@ async fn load_sessions(pool: &SqlitePool) -> Result<Vec<SessionRow>, sqlx::Error
         .collect())
 }
 
-/// Decide one candidate and reclaim it, inside one immediate transaction.
-///
-/// The writer lock is taken **first**, before any read. A deferred
-/// transaction would take a shared read lock at its first `SELECT` and then
-/// have to upgrade it at its first write, which SQLite refuses without
-/// waiting — the deadlock shape.
+/// Decide and reclaim one candidate under an immediate writer transaction.
 async fn reclaim_session_scratch_for_sweep(
     pool: &SqlitePool,
     runs: &dyn AgentRunStore,
@@ -504,10 +406,7 @@ async fn reclaim_session_scratch_for_sweep(
 ) -> Result<IdleOutcome, SweepError> {
     let mut tx = begin_immediate(pool).await?;
 
-    // Claim the session under the writer lock. The write is a no-op — it
-    // claims the row and confirms it still exists — so a concurrent delete or
-    // restore either wins first (zero rows) or waits until this transaction
-    // has committed.
+    // The no-op update claims the row; concurrent delete or restore waits or wins first.
     let claimed = sqlx::query("UPDATE session SET time_updated = time_updated WHERE id = ?")
         .bind(session_id)
         .execute(&mut **tx)
@@ -517,9 +416,7 @@ async fn reclaim_session_scratch_for_sweep(
         return Ok(IdleOutcome::Gone);
     }
 
-    // Re-read the session inside the lock: a turn that committed since the
-    // sweep read the session set has made it active again, and a session
-    // restored since then is live rather than deleted.
+    // Recheck activity and deletion state under the writer lock.
     let row: Option<(i64, Option<i64>)> =
         sqlx::query_as("SELECT time_updated, time_deleted FROM session WHERE id = ?")
             .bind(session_id)
@@ -537,9 +434,7 @@ async fn reclaim_session_scratch_for_sweep(
         return Ok(IdleOutcome::NotIdle);
     }
 
-    // The lease. An accepted turn receipt means a turn is admitted right now;
-    // a non-terminal run or job means work is still executing against this
-    // session's tree.
+    // Accepted turn receipts, non-terminal runs, and non-terminal jobs lease this tree.
     if !session_tree_is_reclaimable(&mut tx, runs, jobs, session_id).await? {
         drop(tx);
         return Ok(IdleOutcome::Leased);
@@ -558,11 +453,7 @@ async fn reclaim_session_scratch_for_sweep(
     })
 }
 
-/// Whether the session's scratch tree is free of work.
-///
-/// The caller must already hold the writer lock, so a turn cannot be
-/// admitted between this read and the reclaim that follows it: the
-/// admission path needs the same lock.
+/// Check for active work while holding the writer lock, so admission cannot race reclamation.
 async fn session_tree_is_reclaimable(
     conn: &mut sqlx::SqliteConnection,
     runs: &dyn AgentRunStore,
@@ -579,12 +470,7 @@ async fn session_tree_is_reclaimable(
     let job_records = jobs
         .list_job_records(JobStoreQuery {
             session_id: Some(session_id.to_string()),
-            // The domain's own complement of terminality
-            // (`JobState::non_terminal_states`). An interrupted job is in
-            // it on purpose: the scheduler's recovery path requeues an
-            // interrupted job through the `Interrupted -> Queued` edge, so
-            // such a job may still run and its session's scratch must not be
-            // reclaimed. This is the conservative reading.
+            // Interrupted jobs remain non-terminal because recovery can requeue them.
             states: JobState::non_terminal_states(),
             limit: Some(1),
             ..Default::default()
@@ -606,11 +492,7 @@ async fn session_owning_digest(
         .find(|id| crate::scratch::session_scratch_digest_hex(id) == digest_hex))
 }
 
-/// Whether a turn is admitted for this session right now.
-///
-/// The receipt is the durable record of an accepted turn. It is read inside
-/// the sweep's transaction, so a turn cannot be admitted between the read and
-/// the reclaim: the admission path needs the same writer lock.
+/// Check the durable turn-admission receipt under the sweep transaction's writer lock.
 async fn session_has_accepted_turn(
     conn: &mut sqlx::SqliteConnection,
     session_id: &str,
@@ -649,18 +531,10 @@ pub struct OperatorReclaimOutcome {
     pub leased: bool,
 }
 
-/// Dispose of one scratch tree, addressed by its opaque digest, on the
-/// operator's explicit instruction.
+/// Reclaim a scratch tree by opaque digest under explicit operator action.
 ///
-/// This is the disposition for a tree the automatic path can never accept.
-/// The lease is honoured exactly as the sweep honours it — a tree whose
-/// session still has an accepted turn, a non-terminal run, or a non-terminal
-/// job is not removed — but the **entry-content** refusals are relaxed: a
-/// planted symlink or a non-regular entry is removed by name. The ownership
-/// check, the containment check, and the owner-record check are unchanged, so
-/// this can only ever remove a tree the daemon itself created and still owns.
-///
-/// A dry run (`apply` false) measures and reports without removing anything.
+/// This path relaxes entry-content refusals but still requires daemon ownership,
+/// containment, and an idle lease. With `apply = false`, it reports without removal.
 pub async fn reclaim_session_scratch_for_operator(
     pool: &SqlitePool,
     runs: &dyn AgentRunStore,
@@ -668,8 +542,7 @@ pub async fn reclaim_session_scratch_for_operator(
     digest_hex: &str,
     apply: bool,
 ) -> Result<OperatorReclaimOutcome, SweepError> {
-    // The digest is a handle, not a path. Reject anything that is not one
-    // before it reaches the filesystem.
+    // The digest is an opaque handle, not a filesystem path.
     crate::scratch::decode_scratch_digest(digest_hex)?;
 
     let usage = crate::scratch::preview_session_scratch(digest_hex)?;
@@ -679,9 +552,7 @@ pub async fn reclaim_session_scratch_for_operator(
         byte_count: usage.total_bytes,
         present: !usage.vanished,
         quarantined: usage.quarantined,
-        // Fail-closed: only an established "yes" is reclaimable. A tree the
-        // preview could only partly read carries an unknown verdict, and an
-        // unknown verdict is not a permission to reclaim.
+        // Remove only on a positive reclaimability result; partial reads remain unknown.
         reclaimable: usage.reclaimable == Some(true),
         refusal: usage.refusal,
         removed: false,
@@ -693,8 +564,7 @@ pub async fn reclaim_session_scratch_for_operator(
 
     let owner = session_owning_digest(pool, digest_hex).await?;
 
-    // The lease is decided under the writer lock, and the reclaim happens
-    // inside it, so a turn cannot be admitted between the two.
+    // Check the lease and reclaim under the same writer lock.
     let mut tx = begin_immediate(pool).await?;
     if let Some(session_id) = owner.as_deref() {
         if !session_tree_is_reclaimable(&mut tx, runs, jobs, session_id).await? {
@@ -710,9 +580,7 @@ pub async fn reclaim_session_scratch_for_operator(
     let removed = match crate::scratch::reclaim_session_scratch_for_operator(digest_hex) {
         Ok(removed) => removed,
         Err(crate::scratch::ScratchError::Unreclaimable { reason, .. }) => {
-            // The validator refused the tree. The operator action removes
-            // nothing and reports the reason; a refusal is not a failure,
-            // and the operator needs the reason rather than an error text.
+            // Preserve the validator's refusal reason without counting it as a sweep failure.
             outcome.refusal = Some(reason);
             false
         }
@@ -723,11 +591,7 @@ pub async fn reclaim_session_scratch_for_operator(
     Ok(outcome)
 }
 
-/// Spawn the retention sweep.
-///
-/// The sweep is a plain background task on its own interval. It owns no
-/// authority beyond the daemon's own scratch tree, and a daemon shutdown
-/// simply ends it.
+/// Spawn the bounded periodic retention task over daemon-owned scratch trees.
 pub fn spawn_scratch_sweep(
     pool: SqlitePool,
     runs: Arc<dyn AgentRunStore>,
@@ -771,11 +635,7 @@ pub fn spawn_scratch_sweep(
                     "scratch retention sweep completed"
                 );
             }
-            // A pass that could not reach the durable store is retried
-            // shortly, not at the next interval. The store's own busy timeout
-            // is 30 seconds, so a pass that lost a race with another writer
-            // would otherwise wait out the whole interval to try again. The
-            // retry is bounded: a broken store must not become a busy loop.
+            // Retry transient store failures shortly, with a bounded count to prevent a busy loop.
             if report.failed > 0 {
                 consecutive_failures = consecutive_failures.saturating_add(1);
                 if consecutive_failures <= SWEEP_MAX_CONSECUTIVE_RETRIES {
@@ -807,12 +667,7 @@ mod tests {
 
     const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-    /// A temporary scratch root for one test.
-    ///
-    /// The sweep **reclaims** trees, so a test that ran against the
-    /// developer's real scratch root would delete their own scratch. The
-    /// redirect is thread-local, so concurrent tests never see each other's
-    /// tree.
+    /// Redirect this test to a thread-local temporary scratch root.
     fn scratch_root(label: &str) -> crate::scratch::TestScratchRoot {
         crate::scratch::isolated_scratch_root(label)
     }
@@ -1121,14 +976,7 @@ mod tests {
         let _ = crate::scratch::reclaim_session_scratch_dir(&session_id);
     }
 
-    /// A session whose only job was interrupted keeps its scratch tree.
-    ///
-    /// The domain does not call an interrupted job terminal, and the
-    /// scheduler's recovery path requeues an interrupted job through the
-    /// `Interrupted -> Queued` edge, so such a job may still run. The sweep
-    /// therefore treats the session as holding live work and leaves its
-    /// scratch alone. This is the conservative reading: the reconciliation
-    /// of the session projection's terminality did not widen reclamation.
+    /// Interrupted jobs remain leases because scheduler recovery can requeue them.
     #[tokio::test]
     async fn the_sweep_refuses_a_session_with_an_interrupted_job() {
         let _root = scratch_root("the-sweep-refuses-an-int");
@@ -1166,10 +1014,7 @@ mod tests {
         let _ = crate::scratch::reclaim_session_scratch_dir(&session_id);
     }
 
-    /// The event-driven reclaimer owns that case at delete time. The sweep is
-    /// the retry for the tree it had to refuse because work was still running
-    /// when the session was deleted, and it does not wait out the retention
-    /// window: the session is gone.
+    /// Retry deletion-time reclamation immediately when active work had blocked it.
     #[tokio::test]
     async fn the_sweep_reclaims_a_soft_deleted_session_tree() {
         let _root = scratch_root("the-sweep-reclaims-a-sof");
@@ -1337,11 +1182,7 @@ mod tests {
         names
     }
 
-    /// A tree the validator refuses permanently is counted as **refused**,
-    /// not as a failure, and its tombstone keeps the same name across passes.
-    ///
-    /// A refusal arms no pass-level retry: the pass reports zero failures, so
-    /// the sweep does not spin on a tree it will never accept.
+    /// Permanent validator refusals are quarantined and do not trigger pass retries.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_permanently_refused_orphan_is_refused_not_failed_and_keeps_its_name() {
@@ -1351,9 +1192,7 @@ mod tests {
         let jobs = InMemoryJobStore::new();
         let orphan_id = format!("orphan-{}", uuid::Uuid::new_v4());
         let root = crate::scratch::session_scratch_dir(&orphan_id).expect("create the tree");
-        // The shape a daemon killed mid-`remove_dir_all` leaves behind: the
-        // content is still there, but the owner record is gone. The tree
-        // cannot be proven owned, so the validator refuses it.
+        // Entries without an owner record cannot be proven daemon-owned, so validation refuses them.
         std::fs::remove_file(root.join(crate::scratch::OWNER_RECORD_NAME))
             .expect("drop the owner record");
         std::fs::write(root.join("artifact.bin"), b"hello").expect("write an artifact");
@@ -1394,9 +1233,7 @@ mod tests {
         }
     }
 
-    /// An orphan inside the grace period is left alone: the grace absorbs the
-    /// window in which a tree exists before its durable session row is
-    /// visible to the sweeper.
+    /// The orphan grace period protects trees before their durable session row is visible.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_sweep_leaves_an_orphan_inside_the_grace_period() {
@@ -1425,9 +1262,7 @@ mod tests {
         let _ = crate::scratch::reclaim_session_scratch_dir(&orphan_id);
     }
 
-    /// A pass that hits its bound stops and records that it stopped.
-    ///
-    /// A truncated pass is never presented as a complete sweep.
+    /// A reached bound stops the pass and appears in its report.
     #[tokio::test]
     async fn the_sweep_records_the_bound_that_stopped_it() {
         let _root = scratch_root("the-sweep-records-the-bo");
@@ -1574,12 +1409,7 @@ mod tests {
         assert!(!root.exists(), "the tree is removed");
     }
 
-    /// An orphan whose owner record is missing and that holds **no entries**
-    /// is already reclaimed: there is nothing left to dispose of, and the
-    /// pass reports no failure.
-    ///
-    /// This is the shape a daemon killed mid-`remove_dir_all` leaves behind,
-    /// and reclaiming it is what makes the reclaim path resumable.
+    /// An empty orphan without an owner record has no contents left to reclaim.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_sweep_reclaims_an_empty_orphan_with_no_owner_record() {
@@ -1634,11 +1464,7 @@ mod tests {
         assert!(!root.exists(), "the tree is removed");
     }
 
-    /// The operator disposition refuses a content-bearing tree whose owner
-    /// record is missing, and it says which rule refused it.
-    ///
-    /// The operator path relaxes the **entry-content** refusals only. A tree
-    /// the daemon cannot prove it owns is refused by the operator path too.
+    /// Operator reclamation still refuses content-bearing trees without a valid owner record.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_operator_reclaim_refuses_a_content_bearing_tree_with_no_owner_record() {
@@ -1750,11 +1576,7 @@ mod tests {
         }
     }
 
-    /// The operator path removes a tree holding a symlink to an outside
-    /// directory, and leaves the outside directory's contents intact.
-    ///
-    /// This is the link-safety proof the operator disposition's safety
-    /// argument rests on: `remove_dir_all` does not follow a symbolic link.
+    /// Operator removal unlinks an in-tree symlink without following its outside target.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_operator_reclaim_removes_a_linked_tree_without_touching_its_target() {

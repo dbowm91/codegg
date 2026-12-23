@@ -171,23 +171,9 @@ impl ServiceLspEvidenceProvider {
     /// Atomically consume the per-call provenance **and validate**
     /// that the recorded operation matches `expected_operation`.
     ///
-    /// This is the guarded accessor that implements Pass 3 Phase 5's
-    /// sequential side-channel contract:
-    ///
-    /// - On a match, the slot is cleared and the provenance is
-    ///   returned.
-    /// - On a mismatch, the slot is **still** cleared (so a stale
-    ///   entry cannot leak to a subsequent caller) but the mismatch
-    ///   is surfaced: in debug builds via `debug_assert!`, and
-    ///   always via a `tracing::warn!` so release builds surface
-    ///   the regression in logs.
-    /// - On an empty slot (no provenance recorded yet, or already
-    ///   consumed), `None` is returned and no assertion fires.
-    ///
-    /// Call-site code should prefer this over
-    /// [`take_provenance`](Self::take_provenance) whenever the
-    /// call site knows which LSP operation it just dispatched — i.e.
-    /// almost always.
+    /// Return provenance only when it matches the dispatched operation, clearing the slot on every attempt.
+    /// Mismatches warn in all builds and trigger a debug assertion; an empty slot returns `None`.
+    /// Prefer this when the caller knows which LSP operation it dispatched.
     pub fn consume_provenance_for(
         &self,
         expected_operation: &str,
@@ -884,10 +870,10 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Pass 3 sequential side-channel contract tests
+    // Sequential side-channel contract tests
     // -----------------------------------------------------------------------
 
-    /// Pass 3: After each trait method call, the caller MUST immediately
+    /// After each trait method call, the caller MUST immediately
     /// consume the provenance via `consume_provenance_for` before the
     /// next call. This test verifies the normal happy path:
     /// `diagnostics_for_file` records provenance, and `consume_provenance_for`
@@ -914,7 +900,7 @@ mod tests {
             .is_none());
     }
 
-    /// Pass 3: When the call site passes the wrong `expected_operation`
+    /// When the call site passes the wrong `expected_operation`
     /// to `consume_provenance_for`, the slot is still cleared (so stale
     /// data doesn't leak) but a `debug_assert!` fires in debug builds and
     /// a `tracing::warn!` is emitted in release builds. This test
@@ -939,7 +925,7 @@ mod tests {
         let _ = provider.consume_provenance_for("textDocument/definition");
     }
 
-    /// Pass 3: `collect_context` and `collect_hunk_context` dispatch
+    /// `collect_context` and `collect_hunk_context` dispatch
     /// provider calls sequentially — there is no `join!`, `tokio::spawn`,
     /// or `futures_util::join_all` over the provider in the canonical
     /// collector code. This test exercises the same sequential pattern
@@ -972,7 +958,7 @@ mod tests {
             .is_none());
     }
 
-    /// Pass 3: `take_provenance` clears the slot — it does not leave
+    /// `take_provenance` clears the slot — it does not leave
     /// stale data that could be observed by the next caller. This is
     /// the foundational invariant the sequential contract relies on.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -991,7 +977,7 @@ mod tests {
         assert!(provider.last_provenance().is_none());
     }
 
-    /// Pass 3: Provenance is recorded even when the underlying LSP call
+    /// Provenance is recorded even when the underlying LSP call
     /// errors out. The `capability_decision` and `operation` fields must
     /// still be stamped so downstream consumers can attribute the failure
     /// to a specific LSP request, not just see "no provenance".

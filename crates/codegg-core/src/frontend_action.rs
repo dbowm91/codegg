@@ -732,9 +732,7 @@ mod tests {
     /// Every frontend-effect form in the catalog is covered by exactly one
     /// declared action, and every declared action covers at least one form.
     ///
-    /// This is the closure property: a frontend-effect form with no action
-    /// could not be dispatched by anybody, and an action with no form would
-    /// be dead weight.
+
     #[test]
     fn the_declared_set_is_closed_over_the_catalog() {
         assert!(

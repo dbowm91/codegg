@@ -22,7 +22,7 @@ impl AgentLoop {
             "read" => (WorkflowActionKind::FileRead, None),
             "glob" | "grep" | "list" | "diff" | "codesearch" | "repo_search" | "repo_map"
             | "security_search" | "websearch" | "webfetch" => (WorkflowActionKind::Search, None),
-            // Historical name tolerance: `multiedit` is no longer registered,
+            // Name tolerance: `multiedit` is not registered,
             // but stored runs may still name it.
             "edit" | "write" | "replace" | "multiedit" => (WorkflowActionKind::Edit, None),
             "apply_patch" => (WorkflowActionKind::Patch, None),

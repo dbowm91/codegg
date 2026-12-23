@@ -1,10 +1,6 @@
-//! The measured comparison for the agent-workstream blackboard.
+//! Measured comparison of agent-workstream blackboard configurations.
 //!
-//! The functional arms live in `tests/agent_loop/blackboard_trajectory_m008.inc`. This
-//! suite is the **measured** half of the work package D: it runs the same
-//! configurations over a fixed task set, publishes the per-task results with
-//! their denominators, and measures the Rust target-directory contention
-//! that the counted build quota exists to bound.
+//! Runs a fixed task set, publishes per-task results with denominators, and measures target-directory contention.
 //!
 //! It is **opt-in**. The measurement takes real wall-clock time and spawns
 //! real cargo processes, and CI must not pay for a measurement nobody reads.

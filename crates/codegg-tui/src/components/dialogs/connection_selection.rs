@@ -1,4 +1,4 @@
-//! Provider Connections Milestone 3: connection + model selection dialog.
+//! Connection and model selection dialog.
 //!
 //! This dialog is intentionally read-only on the connection list (the
 //! daemon owns the connection catalog) and write-only on the session
@@ -195,11 +195,7 @@ fn column_title(
     }
 }
 
-/// Rows a column's label costs the list under it.
-///
-/// The label used to ride the box's border title, which cost the list no row at
-/// all. `Section::plain` has no title, so the label is the column's first body
-/// row and the list loses exactly this many rows of the box's interior.
+/// A plain section has no title, so its label costs the list one interior row.
 const COLUMN_LABEL_ROWS: u16 = 1;
 
 /// Paint one column's edge, then its label row, and answer the rect its list may
@@ -896,8 +892,7 @@ mod dialog_frame {
             crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
         let painted = rows(&mut dialog, rect, &theme);
 
-        // The column's edge is where the label used to ride; it must not carry
-        // the label any more, because that title is data now.
+        // The column border is plain; its label appears in the first body row.
         let top = painted
             .iter()
             .position(|row| row.chars().nth(1) == Some('\u{250c}'))

@@ -78,7 +78,7 @@ impl BrokerCallback for ChildJobBroker {
     }
 }
 
-/// Broker that always rejects child jobs — used to test error propagation.
+/// Broker that rejects every child job so tests can verify error propagation.
 struct NoopChildBroker;
 
 #[async_trait::async_trait]

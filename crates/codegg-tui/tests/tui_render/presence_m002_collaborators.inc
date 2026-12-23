@@ -529,7 +529,7 @@ fn identical_names_across_projects_do_not_collide() {
     );
 }
 
-// ── Focus / key regression ───────────────────────────────────────────
+// ── Focus and key bindings ───────────────────────────────────────────
 
 #[test]
 fn collaborators_dialog_focus_does_not_mutate_sessions() {

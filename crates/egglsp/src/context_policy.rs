@@ -968,7 +968,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Workstream 5 hardening tests (Phase 11 policy)
+    // Unavailable-policy tests
     // -----------------------------------------------------------------------
 
     #[test]
@@ -1318,7 +1318,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Workstream 4: LspContextDiagnostics hardening tests
+    // LspContextDiagnostics tests
     // -----------------------------------------------------------------------
 
     fn diag_item(

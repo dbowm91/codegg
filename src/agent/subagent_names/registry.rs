@@ -157,8 +157,8 @@ fn draw(active: &HashMap<u64, String>) -> String {
 ///
 /// Split out from [`draw`] so the selection rule can be exercised against
 /// **every** start index rather than only the one the RNG happens to pick. A
-/// rule that is observable only through a random draw has regression evidence
-/// that is a probability, and a probability is not evidence.
+/// rule observable only through a random draw has only probabilistic
+/// evidence, and a probability is not evidence.
 ///
 /// The two passes share one start index, so they agree on the ordering and
 /// the result stays spread across the pool rather than always beginning at

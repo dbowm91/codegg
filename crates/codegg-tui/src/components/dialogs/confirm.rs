@@ -144,9 +144,7 @@ impl Component for ConfirmDialog {
                     "  "
                 };
                 let style = if i == self.selected_option {
-                    // `accent_text`, not white: the option is drawn on the
-                    // accent *fill*, and white-on-white is what this used to
-                    // render under a light theme.
+                    // Keep the option legible over the `primary` fill in light themes.
                     Style::default().fg(theme.accent_text).bg(theme.primary)
                 } else {
                     Style::default().fg(theme.foreground)
@@ -309,7 +307,6 @@ mod dialog_frame {
                 .all(|row| !row.contains("Enter confirm")),
             "a body row still carries the verbs: {rows:#?}"
         );
-        // The surface the keymap used to live inside still holds the choices.
         assert!(
             rows.iter().any(|row| row.contains("Yes")) && rows.iter().any(|row| row.contains("No")),
             "collapsing the keymap must not remove the selectable options: {rows:#?}"

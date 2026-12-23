@@ -20,7 +20,7 @@
 //! CODEGG_UPDATE_TOOL_CATALOG=1 cargo test --test tool_catalog
 //! ```
 //!
-//! See `plans/implementation/harness-practice-adoption/004-generated-tool-surface-catalog.md`.
+//! The generated catalog is checked by `scripts/check_tool_catalog.py`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

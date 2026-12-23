@@ -710,7 +710,7 @@ mod tests {
         assert_eq!(q.select_next().unwrap().class, PriorityClass::Normal);
     }
 
-    /// B1 regression: peek must preserve lane ordering. A lane that
+    /// Peek preserves lane ordering. A lane that
     /// had `[A, B, C]` front-to-back must still be `[A, B, C]` after
     /// `peek_candidates(1)` (and any other call). The previous
     /// implementation popped + re-inserted via `insert()`, which
@@ -742,7 +742,7 @@ mod tests {
         assert_eq!(third.entry.job_id, c_id);
     }
 
-    /// B1 regression: peek must restore per-lane cursors so the
+    /// Peek restores per-lane cursors so the
     /// next real `select_next` lands on the same workspace the
     /// cursor was pointing at before the peek.
     #[test]
@@ -766,7 +766,7 @@ mod tests {
         assert_eq!(next.entry.workspace_id.as_str(), "ws2");
     }
 
-    /// B2 regression: a stale `job_index` (claiming the job lives in
+    /// A stale `job_index` (claiming the job lives in
     /// a workspace where the lane doesn't have it) must NOT cause
     /// `insert` to fabricate a fake "previous" out of the new
     /// payload. It should repair the index and insert as if fresh.
@@ -793,7 +793,7 @@ mod tests {
         assert_eq!(q.job_index.get(&id).map(|w| w.as_str()), Some("ws1"));
     }
 
-    /// B3 regression: `remove` with a stale `job_index` pointing at
+    /// `remove` with a stale `job_index` pointing at
     /// the wrong workspace must still find and remove the entry by
     /// falling back to a full scan, rather than leaking it.
     #[test]

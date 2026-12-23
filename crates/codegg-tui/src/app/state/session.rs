@@ -130,18 +130,10 @@ pub struct SessionState {
     /// turns that were simply running several slow commands. Tracking the
     /// in-flight call lets the watchdog tell "working" apart from "wedged".
     pub running_tool: Option<RunningTool>,
-    /// The daemon-issued id of the turn currently in flight.
+    /// Daemon-issued id for the active turn; `TurnCancel` rejects mismatches.
     ///
-    /// `CoreRequest::TurnCancel` addresses a turn by `(session_id, turn_id)`
-    /// and the daemon *rejects* a mismatch (`turn_id_mismatch`) rather than
-    /// ignoring it, so stopping a turn is impossible without this id. It
-    /// arrives on two wires — `CoreEvent::TurnStarted` and the
-    /// `TurnAdmissionReceipt` returned by submit — and both used to be
-    /// discarded, which is why nothing in the TUI could interrupt a turn.
-    ///
-    /// Bound from `TurnStarted`: that is the event-level truth, so it
-    /// survives a frontend reconnect that joins a turn already running in the
-    /// daemon. Cleared by every terminal turn event.
+    /// Received from `TurnStarted` or the admission receipt, retained across
+    /// reconnects, and cleared by terminal turn events.
     pub active_turn_id: Option<String>,
     pub failed_turn_id: Option<String>,
     /// Start and last-completion facts used when the projection has not caught up.

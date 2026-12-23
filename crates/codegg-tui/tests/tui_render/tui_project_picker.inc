@@ -1,16 +1,4 @@
-//! Integration tests for the project picker (Shift+F / F) and
-//! tab navigation (Multi-Project TUI milestone 2).
-//!
-//! These tests pin down the contract that:
-//!
-//! * `ProjectPickerState::filtered_indices` filters by query and tags.
-//! * `MAX_OPEN_PROJECT_TABS` (16) bounds `ProjectTabs::open`.
-//! * Stale picker generations are dropped without leaking into active state.
-//! * `RegistrationDraft::push_tag` enforces tag count and total char budget.
-//! * `truncate_tab_label` enforces MAX_TAB_LABEL_LEN (24) without
-//!   corrupting UTF-8 boundaries.
-//! * Keybinding collision: new InputAction variants are reachable and
-//!   distinct from existing ones.
+//! Project picker and tab tests cover filtering, tab limits, stale generations, bounded tags and labels, and distinct keybindings.
 
 use codegg::protocol::dto::ProjectSummaryDto;
 use codegg_tui::app::state::project_picker::{

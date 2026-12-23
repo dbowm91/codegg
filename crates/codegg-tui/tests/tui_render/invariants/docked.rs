@@ -49,9 +49,8 @@ fn theme() -> Arc<Theme> {
 
 /// Whether `frame` still carries the host's border, title and `●`.
 ///
-/// Returns the first violation rather than a count: one named defect localises
-/// the regression, a count does not. The title arm reports the actual top row,
-/// which is what names the overwriting title in a failure.
+/// Returns the first violation rather than a count, identifying the overwritten
+/// border or title. The title arm reports the actual top row.
 pub fn host_chrome_intact(frame: &CapturedFrame, label: &str) -> Result<(), String> {
     let height = frame.height;
     if height < 3 || frame.width < 2 {

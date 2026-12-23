@@ -1740,11 +1740,8 @@ pub(crate) fn apply_tree_dialog_loaded(
 
 /// Who wrote a persisted transcript message.
 ///
-/// A recorded role is authoritative. Rows written before `role` existed —
-/// including every compatibility import — fall back to inferring it from the
-/// parts, which cannot distinguish a plain text reply from a prompt: both are
-/// a single text part, so an assistant that never called a tool used to be
-/// rendered as the user's own words.
+/// Prefer the recorded role. For legacy rows without one, infer from parts.
+/// A single text part cannot distinguish a user prompt from an assistant reply.
 fn transcript_role(
     msg: &codegg::session::message::Message,
 ) -> crate::components::messages::MessageRole {
@@ -2467,10 +2464,7 @@ mod tests {
         );
     }
 
-    /// A `SessionRefreshed` completion updates the visible title on the bound
-    /// session. Regression: daemon auto-title wrote the title and published
-    /// `CoreEvent::SessionUpdated`, but nothing consumed it, so the UI stayed
-    /// on "Untitled" until a manual reload.
+    /// A `SessionRefreshed` completion updates the visible title on the bound session.
     #[test]
     fn refreshed_title_is_applied_to_the_bound_session() {
         let mut app = crate::app::App::new_for_testing("/tmp".to_string());
@@ -2550,11 +2544,7 @@ mod tests {
         );
     }
 
-    /// Regression (011): `start_refresh_session` sent
-    /// `SessionList { project_id: "" }`, which the daemon always rejects
-    /// with `project_context_required`, so the completion carried an error
-    /// and the UI stayed on "Untitled" until a manual reload. The request
-    /// must carry the active tab's project key instead.
+    /// Session refresh requests include the active tab's project key required by the daemon.
     #[tokio::test]
     async fn refresh_session_sends_active_project_context() {
         use async_trait::async_trait;

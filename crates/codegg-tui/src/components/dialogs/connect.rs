@@ -888,8 +888,8 @@ impl ConnectDialog {
         self.error_message = None;
     }
 
-    /// Apply a daemon-reported flow snapshot to this dialog. Ignores
-    /// snapshots for another flow or a dialog no longer waiting.
+    /// Apply a daemon-reported flow snapshot to this dialog. Ignore snapshots
+    /// for another flow or when the dialog is not waiting.
     pub fn apply_oauth_flow(&mut self, flow: ProviderOAuthFlowDto) {
         if self.step != ConnectStep::OAuthWaiting {
             return;

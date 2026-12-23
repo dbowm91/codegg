@@ -235,10 +235,7 @@ impl ReviewDialog {
     /// title and focus marker replace a second copy, and the host's edge owns
     /// the docked column's verbs. `keymap_hint` says what a docked box does.
     ///
-    /// Keeping the two modes in one routine is the point rather than tidiness:
-    /// `FileList` and `DiffView` used to be two render functions with two
-    /// footers between them, which is exactly the shape where one mode gets
-    /// converted and the other does not.
+    /// The shared body keeps both modes on the same render path and footer policy.
     fn render_body(
         &mut self,
         frame: &mut Frame,
@@ -392,8 +389,7 @@ impl ReviewDialog {
                     frame.render_widget(line, line_area);
                 }
 
-                // The way back is on the box's bottom edge; the body keeps the
-                // row it used to spend on it.
+                // The box's bottom edge carries the return hint; the body keeps that row.
             }
         }
     }

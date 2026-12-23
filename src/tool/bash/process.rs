@@ -2302,9 +2302,7 @@ mod tests {
 mod timeout_partial_output_tests {
     use super::*;
 
-    /// The regression: a timed-out command used to report only its command
-    /// line, throwing away everything it had already printed. The model
-    /// then had to re-run blind to discover why it went long.
+    /// A timeout report preserves the command's output along with its command line.
     #[test]
     fn a_timeout_keeps_what_the_command_had_printed() {
         let msg = partial_timeout_report(

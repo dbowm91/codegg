@@ -1,4 +1,4 @@
-//! Project Catalog Milestone 3 activation, health, isolation, and hydration.
+//! Project catalog activation, health, isolation, and hydration.
 
 use std::str::FromStr;
 

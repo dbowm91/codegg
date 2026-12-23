@@ -1,6 +1,6 @@
 //! Durable replay identity and recovery cursor tests.
 //!
-//! Covers closure criteria C-19 through C-26:
+//! Verifies durable replay identity and recovery cursor behavior:
 //! - C-19: Call reservation, dispatch state, terminal outcome, and recovery cursor are durable
 //!   before dependent interpreter state advances.
 //! - C-20: Restart never physically re-executes a durably completed call.

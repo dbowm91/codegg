@@ -29,7 +29,7 @@ pub struct WorktreePreference {
     pub key: String,
     /// The preference value stored for this checkout.
     pub value: String,
-    /// Monotonic per-row token used to refuse stale writes.
+    /// Monotonic per-row token that rejects stale writes.
     pub revision: i64,
     /// Epoch-millisecond timestamp of the last successful write.
     pub updated_at: i64,

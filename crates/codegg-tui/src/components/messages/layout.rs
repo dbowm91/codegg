@@ -8,11 +8,7 @@ use ratatui::text::Line;
 
 /// The expandable part that owns a row.
 ///
-/// The row producer records which rows belong to which part, so a viewport
-/// row resolves to the thing under the cursor rather than to the message
-/// that carries it. A message holding both a reasoning block and a tool call
-/// used to make the tool call unreachable: the click asked "does this
-/// message have reasoning?" first, and the reasoning arm won every time.
+/// Each part records its own rows, so viewport clicks resolve to the expandable part rather than a message-level priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowPart {
     /// A tool call's disclosure: its header row, the status row a pending

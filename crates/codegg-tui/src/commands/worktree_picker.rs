@@ -437,9 +437,7 @@ fn notice(app: &mut App, message: String) {
 pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => {
-            // An armed deletion is the first thing `Esc` cancels: closing the
-            // box while a confirmation is standing would leave the next `d`
-            // reading as a first press on a row the user is no longer looking at.
+            // Esc cancels the armed deletion before the picker can close.
             let armed = app
                 .dialog_state
                 .worktree_picker
@@ -659,10 +657,7 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    /// The deep link is gone, asserted as an *absence*: bare `/worktree` puts
-    /// its own box on the modal stack and leaves the project surface closed.
-    /// A regression can only be caught by checking that the dashboard is not
-    /// there, because the picker opening is what a passing case looks like.
+    /// Bare `/worktree` opens its picker and leaves the project dashboard closed.
     #[tokio::test]
     async fn bare_worktree_opens_its_box_and_never_the_project_surface() {
         let (mut app, _rx) = app_with_channel();
@@ -879,10 +874,7 @@ mod tests {
         );
     }
 
-    /// The regression this milestone found: a create marker that only a list
-    /// answer cleared refused every create after the first, because the
-    /// composer path never asks for a list. The launch's own answer must be the
-    /// thing that frees the next create.
+    /// The launch response clears the create marker so a later create can proceed.
     #[tokio::test]
     async fn a_create_after_the_launch_answered_is_not_refused() {
         let (mut app, mut rx) = app_with_channel();

@@ -1,8 +1,7 @@
 //! AgentRun-link resolution and Eggplan bridge fixtures.
 //!
-//! Regression coverage for the `agent_run` link predicate fix (`run_id`,
-//! not `id`) and golden tests pinning the lossless Eggplan five-field
-//! projection. The legacy status-only `assemble` snapshot is unchanged.
+//! Pins `agent_run` link resolution through `run_id` and the lossless Eggplan
+//! five-field projection; the status-only `assemble` snapshot stays unchanged.
 
 use super::common;
 

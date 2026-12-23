@@ -171,15 +171,7 @@ const DAEMON_ONLY_NO_EFFECT: &[(&str, &str)] = &[(
      connection means there is nothing to refresh",
 )];
 
-/// The actions that legitimately change nothing when no turn is in flight.
-///
-/// `/stop` and `/start` address a turn; the fixture has none running, so both
-/// refuse before they do anything. They used to answer with a toast
-/// ("Nothing to stop - the agent is not working"), which the
-/// notification-surface workstream removed: the turn state is already on
-/// screen, and the request was the user's own. Silence is the design, not an
-/// omission — an entry here still fails the loop once the action starts
-/// changing state.
+/// Idle turn controls have no effect without a turn in flight; the idle state is already visible.
 const IDLE_TURN_NO_EFFECT: &[(&str, &str)] = &[
     (
         "Stop",
@@ -203,15 +195,8 @@ const PROFILE_ALREADY_ACTIVE_NO_EFFECT: &[(&str, &str)] = &[(
      switching to Helix is idempotent",
 )];
 
-/// The actions that legitimately change nothing in this fixture.
-///
-/// Each needs a surface the fixture does not own: an observation in flight, a
-/// daemon-supplied chat binding, or a transcript with content in it. They all
-/// ended in a toast once, and that toast was the only thing they wrote — which
-/// is why the notification-surface workstream removed it and why this fixture
-/// stopped seeing them. An entry still fails the loop once the action starts
-/// changing state, so a record cannot outlive the limitation that justified
-/// it.
+/// These actions require surfaces this fixture lacks: an active observation, chat binding, or transcript content.
+/// Any unexpected mutation still fails the shared action check.
 const SURFACE_NOT_IN_THIS_FIXTURE: &[(&str, &str)] = &[
     (
         "StopObserving",

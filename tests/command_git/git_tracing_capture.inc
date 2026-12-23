@@ -1,11 +1,8 @@
 //! D4: Tracing capture tests for the Git subsystem.
 //!
-//! Pins the contract added by the corrective security closure pass:
-//! Codegg-owned `git` subprocess paths must not emit credential-bearing
-//! URLs through `tracing::*` events. The two known `tracing::warn!`
-//! call sites in `git_run_store.rs` carry only RunStore backend
-//! errors (no URLs), but a regression test guards against future
-//! leaks.
+//! Codegg-owned `git` subprocesses do not emit credential-bearing URLs
+//! through tracing events; tests assert audited warning sites carry only
+//! RunStore backend errors.
 
 #![allow(clippy::needless_borrow)]
 

@@ -1,16 +1,7 @@
-//! Regression: `wait_for_completion` must deliver on a per-`JobId` broadcast.
+//! `wait_for_completion` uses a bounded per-`JobId` watch generation counter.
+//! Publishing a terminal outcome advances that job's counter, waking its
+//! waiters while unrelated waiters remain parked.
 //!
-//! `JobScheduler::wait_for_completion` used to park on the scheduler's single
-//! shared `Notify` — the same one the run loop's `select!` and every other
-//! concurrent waiter were queued on. `Notify::notify_one` releases a single
-//! stored permit to one *arbitrary* waiter, so once more than one waiter was
-//! parked the waiter whose job had actually finished could be the one left
-//! asleep for its entire bound.
-//!
-//! Completion now goes through `completion_signals`: a bounded per-`JobId`
-//! `watch` generation counter. Publishing a terminal outcome advances only that
-//! job's counter, so it wakes every waiter for that job and leaves unrelated
-//! waiters parked.
 //!
 //! # Why the latency thresholds are tight
 //!

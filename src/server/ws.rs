@@ -27,24 +27,16 @@ pub use crate::server::state::{ConnectionProbeFactory, ConnectionProbeRegistry};
 
 const WS_OUTBOUND_QUEUE_CAPACITY: usize = 256;
 const TUI_REQUEST_QUEUE_CAPACITY: usize = 32;
-/// Inbound WebSocket message/frame caps applied at every upgrade.
-/// Axum's defaults are 64 MiB/16 MiB per connection; these are sized to
-/// the largest legitimate RPC/TUI command so several near-limit
-/// connections cannot create memory pressure. Keep in sync with the
-/// queue-capacity bounds covered by `check_websocket_bounds.py`.
+/// Inbound message/frame caps; keep aligned with `check_websocket_bounds.py`.
 const WS_MAX_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 const WS_MAX_FRAME_SIZE: usize = 4 * 1024 * 1024;
 
-/// Apply the shared inbound size limits to an upgrade request.
 fn limit_ws(ws: WebSocketUpgrade) -> WebSocketUpgrade {
     ws.max_message_size(WS_MAX_MESSAGE_SIZE)
         .max_frame_size(WS_MAX_FRAME_SIZE)
 }
 
-/// Connection-local task completion probe. Each counter tracks how many
-/// tasks of the given kind have completed within this connection. Tests
-/// read the counters after handler exit to verify lifecycle invariants.
-/// The probe is connection-scoped and never shared across connections.
+/// Connection-local task completion counters.
 #[derive(Debug, Default)]
 pub struct ConnectionTaskProbe {
     pub send_completed: std::sync::atomic::AtomicUsize,
@@ -227,42 +219,15 @@ pub struct OutboundMessage {
     pub route: OutboundRoute,
 }
 
-/// Connection-local test configuration. Production callers leave every
-/// field at `None`; the wiring below falls back to the production defaults
-/// (`WS_OUTBOUND_QUEUE_CAPACITY`, no gate, no observer). Each field is
-/// connection-scoped: it lives on the `ServerState` clone that the test
-/// owns and is consulted once per `upgrade_*` call.
 #[derive(Clone, Default)]
 pub struct ProjectionTransportTestConfig {
-    /// Override the per-connection outbound mpsc channel capacity. Tests
-    /// typically set this to `1` or `2` so a real `mpsc::Sender::send`
-    /// can deterministically wait on capacity.
     pub outbound_queue_capacity: Option<usize>,
-    /// Pause the writer immediately before draining a queued item.
-    /// The gate is consulted once per outbound item; tests use it to keep
-    /// a response queued while they fill the channel from the same
-    /// sender clone.
     pub writer_gate: Option<Arc<WriterGate>>,
-    /// If `true`, the writer pauses before each `recv()` call as well as
-    /// after. This lets tests fill the bounded mpsc queue while the writer
-    /// is blocked, so a subsequent `try_send` observes `Full`
-    /// deterministically. Defaults to `false` to preserve the existing
-    /// post-recv gate behavior.
     pub gate_before_recv: bool,
-    /// Cancel a single connection task by kind, simulating raw-source
-    /// termination while peer and writer remain open. Tests acquire the
-    /// raw-source cancellation token via this control.
     pub raw_source_cancel: Option<CancellationToken>,
-    /// Observer that records queue-fill observations, the final
-    /// `CriticalDeliveryError` returned by the production critical send,
-    /// and the first terminal task kind. Required for queue-saturation
-    /// and raw-first fixtures.
     pub observer: Option<Arc<TransportLifecycleObserver>>,
 }
 
-/// A one-shot gate applied at the writer's per-item boundary. Tests call
-/// `release()` to allow the writer to proceed; dropping the gate without
-/// releasing it lets the connection cancellation token win.
 #[derive(Debug)]
 pub struct WriterGate {
     entered: std::sync::atomic::AtomicBool,
@@ -305,7 +270,6 @@ impl WriterGate {
         cancellation: &CancellationToken,
         observer: Option<&Arc<TransportLifecycleObserver>>,
     ) {
-        // Reset `entered` so `wait_until_entered` re-waits on the next call.
         self.entered
             .store(false, std::sync::atomic::Ordering::Release);
         self.entered
@@ -318,7 +282,6 @@ impl WriterGate {
         }
         loop {
             if self.released.load(std::sync::atomic::Ordering::Acquire) {
-                // Reset for the next item so the gate can pause again.
                 self.released
                     .store(false, std::sync::atomic::Ordering::Release);
                 return;
@@ -341,12 +304,6 @@ impl WriterGate {
         }
     }
 
-    /// Pre-recv gate: pause the writer before it attempts to receive from
-    /// any outbound channel. This lets a test fill the bounded mpsc queue
-    /// while the writer is blocked, so a subsequent `try_send` observes
-    /// `Full` deterministically. The gate uses the same `entered`/`released`
-    /// flags as the post-recv gate; a single `WriterGate` can serve both
-    /// purposes if the test calls `wait_until_entered` to synchronize.
     pub(crate) async fn wait_pre_recv(
         &self,
         cancellation: &CancellationToken,
@@ -393,9 +350,6 @@ impl Default for WriterGate {
     }
 }
 
-/// Connection-local lifecycle observer. Tests clone this `Arc` so they
-/// can read counters after the connection ends. Only the production code
-/// populates these fields.
 #[derive(Debug, Default)]
 pub struct TransportLifecycleObserver {
     connection_id: std::sync::Mutex<Option<String>>,
@@ -403,33 +357,14 @@ pub struct TransportLifecycleObserver {
     pub filler_enqueued: std::sync::atomic::AtomicUsize,
     pub fill_full_observed: std::sync::atomic::AtomicBool,
     pub final_send_result: std::sync::Mutex<Option<Result<(), CriticalSendFailure>>>,
-    /// Every recorded `critical_send` / `staged_critical_send` final
-    /// result. Saturation tests inspect this vector to assert that the
-    /// saturated path returned `Err(Timeout)` somewhere in the
-    /// connection's lifetime.
     pub send_result_history: std::sync::Mutex<Vec<Result<(), CriticalSendFailure>>>,
     pub writer_gates_reached: std::sync::atomic::AtomicUsize,
-    /// A clone of the connection's outbound mpsc sender. The upgrade
-    /// function stores this when an observer is configured so saturation
-    /// tests can deterministically fill the queue from outside the recv
-    /// task.
     pub outbound_sender: tokio::sync::Mutex<Option<WsSender>>,
-    /// Operation-correlated critical-send observations. Each
-    /// `staged_critical_send` / `critical_send` call records one entry
-    /// describing the precise precondition, stage timing, and final typed
-    /// result for the operation that triggered it. Entries are
-    /// connection-local and remain payload-free.
     pub critical_send_observations: std::sync::Mutex<Vec<CriticalSendObservation>>,
-    /// The daemon-issued subscription id observed at the staged boundary.
-    /// This is test evidence only; production cleanup still derives
-    /// ownership from the connection id and connection-local state.
     staged_subscription_id:
         std::sync::Mutex<Option<crate::protocol::projection::replay::ProjectionSubscriptionId>>,
 }
 
-/// One observation per `critical_send` / `staged_critical_send` call. Used
-/// by evidence-correctness fixtures to attribute a timeout to the exact
-/// production operation that produced it.
 #[derive(Debug, Clone)]
 pub struct CriticalSendObservation {
     pub operation_id: u64,
@@ -502,10 +437,6 @@ impl TransportLifecycleObserver {
         }
     }
 
-    /// Snapshot of every recorded critical-send observation, oldest first.
-    /// Tests use this to assert that the saturated path produced a
-    /// `Timeout` observation with `queue_full_before_send = true` and
-    /// `enqueue_completed = false`.
     pub fn critical_send_observations(&self) -> Vec<CriticalSendObservation> {
         self.critical_send_observations
             .lock()
@@ -541,9 +472,6 @@ impl TransportLifecycleObserver {
         self.final_send_result.lock().ok().and_then(|guard| *guard)
     }
 
-    /// Snapshot of every recorded critical-send result. Tests use this to
-    /// assert that a saturated path produced `Err(Timeout)` somewhere in
-    /// the connection's lifetime.
     pub fn send_result_history(&self) -> Vec<Result<(), CriticalSendFailure>> {
         self.send_result_history
             .lock()
@@ -557,10 +485,6 @@ impl TransportLifecycleObserver {
     }
 }
 
-/// Fill the given outbound channel to capacity using the real
-/// `queue_message` helper and record the fill observation in `observer`.
-/// Returns the number of filler items successfully enqueued before the
-/// channel reports `Full`.
 #[allow(dead_code)]
 pub(crate) async fn fill_outbound_queue_to_capacity(
     tx: &WsSender,
@@ -600,12 +524,7 @@ impl ConnectionTaskKind {
     }
 }
 
-/// Own the connection-scoped WebSocket tasks. Core connections retain a
-/// writer, receive, and raw-event task; TUI connections additionally retain a
-/// socket reader and ordered request handler. The first task to finish selects
-/// connection teardown; the completed handle is consumed by that select and
-/// remaining handles are explicitly aborted and awaited before transport
-/// state is cleaned up.
+/// Own connection tasks; the first exit triggers abort-and-join cleanup before transport state is released.
 pub struct ConnectionTaskSet {
     send: Option<JoinHandle<()>>,
     receive: Option<JoinHandle<()>>,
@@ -614,12 +533,6 @@ pub struct ConnectionTaskSet {
     probe: Option<Arc<ConnectionTaskProbe>>,
 }
 
-/// Choose the probe that the connection-task set should use, using a
-/// per-connection factory when present and falling back to the legacy
-/// aggregate probe otherwise. Returns the probe (if any) and a fresh
-/// per-connection probe to increment the cleanup counter on exit (also if
-/// any). The helper exists so `upgrade_core_ws` and `upgrade_tui` agree on
-/// the resolution policy.
 fn resolve_connection_probe(
     factory: Option<&crate::server::state::ConnectionProbeFactory>,
     aggregate: Option<&Arc<ConnectionTaskProbe>>,
@@ -691,11 +604,6 @@ impl ConnectionTaskSet {
         }
     }
 
-    /// Construct a task set where the selected task panics first. Used by
-    /// unit tests and integration tests that exercise the
-    /// panic-classification branch of `join_after_first_exit`. The
-    /// `_for_test` suffix marks this as a test-only public API surface
-    /// not used by production code paths.
     pub fn with_panic_first_for_test(panicking: ConnectionTaskKind) -> Self {
         let panic_task = tokio::spawn(async { panic!("intentional panic for first-exit test") });
         let pending = || tokio::spawn(async { std::future::pending::<()>().await });
@@ -712,12 +620,6 @@ impl ConnectionTaskSet {
         Self::new(send, receive, raw_event)
     }
 
-    /// Test-only mirror of `join_after_first_exit` that returns the
-    /// selected kind and whether the result was a panic instead of a
-    /// clean exit or cancellation. Performs the same `tokio::select!` +
-    /// panic classification as the production path without touching the
-    /// cancel/abort side effects. The `_for_test` suffix marks this as a
-    /// test-only public API surface.
     pub async fn first_exit_classification_for_test(&mut self) -> (ConnectionTaskKind, bool) {
         let (first_kind, first_result) = if let Some(request_handler) =
             self.request_handler.as_mut()
@@ -808,8 +710,6 @@ impl ConnectionTaskSet {
             Err(ref error) if !error.is_cancelled()
         );
 
-        // The selected JoinHandle has already been awaited by the select. Drop
-        // the completed handle without polling it a second time.
         match first_kind {
             ConnectionTaskKind::Send => {
                 drop(self.send.take());
@@ -841,8 +741,6 @@ impl ConnectionTaskSet {
             }
         }
         if let Some(p) = &self.probe {
-            // CAS-style first-write wins; later tasks do not overwrite the
-            // recorded first-task kind.
             let _ = p.first_task_kind.compare_exchange(
                 FIRST_TASK_KIND_NONE,
                 first_task_kind_to_i64(first_kind),
@@ -879,12 +777,6 @@ impl ConnectionTaskSet {
             .await;
     }
 
-    /// Test-only public wrapper around the production teardown
-    /// [`Self::join_after_first_exit`]. evidence-correctness tests
-    /// require every task-owner case to exercise the production cancel +
-    /// abort + await path. The wrapper has no behavior of its own: it
-    /// forwards the `cancellation` token and connection id and returns
-    /// the same final state as the production upgrade path.
     pub async fn production_teardown_for_test(
         &mut self,
         cancellation: &CancellationToken,
@@ -953,8 +845,6 @@ fn fire_connection_cancel(
     probe: Option<&Arc<ConnectionTaskProbe>>,
 ) {
     if let Some(probe) = probe {
-        // Mark the once-only diagnostic counter; cancellation itself is
-        // idempotent and always applied.
         let _ = probe.connection_cancel_fired.fetch_update(
             std::sync::atomic::Ordering::AcqRel,
             std::sync::atomic::Ordering::Acquire,
@@ -983,9 +873,6 @@ async fn critical_send<T: serde::Serialize>(
     .await
 }
 
-/// Variant of `critical_send` that records its final result on an optional
-/// connection-local observer. Used by saturation tests to assert that the
-/// production sender returned `Err(Timeout)` while the queue was full.
 async fn critical_send_observed<T: serde::Serialize>(
     tx: &WsSender,
     value: &T,
@@ -1093,12 +980,6 @@ async fn staged_critical_send<T: serde::Serialize>(
     .await
 }
 
-/// Variant of `staged_critical_send` that records an operation-correlated
-/// observation on `observer`. The observation captures the queue-full
-/// precondition, whether `tx.send` returned before the bounded timeout,
-/// whether the receipt wait began, and the final
-/// [`CriticalSendFailure`]. Tests assert against these fields rather than
-/// against the operation-correlated observation fields.
 async fn staged_critical_send_observed<T: serde::Serialize>(
     tx: &WsSender,
     value: &T,
@@ -1199,8 +1080,6 @@ async fn staged_critical_send_canonical<T: serde::Serialize>(
     result
 }
 
-/// Allocate a connection-local operation id. Tests use this to attribute
-/// observations back to the operation that produced them.
 fn next_operation_id() -> u64 {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -1294,11 +1173,7 @@ async fn stop_owned_projection_subscription(
     removed
 }
 
-/// Release a daemon-side TUI subscription owned by this connection. Normal
-/// requests still go through `handle_request_for_client`; teardown is a
-/// trusted connection-owner path and uses the replay service directly so a
-/// cancelled handler cannot strand the daemon record behind a failed response
-/// or a missing client-registry entry.
+/// Unsubscribe through the connection-owner path so cancellation cannot strand daemon state.
 async fn unsubscribe_tui_daemon_subscription(
     daemon: &Arc<crate::core::daemon::CoreDaemon>,
     subscription_id: &crate::protocol::projection::replay::ProjectionSubscriptionId,
@@ -1397,8 +1272,7 @@ pub(crate) async fn validate_ws_auth(
         .and_then(|v| v.strip_prefix("Bearer ").map(|t| t.to_string()));
 
     let Some(presented) = client_token.as_deref() else {
-        // Fail closed: with auth enabled and no token configured there
-        // is no way to distinguish callers, so refuse the upgrade.
+        // Fail closed when authentication is enabled without a configured token.
         let expected = crate::server::middleware::auth::resolve_expected_token(config);
         if expected.is_none() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -1416,9 +1290,7 @@ pub async fn handle_ws(
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
     auth: WebSocketAuth,
 ) -> impl axum::response::IntoResponse {
-    // Provisional connection identity for principal binding. The upgrade
-    // task owns this id for its lifetime; the principal is immutable for
-    // the connection and is registered in `ClientRegistry` on upgrade.
+    // Bind the transport principal to an immutable connection identity.
     let connection_id = format!("ws-{}", uuid::Uuid::new_v4());
     let principal = match validate_ws_auth(&auth, &state.config, &state.pool, &connection_id).await
     {
@@ -1527,14 +1399,7 @@ async fn upgrade_ws(
     info!("WebSocket connection closed");
 }
 
-/// Legacy JSON-RPC handler for /ws endpoint.
-/// Delegates to CoreDaemon when available, falls back to direct DB access.
-///
-/// Convergence: `/ws` is LocalOwner-only compatibility. It carries no
-/// projection authority and has no per-project scope, so team principals
-/// fail closed here and must use `/core` (which enforces the canonical
-/// daemon gate). LocalOwner broad policy still passes through the
-/// canonical authorization service.
+/// LocalOwner-only compatibility RPC; team principals must use `/core` for scoped authorization.
 async fn handle_rpc_request(
     req: &RpcRequest,
     state: &crate::server::state::ServerState,
@@ -1549,7 +1414,6 @@ async fn handle_rpc_request(
         );
     }
 
-    // Delegate to CoreDaemon when available
     if let Some(ref daemon) = state.daemon {
         let core_request = match req.method.as_str() {
             "sessions.list" => {
@@ -1601,7 +1465,6 @@ async fn handle_rpc_request(
                 }
             }
             "providers.list" | "tools.list" => {
-                // These don't map to CoreRequest; handle directly via daemon's DB pool
                 return handle_rpc_direct(req, state, principal).await;
             }
             _ => {
@@ -1614,7 +1477,6 @@ async fn handle_rpc_request(
 
         match daemon.handle_request(envelope).await {
             Ok(response) => {
-                // Convert CoreResponse back to RpcResponse JSON
                 let result = match response {
                     crate::protocol::core::CoreResponse::SessionList { sessions } => {
                         let data: Vec<_> = sessions
@@ -1662,24 +1524,17 @@ async fn handle_rpc_request(
                 }
             }
             Err(e) => {
-                // Mirror the REST surface (`AxumAppError`): log full
-                // details server-side and send only a canonical reason so
-                // internal paths, DB errors, or provider URLs are not
-                // disclosed to the client.
+                // Log internal details server-side; return only a canonical reason to the client.
                 tracing::error!(error = ?e, "ws rpc daemon request failed");
                 rpc_error(req, -32000, "Internal server error")
             }
         }
     } else {
-        // Legacy direct DB access (deprecated)
         handle_rpc_direct(req, state, principal).await
     }
 }
 
-/// Legacy direct DB access handler. Used as fallback when no CoreDaemon is available,
-/// or for methods not yet routed through CoreDaemon (providers.list, tools.list).
-///
-/// Same LocalOwner-only disposition as `handle_rpc_request`.
+/// LocalOwner-only fallback for RPC methods not routed through CoreDaemon.
 async fn handle_rpc_direct(
     req: &RpcRequest,
     state: &crate::server::state::ServerState,
@@ -1898,9 +1753,7 @@ async fn upgrade_tui(
     if let Some(observer) = &transport_observer {
         observer.record_connection_id(connection_id.clone());
     }
-    // Bind the transport-derived principal to this connection. The binding
-    // is immutable for the connection lifetime and is never derived from a
-    // request payload.
+    // Keep the transport-derived principal immutable and independent of request payloads.
     let bound_principal = principal_template.for_connection(connection_id.clone());
     if let Some(ref daemon) = state.daemon {
         daemon.clients.register_with_principal(
@@ -2259,11 +2112,9 @@ struct TuiSessionState {
     session_id: Option<String>,
     model: Option<String>,
     rate_limit_key: String,
-    /// Generation of the normalized `SessionInfo` route. Identical routes do
-    /// not advance it; model-only changes do not invalidate queued raw data.
+    /// Changes only when the normalized session route changes.
     raw_route_generation: u64,
-    /// Serializes route/mode commits with the writer's final raw-delivery
-    /// check. The session-state lock itself is never held over socket I/O.
+    /// Serializes route/mode commits with final delivery checks; never held over socket I/O.
     raw_delivery_gate: Arc<tokio::sync::Mutex<()>>,
     projection: Arc<tokio::sync::Mutex<ProjectionConnectionState>>,
 }
@@ -2311,9 +2162,7 @@ async fn update_tui_session_info(
     id: String,
     model: String,
 ) {
-    // Global lock order: `raw_delivery_gate` before `TuiSessionState`.
-    // Never hold `state` while acquiring the gate: clone the gate Arc,
-    // drop the state guard, then lock gate, then re-lock state.
+    // Lock order is gate then state; do not hold state while acquiring the gate.
     let raw_delivery_gate = {
         let session = state.lock().await;
         session.raw_delivery_gate.clone()
@@ -2322,8 +2171,6 @@ async fn update_tui_session_info(
     let mut state_guard = state.lock().await;
     let normalized_session_id = normalize_tui_session_id(id);
     if state_guard.session_id != normalized_session_id {
-        // Saturate rather than panic: the generation only needs to be
-        // monotonically increasing per connection, not wrap-free.
         state_guard.raw_route_generation = state_guard.raw_route_generation.saturating_add(1);
     }
     state_guard.rate_limit_key = normalized_session_id
@@ -2392,15 +2239,11 @@ where
             ws_tx.send(message).await
         }
         OutboundRoute::Raw { generation } => {
-            // Global lock order: gate before state (see update_tui_session_info).
             let raw_delivery_gate = {
                 let session = session_state.lock().await;
                 session.raw_delivery_gate.clone()
             };
-            // This gate is deliberately separate from the session-state lock:
-            // it linearizes a route/mode commit against the final check while
-            // allowing the WebSocket send itself to proceed without holding
-            // state.
+            // The separate gate linearizes route changes with final delivery without holding state during socket I/O.
             let _raw_delivery_guard = raw_delivery_gate.lock().await;
             let projection = {
                 let session = session_state.lock().await;
@@ -2525,8 +2368,7 @@ async fn handle_tui_message_with_observer(
             }
         }
         TuiMessage::Resume { from_event_seq } => {
-            // Clone the projection Arc under the state lock and release
-            // before locking projection; never nest the two locks.
+            // Release the state lock before acquiring projection; never nest them.
             let projection = state.lock().await.projection.clone();
             if projection.lock().await.mode() == ProjectionConnectionMode::ProjectionPrimary {
                 let diagnostic = TuiMessage::ProjectionCompatibilityDiagnostic {
@@ -2594,11 +2436,7 @@ async fn handle_tui_message_with_observer(
             let id = id.clone();
             tokio::spawn(async move {
                 let result = std::panic::AssertUnwindSafe(async move {
-                    // Registry entries are session-scoped; the TUI echoes
-                    // back the prefixed protocol ID
-                    // (`perm:<session_id>:<turn_id>:<perm_id>`), so split
-                    // it and respond scoped. An unscoped `respond` would
-                    // silently fail against every real registration.
+                    // Parse the echoed session-qualified ID; unscoped responses miss registered permissions.
                     match super::perm_ids::parse_scoped_pending_id(&id) {
                         Some((session_id, perm_id)) => {
                             crate::bus::PermissionRegistry::respond_scoped(
@@ -2622,13 +2460,10 @@ async fn handle_tui_message_with_observer(
             let answers_value = answers.clone();
             tokio::spawn(async move {
                 let result = std::panic::AssertUnwindSafe(async move {
-                    // Normalize answers to consistent JSON string format
                     let answers_json = match serde_json::to_string(&answers_value) {
                         Ok(json) => json,
                         Err(_) => return,
                     };
-                    // Session-scoped lookup, mirroring the
-                    // permission path above.
                     if let Some((session_id, question_id)) =
                         super::perm_ids::parse_scoped_pending_id(&id)
                     {
@@ -2651,8 +2486,7 @@ async fn handle_tui_message_with_observer(
         }
         TuiMessage::RequestSnapshot { reason } => {
             tracing::info!("RequestSnapshot from client: reason={:?}", reason);
-            // Clone the projection Arc under the state lock and release
-            // before locking projection; never nest the two locks.
+            // Release the state lock before acquiring projection; never nest them.
             let projection = state.lock().await.projection.clone();
             if projection.lock().await.mode() == ProjectionConnectionMode::ProjectionPrimary {
                 return Ok(());
@@ -2783,10 +2617,6 @@ async fn handle_tui_message_with_observer(
     result
 }
 
-/// Handle `ProjectionCapabilities` from a remote TUI client. The
-/// server negotiates against its own capabilities and replies with a
-/// `ProjectionCapabilitiesAck` carrying the negotiated version (or a
-/// rejection reason).
 async fn handle_projection_capabilities(
     client_caps: crate::protocol::projection::caps::ProjectionCapabilities,
     state: &Arc<tokio::sync::Mutex<TuiSessionState>>,
@@ -2868,21 +2698,7 @@ async fn handle_projection_capabilities(
     Ok(())
 }
 
-/// Fold a snapshot bundle into the single session snapshot a session-scoped
-/// WebSocket subscriber may observe.
-///
-/// A project-scoped diagnostics bundle is not a session snapshot. This surface
-/// is a session subscription, so the correct answer is the empty session
-/// snapshot — the same answer the `BoundedSessionList` arm gives when it holds
-/// no sessions, and the same rule the headless consumer states when it refuses
-/// to fold this bundle in (`ProjectionConsumer::single_snapshot`). Diagnostics
-/// carry source content and are gated at `file.read`, so adopting them here
-/// would be a disclosure, not a convenience.
-///
-/// The `LspDiagnostics` arm should be unreachable in practice: the daemon builds
-/// that bundle only in the `LspDiagnosticsSubscribe` response and routes the
-/// event to `ProjectionStreamKind::Project` only. It is handled explicitly
-/// rather than with a catch-all so the rule is enforced rather than assumed.
+/// Project-scoped diagnostics contain file content gated by `file.read`; a session fold must not adopt them.
 fn fold_session_snapshot_bundle(
     bundle: crate::protocol::projection::replay::ProjectionSnapshotBundle,
     descriptor: &crate::protocol::projection::replay::ProjectionStreamDescriptor,
@@ -2906,9 +2722,6 @@ fn fold_session_snapshot_bundle(
     }
 }
 
-/// Handle a projection subscribe request over the WebSocket: register the
-/// subscription, send the opening snapshot, and stream any live projection
-/// envelopes back over the WebSocket.
 async fn handle_projection_subscribe(
     request: crate::protocol::projection::replay::ProjectionSubscriptionRequest,
     state: &Arc<tokio::sync::Mutex<TuiSessionState>>,
@@ -3214,8 +3027,6 @@ async fn require_projection_primary(
     }
 }
 
-// This adapter mirrors the protocol's projection/control channels, so keeping
-// the arguments explicit makes ownership and cancellation boundaries visible.
 #[allow(clippy::too_many_arguments)]
 async fn install_tui_projection_receiver(
     daemon: &Arc<crate::core::daemon::CoreDaemon>,
@@ -3363,8 +3174,6 @@ async fn rollback_tui_projection_subscription(
     unsubscribe_tui_daemon_subscription(daemon, subscription_id, client_id).await;
 }
 
-// This adapter mirrors the protocol's projection/control channels, so keeping
-// the arguments explicit makes ownership and cancellation boundaries visible.
 #[allow(clippy::too_many_arguments)]
 async fn emit_tui_projection_response(
     daemon: &Arc<crate::core::daemon::CoreDaemon>,
@@ -3485,9 +3294,6 @@ async fn emit_tui_projection_response(
     }
 }
 
-/// Handle `ProjectionAck` from a remote TUI client. The server
-/// forwards the acknowledgement to the daemon so the durable replay
-/// store can advance the subscription's last-acked cursor.
 async fn handle_projection_ack(
     ack: crate::protocol::projection::replay::ProjectionAck,
     state: &Arc<tokio::sync::Mutex<TuiSessionState>>,
@@ -3857,8 +3663,7 @@ async fn handle_projection_artifact_read(
         return Ok(());
     }
     let projection = state.lock().await.projection.clone();
-    // Single lock acquisition for the check-then-claim pair so the
-    // ownership check and artifact-read claim are evaluated atomically.
+    // Check ownership and claim the artifact read atomically.
     let admitted = {
         let mut projection_state = projection.lock().await;
         projection_state.owns_project(&project_id) && projection_state.try_begin_artifact_read()
@@ -3932,9 +3737,7 @@ async fn event_matches_filters(
 fn convert_core_event_to_tui(event: crate::protocol::core::CoreEvent) -> Option<TuiMessage> {
     use crate::protocol::core::CoreEvent;
     match event {
-        // Projection-private events are delivered only by the owned
-        // per-subscription receiver forwarder. They never enter the raw
-        // daemon-wide compatibility broadcast.
+        // Projection-private events never enter the raw compatibility broadcast.
         CoreEvent::ProjectionStreamEvent { .. } => None,
         CoreEvent::TurnTextDelta { delta, .. } => Some(TuiMessage::TextDelta { delta }),
         CoreEvent::ToolStarted {
@@ -4457,9 +4260,7 @@ async fn handle_core_frame(
                 });
                 return responses;
             }
-            // The daemon-owned scratch tree is local-owner state. A
-            // remote client is authenticated to the server, not to this
-            // machine's owner, so it never reaches these operations.
+            // Scratch state belongs to the local owner, not a remote server client.
             if envelope.payload.is_local_only() {
                 responses.push(CoreFrame::Response {
                     request_id,
@@ -4471,8 +4272,7 @@ async fn handle_core_frame(
                 });
                 return responses;
             }
-            // One lock acquisition covers the scope check, artifact-read
-            // claim, and mode read so they are evaluated atomically.
+            // Check scope, claim artifact access, and read mode atomically.
             let (projection_scope_owned, artifact_read_started, projection_mode) = {
                 let mut projection_state = projection.lock().await;
                 let scope_owned = match &envelope.payload {
@@ -5776,10 +5576,6 @@ mod tests {
 
         let folded = super::fold_session_snapshot_bundle(bundle, &session_descriptor());
 
-        // The strong, falsifiable claim: a project-scoped bundle folds to
-        // exactly what an empty session-scoped bundle folds to for the same
-        // descriptor. If this arm ever synthesized or adopted anything, the two
-        // values would diverge.
         let empty_session_fold = super::fold_session_snapshot_bundle(
             ProjectionSnapshotBundle::BoundedSessionList {
                 sessions: Vec::new(),
@@ -5793,8 +5589,6 @@ mod tests {
              snapshot as an empty session list"
         );
 
-        // And the concrete shape, so a regression is legible rather than just
-        // a mismatch against another fold.
         assert_eq!(folded.event_seq, 0, "not the empty session snapshot");
         assert_eq!(folded.primary_session_id, "session-1");
         assert_eq!(folded.project_id, "project-1");

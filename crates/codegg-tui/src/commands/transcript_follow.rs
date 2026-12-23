@@ -130,9 +130,9 @@ fn is_terminal_status(status: &str) -> bool {
 /// stays the run inspector it was. Nothing is ever joined by display name
 /// or by a numeric task id.
 ///
-/// A cache whose run id no longer matches the row is **replaced**: a run
-/// that was replaced under the same tab id is a different conversation, and
-/// keeping the old rows under the new run's name would be a lie.
+/// A cache with a different run id is **replaced**: a run replaced under the
+/// same tab id is a different conversation, and keeping the old rows under the
+/// new run's name would be a lie.
 pub(crate) fn ensure_cache(app: &mut App, tab_id: &SubagentTabId) -> bool {
     let Some(run_id) = app
         .ui_state
@@ -1564,7 +1564,7 @@ mod tests {
         let _focused_page = rx.recv().await.expect("a page read is issued");
 
         // The background tab's page lands. The store still holds rows for
-        // it, but the tab is no longer the focused one.
+        // it, but the tab is unfocused.
         crate::runtime::command_dispatch::dispatch_tui_command(&mut app, background_page).await;
 
         let background = app

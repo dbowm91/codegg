@@ -145,8 +145,7 @@ mod tests {
 
     #[test]
     fn the_cadence_is_faster_than_one_frame_per_second() {
-        // The regression this module exists to prevent: a frame table indexed
-        // by whole seconds makes a ten-frame rotation take ten seconds.
+        // Keep the frame interval below one second so the spinner stays active.
         let interval_ms = SPINNER_FRAME_INTERVAL.as_millis();
         assert!(
             interval_ms < 1000,

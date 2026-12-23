@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn tui_test_custom_rejects_semicolon_suffix() {
-        // Bypass regression: TUI /test custom must use the strict validator.
+        // The custom command must use the strict validator.
         assert!(build_test_request("custom", "cargo test; rm -rf /", "/tmp".into()).is_err());
     }
 

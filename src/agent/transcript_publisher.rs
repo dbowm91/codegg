@@ -1,52 +1,10 @@
-//! The post-commit publication of a delegated run's transcript advance.
+//! Post-commit, body-free advisory publication for delegated transcript advances.
 //!
-//! A delegated run's recorded transcript is the durable truth. This module
-//! publishes the **advisory** that says it grew, and it is deliberately the
-//! smallest thing that can carry that fact:
-//!
-//! - **Body-free.** The advisory carries the run id, the committed
-//!   high-water ordinal, and whether the run's own recording stopped. It
-//!   carries no text, no tool arguments, no provider reasoning and no
-//!   credentials: a client that wants the conversation asks for the
-//!   authorized page, and the hint never stands in for it.
-//! - **Post-commit.** The capture sink calls the publisher only after the
-//!   store's append has returned, so a hint can never claim a row the
-//!   store does not hold, and the write transaction is never held across
-//!   the publication.
-//! - **Coalesced.** A run that appends in a tight loop does not produce one
-//!   advisory per row. Appends collapse under a bounded row cap and a
-//!   bounded interval, and a run's recording-stopped state publishes
-//!   immediately because it is that run's last word.
-//! - **Injected, never global.** The delegated child's runtime holds an
-//!   `Arc<dyn TranscriptAdvancePublisher>`: there is no process-wide
-//!   registry, no TUI dependency, and no direct call into the projection
-//!   replay handle. The publisher reaches the daemon's canonical
-//!   [`EventLog`], which is the only producer.
-//!
-//! ## The quiet-run bound
-//!
-//! Coalescing has a cost the append-time policy cannot pay: a run that
-//! commits one to seven rows and then goes quiet — a child blocked inside a
-//! tool — has those rows coalesced away with nothing to release them. The
-//! advisory would wait for the *next* append, the recording-stopped state
-//! or the run's completion, and a follower that already read the run's
-//! first high-water has no reason to read again.
-//!
-//! So the coalescer owns **one** flush worker. It is the publisher's single
-//! timer: it waits for the earliest deadline at which a coalesced advance
-//! becomes due, publishes what is due, and waits again. A quiet run's
-//! committed watermark therefore reaches its subscribers within
-//! [`ADVANCE_INTERVAL`] of the run's last published advisory, with no
-//! further append and no run completion.
-//!
-//! The worker is deliberately small and bounded: it is **one** task per
-//! publisher, started once and never per append; it holds **no** state of
-//! its own, because the coalescing map is the state and the task ends when
-//! the publisher is dropped; it never holds the coalescing lock across an
-//! `await`; and it publishes only the highest committed ordinal, never one
-//! below the watermark already published for that run.
-//!
-//! `architecture/projection.md` owns the advisory's contract end to end.
+//! Appends coalesce by row cap and interval; recording-stopped publishes immediately.
+//! One flush worker bounds quiet-run visibility without another append or completion.
+//! Published ordinals are monotonic, and coalescing locks are released before publication.
+//! The injected sink uses the daemon `EventLog`; authorized transcript reads remain truth.
+//! See `architecture/projection.md`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,92 +18,50 @@ use tokio::sync::watch;
 use crate::core::event_log::EventLog;
 use crate::protocol::core::CoreEvent;
 
-/// The row cap under which one run's appends collapse into one advisory.
-///
-/// Eight rows is small enough that a client following a live child sees
-/// progress promptly and large enough that a chatty child does not produce
-/// one event per message.
+/// Row threshold for per-run advisory coalescing.
 pub const ADVANCE_ROW_CAP: i64 = 8;
 
-/// The interval under which one run's appends collapse into one advisory.
-///
-/// This is also the **quiet-run bound**: a committed row that no further
-/// append follows is published within one interval of the run's last
-/// published advisory, because the coalescer's flush worker publishes it
-/// when the interval elapses.
+/// Coalescing interval and upper bound for quiet-run advisory publication.
 pub const ADVANCE_INTERVAL: Duration = Duration::from_millis(500);
 
-/// The most runs the coalescer tracks at once.
-///
-/// The tracked map holds one entry per run the daemon has published for. A
-/// long-lived daemon would otherwise accumulate an entry per delegated run
-/// for as long as it lived, so the map is capped and the oldest tracked run
-/// is dropped when the cap is reached. A dropped run's advisory is lost,
-/// and a lost advisory is recoverable by a cursor read: the durable store
-/// remains the truth.
+/// Maximum tracked run states; evicted hints are recoverable by durable cursor reads.
 pub const MAX_TRACKED_RUNS: usize = 256;
 
-/// The body-free advisory that a delegated run's recorded transcript
-/// advanced.
+/// Body-free hint that a delegated run's durable transcript advanced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptAdvance {
-    /// The run whose transcript advanced.
     pub run_id: String,
-    /// The run's committed high-water ordinal.
-    ///
-    /// This is the store's own ordinal, so it is monotonic per run even
-    /// when two children write concurrently.
+    /// Monotonic committed ordinal from the durable run store.
     pub ordinal: i64,
-    /// The run's recording stopped at the store's per-run bound, so the
-    /// recorded transcript is itself incomplete and will not grow.
+    /// True when the durable per-run recording limit stopped further writes.
     pub recording_stopped: bool,
 }
 
-/// The constrained, typed handle the delegated child's runtime holds.
-///
-/// It is injected into the child's runtime; it is not a global singleton,
-/// and it exposes no way to publish an arbitrary event.
+/// Injected handle that publishes transcript-advance hints only.
 #[async_trait::async_trait]
-// Stable >=1.99 flags the #[must_use] injected by the async-trait expansion
-// (the desugared future is already must_use). Suppressed at the macro site;
-// no behavior change.
+// async-trait futures are must_use on Stable >=1.99; suppress its duplicate at the macro site.
 #[allow(clippy::double_must_use)]
 pub trait TranscriptAdvancePublisher: Send + Sync {
-    /// Note that the run's committed transcript advanced.
-    ///
-    /// The call never fails the delegated work: the durable store is the
-    /// truth, and a lost advisory is recovered by a page read.
+    /// Best-effort hint; durable transcript reads remain authoritative.
     async fn publish_advance(&self, advance: TranscriptAdvance);
 
-    /// Publish whatever is still coalesced for a run.
-    ///
-    /// Called when the delegated run finishes, so the run's final
-    /// watermark is not left waiting for an append that will never come.
+    /// Flush the run's final coalesced watermark at completion.
     async fn flush(&self, run_id: &str);
 }
 
-/// Where a coalesced advisory is published.
+/// Destination for coalesced transcript hints.
 #[async_trait::async_trait]
-// Stable >=1.99 flags the #[must_use] injected by the async-trait expansion
-// (the desugared future is already must_use). Suppressed at the macro site;
-// no behavior change.
+// async-trait futures are must_use on Stable >=1.99; suppress its duplicate at the macro site.
 #[allow(clippy::double_must_use)]
 pub trait TranscriptAdvanceSink: Send + Sync {
-    /// Publish one advisory.
     async fn publish(&self, advance: &TranscriptAdvance);
 }
 
-/// The clock the coalescer reads.
-///
-/// The production clock is the system clock. Injecting it keeps the
-/// *policy* — when a coalesced advance is due — decidable without a wall
-/// clock, so the quiet-run bound is asserted rather than measured.
+/// Clock injection keeps coalescing deadlines deterministic in tests.
 trait AdvanceClock: Send + Sync {
-    /// The current instant.
     fn now(&self) -> Instant;
 }
 
-/// The system clock.
 struct SystemClock;
 
 impl AdvanceClock for SystemClock {
@@ -154,30 +70,18 @@ impl AdvanceClock for SystemClock {
     }
 }
 
-/// The per-run coalescing state.
 #[derive(Debug, Default)]
 struct RunState {
-    /// The ordinal of the last advisory published for this run.
     last_published_ordinal: Option<i64>,
-    /// The highest ordinal seen since the last published advisory.
-    ///
-    /// `None` means "nothing pending". The distinction from `Some(0)`
-    /// matters: a run's first row has ordinal zero, and a sentinel zero
-    /// would make a pending first row indistinguishable from an empty
-    /// pending set.
+    /// Highest committed ordinal pending publication; `None` differs from ordinal zero.
     pending_ordinal: Option<i64>,
-    /// Whether the run's recording stopped since the last published
-    /// advisory.
+    /// A stopped recording forces immediate publication.
     pending_recording_stopped: bool,
-    /// When the last advisory was published for this run.
     last_published_at: Option<Instant>,
 }
 
 impl RunState {
-    /// The instant at which this run's coalesced advance becomes due.
-    ///
-    /// `None` means the run holds nothing pending, so it has no deadline
-    /// and the flush worker does not wait for it.
+    /// No deadline when nothing is pending; otherwise the next worker wake time.
     fn deadline(&self, interval: Duration, now: Instant) -> Option<Instant> {
         self.pending_ordinal?;
         Some(match self.last_published_at {
@@ -186,7 +90,6 @@ impl RunState {
         })
     }
 
-    /// Whether this run's coalesced advance is due at `now`.
     fn is_due(&self, now: Instant, interval: Duration) -> bool {
         if self.pending_ordinal.is_none() {
             return false;
@@ -197,12 +100,7 @@ impl RunState {
         }
     }
 
-    /// Whether the pending advance carries anything the last published
-    /// advisory did not.
-    ///
-    /// An out-of-order advisory carries nothing new: the canonical storage
-    /// ordinal already published for this run is at least as high. Such a
-    /// pending advance is dropped rather than published a second time.
+    /// Reject out-of-order pending advances whose ordinal is already published.
     fn has_something_new(&self) -> bool {
         if self.pending_recording_stopped {
             return true;
@@ -215,21 +113,14 @@ impl RunState {
     }
 }
 
-/// The coalescer's tracked state.
 #[derive(Debug, Default)]
 struct CoalescerState {
-    /// The tracked runs, by run id.
     runs: HashMap<String, RunState>,
-    /// The tracked run ids, oldest first.
     order: VecDeque<String>,
 }
 
 impl CoalescerState {
-    /// The state for `run_id`, tracking the run when it is new.
-    ///
-    /// Tracking is capped: the oldest tracked run is dropped once the map
-    /// holds [`MAX_TRACKED_RUNS`] runs, so the map cannot grow with the
-    /// daemon's lifetime.
+    /// Track runs with a bounded oldest-entry eviction policy.
     fn entry(&mut self, run_id: &str) -> &mut RunState {
         if !self.runs.contains_key(run_id) {
             self.order.push_back(run_id.to_string());
@@ -243,7 +134,6 @@ impl CoalescerState {
         self.runs.entry(run_id.to_string()).or_default()
     }
 
-    /// The earliest deadline at which a coalesced advance becomes due.
     fn earliest_deadline(&self, interval: Duration, now: Instant) -> Option<Instant> {
         self.runs
             .values()
@@ -251,11 +141,7 @@ impl CoalescerState {
             .min()
     }
 
-    /// Take the pending advances that are due at `now`.
-    ///
-    /// The caller publishes what this returns **outside** the lock: a slow
-    /// subscriber must not hold the coalescing state, and the state must
-    /// not be held across an await.
+    /// Remove due advances; publish them after releasing the coalescing lock.
     fn take_due(&mut self, now: Instant, interval: Duration) -> Vec<TranscriptAdvance> {
         let mut due = Vec::new();
         for (run_id, state) in self.runs.iter_mut() {
@@ -288,20 +174,7 @@ impl CoalescerState {
     }
 }
 
-/// Whether the coalesced state should publish now.
-///
-/// The rule is deliberately small and deterministic:
-///
-/// - the **first** advisory for a run publishes immediately, so an
-///   in-flight entry is signalled promptly;
-/// - an advisory publishes once the run has committed
-///   [`ADVANCE_ROW_CAP`] rows beyond the last published one;
-/// - an advisory publishes once [`ADVANCE_INTERVAL`] has elapsed since
-///   the last one for that run;
-/// - a **recording-stopped** advisory publishes immediately: the run will
-///   never produce another one, so holding it back would lose it.
-///
-/// The function is pure so the policy can be tested without a clock.
+/// Publish the first and recording-stopped advances immediately; otherwise use row or interval thresholds.
 fn should_publish(
     state: &RunState,
     advance: &TranscriptAdvance,
@@ -321,36 +194,27 @@ fn should_publish(
     state.is_due(now, interval)
 }
 
-/// The publisher the delegated child's runtime holds.
-///
-/// It collapses a run's appends into a bounded number of advisories and
-/// forwards them to the injected [`TranscriptAdvanceSink`].
+/// Coalesce run advances and forward them to the injected sink.
 pub struct CoalescingTranscriptPublisher {
     sink: Arc<dyn TranscriptAdvanceSink>,
     cap: i64,
     interval: Duration,
     clock: Arc<dyn AdvanceClock>,
     state: Arc<Mutex<CoalescerState>>,
-    /// Signals the flush worker that the tracked state changed.
     wake: watch::Sender<u64>,
-    /// Whether the flush worker has been started.
     worker_started: AtomicBool,
-    /// Whether the flush worker is still running.
     worker_alive: Arc<AtomicBool>,
 }
 
 impl CoalescingTranscriptPublisher {
-    /// Build a publisher with the default bounds.
     pub fn new(sink: Arc<dyn TranscriptAdvanceSink>) -> Self {
         Self::with_bounds(sink, ADVANCE_ROW_CAP, ADVANCE_INTERVAL)
     }
 
-    /// Build a publisher with explicit bounds.
     pub fn with_bounds(sink: Arc<dyn TranscriptAdvanceSink>, cap: i64, interval: Duration) -> Self {
         Self::with_clock(sink, cap, interval, Arc::new(SystemClock))
     }
 
-    /// Build a publisher with explicit bounds and an explicit clock.
     fn with_clock(
         sink: Arc<dyn TranscriptAdvanceSink>,
         cap: i64,
@@ -370,19 +234,13 @@ impl CoalescingTranscriptPublisher {
         }
     }
 
-    /// Start the flush worker, once.
-    ///
-    /// The worker is the publisher's **single** timer. It is started when
-    /// a run first holds a coalesced advance, never per append, and it
-    /// ends when the publisher is dropped: the wake channel closes with
-    /// the publisher, and the worker observes that and stops.
+    /// Start the publisher's single flush worker; dropping the publisher ends it.
     fn ensure_worker(&self) {
         if self.worker_started.swap(true, Ordering::SeqCst) {
             return;
         }
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            // There is no runtime to schedule the wake on. The flag is
-            // released so a later append can try again.
+            // No runtime is available; allow a later append to retry worker startup.
             self.worker_started.store(false, Ordering::SeqCst);
             return;
         };
@@ -398,17 +256,11 @@ impl CoalescingTranscriptPublisher {
         });
     }
 
-    /// Signal the flush worker that the tracked state changed.
-    ///
-    /// The counter is what the worker watches. A worker that is gone
-    /// ignores the signal, which is the same thing as having nothing to
-    /// wake.
     fn signal_wake(&self) {
         self.wake
             .send_modify(|counter| *counter = counter.wrapping_add(1));
     }
 
-    /// Whether a run still holds a coalesced advance.
     fn has_pending(&self, run_id: &str) -> bool {
         let guard = self
             .state
@@ -421,11 +273,7 @@ impl CoalescingTranscriptPublisher {
     }
 }
 
-/// The publisher's single flush worker.
-///
-/// It waits for the earliest deadline at which a coalesced advance becomes
-/// due, publishes what is due, and waits again. It holds no state of its
-/// own, and it ends when the publisher is dropped.
+/// Publish due advances until the publisher is dropped; this worker owns no coalescing state.
 async fn flush_worker(
     state: Arc<Mutex<CoalescerState>>,
     clock: Arc<dyn AdvanceClock>,
@@ -435,7 +283,6 @@ async fn flush_worker(
     alive: Arc<AtomicBool>,
 ) {
     loop {
-        // The next deadline at which a coalesced advance becomes due.
         let deadline = {
             let guard = state
                 .lock()
@@ -453,13 +300,10 @@ async fn flush_worker(
             None => wake.changed().await.is_ok(),
         };
         if !woke {
-            // The publisher is gone: the daemon shut down, or the pool
-            // dropped it. The worker ends here rather than outliving the
-            // publisher that owns it.
+            // The publisher was dropped; its worker exits.
             break;
         }
-        // Publish what the clock says is due. The coalescing lock is not
-        // held across the publication.
+        // Publish after releasing the coalescing lock.
         let due = {
             let mut guard = state
                 .lock()
@@ -483,10 +327,7 @@ impl TranscriptAdvancePublisher for CoalescingTranscriptPublisher {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let state = guard.entry(&run_id);
-            // The canonical storage ordinal dominates: the merged
-            // watermark is never below the one already published for this
-            // run, so an out-of-order advisory cannot move it backwards —
-            // not when it is published, and not when it is flushed later.
+            // Never publish a watermark below the run's last committed ordinal.
             let floor = state.last_published_ordinal.unwrap_or(advance.ordinal);
             state.pending_ordinal = Some(
                 state
@@ -512,16 +353,11 @@ impl TranscriptAdvancePublisher for CoalescingTranscriptPublisher {
                 })
             }
         };
-        // The publication happens outside the lock: a slow subscriber must
-        // not hold the coalescing state, and the state must not be held
-        // across an await.
         if let Some(advance) = publish {
             self.sink.publish(&advance).await;
         }
         if self.has_pending(&run_id) {
-            // The run holds a coalesced advance. The flush worker is armed
-            // so a quiet run's watermark is published within the interval,
-            // without waiting for another append.
+            // Arm the worker so quiet-run progress does not wait for another append.
             self.ensure_worker();
             self.signal_wake();
         }
@@ -533,9 +369,7 @@ impl TranscriptAdvancePublisher for CoalescingTranscriptPublisher {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            // The run is over, so its tracked state is dropped: a
-            // long-lived daemon must not accumulate an entry per
-            // completed run.
+            // Drop completed runs from the bounded tracking map.
             let Some(state) = guard.runs.remove(run_id) else {
                 return;
             };
@@ -558,29 +392,18 @@ impl TranscriptAdvancePublisher for CoalescingTranscriptPublisher {
     }
 }
 
-/// The daemon-side sink.
-///
-/// It resolves the run's **owning session** from the durable run/task
-/// origin and publishes the body-free advisory through the daemon's
-/// canonical [`EventLog`]. The EventLog is the only producer: nothing here
-/// touches the projection replay handle directly.
+/// Resolve the run's owning session from durable origin and publish through the canonical `EventLog`.
 pub struct EventLogTranscriptAdvanceSink {
     event_log: Arc<EventLog>,
     runs: Arc<dyn AgentRunStore>,
 }
 
 impl EventLogTranscriptAdvanceSink {
-    /// Bind the sink to a daemon's event log and durable run store.
     pub fn new(event_log: Arc<EventLog>, runs: Arc<dyn AgentRunStore>) -> Self {
         Self { event_log, runs }
     }
 
-    /// The session that owns a run, from the run's durable task origin.
-    ///
-    /// This is the same authority the page read uses: the run's task
-    /// records the session that originated it. A run that cannot be
-    /// attributed has no session to publish under, so no advisory is
-    /// published for it.
+    /// Resolve the owning session from durable task origin; un-attributable runs publish no hint.
     async fn owning_session(&self, run_id: &AgentRunId) -> Option<String> {
         let run = self.runs.get_run(run_id).await.ok()??;
         let task = self.runs.get_task(&run.task_id).await.ok()??;

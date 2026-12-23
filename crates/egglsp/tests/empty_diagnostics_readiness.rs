@@ -1,4 +1,4 @@
-//! Pass 7 — Empty-diagnostics readiness tests.
+//! Empty-diagnostics readiness tests.
 //!
 //! The previous test in `real_server_smoke.rs` named
 //! `empty_diagnostics_readiness_passes` was actually testing
@@ -98,7 +98,7 @@ fn empty_diagnostics_scenario(root_uri: &str, source_uri: &str) -> serde_json::V
     })
 }
 
-/// Pass 7 — When the server publishes a
+/// When the server publishes a
 /// `publishDiagnostics` notification with an empty
 /// `diagnostics` array, `wait_for_first_diagnostics` MUST
 /// return `true`. The cache must contain an entry with an
@@ -156,7 +156,7 @@ async fn empty_publish_diagnostics_satisfies_readiness() {
     let _ = harness.shutdown().await;
 }
 
-/// Pass 7 — When the server does NOT publish any
+/// When the server does NOT publish any
 /// `publishDiagnostics` notification, the readiness helper
 /// times out and returns `false`. Distinct from the empty-
 /// diagnostics case.

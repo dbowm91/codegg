@@ -12,7 +12,6 @@
 //! only a runtime assertion separates a fence that refuses *correctly* from
 //! one that merely exists.
 //!
-//! Ownership: `plans/closure/linux-sandbox-admission-follow-up-corrective/005-status.md`
 
 use std::path::{Path, PathBuf};
 

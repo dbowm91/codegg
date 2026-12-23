@@ -750,12 +750,8 @@ mod tests {
         );
     }
 
-    /// A declared source outlives the form gaining a child of its own.
-    ///
-    /// `/worktree` gains a `new` child in the next milestone. Without the
-    /// source arm in the resolver, that single child makes every worktree
-    /// name answer `Unknown`, because a name is never a path segment and the
-    /// only remaining arm required the form to have no children at all.
+    /// Names from a declared source remain reachable beside a declared child;
+    /// names are not path segments, so child resolution cannot replace the source arm.
     #[test]
     fn a_declared_source_keeps_its_names_reachable_beside_a_declared_child() {
         static FORMS: &[CommandForm] = &[

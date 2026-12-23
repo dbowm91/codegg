@@ -42,11 +42,9 @@
 //! *inside their own render body*, so the cache is overwritten on the frame
 //! that reads it and never goes stale.
 //!
-//! `keybind`, `tree`, `plan` and the theme picker read the seam's theme already.
-//! The picker used to be the exception: its column painted each *candidate*
-//! theme's palette as a swatch. That swatch is deleted — the owner asked for
-//! no colour codes and no colour chips — so the picker now paints no colour
-//! that is not the active theme's.
+//! `keybind`, `tree`, `plan`, and the theme picker read the seam's active theme.
+//! The picker does not paint candidate palettes; candidates appear in the live
+//! preview instead.
 
 use std::sync::Arc;
 
@@ -75,9 +73,7 @@ fn light() -> Arc<Theme> {
 
 /// Every colour `Theme::dark()` defines.
 ///
-/// `link` is deliberately excluded: it is the one value `dark` and `light`
-/// share (`#3c8cf0`), so treating it as dark-only would fail a box that painted
-/// a link, which none of these widgets does and none of this milestone changes.
+/// `link` is excluded because dark and light share its value; these widgets do not paint links.
 ///
 /// `ratatui::style::Color` is not `Ord`, so these are plain `Vec`s with linear
 /// `contains` — the sets are a dozen entries at most.
@@ -386,18 +382,9 @@ fn the_boxes_that_already_read_the_seam_theme_pass_this_check() {
     );
 }
 
-/// The picker used to be the one box that painted colours which were not the
-/// active theme's **on purpose**: `push_theme_row` drew each candidate theme's
-/// own palette so `/themes` showed what selecting it would give you.
-///
-/// That swatch is deleted — the owner asked for the box to stop carrying
-/// colour codes and colour chips — and a candidate is shown by the live
-/// preview instead. So the check runs the other way: a candidate whose palette
-/// carries a colour nothing else has must not put that colour on screen.
-///
-/// The colour is invented here on purpose. An assertion over the whole
-/// catalogue could pass because the catalogue's colours happen to coincide with
-/// the chrome's; a sentinel cannot coincide with anything.
+/// Candidate palettes appear in the live preview, not in picker rows. A
+/// sentinel colour verifies that candidate-only colours do not paint in the
+/// picker, independent of the current catalogue palette.
 #[test]
 fn the_theme_picker_paints_no_candidate_themes_own_colours() {
     let chrome = dark();

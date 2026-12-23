@@ -279,7 +279,7 @@ pub trait CoreClient: Send + Sync {
         });
         rx
     }
-    /// Connection identity used to fence asynchronous request results.
+    /// Connection identity that fences asynchronous request results.
     /// In-process clients have one stable connection for their lifetime.
     fn connection_generation(&self) -> u64 {
         0

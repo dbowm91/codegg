@@ -82,7 +82,7 @@ pub const WORK_PLAN_REPOSITORY_BINDING_SCHEMA_STATEMENTS: &[&str] = &[
 /// Reconciliation state of one bound CodeGG mirror.
 ///
 /// `synced` and `needs_reconcile` remain live; `conflict` is fail-closed;
-/// `released` is terminal history and no longer blocks another live binding.
+/// `released` is terminal and does not block another live binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepositoryBindingState {
     Synced,
@@ -412,8 +412,7 @@ impl RepositoryBindingStore {
     }
 
     /// The single live binding of one repository Plan in one workspace, if
-    /// any. Used to reject a duplicate live binding before the mirror rows
-    /// exist.
+    /// any. Rejects a duplicate live binding before the mirror rows exist.
     pub async fn live_binding_for_repository_plan(
         &self,
         workspace_id: &str,
@@ -549,9 +548,9 @@ impl RepositoryBindingStore {
         Ok(())
     }
 
-    /// Terminalize the binding after a guarded repository closure or
-    /// repository-side cancellation. Released bindings no longer block a
-    /// future live binding of the same repository Plan.
+    /// Terminalize the binding after a guarded repository close operation or
+    /// repository-side cancellation. A released binding permits a future live
+    /// binding of the same repository Plan.
     pub async fn release(&self, work_plan_id: &WorkPlanId) -> Result<(), WorkPlanError> {
         self.record_reconcile_state_only(work_plan_id, RepositoryBindingState::Released)
             .await

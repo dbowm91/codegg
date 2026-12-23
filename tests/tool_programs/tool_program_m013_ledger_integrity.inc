@@ -1,6 +1,6 @@
 //! Ledger integrity and replay storage tests.
 //!
-//! Covers closure criteria related to F07 (G1–G4):
+//! Verifies ledger integrity and replay storage:
 //! - G1: Storage is concurrency-safe with explicit locking.
 //! - G2: Replay material is bounded and redaction-oriented.
 //! - G3: SHA-256 is used consistently; legacy MD5-labeled-as-sha256 is replaced.

@@ -539,9 +539,7 @@ async fn ready_answer_applies_one_undo_unit_with_redo() {
     // accepted transaction.
     app.on_key(plain('u'));
     assert_eq!(controller_text(&controller), LIB_RS);
-    // Redo replays the intended forward text exactly. The recorded redo
-    // unit is applied directly: its content — not the key routing — is
-    // what this milestone guarantees.
+    // Redo applies the recorded forward text; this assertion checks content, not key routing.
     let forward = app
         .editor_state
         .session

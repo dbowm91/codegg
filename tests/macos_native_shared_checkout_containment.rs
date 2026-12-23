@@ -1,6 +1,6 @@
 //! Native macOS containment qualification for the shared checkout.
 //!
-//! Scope: `plans/implementation/agent-workstream-m005-writer-containment-corrective/006-restricted-shared-checkout-qualification.md` (Q4 native matrix).
+//! Scope: the native matrix for the restricted shared checkout.
 //!
 //! Why this file exists. The shared-checkout profile is **platform-gated**: it
 //! may only be enabled on a platform where the native *write-confinement*

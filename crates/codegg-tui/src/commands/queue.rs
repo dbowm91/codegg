@@ -236,7 +236,7 @@ pub fn send_now_outcome_message(
                 // different turn — `check_turn_controller` returns it when
                 // `lease_turn != turn_id`) are different codes with one cause
                 // as far as the user is concerned: the turn they addressed is
-                // no longer this session's current turn. One sentence, because
+                // does not match this session's current turn. One sentence, because
                 // the remedy is identical.
                 TURN_ID_MISMATCH_CODE | CONTROL_CONFLICT_CODE => {
                     "The turn you addressed is no longer this session's current turn, so the \
@@ -348,16 +348,9 @@ pub(super) fn refusal_message(code: &str) -> String {
                 .to_string()
         }
         UNOWNED_CODE => {
-            // ADR-0037: adoption stays an explicit, audited operation, and the
-            // plan puts it outside the box. So the box says plainly that there
-            // is no repair *here*.
-            //
-            // Deliberately does **not** name a slash command for it. The
-            // protocol request exists (`UserPromptQueueAdopt`) but no TUI
-            // command registers one, so naming `/queue-adopt` here would be
-            // this milestone's own version of the dead-key lie — telling the
-            // user to run a command that does not exist. It says what kind of
-            // operation would fix it instead.
+            // Adoption is an explicit, audited operation outside this box (ADR-0037).
+            // No slash command is registered, so the refusal names the operation
+            // rather than sending the user to a nonexistent command.
             "This session's queue has no owner, so nothing can change it from \
              here. Claiming it is a separate, explicit operation outside this box."
                 .to_string()
@@ -875,11 +868,9 @@ pub fn start_queue_send_now(app: &mut App, entry_id: String) {
 
 /// Apply a send-now completion.
 ///
-/// The projection is adopted on **every** outcome, including the refusals: the
-/// daemon attaches it precisely because a refusal may mean another frontend
-/// already moved or removed the row, and leaving the box showing a row the
-/// daemon no longer holds is how a user ends up pressing a key for a prompt
-/// that is no longer there.
+/// Adopt the projection on **every** outcome, including refusals, because
+/// another frontend may have moved or removed the row. This keeps the box from
+/// presenting an entry the daemon does not hold.
 ///
 /// No retry. Every refusal here is a fact about the turn — full, closing,
 /// unsupported, or not yours — and retrying a request whose answer is
@@ -1124,8 +1115,7 @@ mod tests {
                 "the TUI matches `{expected}` as a literal; if the daemon renames \
                  it, this refusal silently degrades to the generic sentence"
             );
-            // Every pinned code must also have its own sentence, or the mapping
-            // is dead code that will never run.
+            // Every pinned code must have its own refusal sentence.
             let message = refusal_message(expected);
             assert!(
                 !message.starts_with("The queue refused that change"),

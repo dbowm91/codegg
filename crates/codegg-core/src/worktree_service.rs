@@ -364,7 +364,7 @@ pub trait WorktreeOwnerResolver: Send + Sync {
 /// deliberately holds none (`session_launch.rs`), so the lease alone leaves a
 /// checkout whose directory a session's working directory points at removable
 /// while that session is open — and the session's next turn then starts in a
-/// directory that no longer exists. The core worktree domain does not depend
+/// directory that is absent. The core worktree domain does not depend
 /// on the session store, so the daemon supplies this adapter, exactly as it
 /// supplies [`WorktreeOwnerResolver`] from its run store.
 ///

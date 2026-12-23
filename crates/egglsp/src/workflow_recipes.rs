@@ -1,6 +1,6 @@
 //! Named workflow recipes for common LSP-assisted tasks.
 //!
-//! Recipes are the Phase 7 orchestration layer: given a task type,
+//! Recipes are the orchestration layer: given a task type,
 //! they gather a bounded set of evidence, render it for the model
 //! tier, preserve freshness notes, and degrade gracefully when the
 //! LSP server is unavailable.
@@ -2918,7 +2918,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Workstream 4 hardening tests (Phase 10 bounded ops)
+    // Bounded operation tests
     // -----------------------------------------------------------------------
 
     /// Mock provider that returns references from a fixed set of files.
@@ -4265,14 +4265,10 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Workstream 3: Phase 14/15 verification — table-driven recipe
-    // coverage, invalid-input rejection, no-auto-apply invariant, and
-    // tier-specific caps for every recipe.
+    // Table-driven coverage for recipe validation, no-auto-apply, and tier-specific caps.
     // -----------------------------------------------------------------------
 
-    /// Provider that always returns an empty/unusable result. Used to
-    /// observe the "read-only" side of recipes without exercising the
-    /// happy path.
+    /// Provider stub returning no evidence for read-only recipe tests.
     struct EmptyProvider;
 
     #[async_trait]

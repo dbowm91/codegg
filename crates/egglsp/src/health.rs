@@ -151,7 +151,7 @@ impl std::error::Error for InvalidTransition {}
 
 /// Read-only snapshot of a client's operational health.
 ///
-/// New fields added in Phase 3 / Pass 3 are `Option`/collection-shaped
+/// Optional fields are `Option`/collection-shaped
 /// and have `#[serde(default)]` so older serialized snapshots remain
 /// deserializable. `transport` is `Option<ClientTransportSnapshot>`
 /// because the snapshot must be constructible when no live client
@@ -280,7 +280,7 @@ impl LspOperationalHealthSnapshot {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 13: Observability metrics snapshot
+// Observability metrics snapshot
 // ---------------------------------------------------------------------------
 
 /// High-level observability snapshot for LSP subsystem health.

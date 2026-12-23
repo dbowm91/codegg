@@ -216,9 +216,7 @@ async fn handshake_and_subscribe(
     write_half.write_all(b"\n").await.unwrap();
     write_half.flush().await.unwrap();
 
-    // Drain any replayed events. The replay delivers events as a
-    // burst; a short timeout is enough to surface the historical
-    // events before live ones start flowing.
+    // Drain any events available during the initial replay burst.
     let drain = tokio::time::timeout(Duration::from_millis(150), async {
         while let Some(CoreFrame::Event(_)) = read_frame(&mut reader).await {}
     })
@@ -3034,13 +3032,7 @@ async fn two_socket_session_filter_isolation() {
     abort_server(server_handle).await;
 }
 
-/// Test for Pass 1 of the hardening plan: a socket client whose
-/// subscription is global-only (session_id: None) must NOT receive
-/// session-scoped events. This is the regression test for the
-/// historical "global filter matches everything" bug. After Pass 1,
-/// a default global subscription means "sessionless events only", so
-/// a session event published to a different session must not reach
-/// this client.
+/// A global-only subscription receives sessionless events but not session-scoped events.
 #[tokio::test]
 async fn global_only_subscription_does_not_receive_session_events() {
     let daemon = Arc::new(CoreDaemon::new(None, None, None));
@@ -3325,10 +3317,8 @@ async fn resume_replay_uses_same_filter_as_live_forwarding() {
 
 // ===== Mechanism-Faithful Transport Verification Fixtures ==========
 //
-// These tests cover Work Packages D, F, and G: peer-close/write/flush races,
-// interrupted replay retry, and fresh identity proof. They complement the
-// WebSocket-side fixtures in `tests/server_feature/projection_transport_real.inc` by exercising
-// the same daemon transport contract through the Unix-socket adapter.
+// These fixtures exercise peer-close/write/flush races, replay retry, and
+// fresh identity through the Unix-socket adapter.
 
 /// The Unix adapter must drop a connection cleanly even if the peer closes
 /// the write half while the daemon is mid-write. The subscription must be
@@ -3604,13 +3594,7 @@ async fn socket_interrupted_replay_retry_resumes_with_fresh_identity() {
     abort_server(server_handle).await;
 }
 
-/// A cursor resume on an already-live owned subscription is a continuation,
-/// not a birth: the replay batch must be delivered AND the subscription must
-/// stay live (a second resume works, live events keep flowing). Re-running
-/// install/activate on the live id tripped InvalidLifecycle(Live) and
-/// cleaned up the healthy subscription — the desktop session
-/// subscription went deaf ~1s after attach, hiding permission/turn events.
-/// Regression test for the daemon_socket already-live guard.
+/// Repeated resume on an owned live subscription preserves replay and live event delivery.
 #[tokio::test]
 async fn resume_on_live_subscription_keeps_forwarder_alive() {
     use codegg::protocol::core::CoreRequest;
@@ -3722,9 +3706,7 @@ async fn resume_on_live_subscription_keeps_forwarder_alive() {
     abort_server(server_handle).await;
 }
 
-/// Two consecutive Unix-socket subscriptions on the same project must yield
-/// distinct subscription ids, distinct client ids, and isolated live event
-/// streams. This is the fresh-identity proof that closes Work Package G.
+/// Consecutive Unix-socket subscriptions receive distinct identities and isolated event streams.
 #[tokio::test]
 async fn socket_consecutive_subscriptions_yield_distinct_identities_and_isolation() {
     let daemon = projection_daemon().await;
@@ -3802,13 +3784,10 @@ async fn socket_consecutive_subscriptions_yield_distinct_identities_and_isolatio
 }
 
 // ========================================================================
-// Work Package F — Actual Unix I/O and completion races.
+// Unix I/O and completion-race tests.
 //
-// These fixtures use the real Unix writer path. They pause at a lifecycle
-// seam boundary (no `fail_next` injection), close the peer, and observe a
-// genuine transport error from the production code. Subscription rollback
-// is asserted end-to-end so F1–F5 are evidence-correctness closures of
-// the Unix adapter's documented write/flush behavior.
+// The fixtures pause the real writer at a lifecycle seam, close the peer,
+// and assert the resulting I/O error and subscription rollback.
 // ========================================================================
 
 /// F0: completion-first control case. A normal projection response must be
@@ -4286,8 +4265,7 @@ async fn socket_f5_repeated_unix_race_convergence_baselines() {
         .await
         .unwrap_or_else(|_| panic!("F5 cycle {cycle} must roll back subscription to zero"));
 
-        // Half the cycles add a fresh unrelated client to prove no
-        // // resource leak across replays.
+        // Every other cycle checks a fresh client after subscription rollback.
         if cycle % 2 == 0 {
             let unrelated_stream = UnixStream::connect(&socket_path)
                 .await

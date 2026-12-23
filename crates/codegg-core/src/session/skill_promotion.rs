@@ -1,26 +1,8 @@
-//! The durable skill-promotion record.
+//! Durable skill-promotion records.
 //!
-//! The promotion workflow used to be two writers of one JSON file, held
-//! together by an `flock` sidecar. This module is the **one** writer: the
-//! daemon owns the durable record, and every mutation happens inside the
-//! daemon's session transaction.
-//!
-//! Two properties are load-bearing:
-//!
-//! * **The namespace is the canonical `WorkspaceId`.** The old namespace was
-//!   a SHA-256 of a *path string*, derived differently on each side (the TUI
-//!   hashed the workspace root; the daemon-side tool hashed the tool's
-//!   `cwd`). The two derivations disagreed, and the disagreement surfaced as
-//!   "promotion request not found". A `WorkspaceId` is one identity, so the
-//!   divergence is closed by construction.
-//! * **The record is bounded.** Every payload carries a byte bound and a
-//!   digest, and the retained-row count is capped, so a store cannot grow
-//!   without limit.
-//!
-//! The stored payload is **opaque** to this module: it is the workflow's own
-//! serialized state, and this module neither parses nor interprets it. The
-//! rules live with the workflow; the durability lives here. This is the
-//! `HumanShellPromotionStore` shape.
+//! The daemon owns each record and applies mutations in the session
+//! transaction. Records use the canonical `WorkspaceId`; payloads are opaque
+//! and bounded, and retained rows are capped per workspace.
 
 use sqlx::{FromRow, SqlitePool};
 use thiserror::Error;

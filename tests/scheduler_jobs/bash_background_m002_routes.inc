@@ -560,9 +560,7 @@ async fn background_rejects_without_session_and_blocked_commands() {
 
 #[test]
 fn route_table_characterization() {
-    // Plan work package A: exact foreground dispatch owners before
-    // background fields. Scheduler-backed routes may background; direct
-    // routes must reject background without spawning.
+    // Classify foreground dispatch before background fields: scheduler routes may background; direct routes reject without spawning.
     const TABLE: &[(&str, &str, bool)] = &[
         ("RouteToTestRunner", "scheduler JobKind::Test", true),
         (

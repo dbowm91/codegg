@@ -1589,34 +1589,28 @@ async fn execute_invocation(
     let deadline = tokio::time::Instant::now() + request.timeout;
     let mut cancelled = false;
     let mut timed_out = false;
-    let outcome = loop {
-        tokio::select! {
-            biased;
-            result = &mut work => break result,
-            _ = token.cancelled(), if !cancelled && !timed_out => {
-                cancelled = true;
-                match tokio::time::timeout(CANCEL_CLEANUP_GRACE, &mut work).await {
-                    Ok(result) => break result,
-                    Err(_) => {
-                        break Err(NodeError::new(
-                            ErrorClass::Cancelled,
-                            "invocation cancelled",
-                        ))
-                    }
-                }
+    let outcome = tokio::select! {
+        biased;
+        result = &mut work => result,
+        _ = token.cancelled(), if !cancelled && !timed_out => {
+            cancelled = true;
+            match tokio::time::timeout(CANCEL_CLEANUP_GRACE, &mut work).await {
+                Ok(result) => result,
+                Err(_) => Err(NodeError::new(
+                    ErrorClass::Cancelled,
+                    "invocation cancelled",
+                )),
             }
-            _ = tokio::time::sleep_until(deadline), if !timed_out && !cancelled => {
-                timed_out = true;
-                token.cancel();
-                match tokio::time::timeout(CANCEL_CLEANUP_GRACE, &mut work).await {
-                    Ok(result) => break result,
-                    Err(_) => {
-                        break Err(NodeError::new(
-                            ErrorClass::Timeout,
-                            "invocation timed out",
-                        ))
-                    }
-                }
+        }
+        _ = tokio::time::sleep_until(deadline), if !timed_out && !cancelled => {
+            timed_out = true;
+            token.cancel();
+            match tokio::time::timeout(CANCEL_CLEANUP_GRACE, &mut work).await {
+                Ok(result) => result,
+                Err(_) => Err(NodeError::new(
+                    ErrorClass::Timeout,
+                    "invocation timed out",
+                )),
             }
         }
     };

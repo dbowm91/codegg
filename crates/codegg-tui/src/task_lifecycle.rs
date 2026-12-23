@@ -120,8 +120,8 @@ pub struct TuiTaskRecord {
     /// Optional daemon-typed session id this task is scoped to.
     /// `None` for tab-only or global scope.
     pub scope_session_id: Option<String>,
-    /// Optional active-view epoch captured at spawn time. Used to
-    /// identify tasks that became stale after a switch/close.
+    /// Optional active-view epoch captured at spawn time to identify tasks
+    /// stale after a switch or close.
     pub scope_active_view_epoch: Option<u64>,
 }
 
@@ -186,7 +186,7 @@ impl TuiTaskRegistry {
     /// Register a future as a tracked background task.
     ///
     /// The future is spawned onto the Tokio runtime immediately.  Returns a
-    /// [`TuiTaskId`] that can be used to cancel or query the task.
+    /// [`TuiTaskId`] for cancelling or querying the task.
     pub fn spawn<F>(&mut self, kind: TuiTaskKind, name: &'static str, fut: F) -> TuiTaskId
     where
         F: std::future::Future<Output = ()> + Send + 'static,

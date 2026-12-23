@@ -81,10 +81,8 @@ pub fn classify(event: &CoreEvent) -> SafePublicationClass {
         // request precisely because the generic subscribe cannot express a
         // `file.read` requirement.
         //
-        // If that subscribe variant were ever removed or re-pointed at the
-        // generic gate, this class would become a disclosure regression. The
-        // coupling is deliberate and worth stating rather than leaving as a
-        // coincidence.
+        // Keep this class paired with the dedicated subscribe gate, which
+        // enforces the `file.read` requirement.
         CoreEvent::LspDiagnosticsUpdated { .. } => SafePublicationClass::Safe,
         CoreEvent::TurnReasoningDelta { .. } => SafePublicationClass::Internal,
         CoreEvent::ConnectionRotated { .. } => SafePublicationClass::Sensitive,

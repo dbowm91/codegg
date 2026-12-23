@@ -502,9 +502,7 @@ fn attach_terminal(app: &mut App, handle: &str, rows: &[&str]) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn d_deletes_the_selection_and_c_is_what_clears() {
-    // `d` is `OpenDiff` globally and a focused panel is consulted before
-    // Normal-mode actions, so the panel must claim `d` explicitly. It claims
-    // it as the *delete operator*; `C` took over the clear it used to do.
+    // The panel claims `d` for deletion; `C` clears the terminal.
     let mut app = test_app();
     app.ui_state.sidebar_visible = true;
     attach_terminal(&mut app, "t-nav", &["alpha", "bravo", "charlie", "delta"]);
@@ -1047,19 +1045,7 @@ fn ctrl_digit_shaped_keys_are_recognised_and_other_keys_are_not() {
 
 // ── Focus/mode coherence ────────────────────────────────────────────
 
-/// Open a dockable box the way a user does, with the *composer* left in
-/// Insert — the state the regression below needs.
-///
-/// The box's own `Esc` is sent first because `/help` opens in its Insert
-/// mode, where the directional gesture is deliberately inert so `Shift+H`
-/// stays a typeable letter. That `Esc` is consumed by the box, which is
-/// exactly why the app-level mode is still Insert afterwards: the composer
-/// never saw it. This is the precise state that used to strand the user.
-///
-/// The dock gesture that follows is `Shift+L` throughout: a box dock names
-/// the side it should land on, and the panel is on the right by default. It
-/// used to be `Shift+H` because *any* directional docked, which is exactly
-/// what made "open a panel on the left" impossible to ask for.
+/// Open `/help` while the composer remains in Insert; its `Esc` is consumed before `Shift+L` docks it right.
 fn open_help_box_while_composing(app: &mut App) {
     app.ui_state.input_mode = InputMode::Insert;
     for ch in "/help".chars() {
@@ -1080,15 +1066,7 @@ fn open_help_box_while_composing(app: &mut App) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn docking_a_box_leaves_a_panel_the_keyboard_can_actually_reach() {
-    // Regression, and the reason the directional gesture has to work from
-    // inside a panel at all.
-    //
-    // Docking ran `close_dialog()` — which parks the composer in Insert —
-    // and then focused the panel. `App::on_key` consults a focused panel
-    // *only* in Normal mode, so the app sat in a state where the badge and
-    // the hint line both said the panel had the keyboard while every key,
-    // including `Shift+H`, the only way out, went to the composer and was
-    // typed as text. Focus and mode now agree by construction.
+    // Docking from Insert must leave focus and mode aligned so panel keys reach the panel.
     let mut app = test_app();
     open_help_box_while_composing(&mut app);
 
@@ -1672,11 +1650,7 @@ async fn a_docked_terminal_panel_accepts_typing_as_soon_as_it_loads() {
     );
 }
 
-/// One `Esc` leaves insert on any keyboard.
-///
-/// The exit used to require two of them because a single `Esc` was forwarded
-/// to the child. That made "where do my keys go" depend on a hidden latch,
-/// and it is the specific reason the docked panel read as unusable.
+/// One `Esc` leaves insert mode without forwarding it to the PTY.
 #[tokio::test(flavor = "current_thread")]
 async fn a_single_esc_leaves_the_docked_terminal_panel() {
     let mut app = test_app();
@@ -1694,10 +1668,7 @@ async fn a_single_esc_leaves_the_docked_terminal_panel() {
     );
 }
 
-/// `q` is a character, not an exit.
-///
-/// The panel used to claim `q` alongside `Esc` while the PTY was focused, so
-/// a shell could never receive the most common letter in most commands.
+/// `q` is forwarded to the PTY rather than treated as a panel exit.
 #[tokio::test(flavor = "current_thread")]
 async fn q_is_typed_into_the_shell_rather_than_leaving_the_panel() {
     let mut app = test_app();

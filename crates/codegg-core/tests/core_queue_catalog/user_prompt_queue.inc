@@ -265,17 +265,8 @@ async fn user_prompt_queue_v80_migration_creates_table_index_and_layout() {
             "missing column {expected}; got {columns:?}"
         );
     }
-    // The tripwire here used to be "`run_at_ms` must not ship in v80". It
-    // **cannot survive**, and the reason is structural rather than
-    // accidental: this pool is fully migrated, so `pragma_table_info` reports
-    // the union of every migration's work. Once v82 legitimately adds
-    // `run_at_ms`, nothing here can tell v80's DDL from v82's.
-    //
-    // Provenance is therefore asserted where it is still observable, by staging
-    // **v81** and running only v82:
-    // `v81_to_v82_adds_run_at_ms_as_null_not_a_sentinel` in
-    // `tests/core_daemon/storage_migrations.inc`. What this test can still say is that the
-    // column is now part of the schema, nullable, and added after the fact.
+    // A fully migrated pool exposes the union of schema changes; version-specific
+    // provenance is checked by the targeted v81-to-v82 migration test.
     let run_at_type: Option<String> = sqlx::query_scalar(
         "SELECT type FROM pragma_table_info('user_prompt_queue_entry') WHERE name = 'run_at_ms'",
     )

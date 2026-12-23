@@ -1,8 +1,6 @@
 //! Daemon-owned scratch resources for model execution.
 //!
-//! Session directory names are derived from a digest of the canonical session
-//! identity. Callers never provide a filesystem path, and allocation never
-//! searches existing directories to infer ownership.
+//! Host identities determine paths; callers never supply paths or infer ownership from disk.
 
 use std::path::{Path, PathBuf};
 #[cfg(any(unix, windows))]
@@ -81,10 +79,7 @@ use thiserror::Error;
 
 const SCRATCH_VENDOR_NAME: &str = "codegg";
 const SCRATCH_ROOT_NAME: &str = "scratch";
-/// The name of the owner record inside a scratch tree.
-///
-/// The record is the daemon's proof that it owns the tree. It is part of the
-/// on-disk contract, so the name is public.
+/// Owner marker required to reclaim a managed scratch tree.
 pub const OWNER_RECORD_NAME: &str = ".codegg-owner";
 
 #[derive(Debug, Error)]
@@ -93,19 +88,10 @@ pub enum ScratchError {
     MissingSession,
     #[error("could not determine the current user's cache directory")]
     CacheUnavailable,
-    /// An I/O failure while **allocating** a scratch tree.
-    ///
-    /// The blanket `From<io::Error>` is deliberately absent: every I/O
-    /// failure in this module is mapped **explicitly**, so a reclaim failure
-    /// can never be reported as a provisioning failure. The compiler
-    /// enforces it — a `?` on an `io::Result` does not compile here.
+    /// Allocation I/O failure; reclaim failures use `ReclaimIo`.
     #[error("failed to provision managed scratch: {0}")]
     Io(#[source] std::io::Error),
-    /// An I/O failure while **reclaiming** a scratch tree.
-    ///
-    /// A reclaim failure is never reported as a provisioning failure:
-    /// nothing was provisioned, and an operator reading the message must be
-    /// able to tell which of the two operations failed.
+    /// Reclamation I/O failure, distinct from allocation failure.
     #[error("failed to reclaim managed scratch: {0}")]
     ReclaimIo(#[source] std::io::Error),
     #[error("managed scratch path is not a real directory: {0}")]
@@ -123,7 +109,6 @@ pub enum ScratchError {
     CleanupUnavailable,
 }
 
-/// Resolve the cache root the daemon's scratch tree lives under.
 fn scratch_cache_root() -> Result<PathBuf, ScratchError> {
     #[cfg(test)]
     if let Some(root) = test_scratch_root() {
@@ -132,13 +117,7 @@ fn scratch_cache_root() -> Result<PathBuf, ScratchError> {
     dirs::cache_dir().ok_or(ScratchError::CacheUnavailable)
 }
 
-/// The scratch root a test redirects the tree to, if any.
-///
-/// The override is **thread-local**: cargo runs each test on its own thread,
-/// so two tests never see each other's root, and the tree a test plants is
-/// never the developer's real one. This matters more than it looks: the
-/// retention sweep *reclaims* trees, so a test that ran against the real
-/// root would delete the developer's own scratch.
+/// Thread-local test redirect; cleanup tests must never reach the user's scratch root.
 #[cfg(test)]
 mod test_scratch_root_override {
     use std::path::PathBuf;
@@ -179,15 +158,9 @@ pub(crate) struct TestScratchRoot {
 
 #[cfg(test)]
 impl TestScratchRoot {
-    /// Point the scratch tree at `root` for the current thread.
     pub(crate) fn install(root: PathBuf) -> Self {
         std::fs::create_dir_all(&root).expect("create the test scratch root");
-        // The scratch subsystem refuses a group- or other-writable parent, so
-        // the test root must be private whatever the ambient umask is. A bare
-        // `create_dir_all` inherits it — under umask `0002` it creates `0775`,
-        // and the code under test then rejects its own test root with
-        // `WrongOwner`. The product path pins `0700` for the same reason
-        // (see `ensure_private_parent`); this is the test-side equivalent.
+        // Keep the fixture owner-only regardless of the process umask.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -198,11 +171,7 @@ impl TestScratchRoot {
         Self { root, previous }
     }
 
-    /// The redirected root.
-    ///
-    /// A thread that the test spawns does not inherit the redirect — it is
-    /// thread-local — so a test that allocates from a worker thread installs
-    /// the guard there with this path.
+    /// Root to install in a spawned thread; redirects are thread-local.
     pub(crate) fn path(&self) -> &Path {
         &self.root
     }
@@ -216,16 +185,7 @@ impl Drop for TestScratchRoot {
     }
 }
 
-/// A private scratch root for one test.
-///
-/// The scratch tests allocate real trees, and the reclaim tests **delete**
-/// them. A test that ran against the developer's real cache root would write
-/// into it and remove the developer's own scratch, so every test that
-/// touches the scratch tree installs one of these first.
-///
-/// The redirect is thread-local, so concurrent tests never see each other's
-/// tree. A thread the test spawns does not inherit it: the guard is
-/// installed there with [`TestScratchRoot::path`].
+/// Isolated per-test scratch root; spawned threads install the redirect themselves.
 #[cfg(test)]
 pub(crate) fn isolated_scratch_root(label: &str) -> TestScratchRoot {
     let base = std::fs::canonicalize(std::env::temp_dir())
@@ -236,18 +196,12 @@ pub(crate) fn isolated_scratch_root(label: &str) -> TestScratchRoot {
     )))
 }
 
-/// Resolve and securely create the persistent scratch root for one session.
-/// The identity is supplied by the host execution context, never by tool
-/// arguments. Repeated calls, including calls after restart, converge on the
-/// same owner-specific directory.
+/// Securely resolve the stable scratch root for a host-owned session identity.
 pub fn session_scratch_dir(session_id: &str) -> Result<PathBuf, ScratchError> {
     if session_id.is_empty() {
         return Err(ScratchError::MissingSession);
     }
-    // Keep disposable artifacts outside `Library/Application Support/codegg`
-    // on macOS, which the Required sandbox correctly denies as a credential
-    // root. Cache storage remains per-user and stable across normal daemon and
-    // process restarts; the artifacts are explicitly disposable.
+    // Disposable scratch stays outside macOS Application Support credential roots.
     let expected_uid = current_owner_uid()?;
     let cache_root = scratch_cache_root()?;
     ensure_private_cache_root(&cache_root, expected_uid)?;
@@ -263,18 +217,14 @@ pub fn session_scratch_dir(session_id: &str) -> Result<PathBuf, ScratchError> {
     let session_root = sessions_root.join(name);
     ensure_private_directory(&session_root, expected_uid)?;
     ensure_owner_record(&session_root, &digest)?;
-    // P1: `$CODEGG_SCRATCH_DIR` steered agents at a nonexistent path. Create
-    // the env-pointed dir eagerly at session start when it is set.
+    // Materialize a configured scratch path at session start.
     if let Some(env_dir) = std::env::var_os("CODEGG_SCRATCH_DIR").map(PathBuf::from) {
         let _ = std::fs::create_dir_all(&env_dir);
     }
     std::fs::canonicalize(session_root).map_err(ScratchError::Io)
 }
 
-/// Resolve a stable private local directory used as the coordinator-side
-/// asset-discovery scope for a remote workspace. No remote root is ever
-/// mapped into this directory; it exists so global asset discovery has a real
-/// local directory to anchor a published generation against.
+/// Local coordinator scope for remote asset discovery; remote roots are never mapped here.
 pub fn remote_workspace_asset_scope_dir(workspace_id: &str) -> Result<PathBuf, ScratchError> {
     if workspace_id.is_empty() {
         return Err(ScratchError::MissingSession);
@@ -295,8 +245,7 @@ pub fn remote_workspace_asset_scope_dir(workspace_id: &str) -> Result<PathBuf, S
     std::fs::canonicalize(dir).map_err(ScratchError::Io)
 }
 
-/// Resolve the private scratch root for one durable delegated agent run.
-/// The typed run identity is host-owned; callers never provide a path.
+/// Resolve private scratch from a host-owned delegated-run identity.
 pub fn agent_run_scratch_dir(
     session_id: &str,
     run_id: &codegg_core::identity::AgentRunId,
@@ -308,8 +257,7 @@ pub fn agent_run_scratch_dir(
     scoped_resource_dir(&runs_root, "agent-run", run_id.as_str(), owner)
 }
 
-/// Resolve a shared resource locator. Authorization is deliberately checked
-/// by AgentRunStore before this host-only filesystem helper is called.
+/// Resolve a shared locator after `AgentRunStore` authorizes the grant.
 pub fn shared_scratch_dir(
     session_id: &str,
     scratch_id: &codegg_core::identity::ScratchId,
@@ -321,9 +269,7 @@ pub fn shared_scratch_dir(
     scoped_resource_dir(&shared_root, "shared-scratch", scratch_id.as_str(), owner)
 }
 
-/// Remove a shared cache directory after the durable store proves it has been
-/// revoked and has no admitted attempt leases. Unknown paths are never read
-/// from model input; the leaf is reconstructed from the typed resource ID.
+/// Reclaim only a revoked shared resource with no admitted leases; derive its path from the typed ID.
 #[cfg(any(unix, windows))]
 pub(crate) fn reclaim_shared_scratch_dir(
     session_id: &str,
@@ -345,9 +291,7 @@ pub(crate) fn reclaim_shared_scratch_dir(
     )
 }
 
-/// Remove an agent run's private scratch after its durable run has reached a
-/// terminal state. The run ID is converted to the same host-owned locator as
-/// allocation; callers never pass a filesystem path.
+/// Reclaim terminal-run scratch using the same host-derived locator as allocation.
 #[cfg(any(unix, windows))]
 pub(crate) fn reclaim_agent_run_scratch_dir(
     session_id: &str,
@@ -374,12 +318,7 @@ pub(crate) fn reclaim_agent_run_scratch_dir(
     )
 }
 
-/// Remove all scratch under one session's tree.
-///
-/// The **decision** to reclaim belongs to the caller — the deleted marker,
-/// the idle age, the lease — and this is the filesystem half of it. Session
-/// transcripts and child Git results live in their own stores and are not
-/// affected.
+/// Reclaim session scratch only after the caller's lifecycle policy authorizes removal.
 #[cfg(any(unix, windows))]
 pub(crate) fn reclaim_session_scratch_dir(session_id: &str) -> Result<bool, ScratchError> {
     let _guard = SHARED_RECLAIM_LOCK
@@ -401,11 +340,6 @@ pub(crate) fn reclaim_session_scratch_dir(session_id: &str) -> Result<bool, Scra
     )
 }
 
-/// Remove one session's scratch tree, addressed by its opaque digest.
-///
-/// The digest is the only handle a sweep or an operator has: the tree's name
-/// is `hex(sha256(session_id))`, and the durable side stores the digest, not
-/// the session id — so the mapping only runs forward.
 #[cfg(any(unix, windows))]
 pub(crate) fn reclaim_session_scratch_by_digest(digest_hex: &str) -> Result<bool, ScratchError> {
     let digest = decode_scratch_digest(digest_hex)?;
@@ -418,14 +352,7 @@ pub(crate) fn reclaim_session_scratch_by_digest(digest_hex: &str) -> Result<bool
     reclaim_owned_resource_dir(&sessions_root, &digest, owner, ReclaimStrictness::Automatic)
 }
 
-/// Dispose of one session's scratch tree, addressed by its opaque digest, on
-/// the operator's explicit instruction.
-///
-/// This is the disposition for a tree the automatic path refuses. It relaxes
-/// the **entry-content** refusals only: a planted symlink or a non-regular
-/// entry is removed by name. The ownership check, the containment check, and
-/// the owner-record check are unchanged, so this can only ever remove a tree
-/// the daemon itself created and still owns.
+/// Operator-only disposition for automatic refusals; ownership, containment, and owner-record checks remain enforced.
 #[cfg(any(unix, windows))]
 pub(crate) fn reclaim_session_scratch_for_operator(digest_hex: &str) -> Result<bool, ScratchError> {
     let digest = decode_scratch_digest(digest_hex)?;
@@ -514,21 +441,13 @@ fn reclaim_owned_resource_dir(
     Ok(true)
 }
 
-/// Map an I/O failure in the reclaim path onto the reclaim-named variant.
-///
-/// The reclaim path never reports an I/O failure as a provisioning failure:
-/// nothing was provisioned, and an operator reading the message must be able
-/// to tell the two apart.
+/// Preserve reclaim failures as `ReclaimIo`, never as allocation failures.
 #[cfg(any(unix, windows))]
 fn reclaim_io(error: std::io::Error) -> ScratchError {
     ScratchError::ReclaimIo(error)
 }
 
-/// Map an error that escapes a reclaim operation onto the reclaim naming.
-///
-/// A provisioning failure that happens *inside* a reclaim is still a reclaim
-/// failure to the caller: the operation that failed is the reclaim, and the
-/// operator has to be able to tell that from a failure to allocate.
+/// Keep errors from nested reclaim work in the reclaim error family.
 #[cfg(any(unix, windows))]
 fn reclaim_failure(error: ScratchError) -> ScratchError {
     match error {
@@ -537,8 +456,7 @@ fn reclaim_failure(error: ScratchError) -> ScratchError {
     }
 }
 
-/// Other platforms stay fail-closed until their filesystem metadata and
-/// recursive removal semantics are qualified.
+/// Unsupported platforms fail closed until removal semantics are qualified.
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn reclaim_shared_scratch_dir(
     _session_id: &str,
@@ -547,17 +465,7 @@ pub(crate) fn reclaim_shared_scratch_dir(
     Err(ScratchError::CleanupUnavailable)
 }
 
-/// Recover the tombstones a previous reclaim pass left behind.
-///
-/// A tombstone is a **generation** of one resource: its name already carries
-/// the digest and a uuid, and it is not the resource's live name. The
-/// tombstone is therefore validated **in place** — a pass that ends in a
-/// refusal must leave the sessions root's set of tombstone names unchanged,
-/// so the next pass reaches the same tree instead of a renamed copy of it.
-///
-/// The claim that protects a tombstone is its name itself. Two reclaimers
-/// that reach the same tombstone both try to remove it; the loser sees the
-/// tree gone and skips it, which is a race rather than a failure.
+/// Recover tombstones in place so refusals remain visible and concurrent reclaimers converge on one removal.
 #[cfg(any(unix, windows))]
 fn recover_reclaim_tombstones(
     shared_root: &Path,
@@ -587,30 +495,17 @@ fn recover_reclaim_tombstones(
             strictness,
         ) {
             Ok(()) => recovered = true,
-            // A concurrent reclaimer removed the tombstone first. There is
-            // nothing left to reclaim, and the race is not a failure.
+            // Another reclaimer already removed this tombstone.
             Err(ScratchError::ReclaimIo(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             }
-            // A refusal is the validator's verdict, not a failure: the tree
-            // stays where it is, and the operator disposition owns it.
+            // Leave refused tombstones for operator disposition.
             Err(error) => return Err(error),
         }
     }
     Ok(recovered)
 }
 
-/// Validate one claimed tree and remove it.
-///
-/// The four checks that authorise a removal are the containment check, the
-/// real-directory check, the ownership check, and the owner-record check.
-/// A tree that holds **content** must present its owner record: a record
-/// that is missing, malformed, or owned by another user is refused, and
-/// nothing is removed.
-///
-/// The one exception is a tree that holds **no entries at all**: there is
-/// nothing left to dispose of, and the removal happens inside the owner-only
-/// sessions root. That is the shape a daemon killed mid-`remove_dir_all`
-/// leaves behind, and it is what makes the reclaim path resumable.
+/// Remove only contained, real, owned trees with a valid owner record; an ownerless tree must be empty.
 #[cfg(any(unix, windows))]
 fn validate_and_remove_tombstone(
     tombstone: &Path,
@@ -632,16 +527,10 @@ fn validate_and_remove_tombstone(
         return Err(ScratchError::InvalidPath(tombstone.to_path_buf()));
     }
     let owner_record = tombstone.join(OWNER_RECORD_NAME);
-    // The record's metadata is read before the record's path is moved into
-    // an error, so the borrow of the path does not outlive the read.
     let owner_metadata = std::fs::symlink_metadata(&owner_record);
     let owner_metadata = match owner_metadata {
         Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            // The owner record is gone. The tree may still be removed when it
-            // holds nothing at all; a tree that holds content cannot be
-            // proven owned, so it is refused — by the automatic path and by
-            // the operator path alike.
             let empty = tree_is_empty(tombstone, owner)?;
             match reclaim_verdict(OwnerRecordState::Missing, None, u64::from(!empty)) {
                 ReclaimVerdict::Acceptable => None,
@@ -682,17 +571,7 @@ fn validate_and_remove_tombstone(
     Ok(())
 }
 
-/// Whether a tree holds no entries at all.
-///
-/// This is the one predicate that lets the reclaim path remove a tree whose
-/// owner record is missing: a tree with nothing in it is already reclaimed,
-/// and removing it removes nothing.
-///
-/// The predicate is a **single read** of the tree's own entry list. It does
-/// not recurse, it does not follow a link, and it does not open a file. It
-/// also confirms that the tree is a real directory owned by the sessions
-/// root's owner, and that its mode is owner-only. A read that fails is
-/// treated as "not empty": the predicate fails closed.
+/// A single non-recursive entry read; unreadable or unowned trees are not considered empty.
 #[cfg(any(unix, windows))]
 fn tree_is_empty(tree: &Path, owner: impl OwnerCheck) -> Result<bool, ScratchError> {
     let metadata = std::fs::symlink_metadata(tree).map_err(reclaim_io)?;
@@ -708,15 +587,13 @@ fn tree_is_empty(tree: &Path, owner: impl OwnerCheck) -> Result<bool, ScratchErr
     }
     let mut entries = match std::fs::read_dir(tree) {
         Ok(entries) => entries,
-        // A directory whose entry list cannot be read is **not** empty: the
-        // predicate fails closed, and nothing is removed.
+        // An unreadable directory is not safe to treat as empty.
         Err(_) => return Ok(false),
     };
     match entries.next() {
         None => Ok(true),
         Some(Ok(_)) => Ok(false),
-        // An entry that could not be read is still an entry. The predicate
-        // fails closed.
+        // Any unreadable entry makes the check fail closed.
         Some(Err(_)) => Ok(false),
     }
 }
@@ -731,8 +608,7 @@ fn validate_reclaim_tree(path: &Path, strictness: ReclaimStrictness) -> Result<(
                 path: path.to_path_buf(),
             });
         }
-        // The operator path removes the entry by name. The link's target is
-        // not touched: `remove_dir_all` does not follow symbolic links.
+        // Remove the link by name without following its target.
         return Ok(());
     }
     if metadata.is_dir() {
@@ -743,27 +619,16 @@ fn validate_reclaim_tree(path: &Path, strictness: ReclaimStrictness) -> Result<(
     Ok(())
 }
 
-/// How a tree's owner record stands.
-///
-/// The census and the reclaim validator both ask this question, so a report
-/// cannot claim a tree is reclaimable when the validator would refuse it.
+/// Owner-record state shared by census and reclaim validation.
 #[cfg(any(unix, windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnerRecordState {
-    /// The record is present and is a regular file.
     Present,
-    /// The record is absent.
     Missing,
-    /// The record is present but is not a usable owner record: it is a
-    /// symbolic link, or it is not a regular file.
     Unusable,
 }
 
-/// Read a tree's owner record state.
-///
-/// The census never opens a file for reading, so it cannot inspect the
-/// record's *content*; it can only establish whether the record is there
-/// and what kind of entry it is.
+/// Inspect owner-record metadata without opening its contents.
 #[cfg(any(unix, windows))]
 fn owner_record_state(tree: &Path) -> OwnerRecordState {
     match std::fs::symlink_metadata(tree.join(OWNER_RECORD_NAME)) {
@@ -775,35 +640,19 @@ fn owner_record_state(tree: &Path) -> OwnerRecordState {
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => OwnerRecordState::Missing,
-        // A record that cannot be read is not a usable record.
         Err(_) => OwnerRecordState::Unusable,
     }
 }
 
-/// The reclaim validator's verdict for one tree.
 #[cfg(any(unix, windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReclaimVerdict {
-    /// The validator would remove the tree.
     Acceptable,
-    /// The validator would refuse the tree, for this reason.
     Refused(ReclaimRefusal),
-    /// The validator would refuse the tree with a typed error that is not a
-    /// refusal rule — an owner record that is present but unusable.
     Invalid,
 }
 
-/// The reclaim validator's verdict, derived from a tree's owner record and
-/// its entries.
-///
-/// The validator and the census both derive their answer from this, so the
-/// report cannot claim a tree is reclaimable when the validator would
-/// refuse it.
-///
-/// `entry_count` is the number of entries the tree holds. A tree whose
-/// owner record is missing may only be removed when that count is zero:
-/// there is nothing left to dispose of. A tree that holds content cannot be
-/// proven owned, so it is refused.
+/// Shared reclaim verdict; an ownerless tree is removable only when empty.
 #[cfg(any(unix, windows))]
 fn reclaim_verdict(
     owner_record: OwnerRecordState,
@@ -811,8 +660,6 @@ fn reclaim_verdict(
     entry_count: u64,
 ) -> ReclaimVerdict {
     match owner_record {
-        // The record is missing. An empty tree is already reclaimed; a tree
-        // that holds content cannot be proven owned.
         OwnerRecordState::Missing => {
             if entry_count == 0 {
                 match entry_refusal {
@@ -823,40 +670,24 @@ fn reclaim_verdict(
                 ReclaimVerdict::Refused(ReclaimRefusal::OwnershipUnverifiable)
             }
         }
-        // The record is present: the tree's contents decide.
         OwnerRecordState::Present => match entry_refusal {
             Some(reason) => ReclaimVerdict::Refused(reason),
             None => ReclaimVerdict::Acceptable,
         },
-        // The record is present but unusable. The validator refuses it with a
-        // typed error rather than a refusal rule, so the census reports the
-        // tree as not reclaimable and names no refusal.
         OwnerRecordState::Unusable => ReclaimVerdict::Invalid,
     }
 }
 
-/// Why the automatic reclaim path refuses a tree.
-///
-/// The census reports the validator's own verdict, so a report cannot claim
-/// a tree is reclaimable when the validator would refuse it.
+/// Automatic reclaim refusal reasons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReclaimRefusal {
-    /// A symbolic link, or a Windows reparse point.
     Symlink,
-    /// An entry that is neither a regular file nor a directory.
     NonRegular,
-    /// The tree's owner record is missing and the tree holds content, so the
-    /// daemon cannot prove that it owns the tree.
-    ///
-    /// A tree that holds **no** entries at all is already reclaimed: there is
-    /// nothing left to dispose of, and the removal happens inside the
-    /// owner-only sessions root. A tree that holds content has no such
-    /// proof, so it is refused and nothing is removed.
+    /// Owner record is missing while content remains, so ownership cannot be proven.
     OwnershipUnverifiable,
 }
 
 impl ReclaimRefusal {
-    /// A stable, bounded label for the operator report.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Symlink => "symbolic_link",
@@ -872,39 +703,15 @@ impl std::fmt::Display for ReclaimRefusal {
     }
 }
 
-/// How strict the reclaim path is about a tree's **entries**.
-///
-/// The ownership check, the containment check, and the owner-record check are
-/// the same under both settings. Only the entry-content rule differs.
+/// Operator disposition relaxes entry checks only; ownership and containment stay mandatory.
 #[cfg(any(unix, windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReclaimStrictness {
-    /// Refuse a tree whose entries include a symlink or a non-regular file.
-    ///
-    /// The automatic path. A refused tree stays parked under its tombstone,
-    /// which keeps the residual visible instead of silently deleting bytes the
-    /// daemon cannot vouch for.
     Automatic,
-    /// Remove such entries by name.
-    ///
-    /// The operator path, used only on an explicit instruction to dispose of
-    /// a named tree. `std::fs::remove_dir_all` does not follow symbolic
-    /// links on either platform, so removing a link removes the name and
-    /// leaves whatever it points at untouched.
     Operator,
 }
 
-/// The one rule that decides whether a single entry may be removed.
-///
-/// [`validate_reclaim_tree`] and the census both consult this, so the report
-/// cannot drift from the behaviour it describes.
-///
-/// A hard link is deliberately **not** a refusal. A hard link is a file name,
-/// not a recursive edge: removing the name under the claimed scratch
-/// tombstone only decrements its link count, and it does not modify or
-/// remove the file that the name points at. Windows already behaved this way,
-/// because it exposes no stable link-count accessor at this crate's MSRV;
-/// the Unix refusal was residue of a fix applied to one platform only.
+/// Hard links are regular names, not recursive edges; unlinking one does not alter its target.
 #[cfg(any(unix, windows))]
 fn classify_reclaim_entry(metadata: &std::fs::Metadata) -> Option<ReclaimRefusal> {
     if is_symlink_or_reparse_point(metadata) {
@@ -929,27 +736,15 @@ fn is_symlink_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
         || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-/// The one digest computation for a session's scratch tree.
-///
-/// The tree name is `hex(sha256(session_id))`. The name is one-way by
-/// design — the owner record stores the digest, not the session id — so the
-/// durable-to-disk mapping is only computable in the forward direction:
-/// enumerate durable session ids and hash each one. Every caller hashes
-/// here; a second, divergent copy is how that mapping silently breaks.
+/// Opaque one-way tree key derived from the durable session identity.
 pub fn session_scratch_digest(session_id: &str) -> Vec<u8> {
     Sha256::digest(session_id.as_bytes()).to_vec()
 }
 
-/// The hex form of [`session_scratch_digest`] — the scratch tree's name.
 pub fn session_scratch_digest_hex(session_id: &str) -> String {
     hex_digest(&session_scratch_digest(session_id))
 }
 
-/// Decode a tree's hex digest back into its bytes.
-///
-/// The digest is one-way by design, so this does **not** recover a session
-/// id; it only turns a tree's own name into the bytes the owner record and
-/// the tombstone name are built from.
 pub fn decode_scratch_digest(digest_hex: &str) -> Result<Vec<u8>, ScratchError> {
     if digest_hex.len() != 64 || !digest_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(ScratchError::InvalidPath(PathBuf::from(digest_hex)));
@@ -1003,10 +798,7 @@ fn scoped_resource_dir(
     std::fs::canonicalize(path).map_err(ScratchError::Io)
 }
 
-/// The uid every directory the scratch allocator owns must carry.
-///
-/// The home directory's owner is the authority: a scratch tree that another
-/// user owns is never usable, so the allocator refuses it instead of guessing.
+/// Owner ID used to reject scratch trees owned by another user.
 #[cfg(unix)]
 fn current_owner_uid() -> Result<u32, ScratchError> {
     use std::os::unix::fs::MetadataExt;
@@ -1021,16 +813,7 @@ fn current_owner_uid() -> Result<(), ScratchError> {
     Ok(())
 }
 
-/// Resolve the per-user cache root the scratch allocator depends on.
-///
-/// A cache root the product creates is created *private*. The process umask
-/// must never be able to produce a group- or world-writable root that the
-/// ownership check would then refuse: the allocator would otherwise reject
-/// the very directory it had just created, and whether the product could run
-/// at all would depend on the operator's umask instead of on the product. A
-/// cache root that already exists is only validated — the product never
-/// re-permissions a directory it does not own, so a cache root another user
-/// can write to is refused rather than silently tightened.
+/// New cache roots are owner-only; existing roots are validated, never re-permissioned.
 fn ensure_private_cache_root(
     path: &Path,
     expected_uid: impl OwnerCheck,
@@ -1044,8 +827,6 @@ fn ensure_private_cache_root(
     }
     match builder.create(path) {
         Ok(()) => {}
-        // A pre-existing path — including a dangling symlink — is validated
-        // below, which produces the typed refusal instead of a raw I/O error.
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(ScratchError::Io(error)),
     }
@@ -1114,10 +895,7 @@ fn ensure_owner_record(session_root: &Path, digest: &[u8]) -> Result<(), Scratch
                 }
             }
             if !matches {
-                // A daemon may stop after create_new but before the complete
-                // owner record reaches disk. Recover only an exact prefix of
-                // the host-computed record; malformed or foreign records stay
-                // fail-closed. The enclosing directory is already owner-only.
+                // Recover only an exact host-record prefix; reject malformed or foreign records.
                 if !record.starts_with(&observed) || observed.len() >= record.len() {
                     return Err(ScratchError::InvalidPath(record_path));
                 }
@@ -1201,8 +979,7 @@ trait CanonicalPathCheck {
 
 impl CanonicalPathCheck for Path {
     fn canonicalize_parent_and_self(&self) -> Result<PathBuf, std::io::Error> {
-        // Reject symlinked path components too, not only a symlink at the
-        // leaf. `canonicalize` alone would silently follow them.
+        // Reject symlinked components rather than following them during canonicalization.
         let mut current = PathBuf::new();
         for component in self.components() {
             current.push(component);
@@ -1220,25 +997,13 @@ impl CanonicalPathCheck for Path {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Measurement: the read-only scratch census.
-//
-// The census is a measurement, never a lifecycle event. It creates nothing,
-// renames nothing, unlinks nothing, opens no file for reading, and never
-// follows a link: only `symlink_metadata` and directory listing are used.
-// ---------------------------------------------------------------------------
+// Read-only bounded scratch census.
 
-/// Bounds for one census walk.
-///
-/// The census is a measurement, not a traversal contract: it stops at a
-/// bound and says so, rather than presenting a partial total as complete.
+/// Census bounds; truncation is reported rather than presented as a complete total.
 #[derive(Debug, Clone, Copy)]
 pub struct ScratchCensusBudget {
-    /// The maximum number of trees the walk reports.
     pub max_trees: usize,
-    /// The maximum number of entries visited inside one tree.
     pub max_entries_per_tree: usize,
-    /// The maximum directory depth the walk descends into.
     pub max_depth: usize,
 }
 
@@ -1252,69 +1017,40 @@ impl Default for ScratchCensusBudget {
     }
 }
 
-/// One tree's measured usage.
-///
-/// Counts and sizes only: no path, no file name, no content, and no session
-/// identity — the digest is one-way by design.
+/// Counts and sizes for one tree; paths, names, content, and session IDs are not exposed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScratchTreeUsage {
-    /// The opaque, one-way digest that names the tree.
     pub digest: String,
-    /// True when the tree is parked under a reclaim tombstone, which means
-    /// the automatic path already refused it at least once.
+    /// True when the tree is parked under a reclaim tombstone.
     pub quarantined: bool,
-    /// The total size of the regular files in the tree.
     pub total_bytes: u64,
     pub file_count: u64,
     pub directory_count: u64,
-    /// Symbolic links (or Windows reparse points). Never traversed.
     pub symlink_count: u64,
-    /// Entries that are neither a regular file nor a directory.
     pub non_regular_count: u64,
-    /// Regular files with more than one link. Always zero on Windows, which
-    /// exposes no stable link-count accessor at this crate's MSRV.
+    /// Hardlinked regular files (always zero on Windows).
     pub multiply_linked_count: u64,
-    /// The oldest modification time observed, in milliseconds since the epoch.
     pub oldest_modified_ms: Option<i64>,
-    /// The newest modification time observed, in milliseconds since the epoch.
     pub newest_modified_ms: Option<i64>,
-    /// The reclaim validator's own verdict for this tree.
-    ///
-    /// `None` when the verdict could not be established: the walk was
-    /// truncated before the tree was fully read, or the tree vanished while
-    /// it was being read. A partial walk never yields `Some(true)` — a tree
-    /// the census only half-read is not a tree the validator has accepted.
+    /// `None` when traversal was incomplete or the tree vanished; partial reads never claim reclaimability.
     pub reclaimable: Option<bool>,
-    /// Which rule refused the tree, when it did.
     pub refusal: Option<ReclaimRefusal>,
-    /// True when the daemon's owner record is present and is a regular file.
     pub owner_record_present: bool,
-    /// True when the walk hit a bound inside this tree.
     pub truncated: bool,
-    /// True when the tree vanished while the walk was reading it.
     pub vanished: bool,
 }
 
-/// A whole-root measurement.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScratchUsageReport {
-    /// One entry per tree the walk reached.
     pub trees: Vec<ScratchTreeUsage>,
-    /// The number of trees the walk reached.
     pub tree_count: usize,
-    /// The number of trees the walk did not reach because of `max_trees`.
     pub unreported_trees: usize,
-    /// The total size of every tree the walk reached.
     pub total_bytes: u64,
-    /// True when any bound was hit. A truncated report is never presented as
-    /// a complete measurement.
+    /// True when the measurement is incomplete.
     pub truncated: bool,
 }
 
-/// Measure the scratch tree the daemon owns.
-///
-/// Read-only by construction. A missing scratch root is an empty report, not
-/// an error: a fresh install has nothing to report.
+/// Read-only measurement; a missing scratch root produces an empty report.
 #[cfg(any(unix, windows))]
 pub fn scratch_usage_census(
     budget: &ScratchCensusBudget,
@@ -1325,11 +1061,7 @@ pub fn scratch_usage_census(
     Ok(census_sessions_root(&sessions_root, budget))
 }
 
-/// The census is unavailable on this platform.
-///
-/// The reclaim path is Unix- and Windows-only, so a verdict this platform
-/// cannot compute is not reported as "reclaimable" — it is reported as
-/// unavailable, which is the fail-closed answer.
+/// Report unavailable where reclaimability cannot be established.
 #[cfg(not(any(unix, windows)))]
 pub fn scratch_usage_census(
     _budget: &ScratchCensusBudget,
@@ -1337,10 +1069,7 @@ pub fn scratch_usage_census(
     Err(ScratchError::CleanupUnavailable)
 }
 
-/// Resolve the sessions root without creating anything.
-///
-/// The census must never materialize a directory it did not find, so this
-/// resolves the root in place and refuses a symlinked component.
+/// Resolve an existing sessions root without creating or following symlinked components.
 #[cfg(any(unix, windows))]
 fn existing_sessions_root() -> Result<Option<PathBuf>, ScratchError> {
     let cache_root = scratch_cache_root()?;
@@ -1883,9 +1612,8 @@ mod tests {
         );
     }
 
-    /// A record another user can read is the same refusal as one owned by
-    /// somebody else. This is a **Unix** property: the owner-only half of the
-    /// check is `#[cfg(unix)]` — POSIX mode bits carry it. See closure.
+    /// A record another user can read is refused like one owned by somebody
+    /// else. POSIX mode bits enforce this owner-only check on Unix.
     #[cfg(unix)]
     #[test]
     fn a_tree_with_an_owner_record_that_is_not_owner_only_is_refused() {

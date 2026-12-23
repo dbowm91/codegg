@@ -191,8 +191,7 @@ async fn a_managed_worktree_cleanup_of_a_reserved_checkout_is_refused() {
 // The refusal is durable, attributed and redacted
 // ---------------------------------------------------------------------------
 
-/// The refusal leaves a durable audit row. It is the deny side of the
-/// restricted writer profile, which the fence previously lacked.
+/// The refusal leaves a durable audit row for the denied restricted-profile write.
 #[tokio::test]
 async fn a_refused_writer_leaves_a_durable_audit_row() {
     let fixture = ReservedCheckout::build().await;
@@ -262,8 +261,7 @@ async fn a_document_create_into_an_unreserved_checkout_succeeds() {
     );
 }
 
-/// The reservation ends with the group. A terminal group no longer reserves
-/// the checkout, so the ordinary write proceeds again.
+/// A terminal group releases its checkout reservation so ordinary writes proceed.
 #[tokio::test]
 async fn a_terminal_group_releases_the_reservation() {
     let fixture = ReservedCheckout::build().await;

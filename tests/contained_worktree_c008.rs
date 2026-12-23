@@ -1,26 +1,9 @@
-//! Contained managed-worktree creation.
-//!
-//! The milestone's claim is narrow and is asserted in four places:
-//!
-//! 1. **The grant** names exactly the checkout, the daemon scratch and the
-//!    **shared** administration root — the parent of every linked worktree's
-//!    own administration directory — and the repository's Git directory is
-//!    readable and immutable to the child.
-//! 2. **The seam** turns a reserved worktree into a real linked worktree, and
-//!    every failure path fails closed.
-//! 3. **The contained child** cannot write outside its grant, even when the
-//!    repository's own configuration is hostile.
-//! 4. **Nothing else changed**: every other containment-requiring Git request
-//!    keeps its classification.
+//! Managed-worktree tests cover the grant, linked-worktree creation, fail-closed behavior, child containment, and unchanged Git-request classification.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-// The shared helper tree is bound **publicly**. A private `mod common;`
-// makes its `pub` items unreachable from this crate root — and
-// `tests/common/secret_scan.rs` carries no `allow(dead_code)` of its own,
-// so a private binding reports every one of its items as dead code under
-// `-D warnings`. The families bind it the same way.
+// Keep `common` public so the shared test helpers are reachable from this crate root.
 pub mod common;
 
 use codegg::git_contained_worktree::{obtained_write_root_is_present, ContainedGitWorktreeCreator};
@@ -652,19 +635,8 @@ fn write_script(path: &Path, body: &str) {
 /// into the repository's Git directory — which is exactly what ADR-0048
 /// clause 2 forbids. The grant binds the Git directory read-only, so both
 /// attempts must fail on the host.
-///
-/// The negative assertions alone would prove nothing: they would also hold if
-/// the hostile surfaces never ran. So each surface also writes a **positive
-/// control** into the daemon scratch, which *is* in the grant. If the control
-/// is missing, the containment result is vacuous and the test fails.
-///
-/// The launch runs the **production** grant composition and the **production**
-/// process dispatch. Only the two enforcement dimensions this host cannot
-/// obtain are left out — the process/IPC boundary needs Landlock ABI 6
-/// (Linux 6.12; this host is 6.8) — so the proof here is of the filesystem
-/// grant, which is the dimension this milestone is about. The production
-/// tiers are requested by the production creator and are proved on a host that
-/// can obtain them.
+/// Each hostile surface also writes a positive control inside daemon scratch, so denials cannot pass vacuously.
+/// The test uses production grant and process composition; process/IPC enforcement requires an ABI-6-qualified host.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_contained_child_cannot_write_outside_its_grant() {

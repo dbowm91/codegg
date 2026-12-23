@@ -87,8 +87,7 @@ async fn a_reserved_checkout_is_refused_past_the_list_cap() {
         .expect("seed an ordinary managed worktree row");
     }
 
-    // The capped list is the defect this milestone closes: it returns the
-    // oldest rows, so it cannot see the reserved checkout at all.
+    // The capped query returns only the oldest rows and can miss the reserved checkout.
     let capped: Vec<String> = sqlx::query_scalar(
         "SELECT worktree_id FROM managed_worktree WHERE state <> 'removed' \
          ORDER BY created_at LIMIT ?",
@@ -143,12 +142,7 @@ async fn a_reserved_checkout_is_refused_past_the_list_cap() {
 // ---------------------------------------------------------------------------
 
 /// An identifier the workspace registry cannot resolve is refused, not
-/// skipped.
-///
-/// The gate used to resolve the workspace with a stricter rule than the
-/// effect, so an identifier the effect could resolve left the gate with no
-/// target: the write went *unmediated*. The gate now refuses instead, and it
-/// refuses on both the checkpoint-restore and the LSP-apply path.
+/// skipped by checkpoint restore or LSP apply.
 ///
 /// The refusal is an
 /// **unresolved target**, not an observed reservation. It carries its own

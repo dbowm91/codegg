@@ -129,11 +129,9 @@ fn a_filter_process_declared_only_through_include_path_is_detected() {
 
 #[test]
 fn a_filter_clean_command_declared_only_through_include_path_is_detected() {
-    // The regression the prior review proved: `git diff` executed a `filter`
-    // declared only in a file reached through `include.path`. The `clean`
-    // form is the same code-execution surface as the `process` form — Git
-    // runs it while refreshing the index during a read — and it is declared
-    // the same way, so the detector must report it the same way.
+    // Git can execute a `clean` filter from an `include.path` config while
+    // refreshing the index during a read, so the detector reports it like a
+    // `process` filter.
     let scratch = tempfile::tempdir().expect("tempdir");
     let sentinel = scratch.path().join("filter-sentinel");
     let command = sentinel_command(&sentinel);

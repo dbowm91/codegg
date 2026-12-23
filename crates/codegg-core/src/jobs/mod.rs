@@ -1,21 +1,12 @@
-//! Phase 4 of the single-daemon multi-project orchestration roadmap:
-//! durable jobs, attempts, and schedules.
+//! Durable jobs, attempts, and schedules.
 //!
-//! Three boundaries are enforced here:
+//! Persisted records use typed identifiers, and lifecycle transitions go through
+//! intent-named [`JobStore`] methods. This module owns queue state; [`RunStore`]
+//! owns execution artifacts, linked by optional `run_id` rather than one atomic
+//! transaction.
 //!
-//! 1. **Identity.** Every persisted record uses an opaque typed newtype
-//!    (`JobId`, `AttemptId`, `ScheduleId`, `DependencyId`,
-//!    `DaemonGeneration`). Numeric IDs are never parsed.
-//! 2. **Lifecycle.** Transitions go through intent-named methods on
-//!    [`JobStore`]; generic `set_state` operations are not exposed.
-//! 3. **Authority.** This module owns queue state. [`RunStore`] owns
-//!    execution artifacts. Attempts carry an optional `run_id` link but
-//!    the queue and the run store are not a single atomic transaction.
-//!
-//! The module is UI-, server-, plugin-, and auth-free: it is the lowest
-//! level at which the daemon reasons about queued and scheduled work.
-//! Concrete dispatching to executors lives in the root crate, behind
-//! the [`JobDispatcher`] compatibility trait.
+//! It is UI-, server-, plugin-, and auth-free. Concrete executor dispatch lives
+//! in the root crate behind [`JobDispatcher`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,8 +30,8 @@ use crate::error::StorageError;
 use crate::run_store::RunId;
 use crate::workspace::WorkspaceId;
 
-/// Reserved host-owned label used to associate supervised execution evidence
-/// with the exact active goal that authorized its submission.
+/// Reserved host-owned label for associating supervised execution evidence
+/// with the active goal that authorized its submission.
 pub const GOAL_PROVENANCE_LABEL_KEY: &str = "goal_id";
 
 pub mod evidence;
@@ -172,9 +163,8 @@ pub struct ToolAuthorityGrant {
     /// detected.
     #[serde(default)]
     pub ir_digest: String,
-    /// SHA-256 digest of the contract catalog/version at admission
-    /// time. Used to verify the broker has the same contract revision
-    /// bound to the grant on every call.
+    /// SHA-256 digest of the contract catalog/version at admission time.
+    /// Verifies the broker has the grant's contract revision on every call.
     #[serde(default)]
     pub contract_digest: String,
     /// Canonical JSON for the complete frozen runtime contract snapshot.
@@ -314,8 +304,8 @@ impl ToolProgramExecutionContext {
     }
 
     /// Compute a SHA-256 digest over every field a replay
-    /// safety gate depends on. Used to populate the execution context
-    /// digest in the replay fingerprint.
+    /// safety gate depends on. Supplies the execution-context digest in the
+    /// replay fingerprint.
     pub fn compute_digest(&self) -> String {
         let fields = format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
@@ -677,9 +667,7 @@ impl JobSource {
     }
 }
 
-/// Persisted priority bucket. Affects Phase 5 admission ordering; in
-/// Phase 4 priority is recorded and validated but not yet used by a
-/// scheduler.
+/// Persisted priority label for a queued job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobPriority {
@@ -713,9 +701,7 @@ impl JobPriority {
     }
 }
 
-/// Resource request metadata persisted before Phase 5 admission exists.
-/// Conservative defaults ensure that later scheduler changes do not
-/// silently reinterpret old jobs.
+/// Resource metadata persisted with a job for scheduler admission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceRequest {
     pub cpu_weight: u32,
@@ -726,11 +712,10 @@ pub struct ResourceRequest {
     pub exclusivity_keys: Vec<String>,
     /// Typed keyed quota slots.
     ///
-    /// A quota is a *counted* bound scoped to a host-computed key
-    /// (a canonical `WorkspaceId` or an opt-in `RepositoryId`), where an
-    /// exclusivity key is a binary mutex over a name. The field is serde-defaulted so a
-    /// request persisted before decodes unchanged and keeps its
-    /// historical admission.
+    /// A quota is a counted bound scoped to a host-computed key
+    /// (a canonical `WorkspaceId` or an opt-in `RepositoryId`); an
+    /// exclusivity key is a binary mutex over a name. A missing field decodes
+    /// as empty, preserving older request shapes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyed_quotas: Vec<KeyedQuotaRequest>,
     /// Optional remote resource limits for a job that runs on a named
@@ -959,7 +944,7 @@ pub enum BackoffPolicy {
     Exponential { base_seconds: u32, max_seconds: u32 },
 }
 
-/// Classification of failures used to drive retry eligibility.
+/// Classifies failures for retry eligibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureClass {
@@ -2004,7 +1989,7 @@ pub trait JobStore: Send + Sync {
     /// relied on for reconciliation, restart, or cancel. The default
     /// implementation keeps custom test stores source-compatible; the
     /// built-in stores serialize the bounded handle so it survives a
-    /// daemon restart. `None` clears any previously persisted handle.
+    /// daemon restart. `None` clears the persisted handle.
     async fn set_attempt_remote_handle(
         &self,
         _attempt_id: &AttemptId,

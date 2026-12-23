@@ -27,13 +27,7 @@ use crate::components::hint_line::HintLine;
 /// empty stack to run against and does nothing. `Home`, `End` and
 /// `PgUp`/`PgDn` survive: none of them is a panel direction.
 ///
-/// The page verb is spelled with the keys `handle_key` answers. It used to be
-/// spelled `^d/^u`, which no arm of `handle_key` has ever seen — `CONTROL` is
-/// not matched at all — while the footer a few rows below this hint already
-/// named `PgUp/PgDn`. Two advertisements on one surface disagreeing about one
-/// verb is the defect this spelling removes. Adding `CONTROL` arms instead
-/// would have been a new binding on a box whose footer already named the keys
-/// that work.
+/// The paging hint uses `PgUp/PgDn`, the keys this handler answers.
 /// The modal footer for the current mode.
 ///
 /// `s` is the mode toggle, so its item names the mode the press lands in rather
@@ -112,15 +106,8 @@ impl DiffDialog {
         }
     }
 
-    /// A third, chrome-owning render path, kept exactly as it was.
-    ///
-    /// Nothing in this crate calls it — `crates/codegg-tui/src/app/modal.rs` hands the dialog
-    /// to the focus manager as a `Box<dyn Component>`, so the modal and the
-    /// panel both go through [`Component::render`] / [`Component::render_in_panel`]
-    /// and therefore both go through [`Self::render_body`]. It is left alone
-    /// rather than folded in, because folding paths is de-duplication and this
-    /// milestone only owns the chrome split; whoever does that work will find
-    /// it here and delete it.
+    /// Direct chrome-owning render path. Modal and panel rendering use the
+    /// `Component` entry points and delegate through [`Self::render_body`].
     pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
         if area.height < 7 {
             return;
@@ -692,15 +679,8 @@ impl Component for DiffBrowserDialog {
     }
 }
 
-/// The legacy single-border layout.
-///
-/// Converted from `impl Widget for &DiffDialog` because a trait cannot carry a
-/// theme: with the viewer's cache gone there is no other way for this path to
-/// reach one. It is still dead code (nothing renders a `DiffDialog` as a bare
-/// `Widget`), and deleting it belongs to the separate legacy-path cleanup — so
-/// it is given a parameter rather than removed. Its one change is the footer,
-/// which every path shares: the verb row is the frame's bottom edge, not a
-/// body row.
+/// Legacy single-border renderer with an explicit live theme.
+/// The verb row shares the frame's bottom edge.
 impl DiffDialog {
     pub fn render_legacy(&self, area: Rect, buf: &mut ratatui::prelude::Buffer, theme: &Theme) {
         let hint = diff_footer(&self.viewer.mode, usize::from(area.width.saturating_sub(4)));
@@ -915,12 +895,7 @@ mod tests {
         );
     }
 
-    /// `/review-change patch` has three entry points into the same body — `render_in_panel`,
-    /// `Component::render`, and the public `render` kept for its modal callers —
-    /// and its body has two more layout branches on top of those. Missing one
-    /// is the most likely way this milestone ships half-done, so this sweeps
-    /// the sizes that make each branch take a different shape: tall, short
-    /// enough to fail `height < 7`, and wide.
+    /// Hosted `/review-change patch` content must omit nested chrome at every supported size.
     #[test]
     fn no_hosted_size_lets_the_body_paint_its_own_chrome() {
         for (width, height) in [(40u16, 16u16), (40, 8), (80, 24), (20, 7), (12, 6)] {

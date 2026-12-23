@@ -1,13 +1,7 @@
-//! Shared-session controller lease (ADR-0007).
+//! Shared-session controller checks for `CoreDaemon`.
 //!
-//! Turn-scoped controller helpers for `CoreDaemon`. The lease narrows
-//! existing project/session capability: every in-flight control path
-//! (`TurnSteer`, `TurnCancel`, permission/question responses) runs its
-//! normal capability gate first and then this controller predicate.
-//! Observer/chat access never satisfies the predicate; disconnect never
-//! transfers control; transfer/takeover is explicit, revisioned (CAS),
-//! and audited. Revoked/suspended principals cannot exercise a stale
-//! lease because every check re-resolves current team state.
+//! Turn actions follow capability checks and require the active-turn lease; queue
+//! mutations also require the durable queue owner. See `architecture/authorization.md`.
 
 use codegg_core::identity::{PrincipalId, ProjectId};
 use codegg_core::team::{Capability, MembershipState, PrincipalStatus, ProjectRole};
@@ -17,22 +11,14 @@ use crate::protocol::core::{CoreEvent, CoreRequest, CoreResponse};
 
 use super::daemon::CoreDaemon;
 
-/// Which ownership question a controller check is asking.
+/// Authority scope for a controller check.
 ///
-/// Named variants, not an `Option<&str>`: ADR-0037 requires that every future
-/// reader can tell "a queue mutation against an unowned queue" apart from "a
-/// turn operation with no turn", and those two states need different refusals.
-/// An optional turn locator erases exactly that distinction.
-///
-/// **The two ownership notions, named once.** `Turn` asks *"may this principal
-/// steer or cancel this in-flight turn?"* and is answered by the turn-scoped
-/// lease. The queue variants ask *"may this principal author this session's
-/// prompt queue?"* and are answered by the durable owner row, which exists
-/// while idle and survives restart.
+/// `Turn` checks the active-turn lease; queue mutation checks the durable owner
+/// and any active lease. Adoption may establish an owner, so it checks only the
+/// lease when one exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ControllerScope<'a> {
-    /// Turn admission/cancel/steer, plus permission and question responses:
-    /// the **turn-scoped** controller lease. Unchanged by ADR-0037.
+    /// Turn admission, cancellation, steering, and in-flight responses.
     Turn {
         session_id: &'a str,
         turn_id: &'a str,
@@ -40,9 +26,7 @@ pub(crate) enum ControllerScope<'a> {
     /// Queue mutation of an owned queue: the **durable session-scoped** queue
     /// owner, plus the turn controller while a lease happens to exist.
     QueueMutation { session_id: &'a str },
-    /// Explicit queue adoption. The queue-owner term is absent by definition
-    /// here — adoption is what repairs a queue that has no owner — so the turn
-    /// lease, if any, is the only standing available.
+    /// Adopt an unowned queue; an active-turn controller is the only additional authority.
     QueueAdoption { session_id: &'a str },
 }
 
@@ -145,22 +129,11 @@ impl CoreDaemon {
         })
     }
 
-    /// Enforce the controller predicate for an in-flight mutation.
+    /// Enforce the active-turn controller after the capability gate.
     ///
-    /// Runs after the capability gate. `turn_id` is the caller-supplied
-    /// turn locator (steer/cancel) or the pending item's owning turn
-    /// (permission/question). Fails closed: unknown sessions, missing
-    /// leases, turn mismatches, non-controller callers, and revoked or
-    /// suspended callers all deny with typed codes and zero side
-    /// effect. LocalOwner broad policy passes (solo behavior).
-    ///
-    /// Returns `None` when the caller satisfies the predicate and
-    /// `Some(denial)` otherwise. The denial travels as an `Ok`
-    /// `CoreResponse::Error` (never a large `Err` variant) following
-    /// the daemon's typed-denial convention.
-    ///
-    /// This is the turn-scoped arm of [`Self::check_controller`], kept as its
-    /// own named entry point so every call site reads unambiguously.
+    /// Missing or mismatched leases and ineligible principals fail closed with
+    /// typed denials; LocalOwner policy passes. Returns `None` on success and
+    /// `Some(CoreResponse::Error)` on refusal.
     pub(crate) async fn check_turn_controller(
         &self,
         session_id: &str,
@@ -179,21 +152,11 @@ impl CoreDaemon {
         .await
     }
 
-    /// The single controller predicate, and the only one.
+    /// Check the named controller scope and fail closed with a typed denial.
     ///
-    /// The durable, session-scoped **queue owner** is a second ownership notion
-    /// beside the turn-scoped **controller lease**. ADR-0037 requires that every
-    /// future reader can tell which question a check is asking, so the question
-    /// is named by the call shape rather than inferred from arguments.
-    ///
-    /// Deliberately **not** an `Option<&str>`: `None` cannot distinguish "a queue
-    /// mutation against an unowned queue" from "a turn operation with no turn",
-    /// and those two states require different refusals. Two divergent copies of
-    /// this check would drift, and drift here is either a security hole or a
-    /// lockout.
-    ///
-    /// Fails closed on every arm. Returns `None` to pass and `Some(denial)`
-    /// otherwise, following the daemon's typed-denial convention.
+    /// Queue mutation requires the durable owner before any active-turn lease;
+    /// adoption may establish ownership. Returns `None` when allowed and
+    /// `Some(denial)` otherwise.
     pub(crate) async fn check_controller(
         &self,
         scope: ControllerScope<'_>,
@@ -207,15 +170,7 @@ impl CoreDaemon {
                 message: "session turn is controlled by another principal".to_string(),
             })
         };
-        // Solo behavior is unchanged for turns: the submitter automatically
-        // controls its turn.
-        //
-        // This is deliberately narrowed to the turn scope. The bypass is an
-        // identity-only comparison that is NOT bound to a session,
-        // so letting it carry queue-mutation authority would let the local
-        // interactive owner mutate *any* session's queue — exactly what ADR-0037
-        // rejects, and what `user_prompt_queue_bypass_carries_no_authority`
-        // pins as a test rather than as a comment.
+        // LocalOwner's identity-only bypass is turn-scoped; it grants no queue authority.
         if matches!(scope, ControllerScope::Turn { .. }) && Self::is_controller_bypass(authority) {
             return None;
         }
@@ -298,20 +253,10 @@ impl CoreDaemon {
         None
     }
 
-    /// The queue-mutation arm (ADR-0037 Option B).
+    /// Queue mutation requires the durable owner and, when a turn lease exists,
+    /// that turn's controller. An unowned queue is refused until explicit adoption.
     ///
-    /// This is the case the turn-scoped lease structurally cannot express: it
-    /// exists only while a turn runs, so between turns it answers for nobody.
-    /// The durable queue owner is the authority here, and the turn lease is an
-    /// **additional** requirement while one happens to exist.
-    ///
-    /// The four-row mismatch table, fail-closed with no precedence rule:
-    ///
-    /// Ownership is evaluated before the turn term, which is what makes rows 3
-    /// and 4 report `NotQueueOwner` rather than depending on check order. An
-    /// unowned queue has no authorized mutator at all and is repaired only by
-    /// explicit adoption, so this arm refuses it rather than treating "no
-    /// owner" as "anyone".
+    /// Ownership is checked first so mismatches return the owner denial.
     async fn check_queue_mutation_scope(
         &self,
         session_id: &str,
@@ -331,10 +276,7 @@ impl CoreDaemon {
             Err(error) => return Some(queue_error_response(&error)),
         };
         match &ownership {
-            // `Absent` passes here so that the first `add` may create the queue
-            // and adopt it in one transaction. There is nothing to protect and no
-            // owner to match; the store still refuses edit/delete/reorder on an
-            // absent queue with `NotFound`.
+            // `add` may create and adopt an absent queue; edit/delete/reorder still return `NotFound`.
             codegg_core::session::UserPromptQueueOwnership::Absent => return None,
             codegg_core::session::UserPromptQueueOwnership::Unowned => {
                 return Some(CoreResponse::Error {
@@ -344,8 +286,7 @@ impl CoreDaemon {
                 });
             }
             codegg_core::session::UserPromptQueueOwnership::Owned(record) => {
-                // The refusal deliberately does NOT name the owner. Telling a
-                // refused caller who owns the queue would be itself the leak.
+                // Do not reveal the queue owner's identity in a refusal.
                 if record.owner_principal != caller {
                     return Some(CoreResponse::Error {
                         code: "user_prompt_queue_not_owner".to_string(),
@@ -355,9 +296,7 @@ impl CoreDaemon {
                 }
             }
         }
-        // A turn lease, when one exists, is an additional requirement. No lease
-        // row means the session is idle, which is the case this whole predicate
-        // exists to make expressible, so the queue-owner term alone decides.
+        // The durable owner alone authorizes an idle queue; an active lease adds its controller.
         let (controller, _revision, _lease_turn) = self.controller_lease_for(session_id).await?;
         if controller != caller {
             return Some(CoreResponse::Error {
@@ -368,24 +307,9 @@ impl CoreDaemon {
         None
     }
 
-    /// The explicit-adoption arm.
-    ///
-    /// Adoption repairs a queue that has **no** owner row, so for that case the
-    /// queue-owner term is absent by definition and cannot be the requirement.
-    /// What remains available is the turn lease: while a turn runs, only that
-    /// turn's controller may adopt, so a non-controller contributor with
-    /// `agent.invoke` cannot seize an unowned queue while someone else's turn is
-    /// in flight.
-    ///
-    /// Ownership is still resolved **first**, because a queue that *does* have an
-    /// owner is a different situation from one that does not, and the accurate
-    /// refusal is the ownership one. Answering "you are not the turn controller"
-    /// to a caller who is simply not the owner reports a different (and less
-    /// useful) fact, and would make the six operations refuse inconsistently for
-    /// the same underlying condition.
-    ///
-    /// The store then decides the resulting state: adoption never seizes a queue
-    /// that already has a different owner.
+    /// Adoption may establish a missing owner row. During an active turn, only
+    /// its controller may adopt; existing ownership is checked first so refusals
+    /// report the queue-owner failure consistently.
     async fn check_queue_adoption_scope(
         &self,
         session_id: &str,
@@ -627,22 +551,11 @@ impl CoreDaemon {
         }
     }
 
-    /// Spawn the per-turn reaper that releases the lease (and parks the
-    /// runtime) on the first terminal event for `(session_id, turn_id)`.
+    /// Spawn a reaper that releases the matching turn's lease and parks the runtime.
     ///
-    /// Readiness contract: the broadcast receiver is created
-    /// synchronously BEFORE the reaper task is spawned, so when this
-    /// function returns the terminal-event subscription already exists
-    /// and a `TurnCompleted`/`TurnFailed` published immediately after
-    /// cannot be lost to a subscribe scheduling race. The spawned task
-    /// only owns the receiver; it creates no new subscription.
-    ///
-    /// The turn runtime publishes `TurnCompleted`/`TurnFailed` directly
-    /// to the event log with the captured turn id; the reaper waits
-    /// for exactly that envelope and then runs
-    /// [`Self::release_turn_controller`]. Terminal wins over later
-    /// transfer/takeover because the store release deletes only on
-    /// turn match and later writers observe `NotFound`.
+    /// Subscribe before spawning so an immediate terminal event cannot be lost.
+    /// The reaper releases only the matching turn, so a later transfer cannot
+    /// restore a terminal lease.
     pub fn spawn_turn_reaper(&self, session_id: String, turn_id: String) {
         let daemon_sessions = self.sessions.clone();
         let pool = self.pool.clone();
@@ -757,20 +670,9 @@ impl CoreDaemon {
     /// Permitted caller 1 of
     /// [`submit_queued_prompt_turn`](super::daemon_queue_delivery::CoreDaemon::submit_queued_prompt_turn).
     ///
-    /// The post-terminal wake: once a turn has finished and the controller lease
-    /// is released, deliver the next queued prompt for this session. Called from
-    /// [`Self::spawn_turn_reaper`] after the runtime is parked `Idle`.
-    ///
-    /// This is a **wake, not a poll**. It runs on a terminal transition and at
-    /// daemon restart, and nowhere else — the daemon has no periodic session
-    /// observation loop and adds none. A trigger that ran on a timer
-    /// would keep the daemon awake for every session forever to deliver prompts
-    /// that only ever arrive as a side effect of a turn ending.
-    ///
-    /// One entry per wake, because delivery admits a turn: the next queued prompt
-    /// is delivered when that turn reaches its own terminal state. Delivering a
-    /// whole backlog at once would contend with itself for the controller lease
-    /// and lose the ordering the queue exists to provide.
+    /// Wake delivery after a turn ends and its lease is released. Called from
+    /// [`Self::spawn_turn_reaper`] and during restart, never polled. Each wake
+    /// admits at most one entry because delivery starts a new turn.
     pub async fn deliver_next_queued_prompt(&self, session_id: &str) {
         let outcome = self.submit_queued_prompt_turn(session_id).await;
         match outcome {

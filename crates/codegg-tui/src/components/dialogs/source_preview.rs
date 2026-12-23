@@ -328,11 +328,7 @@ mod tests {
             .collect()
     }
 
-    /// The verbs belong to the frame, on its bottom edge.
-    ///
-    /// The box used to stack three bordered chunks: a header, the code and a
-    /// footer that existed only to say the keys. The footer box is gone and the
-    /// header is a content row inside the one frame.
+    /// The verbs belong to the frame's bottom edge; the header is content inside that frame.
     #[test]
     fn the_verbs_sit_on_the_bottom_edge_and_not_on_a_body_row() {
         let mut d = dialog();

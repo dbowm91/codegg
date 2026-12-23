@@ -426,8 +426,7 @@ mod tests {
             usefulness: None,
             run_id: Some("run-live".into()),
         });
-        // The durable run is the record that wins the merge, and its token is
-        // the one that used to hide the child.
+        // The durable run's `created` status must not hide its projected child.
         snapshot.agent_runs.push_back(AgentRunSummary {
             run_id: "run-live".into(),
             task_id: "task-uuid".into(),

@@ -37,7 +37,7 @@ pub(super) type ToolDefCache = (
 /// All long-lived capabilities used by one loop.
 ///
 /// Keeping these handles together makes the ownership boundary visible at the
-/// type level.  In particular, the loop no longer presents provider, tool,
+/// type level.  In particular, the loop does not present provider, tool,
 /// context, recovery, snapshot, goal, and projection policy as independent
 /// fields that can be initialized or replaced piecemeal.
 pub(super) struct AgentLoopServices {

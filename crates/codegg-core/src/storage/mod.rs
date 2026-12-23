@@ -387,9 +387,8 @@ mod tests {
         let _: (i64,) = sqlx::query_as("SELECT 1").fetch_one(&pool).await.unwrap();
     }
 
-    /// Regression: consumers used to get an un-migrated pool and then fail
-    /// every session query with `no such table: session`. The migrated
-    /// initializer must leave a schema the session stores can query.
+    /// The initializer applies migrations so session stores can query the
+    /// returned pool.
     #[tokio::test(flavor = "current_thread")]
     async fn init_migrated_legacy_project_store_creates_session_schema() {
         let tmp = tempfile::tempdir().unwrap();

@@ -481,15 +481,7 @@ pub(crate) async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
         }
     }
 
-    // The frontend command channel must exist before anything is enqueued
-    // on it. `run_event_loop` only installed one once it was already
-    // running, so the catalog refresh, manifest restore, and the git sidebar
-    // probe used to find a `None` sender and drop their work without a
-    // diagnostic. It has to be installed *before* session loading too:
-    // `set_session` ends with `start_refresh_git_sidebar`, which spawns
-    // through this channel. Binding the session first meant the startup
-    // probe was silently discarded, leaving `GitSidebarState::branch` at
-    // `None` forever and the sidebar permanently reading "not a git repo".
+    // Install the command channel before startup helpers or session loading can enqueue work.
     app.ensure_tui_cmd_channel();
 
     if cli.no_session {

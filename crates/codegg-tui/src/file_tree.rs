@@ -702,11 +702,7 @@ mod tests {
 
     #[test]
     fn retainable_entries_flush_when_a_later_bound_fires() {
-        // Regression: hitting a bound must not blank entries retained
-        // earlier in the same walk. Three real files with a node budget of
-        // two: the walk truncates, but exactly the two retained files must
-        // still be listed (order-independent count, so readdir order cannot
-        // flake it).
+        // Hitting the node budget must preserve files retained earlier in the walk.
         let root = temp();
         write(root.path(), "a.txt");
         write(root.path(), "b.txt");

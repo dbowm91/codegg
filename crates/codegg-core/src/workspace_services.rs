@@ -283,15 +283,8 @@ pub enum ConfigDiagnosticSeverity {
     Error,
 }
 
-/// Lock table keyed by repository/worktree root. Used by Phase 3 Git
-/// mutation flows to ensure native Git tool calls and Bash-translated
-/// Git operations contend on the same per-repository lock.
-///
-/// The table only stores the lock objects — it does not parse Git
-/// repositories itself. The Phase F Git service and Bash-translation
-/// dispatcher both call [`WorkspaceLockTable::acquire_repository`] with
-/// the canonical repository root (already resolved by their respective
-/// Git roots helpers).
+/// Lock table keyed by canonical repository/worktree root so native Git
+/// mutations and Bash-translated Git operations contend on the same lock.
 #[derive(Debug, Default)]
 pub struct WorkspaceLockTable {
     inner: DashMap<PathBuf, Arc<AsyncMutex<()>>>,
@@ -780,12 +773,8 @@ impl WorkspaceServiceRegistry {
     }
 
     /// Reload the workspace configuration snapshot, producing a new
-    /// revision. Existing leases continue to see their previously-held
-    /// snapshot; future leases see the new one.
-    ///
-    /// Phase 3 implements the simple case: bumps the revision
-    /// monotonically and records the new `loaded_at`. A future phase
-    /// can add file watching and source file tracking.
+    /// revision. Existing leases continue to see their held snapshot; future
+    /// leases see the new one.
     pub fn reload_config(
         &self,
         workspace_id: &WorkspaceId,

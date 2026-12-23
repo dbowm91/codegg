@@ -1,6 +1,6 @@
 //! Checkpoint restoration and replay fingerprint tests.
 //!
-//! Covers closure criteria related to F06 / F1-F5:
+//! Verifies replay identity and recovery behavior:
 //! - F1: Versioned replay identity binds all safety-gated fields.
 //! - F2: Restore checkpoint — interpreter resumes at correct instruction.
 //! - F3: Deadline authority — original deadline is preserved across restart.
@@ -65,7 +65,7 @@ fn compile_one_call_program() -> IrProgram {
 }
 
 /// A broker that counts how many times execute_call is invoked.
-/// Used to prove that replay does not physically re-execute.
+/// Counts broker calls so tests can assert replay does not execute a call again.
 struct CountingBroker {
     call_count: Arc<AtomicUsize>,
 }

@@ -38,7 +38,7 @@ pub struct PromptContext<'a> {
     /// is appended that tells the model what tools are available and what
     /// the planning surface looks like.
     pub is_plan_mode: bool,
-    /// All known agent kinds. Used to inject the research-subagent
+    /// All known agent kinds, injecting the research-subagent
     /// addendum when a `research` subagent is spawnable.
     pub agents: &'a [Agent],
 }
@@ -209,7 +209,7 @@ fn build_base_prompt_blocks(ctx: PromptContext<'_>) -> Vec<PromptBlock> {
         for instruction in instructions {
             // Remote instructions are resolved by the asset refresh owner.
             // Compilation is deliberately pure and never presents a URL as
-            // if its content had been loaded.
+            // if its content were loaded.
             if !is_url(instruction) {
                 blocks.push(PromptBlock::optional(
                     PromptBlockKind::ProjectInstructions,

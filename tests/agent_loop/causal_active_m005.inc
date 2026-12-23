@@ -17,9 +17,8 @@
 //! 4. Live production path: real `AgentLoop::build_tool_definitions` with
 //!    mode=active and no host state abstains byte-identically to off.
 //!
-//! Live model trajectories are unavailable in this
-//! environment (no operator provider credentials); disposition B is
-//! recorded in the closure, not silent skipping.
+//! Live model trajectories require operator provider credentials; this suite
+//! records their unavailability instead of silently skipping them.
 
 use std::collections::{BTreeMap, BTreeSet};
 

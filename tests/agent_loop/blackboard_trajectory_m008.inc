@@ -1,44 +1,9 @@
-//! The comparative trajectory suite for the agent-workstream blackboard.
-//!
-//! Compares five agent configurations (S0–S4) against each other. The
-//! comparison is only meaningful if every arm runs the same contract, which
-//! `architecture/blackboard_contract_matrix.md` freezes and
-//! `scripts/check_blackboard_contract_matrix.py` keeps frozen.
-//!
-//! This suite is the **functional** half of that milestone. It runs each
-//! configuration's mechanics against real state — a real SQLite database, real
-//! Git repositories, real worktrees, the real shared-checkout coordinator and
-//! the real daemon writer fence — and it pins the acceptance criteria the
-//! plan states:
-//!
-//! * **S0** remains operational and performs no blackboard work at all.
-//! * **S1**'s isolation behaviour is unchanged: two children in separate
-//!   worktrees do not see each other's edits.
-//! * **S3**'s claim arbitration never creates double authoritative ownership
-//!   and never widens a scope.
-//! * **S4** serializes two children on one shared checkout and produces
-//!   Git-verified commits.
-//! * **Integration** is explicit: disjoint work integrates cleanly, and
-//!   overlapping work returns an actionable conflict rather than an
-//!   unqualified automatic success.
-//!
-//! The **peer-observation** clauses of the contract — attribution, the
-//! untrusted-data trust class, and the no-blackboard path — are pinned in
-//! `tests/agent_loop/agent_loop_harness.inc`, which owns the scripted-provider harness
-//! that the peer path needs.
-//!
-//! What this suite does **not** claim:
-//!
-//! * It does not claim anything about model quality, cost or latency. The
-//!   measured comparison is `tests/agent_loop/blackboard_economics_m008.inc`, and it is
-//!   opt-in for that reason.
-//! * It does not claim a live two-agent race inside one daemon process. The
-//!   S4 arm here is two real writers contending for one real checkout's
-//!   permit, driven sequentially, which is the carrier-level claim this arm
-//!   establishes.
-//! * It does not claim the shared profile on Windows. Where the profile is
-//!   unavailable the arm reports itself unrun rather than substituting an
-//!   unsafe emulation.
+//! Real-state trajectories compare five agent-workstream configurations (S0–S4).
+//! They cover isolation, claim arbitration, shared-checkout serialization, and explicit conflict reporting.
+//! The suite runs against SQLite, Git, worktrees, the shared-checkout coordinator, and the daemon writer fence;
+//! it models sequential writers, not a live in-process agent race.
+//! Peer attribution, untrusted-data handling, and the no-blackboard path are covered by
+//! `tests/agent_loop/agent_loop_harness.inc`. Unqualified platform profiles remain unrun, not emulated.
 
 use std::path::Path;
 use std::process::Command;
@@ -421,9 +386,8 @@ async fn s3_a_claim_by_an_outsider_is_refused_with_a_typed_error() {
     );
 }
 
-/// A cancelled member's board becomes **explicitly unavailable** rather than
-/// silently empty. An empty board reads as "there are no claims", which is a
-/// different fact from "you may no longer read this board".
+/// A cancelled member's board is explicitly unavailable, not silently empty.
+/// An empty board means it has no claims; an unavailable board cannot be read.
 #[tokio::test]
 async fn s3_a_cancelled_member_board_is_explicitly_unavailable() {
     let blackboard = Blackboard::new(2).await;
@@ -435,8 +399,8 @@ async fn s3_a_cancelled_member_board_is_explicitly_unavailable() {
         .await
         .expect("the owner claims a path");
 
-    // The observer's run is cancelled: its durable status is terminal, so it
-    // is no longer an active group member.
+    // The observer's cancelled run has terminal durable status, so it is not
+    // an active group member.
     sqlx::query("UPDATE agent_run SET status = 'cancelled' WHERE run_id = ?")
         .bind(owner_run.as_str())
         .execute(&blackboard.pool)

@@ -326,7 +326,7 @@ pub enum ProjectionEvent {
         reason: String,
         at: i64,
     },
-    /// A job (durable, Phase 4 contract) was created or updated.
+    /// A durable job was created or updated.
     JobUpserted { job: JobProjection },
     /// A job was removed from the projection surface.
     JobRemoved { job_id: String },

@@ -711,7 +711,7 @@ async fn list_excludes_archived_by_default() {
         .await
         .unwrap();
 
-    // No longer shows with include_archived=false
+    // Excluded when include_archived=false.
     let active = catalog.list_projects(false).await.unwrap();
     assert!(active.is_empty());
 

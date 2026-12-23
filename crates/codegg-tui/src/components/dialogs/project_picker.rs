@@ -238,8 +238,7 @@ pub fn render_picker_body(
             .add_modifier(ratatui::style::Modifier::BOLD),
     ));
     let filter = Paragraph::new(Line::from(filter_spans));
-    // A non-empty query *is* this field's focused state, so the plain section's
-    // focus policy paints the same primary edge the box used to choose itself.
+    // A non-empty query focuses this field and paints its primary edge.
     let filter_inner = Section::plain(theme)
         .focused(!picker.query.is_empty())
         .draw(chunks[1], frame.buffer_mut());
@@ -412,13 +411,7 @@ pub fn render_picker_body(
     frame.render_widget(paragraph, body_inner);
 }
 
-/// The verbs this picker advertises, for the frame's bottom edge.
-///
-/// The box that used to carry them was a bordered footer whose only content
-/// was the keymap, so it was chrome standing in for chrome. The App paints the
-/// frame (`Section` owns the edge, the title and the hint); this function is
-/// the one copy of the row it puts there, so no mode can lose a verb on the
-/// way to the edge.
+/// App paints the frame edge; this function supplies one hint row across picker phases.
 pub fn footer_hint(picker: &ProjectPickerState, budget: usize) -> String {
     let items: Vec<(&str, &str)> = match picker.phase {
         PickerPhase::DestroyConfirm => {

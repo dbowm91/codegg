@@ -1,7 +1,7 @@
-//! Process-level and concurrency closure harness.
+//! Process-level and concurrency tests for durable Tool Program behavior.
 //!
-//! Covers closure criteria C-29 and C-30:
-//! - C-29: All closure-bearing restart, notification, descendant, and capacity tests exercise
+//! Verifies public-boundary behavior across restart and process recovery:
+//! - C-29: Restart, notification, descendant, and capacity tests exercise
 //!   public production boundaries.
 //! - C-30: All tests, migrations, formatting, compilation, and static guards pass.
 //!

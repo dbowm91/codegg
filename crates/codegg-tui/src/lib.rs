@@ -696,8 +696,7 @@ mod shell_dispatch_tests {
             b"",
             Some(0),
         );
-        // The daemon's run binding. The frontend names the **run**; the
-        // daemon reads its own bytes and redacts them.
+        // The frontend names the run; the daemon reads and redacts its own bytes.
         app.remote_shell_runs.insert(
             2,
             codegg::shell::daemon::RemoteShellRunBinding {
@@ -714,9 +713,7 @@ mod shell_dispatch_tests {
 
         handle_shell_ask(&mut app, 2, "explain this result".into());
 
-        // **One** request. The frontend names the daemon's run and the
-        // question; it never carries the evidence bytes, so it never
-        // redacts them either.
+        // One request names the run and question; evidence bytes never cross to the frontend.
         let request = tokio::time::timeout(Duration::from_secs(2), request_rx.recv())
             .await
             .expect("the ask request arrives")
@@ -770,8 +767,7 @@ mod shell_dispatch_tests {
             }
             other => panic!("unexpected completion command: {other:?}"),
         }
-        // The ask is one request: a second request would already be queued
-        // by the time the completion arrives.
+        // One request; a second would already be queued when completion arrives.
         assert!(
             request_rx.try_recv().is_err(),
             "the ask must be one request: the daemon stages the evidence and \
@@ -1439,11 +1435,8 @@ mod async_cmd_tests {
 
     #[test]
     fn an_empty_load_does_not_erase_the_prompt_a_new_session_just_sent() {
-        // Regression: `send_prompt` renders the user's message immediately and
-        // only then asks the daemon for the transcript. A brand-new session has
-        // no persisted rows yet, so that first load returns zero — and an
-        // unconditional `clear()` deleted the prompt the user had just sent,
-        // so the transcript went blank mid-turn and the message looked lost.
+        // A new session's first transcript load returns no rows; that load must
+        // leave local rows intact so the optimistic prompt is not cleared.
         let mut app = make_test_app();
         app.session_state.session = Some(codegg::session::Session {
             id: "session-new".into(),
@@ -1465,10 +1458,7 @@ mod async_cmd_tests {
 
     #[test]
     fn an_empty_load_never_discards_local_rows() {
-        // The other half of the guard: the fix above must not degenerate into
-        // "only clear when the session is empty", which would make a stale
-        // transcript permanent. Any load that carries nothing leaves the local
-        // rows alone; only a load with rows replaces them.
+        // Any load that carries no rows leaves local rows alone; a load with rows replaces them.
         let mut app = make_test_app();
         app.session_state.session = Some(codegg::session::Session {
             id: "session-old".into(),
@@ -1620,21 +1610,16 @@ mod async_cmd_tests {
         app.dialog_state.import_dialog =
             Some(crate::components::dialogs::import::ImportDialog::default());
 
-        // Start preview A
         let id_a = app.dialog_state.import_request.begin();
-        // Start preview B (supersedes A)
         let id_b = app.dialog_state.import_request.begin();
 
-        // Apply A's result -- should be ignored (stale)
         apply_import_preview_loaded(&mut app, id_a, Some(test_session()), 10, None);
-        // Import dialog's preview should still be None (A was ignored, B hasn't arrived)
         let import = app.dialog_state.import_dialog.as_ref().unwrap();
         assert!(
             import.preview_session.is_none(),
             "preview A should be ignored, preview_session should still be None"
         );
 
-        // Apply B's result -- should succeed
         apply_import_preview_loaded(&mut app, id_b, Some(test_session()), 5, None);
         let import = app.dialog_state.import_dialog.as_ref().unwrap();
         assert!(
@@ -1652,7 +1637,6 @@ mod async_cmd_tests {
         let id = app.dialog_state.import_request.begin();
         app.dialog_state.import_request.cancel();
 
-        // Apply result after cancel -- should be ignored
         apply_import_preview_loaded(&mut app, id, Some(test_session()), 5, None);
         let import = app.dialog_state.import_dialog.as_ref().unwrap();
         assert!(
@@ -1667,23 +1651,18 @@ mod async_cmd_tests {
         app.dialog_state.research_browser =
             Some(crate::components::dialogs::research::ResearchBrowserDialog::new());
 
-        // Start load run A
         let id_a = app.dialog_state.research_request.begin();
-        // Simulate A setting browser.loading = true
         if let Some(ref mut b) = app.dialog_state.research_browser {
             b.loading = true;
         }
-        // Start load run B (supersedes A)
         let id_b = app.dialog_state.research_request.begin();
 
-        // Apply A -- stale, should be ignored (loading stays true from B's perspective)
         apply_research_run_loaded(&mut app, id_a, "run-a".into(), None, None);
         assert!(
             app.dialog_state.research_browser.as_ref().unwrap().loading,
             "research should still be loading (A was stale)"
         );
 
-        // Apply B -- should succeed and clear loading
         apply_research_run_loaded(&mut app, id_b, "run-b".into(), None, None);
         assert!(
             !app.dialog_state.research_browser.as_ref().unwrap().loading,
@@ -1706,7 +1685,6 @@ mod async_cmd_tests {
 
         assert!(!app.dialog_state.import_request.is_loading());
         assert!(app.dialog_state.import_request.is_cancelled());
-        // Old request ID should be stale
         assert!(!app.dialog_state.import_request.is_current(id));
     }
 
@@ -1731,10 +1709,8 @@ mod async_cmd_tests {
     #[test]
     fn session_messages_stale_result_ignored() {
         let mut app = make_test_app();
-        // Begin a request for session A
         let id_a = app.dialog_state.session_messages_request.begin();
 
-        // Simulate user switching to session B (supersedes request A)
         let id_b = app.dialog_state.session_messages_request.begin();
         app.session_state.session = Some(codegg::session::Session {
             id: "session-b".into(),
@@ -1767,13 +1743,10 @@ mod async_cmd_tests {
             time_deleted: None,
         });
 
-        // Apply stale result for session A (should be ignored by staleness guard)
         apply_session_messages_loaded(&mut app, id_a, "session-a".into(), Vec::new(), None);
 
-        // Apply current result for session B (should succeed)
         apply_session_messages_loaded(&mut app, id_b, "session-b".into(), Vec::new(), None);
 
-        // Messages should be empty (no messages provided)
         assert_eq!(
             app.messages_state.messages.message_count(),
             0,
@@ -1787,7 +1760,6 @@ mod async_cmd_tests {
         let id_a = app.dialog_state.session_messages_request.begin();
         let id_b = app.dialog_state.session_messages_request.begin();
 
-        // Stale error with id_a should NOT show a toast.
         apply_session_messages_loaded(
             &mut app,
             id_a,
@@ -1807,7 +1779,6 @@ mod async_cmd_tests {
         );
         assert!(app.dialog_state.session_messages_request.is_loading());
 
-        // Current success with id_b.
         apply_session_messages_loaded(&mut app, id_b, "session-b".into(), Vec::new(), None);
         assert!(!app.dialog_state.session_messages_request.is_loading());
     }
@@ -1818,7 +1789,6 @@ mod async_cmd_tests {
         let id1 = app.dialog_state.session_mutation_request.begin();
         let id2 = app.dialog_state.session_mutation_request.begin();
 
-        // Apply mutation with stale id1 -- should be ignored
         apply_session_mutation_finished(
             &mut app,
             id1,
@@ -1828,7 +1798,6 @@ mod async_cmd_tests {
             false,
             None,
         );
-        // No toast should appear for stale result
         let toasts: Vec<String> = app
             .messages_state
             .toasts
@@ -1844,7 +1813,6 @@ mod async_cmd_tests {
             "a stale completion must not settle the newer mutation request"
         );
 
-        // Apply with current id2 -- should succeed
         apply_session_mutation_finished(
             &mut app,
             id2,
@@ -1865,7 +1833,6 @@ mod async_cmd_tests {
         use crate::task_lifecycle::TuiTaskKind;
         let mut app = make_test_app();
 
-        // Spawn a few tasks that would block forever
         app.task_registry
             .spawn(TuiTaskKind::Command, "cmd1", async {
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
@@ -1878,7 +1845,6 @@ mod async_cmd_tests {
 
         app.prepare_shutdown();
 
-        // All registered tasks should be cancelled
         assert_eq!(app.task_registry.cancelled_count(), 2);
         assert_eq!(app.task_registry.active_count(), 0);
     }
@@ -1887,7 +1853,6 @@ mod async_cmd_tests {
     async fn prepare_shutdown_drains_shell_handles() {
         let mut app = make_test_app();
 
-        // Insert a shell handle (aborts a task on kill)
         let handle = tokio::spawn(async {
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         });
@@ -1902,7 +1867,6 @@ mod async_cmd_tests {
 
         app.prepare_shutdown();
 
-        // Shell handles should be drained
         assert!(app.shell_handles.is_empty());
     }
 
@@ -1965,11 +1929,6 @@ mod async_cmd_tests {
         );
     }
 
-    // -- Stale-completion guards for the remaining five handlers --
-    // Each of these tests starts two requests, applies the stale
-    // completion first (with old id), then the current completion.
-    // The canonical finish/fail guard must drop the stale one.
-
     fn empty_session_dto() -> codegg::protocol::dto::Session {
         codegg::protocol::dto::Session {
             id: String::new(),
@@ -2017,7 +1976,6 @@ mod async_cmd_tests {
         let id_a = app.dialog_state.session_reload_request.begin();
         let id_b = app.dialog_state.session_reload_request.begin();
 
-        // Stale error result with id_a should NOT show a toast.
         apply_sessions_reloaded(
             &mut app,
             id_a,
@@ -2036,10 +1994,8 @@ mod async_cmd_tests {
             !toasts.iter().any(|t| t.contains("stale error")),
             "stale error should not surface to user, got {toasts:?}"
         );
-        // Current request is still loading because stale was dropped.
         assert!(app.dialog_state.session_reload_request.is_loading());
 
-        // Current success with id_b clears loading.
         apply_sessions_reloaded(
             &mut app,
             id_b,
@@ -2057,7 +2013,6 @@ mod async_cmd_tests {
         let id_a = app.dialog_state.task_list_request.begin();
         let id_b = app.dialog_state.task_list_request.begin();
 
-        // Stale success with id_a should NOT show a toast.
         apply_tasks_listed(&mut app, id_a, vec![dummy_task_json("a")], None);
         let toasts: Vec<String> = app
             .messages_state
@@ -2071,7 +2026,6 @@ mod async_cmd_tests {
         );
         assert!(app.dialog_state.task_list_request.is_loading());
 
-        // Current success with id_b succeeds.
         apply_tasks_listed(&mut app, id_b, vec![dummy_task_json("b")], None);
         assert!(!app.dialog_state.task_list_request.is_loading());
     }
@@ -2082,7 +2036,6 @@ mod async_cmd_tests {
         let id_a = app.dialog_state.task_list_request.begin();
         let id_b = app.dialog_state.task_list_request.begin();
 
-        // Stale error with id_a should NOT show a toast.
         apply_tasks_listed(&mut app, id_a, Vec::new(), Some("stale err".into()));
         let toasts: Vec<String> = app
             .messages_state
@@ -2095,7 +2048,6 @@ mod async_cmd_tests {
             "stale task error should not surface, got {toasts:?}"
         );
 
-        // Current success with id_b clears loading.
         apply_tasks_listed(&mut app, id_b, Vec::new(), None);
         assert!(!app.dialog_state.task_list_request.is_loading());
     }
@@ -2106,7 +2058,6 @@ mod async_cmd_tests {
         let id_a = app.dialog_state.task_delete_request.begin();
         let id_b = app.dialog_state.task_delete_request.begin();
 
-        // Stale success with id_a should NOT show "Task deleted" toast.
         apply_task_operation_finished(
             &mut app,
             id_a,
@@ -2126,7 +2077,6 @@ mod async_cmd_tests {
         );
         assert!(app.dialog_state.task_delete_request.is_loading());
 
-        // Current success with id_b.
         apply_task_operation_finished(
             &mut app,
             id_b,
@@ -2146,7 +2096,6 @@ mod async_cmd_tests {
         let id_a = app.dialog_state.task_delete_request.begin();
         let id_b = app.dialog_state.task_delete_request.begin();
 
-        // Stale error with id_a should NOT show a toast.
         apply_task_operation_finished(
             &mut app,
             id_a,
@@ -2165,7 +2114,6 @@ mod async_cmd_tests {
             "stale delete error should not surface, got {toasts:?}"
         );
 
-        // Current success with id_b.
         apply_task_operation_finished(
             &mut app,
             id_b,
@@ -2182,11 +2130,9 @@ mod async_cmd_tests {
         let id_a = app.dialog_state.template_create_request.begin();
         let id_b = app.dialog_state.template_create_request.begin();
 
-        // Stale success with id_a should NOT navigate to a session route.
         let mut session_a = empty_session_dto();
         session_a.id = "session-a".into();
         apply_template_session_created(&mut app, id_a, Some(session_a), None, None, None);
-        // Stale guard: route stays at Home, no toast, request still loading.
         assert_eq!(
             app.ui_state.routes.current(),
             &crate::Route::Home,
@@ -2204,8 +2150,7 @@ mod async_cmd_tests {
         );
         assert!(app.dialog_state.template_create_request.is_loading());
 
-        // Current success with id_b is answered by the tab it opens. The
-        // template it came from used to be repeated in a toast as well.
+        // Current success is answered by the tab it opens; the template is not repeated in a toast.
         let mut session_b = empty_session_dto();
         session_b.id = "session-b".into();
         apply_template_session_created(&mut app, id_b, Some(session_b), None, None, None);
@@ -2228,7 +2173,6 @@ mod async_cmd_tests {
         let id_a = app.dialog_state.template_create_request.begin();
         let id_b = app.dialog_state.template_create_request.begin();
 
-        // Stale error with id_a should NOT show an error toast.
         apply_template_session_created(
             &mut app,
             id_a,
@@ -2248,7 +2192,6 @@ mod async_cmd_tests {
             "stale template error should not surface, got {toasts:?}"
         );
 
-        // Current success with id_b clears loading.
         let mut session_b = empty_session_dto();
         session_b.id = "session-b".into();
         apply_template_session_created(&mut app, id_b, Some(session_b), None, None, None);
@@ -2257,9 +2200,8 @@ mod async_cmd_tests {
 
     #[test]
     fn apply_new_session_created_starts_authoritative_activation() {
-        // Create replies carry compatibility fields only. The tab must stay
-        // on its current binding until SessionLoad returns an authoritative
-        // workspace binding.
+        // Create replies carry compatibility fields only; the tab keeps its current
+        // binding until SessionLoad returns an authoritative workspace.
         let mut app = make_test_app();
         assert!(app.session_state.session.is_none());
         let id = app.dialog_state.new_session_request.begin();
@@ -2278,8 +2220,7 @@ mod async_cmd_tests {
 
     #[test]
     fn apply_new_session_created_stale_is_ignored() {
-        // A slow completion from a superseded Ctrl+N must not clobber the
-        // session the user is now in.
+        // A slow completion from a superseded Ctrl+N must not clobber the current session.
         let mut app = make_test_app();
         let id_a = app.dialog_state.new_session_request.begin();
         let id_b = app.dialog_state.new_session_request.begin();
@@ -2322,12 +2263,7 @@ mod async_cmd_tests {
         );
     }
 
-    // --- Daemon event bridge (socket mode) -------------------------------
-    //
-    // Regression: in socket mode the agent loop runs inside the daemon, so
-    // turn outcomes only ever reach the TUI through the core event stream.
-    // When that stream was ignored, a failed turn left the optimistic
-    // `Working` status pinned forever with no error text anywhere.
+    // In socket mode turn outcomes reach the TUI only through the core event stream.
 
     #[test]
     fn turn_failed_clears_working_and_surfaces_the_error() {
@@ -2362,10 +2298,8 @@ mod async_cmd_tests {
         let mut app = make_test_app();
         app.set_session_status(SessionStatus::Working);
 
-        // A turn that has just started is not stalled yet.
         assert!(!app.check_turn_stall());
 
-        // Any incoming event proves the turn is alive, so the watchdog rearms.
         app.apply_core_event(CoreEvent::TurnTextDelta {
             session_id: "s1".into(),
             turn_id: "t1".into(),
@@ -2373,7 +2307,6 @@ mod async_cmd_tests {
         });
         assert!(!app.check_turn_stall());
 
-        // Simulate the core going silent for longer than the bound.
         app.session_state.working_since = Some(
             std::time::Instant::now()
                 - crate::app::TURN_STALL_TIMEOUT
@@ -2396,28 +2329,17 @@ mod async_cmd_tests {
                 .is_some_and(|error| error.contains("stalled")),
             "the stall must remain visible in the latched turn error"
         );
-        // The watchdog disarms so it cannot re-fire on every tick.
         assert!(!app.check_turn_stall());
     }
 
-    // --- Prompt transport selection (socket-daemon mode) ----------------
-    //
-    // Regression: the socket-daemon frontend sets `AppMode::RemoteCore` but
-    // never installs a `remote_send_tx` — only the WebSocket attach path owns
-    // one. `send_prompt` branched on the mode alone and pushed every prompt
-    // into the absent channel: a silent no-op that pinned the session on
-    // `Working` forever, for every model and provider.
+    // Socket-daemon mode sets `RemoteCore` without `remote_send_tx`; prompts go through CoreClient.
 
-    /// Build a socket-daemon app with an open project tab, so a prompt with no
-    /// session has somewhere to create one.
+    /// Build a socket-daemon app with an open project tab.
     fn socket_daemon_app_with_tab() -> App {
         let mut app = App::new_for_testing("/tmp".into());
         app.ui_state.mode = crate::app::state::AppMode::RemoteCore {
             endpoint: "unix:///tmp/core.sock".into(),
         };
-        // Socket-daemon mode carries requests through CoreClient. Keep the
-        // client present even though this fixture has no event loop to execute
-        // the eventual async request.
         app.set_core_client(std::sync::Arc::new(
             codegg::core::InprocCoreClient::default(),
         ));
@@ -2434,13 +2356,11 @@ mod async_cmd_tests {
     #[tokio::test]
     async fn socket_daemon_mode_never_takes_the_remote_input_path() {
         let mut app = socket_daemon_app_with_tab();
-        // The socket path owns a core client, never a remote TUI channel.
         assert!(app.remote_send_tx.is_none());
         let client = std::sync::Arc::new(RecordingTurnSubmitClient::default());
         app.attach_core_client(client.clone());
         let (command_tx, mut command_rx) = tokio::sync::mpsc::channel(4);
         app.tui_cmd_tx = Some(command_tx);
-        // Pre-existing session: submit straight into its bound project tab.
         let session = prompt_test_session();
         bind_prompt_test_tab(&mut app, Some(&session.id));
         app.session_state.session = Some(session);
@@ -2492,9 +2412,7 @@ mod async_cmd_tests {
         app.prompt_state.prompt.set_text("hello".into());
         app.send_prompt();
 
-        // A fresh repo on the socket path must capture a session-create
-        // continuation rather than reporting "no session bound": that error
-        // was terminal, leaving a brand-new repo unable to submit anything.
+        // A fresh repo captures a session-create continuation rather than reporting "no session bound".
         assert!(
             app.prompt_state.pending_session_submit.is_some(),
             "a sessionless socket prompt must arm the create continuation"
@@ -2515,8 +2433,7 @@ mod async_cmd_tests {
         );
     }
 
-    /// The event loop's gate must admit the socket path, or the armed
-    /// continuation is never started and the prompt hangs forever.
+    /// The event-loop gate must admit the socket path.
     #[test]
     fn socket_daemon_is_not_the_ws_attach_transport() {
         let mut app = socket_daemon_app_with_tab();
@@ -2525,7 +2442,6 @@ mod async_cmd_tests {
             "the socket path must be admitted by the transport gate"
         );
 
-        // Adding a remote channel is what makes it the attach transport.
         let (tx, _rx) = tokio::sync::mpsc::channel(4);
         app.remote_send_tx = Some(tx);
         assert!(
@@ -2536,8 +2452,6 @@ mod async_cmd_tests {
 
     #[test]
     fn attach_mode_without_a_remote_channel_creates_a_session() {
-        // A RemoteCore frontend that owns no `remote_send_tx` is the socket
-        // path, whatever its endpoint string says. It must create a session.
         let mut app = socket_daemon_app_with_tab();
         app.ui_state.mode = crate::app::state::AppMode::RemoteCore {
             endpoint: "ws://127.0.0.1:8080".into(),
@@ -2553,18 +2467,7 @@ mod async_cmd_tests {
         );
     }
 
-    /// Regression: a permission answer from the socket-daemon frontend must
-    /// reach the daemon through `core_client`.
-    ///
-    /// That routed the answer into `send_remote_message`, whose `None` arm
-    /// dropped it after only a `tracing::warn!`. The dialog was torn down,
-    /// the daemon-side waiter stayed parked on an unbounded human wait, and
-    /// the turn hung forever with no visible error — approving did nothing.
-    ///
-    /// The local path is observable: with no core client it reports a visible
-    /// delivery failure instead of silently discarding the answer. Reaching
-    /// that toast proves the answer took the local route; before the fix this
-    /// app took the remote route and produced no toast at all.
+    /// A permission answer from the socket-daemon frontend reaches the daemon through `core_client`.
     #[test]
     fn socket_daemon_permission_answer_takes_the_local_delivery_path() {
         let mut app = socket_daemon_app_with_tab();
@@ -2601,11 +2504,7 @@ mod async_cmd_tests {
         }
     }
 
-    /// Regression: a batch of tools can raise several approvals at once, and
-    /// `show_permission_dialog` assigned straight into `permission_dialog`.
-    /// The second request therefore destroyed the first along with its
-    /// `perm_id`, leaving a daemon waiter parked on a human answer that no
-    /// longer had any UI pointing at it.
+    /// Concurrent approvals queue in the dialog rather than replacing the active one.
     #[test]
     fn a_second_approval_does_not_evict_the_one_on_screen() {
         let mut app = make_test_app();
@@ -2628,8 +2527,7 @@ mod async_cmd_tests {
         );
     }
 
-    /// Answering one approval hands the screen to the next instead of leaving
-    /// the rest of the batch with no visible way back.
+    /// Answering one approval hands the screen to the next queued request.
     #[test]
     fn answering_promotes_the_next_queued_approval() {
         let mut app = make_test_app();
@@ -2651,10 +2549,7 @@ mod async_cmd_tests {
         );
     }
 
-    /// Regression: `close_dialog` had no `Dialog::Permission` arm, so a
-    /// dismissal popped the dialog while leaving `permission_perm_id` set. The
-    /// next approval then queued behind a dialog that no longer existed, and
-    /// nothing could ever be answered again.
+    /// Dismissing a permission dialog requeues the remaining approval.
     #[test]
     fn a_dismissed_approval_is_requeued_rather_than_lost() {
         let mut app = make_test_app();
@@ -2695,8 +2590,7 @@ mod async_cmd_tests {
         assert_eq!(app.dialog_state.permission_queue.len(), 1);
     }
 
-    /// `CoreEvent::PermissionPending` carries no arguments, so a unique unresolved
-    /// transcript call is the only safe source for the command being approved.
+    /// A unique unresolved transcript call is the command source for an approval.
     #[test]
     fn a_reopened_approval_shows_the_command_of_a_running_tool_call() {
         let mut app = make_test_app();
@@ -2795,8 +2689,7 @@ mod async_cmd_tests {
         );
     }
 
-    /// The backup path the missing dialog left no alternative to: activating
-    /// the queued row in the transcript reopens its approval.
+    /// Activating the queued row in the transcript reopens its approval.
     #[test]
     fn activating_a_queued_row_reopens_its_approval() {
         let mut app = make_test_app();
@@ -2820,8 +2713,7 @@ mod async_cmd_tests {
         );
     }
 
-    /// A row with nothing pending keeps its old text — the affordance must
-    /// only appear when there is genuinely something to approve.
+    /// The affordance appears only when there is something to approve.
     #[test]
     fn a_row_with_no_approval_offers_no_action() {
         let mut app = make_test_app();
@@ -2836,8 +2728,7 @@ mod async_cmd_tests {
         );
     }
 
-    /// The WebSocket attach frontend is the one that owns `remote_send_tx`, so
-    /// its permission answers must keep going out over that channel.
+    /// WebSocket attach owns `remote_send_tx`; its answers go over that channel.
     #[test]
     fn ws_attach_permission_answer_still_uses_the_remote_channel() {
         let mut app = make_test_app();
@@ -3111,9 +3002,7 @@ mod async_cmd_tests {
         );
     }
 
-    // A refreshed catalog that does not know the current model must not
-    // silently replace it. Adopting `models[0]` made the session's model a
-    // function of provider iteration order, which differed per process.
+    // A refreshed catalog that does not know the current model must not replace it.
     #[test]
     fn refreshing_models_does_not_discard_an_existing_selection() {
         let mut app = make_test_app();
@@ -3146,12 +3035,7 @@ mod async_cmd_tests {
         );
     }
 
-    /// The daemon resolves a turn's model from the durable session
-    /// selection, so the displayed model must converge on it.
-    ///
-    /// The TUI previously showed a manifest-sourced model while the
-    /// provider received a different one; the only symptom was an
-    /// upstream error naming a model the operator never picked.
+    /// The displayed model converges on the daemon's durable session selection.
     #[test]
     fn the_durable_selection_overrides_a_diverging_displayed_model() {
         let mut app = make_test_app();
@@ -3159,10 +3043,8 @@ mod async_cmd_tests {
             "opencode_go/mimo-v2.6-flash".to_string(),
             "opencode_go/muse-spark-1.3-contributor".to_string(),
         ]);
-        // The tab manifest restored a model that is NOT what the daemon runs.
         app.agent_state.current_model = "opencode_go/mimo-v2.6-flash".to_string();
 
-        // provider_kind is connection-scoped ("other:opencode_go").
         let applied =
             app.reconcile_durable_selection_model("other:opencode_go/muse-spark-1.3-contributor");
 
@@ -3378,8 +3260,7 @@ mod async_cmd_tests {
             app.tui_cmd_tx.is_some() && app.tui_cmd_rx.is_some(),
             "startup work enqueued before run_event_loop must have a channel to land on"
         );
-        // Idempotent: the event loop reuses this channel rather than replacing
-        // it, so anything queued during startup is still delivered.
+        // The event loop reuses the command channel rather than replacing it.
         let first = app.tui_cmd_tx.clone().expect("sender");
         app.ensure_tui_cmd_channel();
         assert!(
@@ -3444,21 +3325,16 @@ mod async_cmd_tests {
             context_limit: Some(200_000),
         });
 
-        // Usage is the footer counters...
         assert_eq!(app.session_state.token_in, 1_000);
         assert_eq!(app.session_state.token_out, 200);
         assert_eq!(app.session_state.cached_tokens, 50);
-        // ...and the limit is the window the meter measures against, so the
-        // percentage is meaningful rather than a fabricated 128k guess.
         assert_eq!(app.session_state.context_tokens, 1_000);
         assert_eq!(app.session_state.context_limit, 200_000);
     }
 
     #[test]
     fn an_unresolved_context_limit_never_invents_a_window() {
-        // A fresh session starts with an UNKNOWN limit, not a hardcoded
-        // 128_000: seeding one would render a confident percentage for a
-        // model that may have a completely different window.
+        // A fresh session starts with an unknown context limit, not a hardcoded 128k.
         let app = make_test_app();
         assert_eq!(app.session_state.context_limit, 0);
 
@@ -3472,13 +3348,10 @@ mod async_cmd_tests {
             cached_tokens: None,
             reasoning_tokens: None,
             provider_allowance_micros: None,
-            // Provider omitted it / turn cancelled before resolution.
             context_limit: None,
         });
 
         assert_eq!(app.session_state.context_tokens, 1_000);
-        // Still unknown - and the footer renders "unknown" for a zero limit
-        // rather than a bogus percentage.
         assert_eq!(app.session_state.context_limit, 0);
     }
 
@@ -3550,8 +3423,7 @@ mod async_cmd_tests {
 
     #[test]
     fn unknown_core_events_are_ignored_without_error() {
-        // A newer daemon may emit events an older TUI does not know. That must
-        // not panic or mark the turn failed.
+        // Unknown CoreEvent variants must not panic or mark the turn failed.
         let mut app = make_test_app();
         app.session_state.session_status = SessionStatus::Working;
         let changed = app.apply_core_event(CoreEvent::PresenceUpdated {

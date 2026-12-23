@@ -13,7 +13,7 @@
 //! [`dialogs()`] is the table I1, I2, I3a and I5 read. It is deliberately
 //! **empty of content**: a colour measurement is a property of the chrome, and
 //! a fixture that carried rows would re-bank `[contrast]`, which another
-//! milestone owns.
+//! invariant measures.
 //!
 //! [`dialogs_with_content()`] is the table **I4 only** reads. A key that acts
 //! on a selection cannot act when there is no selection to move, so without

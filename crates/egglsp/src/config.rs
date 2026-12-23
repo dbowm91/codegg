@@ -80,7 +80,7 @@ impl LspRestartPolicyConfig {
         }
     }
 
-    /// Pass 8 — Validate and convert to the domain
+    /// Validate and convert to the domain
     /// [`LspRestartPolicy`]. Returns a `LspError::InvalidConfig`
     /// on any of the following conditions:
     ///
@@ -247,7 +247,7 @@ mod tests {
         assert_eq!(rule, deserialized);
     }
 
-    /// Pass 8 — \`try_to_domain\` rejects a config with
+    /// \`try_to_domain\` rejects a config with
     /// \`mode = OnUnexpectedExit\` and \`max_attempts = 0\`.
     /// The combination is meaningless: an enabled mode with
     /// zero retries does nothing.
@@ -269,7 +269,7 @@ mod tests {
         );
     }
 
-    /// Pass 8 — \`try_to_domain\` rejects a config where
+    /// \`try_to_domain\` rejects a config where
     /// \`initial_backoff_ms > max_backoff_ms\`.
     #[test]
     fn try_to_domain_rejects_initial_greater_than_max() {
@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(policy.max_attempts, 7);
     }
 
-    /// Pass 8 — cold start and restart use the same
+    /// cold start and restart use the same
     /// descriptor. Two calls to \`from_profile\` with the
     /// same inputs produce equal descriptors.
     #[test]

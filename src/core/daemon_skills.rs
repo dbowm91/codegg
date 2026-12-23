@@ -1,12 +1,10 @@
 //! The daemon's skill-promotion workflow.
 //!
-//! The workflow used to be **two writers**: the TUI staged a request in one
-//! JSON file and the daemon-side tool wrote a proposal into the same file,
-//! with an `flock` sidecar holding the two together. This module is the
-//! **one** writer. The durable record lives in the daemon's session
-//! storage, keyed on the canonical `WorkspaceId`, and every step of the
-//! workflow — staging, listing, previewing, rejecting and publishing — is a
-//! request against it.
+//! This module is the **one** writer of the durable record. The TUI submits
+//! requests against it; the record lives in the daemon's session storage,
+//! keyed on the canonical `WorkspaceId`, and every step of the workflow —
+//! staging, listing, previewing, rejecting and publishing — is a request
+//! against it.
 //!
 //! Two properties are load-bearing:
 //!

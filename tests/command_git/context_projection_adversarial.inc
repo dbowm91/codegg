@@ -857,7 +857,7 @@ fn shell_shape_with_mixed_operators() {
     assert!(matches!(shape, ShellShape::ComplexShell { .. }));
 }
 
-// ── 41. Regression: commands that should NOT be flagged as dangerous ─
+// ── 41. Safe commands remain unflagged ───────────────────────────────
 
 #[test]
 fn echo_with_quotes_is_safe() {

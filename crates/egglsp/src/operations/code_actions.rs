@@ -373,7 +373,7 @@ impl LspOperations {
         Ok(actions)
     }
 
-    // ── Phase 4 Pass 7: typed code-action surface ───────────────────
+    // ── Typed code-action surface ───────────────────
 
     /// Bounded, read-only `textDocument/codeAction` summary DTOs.
     /// Capability-gated: returns `LspUnavailable` when the server

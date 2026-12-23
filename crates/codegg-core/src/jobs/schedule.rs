@@ -1,4 +1,4 @@
-//! Phase 4 durable schedule model.
+//! Durable schedule model.
 //!
 //! Schedules are typed records that describe recurring or one-shot
 //! work. A firing schedule produces at most one job per scheduled
@@ -54,7 +54,7 @@ impl ScheduleState {
     }
 }
 
-/// Schedule kind. Calendar/cron syntax is deferred to a later phase.
+/// A one-shot or fixed-interval schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum ScheduleKind {

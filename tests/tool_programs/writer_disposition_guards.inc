@@ -1,19 +1,4 @@
-//! Negative guards: the writer-containment restricted-profile
-//! contract must stay honest about what CodeGG can write.
-//!
-//! Is a **decision** milestone. It creates no permit, no fence and no
-//! runtime behaviour, and it must not enable any writer. What it does is
-//! make an undecided writer visible, and keep the declared dispositions
-//! consistent with the live tool catalog.
-//!
-//! These tests are the executable half of that contract:
-//!
-//! * a prospective shared mutator that claims to be read-only is refused
-//!   (a writer-category tool may not declare a read-only effect class);
-//! * a tool may only enter the read-only programme palette by being
-//!   reviewed into an explicit allowlist;
-//! * the legacy isolated mutator keeps working -- no runtime behaviour
-//!   changed, and the default catalog still dispatches its writers.
+//! Guards for read-only writer classification, explicit palette allowlists, and unchanged legacy dispatch.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -28,8 +13,8 @@ use codegg::tool::{ToolCategory, ToolRegistry, ToolRegistryOptions};
 /// class, so it has to be read from a catalog where those tools are *live*.
 /// Without an attached service the LSP tools are disabled stubs whose effect
 /// class is the conservative legacy default, not `ReadOnly`: reading the
-/// palette from such a registry would make `lsp_read` read as "no longer
-/// read-only" when it is exactly as read-only as it was.
+/// palette from such a registry would misclassify `lsp_read` as writable, even
+/// though its effect is read-only.
 fn reviewed_catalog() -> (ToolRegistry, ToolBroker) {
     let registry = ToolRegistry::with_options(ToolRegistryOptions {
         sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
@@ -58,9 +43,8 @@ fn reviewed_catalog() -> (ToolRegistry, ToolBroker) {
 /// process, or network effects; `ToolCategory::ReadOnly`, never
 /// `Mutating`/`ShellExec` — pinned by the sibling
 /// `writer_category_tools_may_not_declare_a_read_only_effect_class` test).
-/// Widening them to `DirectOrProgrammatic` + `ReadOnly` + output schema is
-/// what makes the `tool_program` read-only palette real; each was previously
-/// `DirectOnly` by omission (no `contract()` override, inherited `legacy()`).
+/// Each tool declares `DirectOrProgrammatic` + `ReadOnly` + output schema,
+/// making the read-only palette explicit instead of inheriting `DirectOnly` from `legacy()`.
 const REVIEWED_READ_ONLY_PALETTE: &[&str] = &[
     "command_preflight",
     "config_preflight",

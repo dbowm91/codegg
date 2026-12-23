@@ -300,10 +300,8 @@ fn the_streamed_and_authoritative_payloads_are_the_same_type() {
 fn the_diagnostics_subscription_is_its_own_gated_request() {
     // ADR-0012 requires `file.read` for content-bearing reads. The generic
     // `ProjectionSubscribe` is `Opaque + project.observe` and cannot express
-    // that, so the diagnostics stream is a *separate* request rather than a
-    // flag on the generic one. This asserts the split exists: if someone later
-    // folds diagnostics back into `ProjectionSubscribe`, the gate regresses to
-    // `project.observe` and this no longer describes the protocol.
+    // the `file.read` requirement; diagnostics therefore use their own gated
+    // request instead of the generic projection subscription.
     use codegg_protocol::core::CoreRequest;
 
     let request = CoreRequest::LspDiagnosticsSubscribe {

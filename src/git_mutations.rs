@@ -1,20 +1,5 @@
-//! Typed Git mutation operations with state-delta semantics.
-//!
-//! This module extends `git_service` with high-level mutation operations
-//! that share a single execution model:
-//!
-//! 1. Resolve and policy-check the repository root.
-//! 2. Capture a pre-operation snapshot (HEAD, branch, index, worktree state).
-//! 3. Validate operation-specific preconditions.
-//! 4. Render argv without a shell via `codegg_git::render_argv`.
-//! 5. Execute with timeout and noninteractive controls.
-//! 6. Capture raw stdout/stderr and exit status.
-//! 7. Capture a post-operation snapshot even on nonzero exit where safe.
-//! 8. Classify the result and return a typed state delta.
-//!
-//! These operations are the canonical entry points for native-tool
-//! mutations. They do not own message generation or shell fallback; those
-//! concerns belong to the tools and the routing layer respectively.
+//! Typed Git mutations over the shared execution service, returning state deltas.
+//! Native tools own user-facing messages and shell fallback.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -50,15 +35,10 @@ pub use egggit::process::GitEnvPolicy;
 mod policy_drift_tests {
     use super::*;
 
-    /// Drift guard: the canonical lists in `egggit::process`
-    /// MUST match the historical values the root crate has relied on
-    /// since Phase F. If this test fails, the canonical list has
-    /// changed and either (a) the policy genuinely changed (update the
-    /// test) or (b) the lists drifted and the policy needs to be
-    /// re-audited before accepting the change.
+    /// Drift guard: re-audit `egggit::process` policy changes before accepting them.
     #[test]
     fn canonical_policy_includes_all_phase_f_entries() {
-        // Allowed vars that local git operations have always relied on.
+        // Allowlist compatibility fixture.
         for k in [
             "PATH",
             "HOME",
@@ -88,7 +68,7 @@ mod policy_drift_tests {
             );
         }
 
-        // Stripped vars (command-bearing injection vectors).
+        // Denylist compatibility fixture.
         for k in [
             "GIT_ASKPASS",
             "GIT_SSH_COMMAND",
@@ -114,16 +94,10 @@ mod policy_drift_tests {
         }
     }
 
-    /// Drift guard: `codegg-core::worktree::hardened_git_command`
-    /// MUST consume the same canonical lists. Both `pub use` aliases
-    /// below point at `egggit::process` constants, so this
-    /// is a structural check that the root crate and `codegg-core`
-    /// read from the same source of truth.
+    /// Drift guard: `hardened_git_command` and this adapter share the `egggit::process` lists.
     #[test]
     fn root_and_core_share_canonical_lists() {
-        // Same length ⇒ same set when both come from the canonical
-        // source. (Equality is already enforced by the alias; this is
-        // a smell-test for accidental re-declaration.)
+        // Length catches accidental local re-declaration; aliases provide equality.
         assert_eq!(ALLOWED_ENV_VARS.len(), codegg_git::ALLOWED_ENV_VARS.len());
         assert_eq!(
             ALWAYS_STRIPPED_ENV_VARS.len(),
@@ -138,34 +112,22 @@ pub use codegg_git::workflow::{MutationOutcome, MutationResult, RepoSnapshot, St
 
 // ── Errors ───────────────────────────────────────────────────────────
 
-/// Detailed context attached to a `GitMutationError::Execution`. Carries
-/// structured fields the projector and operator UI can surface, while
-/// keeping stdout/stderr sanitized so credentials never leak through
-/// `Display`/`Debug`.
+/// Structured execution context; stdout/stderr are redacted before display.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionContext {
-    /// The kind of operation that failed (e.g. "fetch", "remote_add",
-    /// "commit"). Derived from `GitOperation::subcommand_name()` or the
-    /// passed `&str` when no operation is available.
+    /// Operation kind, derived from the typed operation or caller label.
     pub operation_kind: String,
-    /// The remote name targeted, when the operation carries one
-    /// (`RemoteAdd`, `RemoteSetUrl`, `Fetch`, `Push`, etc.). Not
-    /// included otherwise.
+    /// Target remote name, when present.
     pub remote_name: Option<String>,
-    /// Classified network failure kind (DNS, Connect, Authentication,
-    /// Authorization, RefRejected, Timeout, Transport). Only populated
-    /// for network operations; `None` for local mutations.
+    /// Classified network failure; absent for local mutations.
     pub failure_kind: Option<NetworkFailureKind>,
-    /// Subprocess exit code when available. `-1` indicates the child
-    /// did not produce an exit code (spawn failure, signal kill).
+    /// Subprocess exit code; `-1` means none was produced.
     pub exit_code: Option<i32>,
     /// Whether the failure was caused by a timeout.
     pub timed_out: bool,
-    /// Redacted stdout (already passed through
-    /// `redact_url_credentials_in_text`).
+    /// Redacted stdout.
     pub stdout_redacted: String,
-    /// Redacted stderr (already passed through
-    /// `redact_url_credentials_in_text`).
+    /// Redacted stderr.
     pub stderr_redacted: String,
 }
 
@@ -217,12 +179,7 @@ impl ExecutionContext {
 pub enum GitMutationError {
     #[error("git execution policy outcome: {0}")]
     Policy(egggit::GitExecutionPolicyOutcome),
-    /// Subprocess failed (spawn error, non-zero exit, network failure).
-    /// The contained `ExecutionContext` carries operation kind, remote
-    /// name (when applicable), classified failure kind, exit code, and
-    /// redacted stdout/stderr. The `message` field is a short summary
-    /// safe to surface in tool results — it MUST NOT contain raw argv,
-    /// raw URLs, or un-redacted credentials.
+    /// Execution failed. Messages must not expose argv, raw URLs, or credentials.
     #[error("git {kind} failed: {message}", kind = context.operation_kind)]
     Execution {
         message: String,
@@ -253,14 +210,7 @@ pub enum GitMutationError {
     PublicationFailed(String),
 }
 
-/// Structured refusal when the private index publication backend is absent.
-///
-/// The `Add`/`stage_paths` path is fenced-native: it requires the
-/// `CleanSmudgeFilter` capability via the daemon publisher. Without a
-/// publisher the effect is refused before any mutation — never a raw-shell
-/// fallback. The message carries the operation, the missing capability,
-/// the backend state, the disposition, and the remedy so callers can act
-/// without guessing.
+/// Structured fail-closed refusal when the fenced-native index publisher is absent.
 pub fn publication_backend_missing_message(op: &str) -> String {
     format!(
         "refusing {op}: missing capability CleanSmudgeFilter; backend state publication=None; disposition fenced-native; remedy: attach daemon publisher (GitIndexPublisher) or use contained worktree; do not shell out (no raw-shell fallback)"
@@ -268,9 +218,7 @@ pub fn publication_backend_missing_message(op: &str) -> String {
 }
 
 impl GitMutationError {
-    /// Convenience constructor for an `Execution` variant with the
-    /// operation kind inferred from a `GitOperation`. The message
-    /// string MUST NOT contain raw argv or un-redacted credentials.
+    /// Construct an execution error without exposing argv or credentials.
     pub fn execution(operation: &GitOperation, message: impl Into<String>) -> Self {
         Self::Execution {
             message: message.into(),
@@ -278,8 +226,7 @@ impl GitMutationError {
         }
     }
 
-    /// Convenience constructor with explicit operation kind (when no
-    /// typed operation is available — e.g. snapshot capture).
+    /// Construct an execution error with an explicit operation label.
     pub fn execution_kind(kind: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Execution {
             message: message.into(),
@@ -325,10 +272,7 @@ impl From<GitServiceError> for GitMutationError {
         match err {
             GitServiceError::Policy(outcome) => Self::Policy(outcome),
             GitServiceError::Execution(s) => {
-                // Legacy path: no operation context available. The
-                // service error string is sanitized through the
-                // redaction helper so any URL-embedded credential is
-                // stripped before reaching `Display`.
+                // Legacy errors still redact URL credentials before display.
                 let redacted = redact_url_credentials_in_text(&s);
                 Self::Execution {
                     message: redacted,
@@ -500,14 +444,7 @@ fn update_xy_counts(xy: &str, staged: &mut usize, unstaged: &mut usize, conflict
 
 // ── Mutation executor ───────────────────────────────────────────────
 
-/// Reusable executor for local Git mutations. One executor instance
-/// is shared by every typed mutation operation; cloning is cheap.
-///
-/// The executor can hold an
-/// optional daemon-injected trusted execution-audit context plus the
-/// shared bounded emitter. The seam is threaded here; `git_operation`
-/// is emitted through it. The context is never synthesized from
-/// URLs, refs, or subprocess output.
+/// Reusable local Git mutation executor with optional daemon-injected audit context.
 #[derive(Clone)]
 pub struct GitMutationExecutor {
     /// Read service used for snapshots and read-only preconditions.
@@ -523,12 +460,7 @@ pub struct GitMutationExecutor {
     /// Accepted authorization context from the agent/broker route, when
     /// available. Typed Git authority remains enforced by the Git policy.
     pub execution_authorization: Option<crate::tool::authorization::ExecutionAuthorizationContext>,
-    /// The private index publication backend.
-    ///
-    /// `None` means the `Add` operation is **refused** rather than silently
-    /// downgraded to the legacy in-place `git add` route. An in-place add
-    /// cannot be made compare-and-swap safe, and a caller that was told a
-    /// publication happened must be able to rely on that.
+    /// `Add` is refused without the compare-and-swap-safe publisher; no in-place fallback.
     pub publication: Option<Arc<crate::git_publication::GitIndexPublisher>>,
 }
 
@@ -621,15 +553,7 @@ impl GitMutationExecutor {
         self.execution_audit.as_ref()
     }
 
-    /// Emit one structural
-    /// `git_operation` event for an executed mutation/network/recovery
-    /// transition.
-    ///
-    /// Best-effort through the shared bounded emitter and silent when
-    /// the daemon threaded no context/emitter pair. One executed
-    /// transition emits at most one event; retries/replays of the same
-    /// committed state reuse the deterministic event id so the store
-    /// returns the stored row instead of duplicating it.
+    /// Emit one bounded structural event per transition; deterministic IDs deduplicate replays.
     pub async fn emit_git_operation(
         &self,
         operation: &GitOperation,
@@ -769,32 +693,14 @@ impl GitMutationExecutor {
         })
     }
 
-    /// Publish a staged `git add` through the private index
-    /// publication backend.
-    ///
-    /// `Add` is a workspace-scoped, **non-destructive** mutation. The Git
-    /// execution policy already classifies it as a contained operation whose
-    /// only capability requirement is `CleanSmudgeFilter` — it does **not**
-    /// require `DestructiveRepositoryChange` — so the authority it needs is
-    /// the workspace lease and the daemon-owned mutation authority the
-    /// executor already requires, plus the path validation the caller
-    /// already performed.
+    /// Publish staged paths through the fenced-native index backend; no in-place fallback.
     async fn execute_add_publication(
         &self,
         operation: &GitOperation,
         paths: &[RepoPath],
         repo_root: &Path,
     ) -> Result<MutationResult, GitMutationError> {
-        // The `Add` arm runs the **same** preflight every other
-        // mutation runs, before the publisher is consulted.
-        //
-        // The preflight classifies the argv as a trusted Git request and
-        // resolves the repository. Skipping it would let `Add` reach the
-        // publisher with a request the policy would have refused, and it
-        // would replace a typed policy refusal with a generic publication
-        // error — which is how a caller would learn that a *policy* said no
-        // only as "the publication backend is not configured". The rendered
-        // command is prepared and then dropped: nothing is spawned here.
+        // Run normal Git preflight before publisher checks; prepare but never spawn argv.
         let argv = render_argv(operation);
         if argv.is_empty() {
             return Err(GitMutationError::execution(
@@ -807,10 +713,7 @@ impl GitMutationExecutor {
             return Err(GitMutationError::Policy(outcome));
         }
         let Some(publisher) = self.publication.as_ref() else {
-            // Typed actionable refusal: no raw-shell fallback. The `Add`
-            // path is fenced-native and requires the CleanSmudgeFilter
-            // capability via the daemon publisher; without it the effect
-            // is refused before any filesystem mutation.
+            // Fail closed: fenced-native `Add` never falls back to raw shell.
             return Err(GitMutationError::PublicationFailed(
                 publication_backend_missing_message("stage_paths/add"),
             ));
@@ -864,7 +767,6 @@ impl GitMutationExecutor {
         })
     }
 
-    /// Run a git subprocess with policy and timeout. Returns raw output.
     pub(crate) async fn run_subprocess(
         &self,
         argv: &[String],
@@ -904,13 +806,7 @@ impl GitMutationExecutor {
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
         let exit_code = output.status.code().unwrap_or(-1);
 
-        // We deliberately do NOT surface a structured Execution error
-        // here for non-zero exit codes. Operations like merge exit 1
-        // when there are conflicts (a recoverable state, not a
-        // subprocess failure), and classify_outcome() already turns
-        // that into MutationOutcome::Conflict via the after-state
-        // snapshot. Genuine subprocess failures (spawn error,
-        // timeout) are caught above before this point.
+        // Merge conflicts are classified from the post-state, not as process errors.
         let raw = RawGitOutput {
             stdout,
             stderr,
@@ -923,13 +819,11 @@ impl GitMutationExecutor {
     }
 }
 
-/// A short, human-readable summary of a publication receipt.
 fn publication_receipt_summary(
     receipt: &crate::git_publication::GitIndexPublicationReceipt,
 ) -> String {
     use crate::git_publication::ObtainedNetworkBoundary;
-    // The boundary is named with the mechanism that obtained it, so the
-    // summary states the fact rather than a bare word.
+    // Name the mechanism that obtained this boundary.
     let boundary = match &receipt.network_boundary {
         ObtainedNetworkBoundary::Enforced { backend } => {
             format!("enforced ({backend})")
@@ -950,9 +844,7 @@ fn publication_receipt_summary(
     )
 }
 
-/// Truncate a string to `max_bytes` with a clear marker. The cut point is
-/// always a UTF-8 char boundary so multi-byte content (commit messages,
-/// renamed paths, diffs) cannot panic mid-character.
+/// Truncate at a UTF-8 boundary, appending a marker when capped.
 fn truncate_for_result(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
@@ -972,15 +864,7 @@ pub(crate) fn sanitize_truncate_for_result(s: &str, max_bytes: usize) -> String 
     truncate_for_result(&redact_url_credentials_in_text(s), max_bytes)
 }
 
-/// Emit one structural `git_operation` event from precomputed
-/// structural parts.
-///
-/// Shared tail for the executor-owned hook above and for dispatch
-/// paths that execute git without a [`MutationResult`] (the tool
-/// raw-subcommand fallback). All parts are bounded labels or digests;
-/// `scope` must already bind the logical invocation (op, ref digest,
-/// outcome, and — where available — post-state) so replays reuse the
-/// deterministic event id.
+/// Emit bounded structural parts; `scope` binds the invocation for replay deduplication.
 pub async fn emit_git_operation_parts(
     audit: &codegg_core::audit_instrumentation::TrustedExecutionAuditContext,
     emitter: &codegg_core::audit_instrumentation::ExecutionAuditEmitter,
@@ -1016,16 +900,7 @@ pub async fn emit_git_operation_parts(
         .await;
 }
 
-// ── Live `git_operation` audit labels ─────────────────────────────────
-
-/// Bounded audit label for one executed [`GitOperation`].
-///
-/// Returns `None` for read-only operations (status/diff/log/blame,
-/// listings, previews, config reads, operation-state probes): those
-/// are not `git_operation` events unless long-term policy explicitly
-/// changes. Recovery flag variants (`--continue`/`--abort`/`--skip`)
-/// keep their subcommand label — the executed git command — while the
-/// bare sequencer control ops use `recover_*` labels.
+/// Label executed mutations; read-only operations return `None`, recovery controls use `recover_*`.
 pub fn git_audit_op_label(operation: &GitOperation) -> Option<&'static str> {
     use codegg_git::GitOperation as Op;
     Some(match operation {
@@ -1066,26 +941,16 @@ pub fn git_audit_op_label(operation: &GitOperation) -> Option<&'static str> {
         Op::Continue => "recover_continue",
         Op::Skip => "recover_skip",
         Op::ManagedGitArgv { .. } => "managed",
-        // Read-only inspection, listings, previews, and raw-shell
-        // fallbacks carry no `git_operation` event by design.
+
         _ => return None,
     })
 }
 
-/// Secret-free digest source for one executed [`GitOperation`].
-///
-/// Returns the SHA-256 hex digest over the normalized target
-/// ref/remote-name/refspec material only. Remote URLs (which may embed
-/// credentials) contribute NOTHING — only the remote NAME is digested.
-/// Commit messages, path lists, patch bodies, and subprocess output
-/// are never digested: operations without ref material hash the empty
-/// string (the "empty structural digest").
+/// SHA-256 digest of normalized refs/names only; URLs, paths, messages, and output never contribute.
 pub fn git_audit_ref_digest(operation: &GitOperation) -> String {
     use codegg_core::audit_instrumentation::structural_digest;
     use codegg_git::GitOperation as Op;
-    // Join with NUL so adjacent-field boundaries cannot collide, then
-    // strip anything URL-shaped before digesting as defense in depth:
-    // only names/refs/revs may contribute.
+    // NUL-separate fields and strip URL-shaped material before hashing.
     let mut parts: Vec<&str> = Vec::new();
     match operation {
         Op::BranchCreate {
@@ -1142,9 +1007,7 @@ pub fn git_audit_ref_digest(operation: &GitOperation) -> String {
             }
         }
         Op::RemoteAdd { name, .. } | Op::RemoteRemove { name } | Op::RemoteSetUrl { name, .. } => {
-            // Remote NAME only: the URL (raw or redacted) never
-            // contributes, so embedded credentials cannot influence
-            // even the digest preimage.
+            // Bind the remote name, never its potentially secret URL.
             parts.push(name.as_str());
         }
         Op::Checkout {
@@ -1171,9 +1034,7 @@ pub fn git_audit_ref_digest(operation: &GitOperation) -> String {
             parts.push(rev.as_str());
         }
         Op::ManagedGitArgv { argv, .. } => {
-            // Only the subcommand token (argv[1]) may contribute, and
-            // only when it is a bounded token; raw argv (paths, URLs,
-            // refspecs from unparsed input) never enters the preimage.
+            // Only the bounded subcommand contributes; raw argv is excluded.
             if let Some(subcommand) = argv.get(1) {
                 if subcommand
                     .chars()
@@ -1184,8 +1045,7 @@ pub fn git_audit_ref_digest(operation: &GitOperation) -> String {
                 }
             }
         }
-        // Stage/commit/stash/clean/config operations: no ref material.
-        // The empty structural digest proves "no ref" structurally.
+
         _ => {}
     }
     let joined = parts.join("\0");
@@ -1193,7 +1053,6 @@ pub fn git_audit_ref_digest(operation: &GitOperation) -> String {
     structural_digest(scrubbed.as_bytes())
 }
 
-/// Classify the outcome of a mutation given before/after snapshots.
 pub(crate) fn classify_outcome(
     operation: &GitOperation,
     before: &RepoSnapshot,
@@ -1230,7 +1089,6 @@ pub(crate) fn classify_outcome(
     MutationOutcome::Completed
 }
 
-/// Compute the state delta from before/after snapshots and the operation.
 pub(crate) fn compute_delta(
     operation: &GitOperation,
     before: &RepoSnapshot,
@@ -1319,7 +1177,6 @@ pub(crate) fn compute_delta(
     delta
 }
 
-/// Heuristic: extract conflict paths from porcelain v2 output.
 fn extract_conflict_paths(raw: &str) -> Vec<String> {
     let mut paths = Vec::new();
     for entry in raw.split('\0') {
@@ -1348,7 +1205,6 @@ fn extract_conflict_paths(raw: &str) -> Vec<String> {
     paths
 }
 
-/// Extract the literal path list from a `GitOperation`, when it carries one.
 fn operation_paths(operation: &GitOperation) -> Option<Vec<String>> {
     match operation {
         GitOperation::Add { paths } => Some(paths.iter().map(|p| p.as_str().to_string()).collect()),
@@ -1362,7 +1218,6 @@ fn operation_paths(operation: &GitOperation) -> Option<Vec<String>> {
     }
 }
 
-/// Extract the literal ref name from a `GitOperation` that targets one.
 fn operation_ref_name(operation: &GitOperation) -> Option<&str> {
     match operation {
         GitOperation::BranchDelete { name, .. } => Some(name.as_str()),
@@ -1371,7 +1226,6 @@ fn operation_ref_name(operation: &GitOperation) -> Option<&str> {
     }
 }
 
-/// Heuristic: is this token a hex sha (any length 7-64)?
 fn is_hex_sha(s: &str) -> bool {
     s.len() >= 7
         && s.len() <= 64
@@ -1379,29 +1233,18 @@ fn is_hex_sha(s: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
-// ── Commit selection (Phase D) ──────────────────────────────────────
-
-/// Explicit selection of what to commit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommitSelection {
-    /// Use whatever is currently in the index.
     #[default]
     AlreadyStaged,
-    /// Stage these literal paths before committing.
+
     StagePaths(Vec<String>),
-    /// Stage every change (tracked + untracked) before committing.
+
     StageAll,
 }
 
 #[cfg(test)]
 mod error_context_tests {
-    //! Unit tests for `ExecutionContext` and the structured
-    //! `GitMutationError::Execution` variant. The tests pin the
-    //! boundary that the corrective security closure pass added:
-    //! error types carry operation kind, remote name, classified
-    //! failure kind, exit code, and **redacted** stdout/stderr —
-    //! never raw argv or un-redacted credentials.
-
     use super::{ExecutionContext, GitMutationError};
     use crate::git_network_policy::NetworkFailureKind;
     use codegg_git::GitOperation;
@@ -1548,10 +1391,7 @@ mod truncate_tests {
 
     #[test]
     fn sanitize_truncate_redacts_url_credentials_in_stdout_and_stderr() {
-        // Regression: the raw-mutation path (`run_raw_mutation`) must
-        // route through this boundary like the typed path does. Every
-        // Git-emitted byte reaching `MutationResult.stdout`/`stderr`
-        // must be credential-free.
+        // Raw and typed mutation output share the credential-redaction boundary.
         let s = "remote: https://user:hunter2@example.com/repo.git\nok";
         let out = sanitize_truncate_for_result(s, 500);
         assert!(!out.contains("hunter2"), "credential leaked: {out}");
@@ -1740,7 +1580,7 @@ mod m002_audit_label_tests {
         assert_eq!(git_audit_op_label(&op), Some("managed"));
         let digest = git_audit_ref_digest(&op);
         assert_ne!(digest, structural_digest(b""), "subcommand binds");
-        // The digest binds only the bounded subcommand token.
+
         assert_eq!(
             digest,
             structural_digest("fetch".as_bytes()),

@@ -8,7 +8,7 @@
 # and no ceiling may be exceeded, so spending the bytes a reduction frees
 # requires an edit here, in the same diff as the skill that took them.
 
-total_bytes = 385185
+total_bytes = 387441
 
 # Per-skill sizes, recorded for the audit trail. The guard enforces the
 # corpus total; a per-skill row is evidence, not a second ceiling.
@@ -17,6 +17,7 @@ agent = 11970
 architecture-review = 10311
 authorization = 7427
 bus-projection = 6213
+code-comments = 2256
 config = 6783
 context = 13126
 core = 14885

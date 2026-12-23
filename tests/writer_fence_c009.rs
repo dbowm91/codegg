@@ -1,39 +1,4 @@
-//! The agent-loop writer fence, qualified.
-//!
-//! Closed three ways a write could reach a shared checkout without the
-//! authority the fence exists to enforce:
-//!
-//! * the `commit` tool was registered without the fail-closed `unrooted(...)`
-//!   wrapper every other workspace tool takes, so with no resolved workspace
-//!   root it kept the sentinel workdir `\0codegg:no-workspace-root` — a path
-//!   that resolves *under* the checkout root, which passes the fence's
-//!   containment check and then parks the checkout in quarantine;
-//! * the daemon asserted its local-principal fallback as a literal `true`, so
-//!   the "a daemon with a team policy refuses an unattributed shared-checkout
-//!   write" rule was unreachable;
-//! * the `task` tool's in-process nested dispatch dropped the fence, and the
-//!   worker substituted a containment-only fence that can never take the
-//!   writer permit.
-//!
-//! What this suite proves:
-//!
-//! * a registry built with no workspace root refuses **every** mutating
-//!   tool, `commit` included, with the typed missing-root error;
-//! * a daemon with a team policy refuses an unattributed shared-checkout
-//!   write instead of writing it anonymously;
-//! * a daemon with no team policy still attributes its own writes — the
-//!   single-user path must not regress into refusing itself;
-//! * two writers on one shared checkout produce **distinguishable** permit
-//!   rows, so the permit can tell them apart.
-//!
-//! What this suite does **not** claim:
-//!
-//! * It does not claim that a shared checkout is available to a team daemon.
-//!   The refusal above is the point: an unattributed write is refused, not
-//!   attributed to a synthetic owner.
-//! * It does not claim the nested dispatch's fence is carried end to end. The
-//!   static guard `scripts/check_writer_fence_completeness.py` owns that
-//!   wiring; this suite owns the authority it is wired into.
+//! Writer-fence integration tests for fail-closed roots, principal attribution, delegated writes, and per-writer permits.
 
 use std::sync::Arc;
 
@@ -128,15 +93,7 @@ fn named_principal(id: &str) -> AuthenticatedPrincipal {
 // The registry refuses every mutating tool without a workspace root
 // ---------------------------------------------------------------------------
 
-/// A registry with no resolved workspace root refuses every mutating tool.
-///
-/// `commit` used to be the exception: it kept the sentinel workdir
-/// `\0codegg:no-workspace-root`, which resolves *under* the checkout root, so
-/// the fence's containment check passed and the tool took the checkout's
-/// writer permit before failing with a raw Git error and parking the checkout
-/// in quarantine. A missing root is now a typed refusal for every mutating
-/// tool, and the tool still carries its own name so the model gets an
-/// actionable error instead of a missing tool.
+/// A registry without a workspace root refuses every mutating tool with a typed error.
 #[tokio::test]
 async fn a_registry_without_a_workspace_root_refuses_every_mutating_tool() {
     let registry = ToolRegistry::with_options(ToolRegistryOptions {
@@ -354,13 +311,7 @@ impl Shared {
     }
 }
 
-/// A daemon with a team policy refuses an unattributed shared-checkout write.
-///
-/// The daemon used to assert its local-principal fallback as a literal
-/// `true`, so this refusal was dead code and every shared write was
-/// attributed to the synthetic `codegg-writer-fence` owner. The fallback is
-/// now derived from the daemon's durable team state, and a daemon whose team
-/// store names anyone other than the local owner has a team policy.
+/// A team daemon refuses shared-checkout writes without principal attribution.
 #[tokio::test]
 async fn a_team_daemon_refuses_an_unattributed_shared_checkout_write() {
     let shared = Shared::new("team").await;
@@ -389,12 +340,7 @@ async fn a_team_daemon_refuses_an_unattributed_shared_checkout_write() {
     }
 }
 
-/// A daemon with no team policy still attributes its own writes.
-///
-/// This is the non-regression: removing the fallback outright would refuse a
-/// single-user daemon's own writes, which is a regression and not a fix. A
-/// daemon whose team store names only the local owner keeps the fallback, and
-/// its unattributed write is attributed and permitted.
+/// A single-user daemon still attributes and permits its own shared-checkout writes.
 #[tokio::test]
 async fn a_single_user_daemon_still_attributes_its_own_writes() {
     let shared = Shared::new("single-user").await;
@@ -506,13 +452,7 @@ async fn two_writers_on_one_shared_checkout_have_distinguishable_principals() {
     );
 }
 
-/// An unreadable run store is
-/// an **unresolved** lease, not an absent one.
-///
-/// The fence factory used to discard the run-store error (`.ok().flatten()`),
-/// so a store failure produced "this run holds no checkout" and the caller
-/// received **no fence at all**. The write then proceeded with no mediation:
-/// the exact anonymous-writer hole the milestone exists to close.
+/// A run-store read failure leaves lease ownership unresolved and refuses fence construction.
 #[tokio::test]
 async fn the_fence_factory_refuses_when_the_run_store_cannot_be_read() {
     let pool = isolated_pool().await;
@@ -698,17 +638,7 @@ async fn a_delegated_child_writes_under_the_dispatching_turns_actor() {
     );
 }
 
-/// The production permit service must consult the daemon's authorization
-/// service.
-///
-/// The permit authority used to be built without
-/// an `AuthorizationService`, so its `file.modify` check never ran: every
-/// writer that reached it held the same blanket authority the local owner
-/// has, so a team member with no `file.modify` in the checkout's project
-/// wrote the checkout exactly as the owner does.
-///
-/// This is the production wiring — the permit service `CoreRuntimeDeps`
-/// installs — not a hand-built authority.
+/// The production permit service enforces the daemon's `file.modify` authorization check.
 #[tokio::test]
 async fn the_production_permit_service_checks_the_writers_file_modify_grant() {
     let pool = isolated_pool().await;

@@ -1240,18 +1240,9 @@ fn user_prompt_queue_delete_completion_is_a_constructible_tui_command() {
 }
 
 // ── Add, edit, reorder on the real key path ──────────────────────────
-//
-// Everything below goes through `App::on_key` on a mounted box, because the
-// milestone's whole risk is reachability: a key that never reaches the widget,
-// or reaches it and is swallowed, looks fine in the source and wrong in front
-// of a user.
-//
-// Two harness shapes:
-//   * request counts need the real transport and `settle_until`, because the
-//     write happens on a worker task;
-//   * apply-path assertions call `apply_*_finished` directly with a
-//     `begin()`-ed request id, because nothing in this target drains
-//     `tui_cmd_tx`.
+// Mounted key-path tests catch routing failures that widget-only tests miss.
+// Request counts use the worker transport; apply-path checks seed request IDs
+// because this target does not drain `tui_cmd_tx`.
 
 /// An app with a bound session, a fake queue transport, and the box open.
 ///
@@ -1706,8 +1697,7 @@ async fn user_prompt_queue_reorder_sends_the_pending_permutation_and_no_second_r
     );
 }
 
-/// The milestone's sharpest edge, on the real key path: a `delivering` row must
-/// never appear in the permutation, or the daemon answers `order_mismatch`.
+/// Reorder omits `delivering` rows or the daemon rejects the permutation as `order_mismatch`.
 #[tokio::test]
 async fn user_prompt_queue_reorder_omits_a_delivering_row_from_the_permutation() {
     let (mut app, client) = open_queue_app(vec![
@@ -1934,8 +1924,7 @@ async fn user_prompt_queue_the_hint_advertises_nothing_the_box_cannot_do() {
         composing.contains("Enter"),
         "a composer must advertise its confirm key: {composing:?}"
     );
-    // `S` is an action key and must be inert here too — this is the arm
-    // whose inversion the milestone's mandatory injection targets.
+    // `S` must remain inert while the composer owns the keyboard.
     for inert in ["delete", "reorder", "refresh", "move", "send now"] {
         assert!(
             !composing.contains(inert),
@@ -2288,8 +2277,7 @@ async fn user_prompt_queue_send_now_without_a_turn_asks_the_daemon_nothing() {
     );
 }
 
-/// `s` types an `s` while a composer has the keyboard. Getting this backwards is
-/// the milestone's mandatory injection, so it is asserted directly.
+/// `s` remains text while the composer owns the keyboard.
 #[tokio::test]
 async fn user_prompt_queue_typing_s_in_a_composer_is_text_not_an_action() {
     let (mut app, client) = app_with_queue_and_turn(vec![entry("a", 0, "alpha", "pending")]);
@@ -2400,8 +2388,8 @@ fn user_prompt_queue_a_missing_entry_still_refreshes_the_box() {
     run_slash_command(&mut app, "/queue");
     let request_id = app.dialog_state.queue_send_request.begin();
 
-    // The daemon's projection no longer holds `a` — another frontend removed it
-    // between this box's read and this keypress.
+    // Another frontend can remove `a` after the box reads the projection and
+    // before this keypress.
     codegg_tui::commands::queue::apply_queue_send_now_finished(
         &mut app,
         request_id,
@@ -2679,20 +2667,13 @@ fn submit(app: &mut App, text: &str) {
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 }
 
-/// The milestone's central claim, stated as a measurement: an addressed submit
-/// issues exactly one **command** — the daemon's `subagent_send` — naming the
-/// **parent session** and the user's own words, and issues no `TurnSubmit` at
-/// all.
-///
-/// The parent is the point, but naming it is now the daemon's job: a steer
-/// naming the subagent's `task_id` — the identity the UI actually has — would
-/// resolve to `turn_id_mismatch` every single time.
+/// An addressed reply sends the user's text once to the parent session and does not submit a turn.
+/// The daemon resolves the recipient; the UI holds the subagent task ID, not the parent turn ID.
 #[tokio::test]
 async fn an_addressed_reply_names_the_parent_session_and_submits_nothing() {
     let (mut app, client) = app_with_queue_and_core(Vec::new());
-    // The same transport shape the unarmed regression test uses. Without it
-    // the unarmed path here would dispatch nothing at all, so "no TurnSubmit
-    // went out" would hold for the wrong reason — the harness, not the arm.
+    // The socket-daemon transport makes the absence of TurnSubmit reflect the
+    // addressed-reply path rather than an unconfigured harness.
     as_socket_daemon_frontend(&mut app);
     app.session_state.active_turn_id = Some("turn-live".to_string());
     app.ui_state.subagents.set_rows(vec![SubagentRow {
@@ -2746,9 +2727,7 @@ async fn an_addressed_reply_names_the_parent_session_and_submits_nothing() {
     );
 }
 
-/// The unarmed path is untouched. This is the regression pin: the addressed
-/// branch sits in `send_prompt` ahead of a dozen other guards, and a branch
-/// that ran when unarmed would divert ordinary prompts into a steer.
+/// An unarmed prompt follows the normal turn-submit path.
 #[tokio::test]
 async fn an_unarmed_prompt_still_submits_a_normal_turn() {
     let (mut app, client) = app_with_queue_and_core(Vec::new());
@@ -2849,13 +2828,8 @@ async fn a_slash_command_typed_while_addressed_is_not_steered() {
     );
 }
 
-/// The decision about the turn moved to the daemon, so the frontend delegates
-/// it.
-///
-/// Before the TUI read its own `active_turn_id` and refused a reply
-/// **locally** when nothing was running. It no longer reads a turn id at all,
-/// so the reply is handed to the daemon either way, and what the daemon makes
-/// of a session that runs no turn is the daemon's answer.
+/// The frontend does not inspect a turn id; it sends the addressed reply to
+/// the daemon, which decides how to handle a session with no active turn.
 #[tokio::test]
 async fn an_addressed_reply_is_delegated_to_the_daemon_rather_than_refused_locally() {
     let (mut app, client) = app_with_queue_and_core(Vec::new());

@@ -241,17 +241,10 @@ fn completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments()
     assert!(ambiguous.ui_state.command_mode);
 }
 
-/// Every spelling whose name is a proper prefix of another catalog name.
-///
-/// The list is derived from the catalog's own name set: `/connect`, `/edit`,
-/// `/pr` and `/stop` each share their prefix with at least one other
-/// top-level name, so each one is unreachable from the composer unless the
-/// exact-match arm wins first. `/agent` and `/task` were on this list until
-/// the consolidation retired them; `/edit` is the spelling that proves the
-/// consolidated parent keeps the arm working. `/models` left the list when
-/// `/models-refresh` was folded into `/models refresh`: it now names a single
-/// candidate, and its dispatch is covered by
-/// `an_exact_name_dispatches_its_own_dialog_from_the_composer`.
+/// Every catalog name that is a proper prefix of another top-level name.
+/// Exact-match dispatch keeps `/connect`, `/edit`, `/pr` and `/stop` reachable
+/// before completion. `/models` has one candidate because refresh is a form;
+/// its dispatch is covered by `an_exact_name_dispatches_its_own_dialog_from_the_composer`.
 #[test]
 fn an_exact_name_selects_its_own_identity_despite_a_shared_prefix() {
     for (query, command_id) in [

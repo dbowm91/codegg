@@ -1,17 +1,4 @@
-//! The live dialog dispatch, checked against the branches the `#[cfg(any())]`
-//! `handle_dialog_key_legacy` body handled — the record of the dialog key
-//! contract the `FocusManager`-owned dispatch replaced.
-//!
-//! Of its three branches with no live counterpart: Import `Char`/`Backspace`
-//! is **closed** (`ImportDialog::handle_key` edits its input in
-//! `ImportState::Input`); `/shell-show`'s `i`/`a`/`r`/`k`/`e` is **closed by
-//! removing the advertisement** — no arm dispatches those five **verbs**, and
-//! `k` reaches the scroll arm rather than a kill, so the row named one working
-//! key and four intents that each need a shell-detail id the widget is never
-//! handed; the modal therefore paints its own row and the verbs stay
-//! unimplemented. Model `Tab` is **retained**, because `FocusManager` owns
-//! `Tab` for every dialog (ADR-0042) and this milestone does not amend it.
-//! Long form: `docs/tui-render-invariant-baseline.toml`.
+//! Dialog dispatch tests pin Import editing, keep unimplemented shell-show verbs unadvertised, and preserve model `Tab` navigation in `FocusManager` (ADR-0042).
 
 use codegg_tui::app::TuiMsg;
 use codegg_tui::components::component::{Component, DialogType, FocusManager};

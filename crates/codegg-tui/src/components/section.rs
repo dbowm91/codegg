@@ -278,7 +278,7 @@ mod tests {
         Theme::dark()
     }
 
-    /// The first cell outside `rect` that no longer holds `sentinel`.
+    /// The first cell outside `rect` that differs from `sentinel`.
     ///
     /// This is I1 in one function: a widget may paint `rect` and must leave
     /// every other cell alone.
@@ -575,9 +575,8 @@ mod tests {
 
     #[test]
     fn the_border_and_title_use_the_shared_focus_policy() {
-        // The one outcome that would defeat the milestone is a second style
-        // pair. Both halves are asserted against the shared resolution, so a
-        // local literal cannot pass.
+        // Both halves must use the shared resolution; a local style literal
+        // cannot pass.
         let theme = theme();
         for focused in [true, false] {
             let section = Section::new("Files", &theme).focused(focused);

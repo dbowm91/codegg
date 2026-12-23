@@ -71,7 +71,7 @@ pub struct ScriptedNodeClient {
     /// The scripted telemetry document. `None` means the node does not
     /// implement the telemetry contract at all.
     telemetry: Mutex<Option<NodeTelemetry>>,
-    /// A scripted failure, used to model an old node or a refused read.
+    /// A scripted failure for unsupported telemetry or a refused read.
     telemetry_error: Mutex<Option<ScriptedTelemetryError>>,
     /// How many telemetry reads this node has served.
     telemetry_reads: AtomicUsize,

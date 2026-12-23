@@ -20,14 +20,7 @@ use crate::provider::{
 };
 use crate::workspace_files;
 
-/// Core protocol version.
-///
-/// Bumped to 2 in Phase 15: `CoreEvent::PluginUiEffect` now carries a
-/// typed [`crate::ui::UiEffectEnvelope`] (with explicit source) rather
-/// than flat fields, making plugin UI transport frontend-neutral and
-/// uniformly validated across the bus, event log, and remote replay
-/// path. Old clients that ignore unknown variants remain
-/// forward-compatible.
+/// Core protocol version. Plugin UI effects use a typed envelope with explicit source for consistent validation across bus and replay transports.
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const ASSET_REFRESH_CAPABILITY: &str = "runtime_assets.refresh.v1";
 pub const PROJECT_CATALOG_CAPABILITY: &str = "project_catalog.v1";
@@ -1517,11 +1510,9 @@ pub struct EventEnvelope<T> {
 
 /// The language-server publication state of a document snapshot.
 ///
-/// ADR-0065: an interactive `DocumentOpen` returns after document
-/// authority, before language-server publication completes. `lsp_degraded`
-/// alone could not carry that distinction — `false` used to mean "the sync
-/// this response waited for succeeded", which every caller could misread as
-/// "the server has the file and is healthy".
+/// ADR-0065: interactive `DocumentOpen` returns after document authority,
+/// before language-server publication completes. `lsp_degraded` alone does
+/// not distinguish a completed sync from pending publication.
 ///
 /// `lsp_degraded` is derived from this state: it is true for
 /// [`DocumentLspSync::Degraded`] and [`DocumentLspSync::Unavailable`] only.
@@ -1780,13 +1771,13 @@ pub enum CoreResponse {
     SessionLifecycle {
         projection: SessionLifecycleProjection,
     },
-    /// Provider Connections Milestone 3: redacted list of selectable
+    /// redacted list of selectable
     /// connections plus their model catalogs for the current session.
     SessionSelection {
         session_id: String,
         selection: SessionSelectionDto,
     },
-    /// Provider Connections Milestone 3: confirmation of a successful
+    /// confirmation of a successful
     /// session selection update.
     SessionSelectionUpdated {
         session_id: String,
@@ -1811,15 +1802,14 @@ pub enum CoreResponse {
     HumanShellPromotions {
         promotions: Vec<HumanShellPromotionDto>,
     },
-    /// M002a: the live queue projection for one session, in daemon-owned
-    /// ordinal order. Every field defaults so an absent projection from an
-    /// older daemon reads as an empty queue.
+    /// The live queue projection for one session, in daemon-owned ordinal
+    /// order. Defaults make an absent projection from an older daemon an empty queue.
     UserPromptQueue {
         session_id: String,
         #[serde(default)]
         entries: Vec<UserPromptQueueEntryDto>,
     },
-    /// M002b (ADR-0037): the durable queue-owner binding for one session.
+    /// The durable queue-owner binding for one session.
     ///
     /// `revision` is the transfer fence, not a turn counter: it increments only
     /// on an ownership change, so a client can detect a concurrent transfer and
@@ -1851,13 +1841,13 @@ pub enum CoreResponse {
     SessionList {
         sessions: Vec<crate::dto::Session>,
     },
-    /// Phase 2: registered workspaces returned from `WorkspaceList`.
+    /// registered workspaces returned from `WorkspaceList`.
     /// Clients that don't yet advertise the workspace capability simply
     /// ignore this variant (or destructure it for future-proofing).
     WorkspaceList {
         workspaces: Vec<crate::dto::WorkspaceSnapshot>,
     },
-    /// Phase 2: snapshot of a single registered workspace.
+    /// snapshot of a single registered workspace.
     WorkspaceSnapshot {
         workspace: crate::dto::WorkspaceSnapshot,
     },
@@ -1870,12 +1860,12 @@ pub enum CoreResponse {
     ProjectAgentTrust {
         state: ProjectAgentTrustState,
     },
-    /// Phase 3: workspace service health snapshots for every active
+    /// workspace service health snapshots for every active
     /// bundle.
     WorkspaceServicesSnapshot {
         services: Vec<WorkspaceServiceHealthDto>,
     },
-    /// Phase 3: reload result for a workspace configuration.
+    /// reload result for a workspace configuration.
     WorkspaceConfigReload {
         workspace_id: String,
         previous_revision: u64,
@@ -1971,17 +1961,17 @@ pub enum CoreResponse {
         next_cursor: Option<String>,
         truncated: bool,
     },
-    /// Phase 3: run summaries returned from `RunList`.
+    /// run summaries returned from `RunList`.
     RunList {
         workspace_id: String,
         runs: Vec<RunSummaryDto>,
     },
-    /// Phase 3: full run record returned from `RunGet`.
+    /// full run record returned from `RunGet`.
     RunGet {
         workspace_id: String,
         run: Option<RunRecordDto>,
     },
-    /// Phase 3: artifact chunk returned from `RunArtifactRead`.
+    /// artifact chunk returned from `RunArtifactRead`.
     RunArtifactChunk {
         workspace_id: String,
         artifact_id: String,
@@ -2064,7 +2054,7 @@ pub enum CoreResponse {
         current_seq: u64,
         session_id: Option<String>,
     },
-    // ── Phase 4: Durable Jobs and Schedules ──────────────────────────
+    // ── Durable Jobs and Schedules ──────────────────────────
     /// Full job record returned from `JobGet`.
     JobGet {
         job: Option<JobRecordDto>,
@@ -2706,7 +2696,7 @@ pub enum CoreResponse {
     ScratchReclaim {
         result: crate::scratch::ScratchReclaimResultDto,
     },
-    /// The result of one read-only git read (Phase 3).
+    /// The result of one read-only git read.
     ///
     /// Carries repository facts only: branch and dirtiness, a bounded
     /// count-and-name diff summary, or a bounded branch list. Never patch
@@ -2744,7 +2734,7 @@ pub enum CoreResponse {
     GitCommitMessageGenerated {
         outcome: crate::git::GitCommitMessageOutcome,
     },
-    /// The skill catalogue discovered for one project (Phase 3).
+    /// The skill catalogue discovered for one project.
     ///
     /// Carries skill metadata only: name, description, namespace, digest,
     /// and resource count. Never a skill body, never a filesystem path.
@@ -2790,7 +2780,7 @@ pub struct HumanShellPromotionDto {
     pub consumed_turn_id: Option<String>,
 }
 
-/// M002a (ADR-0035): one queued user prompt entry.
+/// One queued user prompt entry.
 ///
 /// Carries the entry text because the user must eventually see and edit what
 /// they wrote; the edit path owns editing. Every field defaults so a projection written
@@ -2991,9 +2981,8 @@ pub enum CoreRequest {
     },
     /// Delete one workspace file.
     ///
-    /// Used to drop a user-authored agent config, including the override
-    /// file that suppresses a built-in agent. Applies the same containment
-    /// rules as `DocumentCreate`; a missing target is reported as success.
+    /// Deletes workspace files, including user-authored agent overrides.
+    /// Uses `DocumentCreate` containment rules; missing targets succeed.
     DocumentDelete {
         project_id: String,
         workspace_id: String,
@@ -3081,7 +3070,7 @@ pub enum CoreRequest {
     WorkspaceDirectoryList {
         request: document::WorkspaceDirectoryListRequestDto,
     },
-    /// Phase 3: one read-only git read — status, diff summary, or branch
+    /// one read-only git read — status, diff summary, or branch
     /// list (`direct_project` + `git.read`).
     ///
     /// The daemon resolves the repository root from its own durable project
@@ -3125,7 +3114,7 @@ pub enum CoreRequest {
     GitCommitMessageGenerate {
         request: crate::git::GitCommitMessageGenerateRequestDto,
     },
-    /// Phase 3: the skill catalogue for one project (`direct_project` +
+    /// the skill catalogue for one project (`direct_project` +
     /// `project.read`).
     ///
     /// The daemon builds the catalogue with the canonical skill registry, so
@@ -3438,8 +3427,7 @@ pub enum CoreRequest {
         /// the agent/model-profile default" — the pre-existing behavior.
         #[serde(default)]
         reasoning: Option<ReasoningOverride>,
-        /// Previously staged human-shell projections to include in this
-        /// accepted turn. Empty for ordinary turns.
+        /// Staged human-shell projections to include in this accepted turn. Empty for ordinary turns.
         #[serde(default)]
         human_shell_promotion_ids: Vec<String>,
     },
@@ -3454,8 +3442,7 @@ pub enum CoreRequest {
         session_id: String,
         text: String,
         plan_mode: bool,
-        /// Previously staged human-shell projections to include atomically
-        /// with this session-composed prompt.
+        /// Staged human-shell projections to include atomically with this prompt.
         #[serde(default)]
         human_shell_promotion_ids: Vec<String>,
     },
@@ -3473,13 +3460,11 @@ pub enum CoreRequest {
     HumanShellPromotionsGet {
         session_id: String,
     },
-    /// M002a (ADR-0035): read the durable user prompt queue projection for one
-    /// session. Read-only by construction — no queue-mutation variant exists in
-    /// this milestone (M002b owns add/edit/delete/reorder, gated on ADR-0037).
+    /// Read the durable user prompt queue projection for one session.
     UserPromptQueueList {
         session_id: String,
     },
-    /// M002b (ADR-0037): append one entry to the durable queue.
+    /// Append one entry to the durable queue.
     ///
     /// `entry_id` is client-supplied and is the at-most-once key: a duplicate
     /// retry with the same id converges on the existing entry rather than
@@ -3502,7 +3487,7 @@ pub enum CoreRequest {
         #[serde(default)]
         run_at_ms: Option<i64>,
     },
-    /// M002b: replace one entry's text. Identity and position are unchanged; an
+    /// Replace one entry's text without changing identity or position; an
     /// over-bound edit is refused, never truncated, and an expired entry is
     /// never resurrected.
     UserPromptQueueEdit {
@@ -3513,12 +3498,12 @@ pub enum CoreRequest {
         #[serde(default)]
         run_at_ms: Option<i64>,
     },
-    /// M002b: remove one entry; the rest renumber densely.
+    /// Remove one entry; the rest renumber densely.
     UserPromptQueueDelete {
         session_id: String,
         entry_id: String,
     },
-    /// M002b: write the complete desired order of the live entries.
+    /// Write the complete desired order of the live entries.
     ///
     /// `entry_ids` is a permutation of the live set, not a patch and not a move;
     /// anything else is refused. Reorder is its own operation rather than an
@@ -3527,7 +3512,7 @@ pub enum CoreRequest {
         session_id: String,
         entry_ids: Vec<String>,
     },
-    /// M002b (ADR-0037): explicitly claim ownership of this session's queue.
+    /// Explicitly claim ownership of this session's queue.
     ///
     /// The only operation that repairs an **unowned** queue, which otherwise has
     /// no authorized mutator at all. It never seizes a queue that already has a
@@ -3535,9 +3520,8 @@ pub enum CoreRequest {
     UserPromptQueueAdopt {
         session_id: String,
     },
-    /// M002b (ADR-0037): move ownership to a recipient under a CAS revision
-    /// fence. Mirrors `SessionControlTransfer`, including its capability
-    /// requirement, so two concurrent transfers converge on one winner.
+    /// Move ownership to a recipient under a CAS revision fence, mirroring
+    /// `SessionControlTransfer`'s capability requirement so concurrent transfers converge.
     UserPromptQueueTransfer {
         session_id: String,
         recipient_principal: String,
@@ -3580,32 +3564,29 @@ pub enum CoreRequest {
         // daemon then leaves the stored reasoning selection untouched.
         #[serde(default)]
         reasoning: Option<ReasoningOverride>,
-        // The runtime_preferences revision the client last saw. Both
-        // dimensions are written under this one compare-and-set, so a model
-        // choice can no longer invalidate the client's own cached revision
-        // for the reasoning dimension. None skips the check.
+        // Both dimensions share one compare-and-set, so a model choice cannot stale the client's reasoning revision. None skips the check.
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    /// Provider Connections Milestone 3: read the session's current
+    /// read the session's current
     /// connection/model selection. Resolves the legacy `provider/model`
     /// string on demand and returns a typed diagnostic when no
     /// connection matches.
     SessionSelectionGet {
         session_id: String,
     },
-    /// Provider Connections Milestone 3: list connections available to
+    /// list connections available to
     /// the current session for selection. Always redacted; never carries
     /// credentials.
     SessionSelectionList {
         session_id: String,
     },
-    /// Provider Connections Milestone 3: write a new connection + model
+    /// write a new connection + model
     /// selection for a session with optimistic revision checks.
     SessionSelectionUpdate {
         request: Box<UpdateSessionSelectionRequest>,
     },
-    /// Provider Connections Milestone 3: list the bounded model catalog
+    /// list the bounded model catalog
     /// for a single connection, scoped to the session's authoritative
     /// context. The catalog revision is returned so stale revisions are
     /// detected.
@@ -3686,7 +3667,7 @@ pub enum CoreRequest {
         worktree_id: String,
         lease_generation: u64,
     },
-    /// Phase 2: register or look up the workspace rooted at `root`.
+    /// register or look up the workspace rooted at `root`.
     /// Returns the same workspace id on every call (idempotent).
     WorkspaceRegister {
         root: String,
@@ -3698,16 +3679,16 @@ pub enum CoreRequest {
     WorkspaceRegisterRemote {
         request: WorkspaceRegisterRemoteRequestDto,
     },
-    /// Phase 2: list registered workspaces (archived ones opt-in).
+    /// list registered workspaces (archived ones opt-in).
     WorkspaceList {
         include_archived: bool,
     },
-    /// Phase 2: archive a workspace. Subsequent turn submissions for its
+    /// archive a workspace. Subsequent turn submissions for its
     /// sessions are rejected until the workspace is rebound or restored.
     WorkspaceArchive {
         workspace_id: String,
     },
-    /// Phase 2: snapshot a single workspace by id.
+    /// snapshot a single workspace by id.
     WorkspaceSnapshotRequest {
         workspace_id: String,
     },
@@ -3718,14 +3699,12 @@ pub enum CoreRequest {
         workspace_id: String,
         allowed: bool,
     },
-    /// Phase 3: snapshot of every active workspace service bundle.
+    /// snapshot of every active workspace service bundle.
     /// Used by remote/socket TUIs to render health indicators and by
     /// the `WorkspaceServiceRegistry::evict_idle` task to surface
     /// decisions over the protocol.
     WorkspaceServicesSnapshot,
-    /// Phase 3: reload a workspace's configuration snapshot, bumping
-    /// the revision seen by future leases. Existing leases continue
-    /// to see their previously-held snapshot.
+    /// Reload a workspace configuration snapshot. Existing leases retain their snapshot.
     WorkspaceConfigReload {
         workspace_id: String,
     },
@@ -3846,18 +3825,18 @@ pub enum CoreRequest {
         #[serde(default)]
         include_archived: bool,
     },
-    /// Phase 3: list runs visible from the workspace's RunStore. The
+    /// list runs visible from the workspace's RunStore. The
     /// run query parameters mirror `RunStore::list_runs`.
     RunList {
         workspace_id: String,
         query: RunQueryDto,
     },
-    /// Phase 3: read a single run record.
+    /// read a single run record.
     RunGet {
         workspace_id: String,
         run_id: String,
     },
-    /// Phase 3: read a range of an artifact's bytes from the
+    /// read a range of an artifact's bytes from the
     /// workspace's RunStore. The response is a binary chunk carried
     /// inside a JSON envelope for transport simplicity.
     RunArtifactRead {
@@ -3971,7 +3950,7 @@ pub enum CoreRequest {
     /// Ask the daemon to stop any currently-active TTS playback
     /// (delegates to the `AudioArbiter` interrupt channel).
     NotificationStop,
-    // ── Phase 4: Durable Jobs and Schedules ──────────────────────────
+    // ── Durable Jobs and Schedules ──────────────────────────
     /// Submit a new durable job.
     JobSubmit {
         spec: JobSubmitDto,
@@ -5794,15 +5773,11 @@ pub enum CoreEvent {
     /// A plugin produced a UI effect (dialog, toast, panel, status item,
     /// etc.) through a lifecycle hook or session-scoped command.
     ///
-    /// Phase 15: the effect is carried inside a typed
-    /// [`crate::ui::UiEffectEnvelope`] so the origin (Plugin/Core/Tui),
-    /// session, and invocation are all encoded uniformly. This makes
-    /// ownership checks and capability gating deterministic across the
-    /// bus, event log, and remote replay path.
+    /// The typed [`crate::ui::UiEffectEnvelope`] carries origin, session, and invocation for consistent ownership checks across bus and replay transports.
     PluginUiEffect {
         envelope: crate::ui::UiEffectEnvelope,
     },
-    // ── Phase 4: Durable Jobs and Schedules ──────────────────────────
+    // ── Durable Jobs and Schedules ──────────────────────────
     /// A new durable job was created.
     JobCreated {
         job_id: String,

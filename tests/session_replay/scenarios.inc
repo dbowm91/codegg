@@ -1,4 +1,4 @@
-//! Work package C: the three recorded scenarios.
+//! Recorded scenario behavior and durable replay results.
 //!
 //! Each member runs one fixture through the shipped agent loop and requires the
 //! durable result to reproduce the fixture's expectation. No provider

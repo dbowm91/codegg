@@ -505,9 +505,7 @@ pub struct Config {
     /// optional and invalid values fall back to the documented defaults.
     pub repos: Option<ReposConfig>,
     pub search: Option<SearchConfig>,
-    /// Per-domain tool backend selection (Phase 3 of the native tool
-    /// crates plan). Each entry is a generic selector that the
-    /// `ToolRegistry` resolves into the actual implementation.
+    /// Per-domain tool backend selection resolved by `ToolRegistry`.
     pub tool_backends: Option<ToolBackendConfigSchema>,
     /// Context ledger and artifact projection settings.
     pub context: Option<ContextConfig>,
@@ -1082,10 +1080,7 @@ pub struct EggworkRemoteRetryPolicy {
 impl EggworkRemoteRetryPolicy {
     /// Resolved wait budget with conservative defaults.
     ///
-    /// The defaults preserve prior behavior in spirit: a remote job still
-    /// runs, but a momentarily busy node no longer fails the attempt
-    /// outright. The budget is bounded in every dimension so a saturated
-    /// node cannot produce an unbounded retry loop.
+    /// The bounded retry budget allows transiently busy nodes to recover without an unbounded loop.
     pub fn resolve(&self) -> ResolvedRemoteRetryPolicy {
         ResolvedRemoteRetryPolicy {
             max_waits: self.max_waits.unwrap_or(DEFAULT_REMOTE_MAX_WAITS).min(16),
@@ -1283,7 +1278,7 @@ pub struct EggworkNodeProfile {
     pub node_id: Option<String>,
     /// HTTPS endpoint of the node (no credentials, query, or fragment).
     pub endpoint: Option<String>,
-    /// PEM file holding the CA certificate used to trust the node.
+    /// CA certificate path for validating the node.
     pub ca_cert_path: Option<String>,
     /// PEM file holding the client certificate presented to the node.
     pub client_cert_path: Option<String>,
@@ -1945,8 +1940,7 @@ pub struct ProviderConfig {
     /// New typed auth descriptor. When present, takes precedence over
     /// `api_key` / `encrypted_api_key` during credential resolution.
     pub auth: Option<AuthConfig>,
-    /// Optional account id used to disambiguate multiple accounts in the
-    /// user-level credential store.
+    /// Optional credential-store account id for selecting among provider accounts.
     pub account_id: Option<String>,
 }
 
@@ -3016,9 +3010,7 @@ pub enum DaemonModeConfig {
     StandaloneStdio,
 }
 
-/// Phase 5: global admission control scheduler. Daemon mode defaults to
-/// enabled and mandatory; observe/active remain explicit compatibility
-/// labels for diagnostics and staged deployments.
+/// Global admission control scheduler. Daemon mode defaults to enabled and mandatory; observe and active remain explicit compatibility modes.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(default, rename_all = "snake_case")]
 pub struct SchedulerConfig {

@@ -224,12 +224,8 @@ impl ChatPanel {
 
     /// Which destination the bottom composer is currently armed for.
     ///
-    /// The panel has no composer of its own, so this row answers the question
-    /// its old composer row used to answer — "where does what I type go?" —
-    /// plus the one the badge alone cannot: *which panel has the keyboard*.
-    /// A focused panel is drawn with a `▸` marker and says so in words,
-    /// because mistaking the focused region for the send target is how a
-    /// prompt silently lands in the team chat.
+    /// Names the armed send destination and focused panel so focus is not
+    /// mistaken for the send target.
     fn target_line(&self, ctx: &PanelCtx<'_>, theme: &Theme) -> Line<'static> {
         let armed_chat = ctx.chat_project.is_some();
         let (marker, name, hint) = if !ctx.focused {
@@ -269,9 +265,7 @@ impl SidePanel for ChatPanel {
 
     fn render(&mut self, ctx: &mut PanelCtx<'_>, buf: &mut Buffer, area: Rect) {
         let theme = ctx.theme.clone();
-        // The edge is the shared chrome's business; the guard that used to sit
-        // here is the predicate inside it, so a short column paints borderless
-        // instead of a border that would leave no content row.
+        // Shared chrome omits its border when no content row fits.
         let inner =
             PanelChrome::new(SidePanelId::Chat.label(), ctx.focused, &theme).draw(area, buf);
         if inner.height == 0 || inner.width == 0 {
@@ -347,11 +341,7 @@ impl SidePanel for ChatPanel {
         let sequence = self.entry(ctx).map_or(0, |entry| entry.sequence);
         Paragraph::new(self.header(&view, &theme)).render(rows[0], buf);
 
-        // Reconcile the cursor with the freshly read window *before*
-        // rendering: the reducer may have applied a page since the last key.
-        // On the very first frame this is what puts the cursor on the newest
-        // message — the panel used to open on index 0, so a channel with
-        // history looked empty because only the oldest rows were on screen.
+        // Reconcile before rendering so a new window starts at the newest message.
         self.browser.sync(&view);
 
         let body_height = usize::from(rows[1].height);

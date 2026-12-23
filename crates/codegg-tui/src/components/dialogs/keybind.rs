@@ -550,9 +550,8 @@ impl Component for KeybindDialog {
     /// modally and something else in a column. Naming a verb for them
     /// would advertise a key that cannot fire, so these two modes say nothing
     /// and let the host print its own line. The real defect is that a docked
-    /// `/keybinds` cannot leave those modes at all, and that is a host-level
-    /// exit question already recorded under milestone M002a; answering it here
-    /// would mean adding a key rather than removing a lie.
+    /// `/keybinds` still needs a host-level exit route; this component cannot
+    /// advertise a key its mode does not handle.
     fn keymap_hint_line(&self) -> Option<HintLine> {
         match self.mode {
             KeybindMode::Normal | KeybindMode::WaitingForKey => Some(hint()),

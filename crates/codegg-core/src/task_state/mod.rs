@@ -699,10 +699,8 @@ mod tests {
 
     #[test]
     fn empty_rehydration_preserves_the_live_list() {
-        // Regression: `load_from_session` used to overwrite unconditionally, so
-        // a turn boundary that rehydrated from a not-yet-written store wiped
-        // the todo list the user was looking at (the visible symptom of
-        // "todos vanish when the agent pauses").
+        // An empty session snapshot preserves the live todo list at a turn
+        // boundary.
         let mut state = TodoState::new();
         state.load_from_session(vec![session_todo("keep me"), session_todo("and me")]);
         assert_eq!(state.items.len(), 2);

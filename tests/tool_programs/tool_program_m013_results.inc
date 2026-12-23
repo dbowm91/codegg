@@ -1,6 +1,6 @@
 //! Typed result and artifact integrity tests.
 //!
-//! Covers closure criteria related to F08 / H1-H5:
+//! Verifies typed results and artifact integrity:
 //! - H1: Result digest authenticates the complete semantic result record.
 //! - H2: Real call artifacts are present, bounded, resolvable, digest-verifiable.
 //! - H3: Real child artifacts are present, bounded, resolvable, digest-verifiable.

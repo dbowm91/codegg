@@ -129,14 +129,8 @@ impl<'a> ChangeReviewView<'a> {
             return;
         };
 
-        // Reuse the existing viewer for its scroll, mode and title, but hand
-        // it the hunks the state already parsed **by reference**. It used to
-        // be constructed empty and then filled with `patch.hunks.clone()`,
-        // which copied the whole parsed patch — bounded only by
-        // `MAX_REVIEW_PATCH_BYTES` — on every frame the review was open.
-        // The theme is passed rather than stored: `ChangeReview` already holds
-        // the live one, and caching it on the viewer meant a review opened
-        // before a theme change kept drawing the old palette.
+        // Reuse viewer state and pass parsed hunks by reference, avoiding a patch clone per frame.
+        // Pass the live theme so the viewer reflects theme changes.
         let viewer = DiffViewer::new(
             String::new().into_boxed_str(),
             String::new().into_boxed_str(),

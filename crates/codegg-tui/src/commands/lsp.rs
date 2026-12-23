@@ -14,9 +14,7 @@ pub(crate) fn show_lsp_unavailable(app: &mut App) {
 
 /// Open an LSP report in the persistent info dialog.
 ///
-/// A usage line is a Usage dialog; anything else is the report itself. The
-/// notification-surface milestone moved this class of output out of the toast
-/// queue, and the LSP suite asserts the dialog rather than a toast.
+/// A usage line opens a Usage dialog; all other output is the report.
 fn show_lsp_result(app: &mut App, text: &str) {
     let info_type = if text.starts_with("Usage:") {
         InfoType::Usage
@@ -28,10 +26,8 @@ fn show_lsp_result(app: &mut App, text: &str) {
 
 /// Serve `/lsp <form> [args]`.
 ///
-/// The form is resolved against the catalog's declared paths, so this is a
-/// lookup and not a guess: a word the catalog does not publish falls through to
-/// the form list instead of reaching a handler. The handlers below keep the
-/// behaviour each retired LSP row had.
+/// The form is resolved against declared catalog paths; unpublished words fall through to the form list.
+/// Handlers preserve the existing behavior for supported forms.
 pub(crate) fn dispatch_lsp(app: &mut App, tail: &str) {
     let (form, rest) = crate::command_route::split_form("lsp", tail);
     match form {

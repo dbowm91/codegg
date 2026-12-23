@@ -1314,10 +1314,9 @@ mod tests {
         );
     }
 
-    /// Regression: the `test` tool had no workspace authority at all, so an
-    /// omitted `workdir` defaulted to the process cwd. Under the daemon that
-    /// is the directory the daemon was launched from, so a session's tests ran
-    /// in an unrelated tree.
+    /// The `test` tool resolves an omitted `workdir` against the session's
+    /// workspace root, never the daemon process cwd; otherwise a session's
+    /// tests would run in the directory the daemon was launched from.
     #[test]
     fn an_omitted_workdir_defaults_to_the_workspace_root() {
         let root = tempfile::tempdir().expect("workspace fixture");
@@ -1509,7 +1508,7 @@ mod tests {
 
     #[test]
     fn test_tool_custom_rejects_semicolon_suffix() {
-        // Bypass regression: an allowlisted prefix followed by `;` must NOT pass.
+        // An allowlisted prefix followed by `;` must NOT pass.
         let cmd = validate_custom_command_for_tool("cargo test; rm -rf target/tmp");
         assert!(cmd.is_err(), "semicolon suffix should be rejected");
     }
@@ -1561,7 +1560,7 @@ mod tests {
 
     /// Helper that runs the strict custom-command validator the same
     /// way `parse_test_request` does, but without spinning up a full
-    /// test execution. Used by tool-layer bypass regression tests.
+    /// test execution. Used by tool-layer bypass guard tests.
     fn validate_custom_command_for_tool(
         cmd: &str,
     ) -> Result<(), crate::test_runner::custom::CustomCommandValidationError> {

@@ -467,8 +467,7 @@ async fn command_execute_audits_a_daemon_effect_as_a_run() {
 
 /// The catalog's families, as the domain names the catalog carries.
 ///
-/// The regression coverage is organised by family: a family's coverage is one
-/// test, and the family list is the closure artifact's family column.
+/// The catalog family list defines one coverage test per domain family.
 const FAMILIES: &[&str] = &[
     "Agent",
     "Collaboration",

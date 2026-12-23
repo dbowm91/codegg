@@ -19,8 +19,7 @@
 //!   performs one count-only structural read for the header's `(+N lines)`;
 //!   that read builds no rows and is not this counter, which is why the
 //!   counter counts bodies rather than payload reads;
-//! * `code_block_spans` — one per **style run** per row of the code-block
-//!   wrapper, where it used to be one per character.
+//! * `code_block_spans` — one per style run per row in the code-block wrapper.
 //!
 //! The cost tests are written against the *after* state: on the baseline they
 //! fail and the failure output is the before-count. The equivalence tests pass
@@ -311,9 +310,8 @@ fn a_search_match_does_not_add_a_third_copy() {
 
 /// A collapsed tool call parses no payload; an expanded one parses once.
 ///
-/// The disclosure model makes collapsed the default, so the body used to be
-/// built — a full JSON parse and a tree of formatted rows — for the case that
-/// draws none of it.
+/// The collapsed default skips building the JSON tree and formatted rows for
+/// tool-call content that is not drawn.
 #[test]
 fn a_collapsed_tool_call_parses_no_payload_and_an_expanded_one_parses_once() {
     let collapsed = widget_with(vec![tool_part("websearch", WEBSEARCH_JSON, false)]);

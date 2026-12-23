@@ -22,90 +22,10 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio::sync::Mutex;
 
-// The scripted provider lives in the shared test tree because the
-// composed race needs it too. This family's root binds that tree as
-// `common`, so the harness reaches the provider through it. A private
-// `#[path]` include here would compile a second copy of the same file — and
-// its path is relative to *this file's* directory, so it breaks the moment
-// the family moves.
+// Shared through this family's `common` module to avoid compiling a duplicate provider.
 use super::common::scripted_provider::ScriptedProvider;
 
-// =============================================================================
-// HARNESS DOCUMENTATION
-// =============================================================================
-//
-// This test module harnesses AgentLoop with scripted providers and fake
-// tools: transcript validity, tool execution, permissions, retries, and compaction.
-//
-// HOW TO SCRIPT PROVIDER TURNS
-// ----------------------------
-// Create a ScriptedProvider with a vec of response vecs. Each inner vec is one
-// provider turn; the harness advances to the next response on each call.
-//
-// Example:
-//   let responses = vec![
-//       vec![ChatEvent::ToolCall(...), ChatEvent::Finish {...}],  // Turn 1
-//       vec![ChatEvent::TextDelta(...), ChatEvent::Finish {...}], // Turn 2
-//   ];
-//   let provider = Box::new(ScriptedProvider::new(responses));
-//
-// For more complex sequencing, use FollowUpProvider or implement your own Provider
-// that records calls and returns scripted responses based on call count.
-//
-// HOW TO INSPECT RECORDED REQUESTS
-// --------------------------------
-// ScriptedProvider and similar test providers record all ChatRequest objects
-// sent to stream(). Access them via get_requests():
-//
-//   let requests = scripted_provider.get_requests()
-//   assert_eq!(requests.len(), 2);
-//   // Second request should contain tool result from first turn:
-//   let has_tool_result = requests[1].messages.iter().any(|m| matches!(m, Message::Tool { .. }));
-//
-// Each ChatRequest contains messages, model, tools, etc. Inspect the fields you
-// need to verify the transcript is valid for the provider being tested.
-//
-// HOW TO ADD FAKE TOOLS
-// ---------------------
-// Implement the Tool trait for your struct. The harness uses ToolRegistry which
-// you can populate before building the AgentLoop:
-//
-//   struct MyTool;
-//   #[async_trait]
-//   impl Tool for MyTool {
-//       fn name(&self) -> &str { "my_tool" }
-//       fn description(&self) -> &str { "Does something" }
-//       fn parameters(&self) -> serde_json::Value { ... }
-//       async fn execute(&self, input: serde_json::Value) -> Result<String, ToolError> { ... }
-//   }
-//
-//   let mut registry = ToolRegistry::new();
-//   registry.register(MyTool);
-//
-// TRANSCRIPT INVARIANTS
-// ---------------------
-// The following invariants MUST be preserved by AgentLoop for valid provider transcripts:
-//
-// 1. ASSISTANT TOOL CALLS: When a provider emits ToolCall events, the subsequent
-//    Message::Assistant in the next request MUST contain matching tool_calls with
-//    the same id, name, and arguments.
-//
-// 2. TOOL RESULT MATCHING: Every Message::Tool must have a tool_call_id that matches
-//    a prior assistant tool_calls[].id. The tool result should follow the assistant
-//    message in the message sequence.
-//
-// 3. MESSAGE ORDER: For tool-using turns, the sequence must be:
-//    [... prior messages ..., Assistant{content, tool_calls}, Tool{tool_call_id, content}, ...]
-//
-// 4. PERMISSION DENIAL: When a tool is denied, the next provider request must contain
-//    a Tool result with an error message (starts with "Error:" or contains "denied").
-//
-// 5. MISSING TOOL: When a tool is not found, the next provider request must contain
-//    a Tool result with an error message (contains "not found" or "Error").
-//
-// =============================================================================
-//
-// See `architecture/agent.md` for the harness's place in the agent loop.
+// AgentLoop test harness for scripted providers and fake tools. See `architecture/agent.md`.
 
 /// Helper to collect events from the GlobalEventBus during tests.
 /// Optionally filters events by session_id to avoid cross-test contamination.
@@ -1944,25 +1864,7 @@ async fn first_use_apply_patch_create_then_grep_runs_through_agent_broker() {
     );
 }
 
-/// The regression, through the real loop: one provider turn emitting a batch of
-/// ten *distinct* failing builds.
-///
-/// At baseline the `EquivalentError` arm matched on tool name plus error class
-/// alone, so these ten different commands — ten different crates, ten different
-/// error messages — read as one repeating incident and climbed Nudge → Correct
-/// → RestoreBasePalette → Replan → Stall. The turn was terminated and the model
-/// was told "Agent stalled" while it was bisecting a build failure.
-///
-/// Note the shape matters: the failures must be consecutive. An intervening
-/// successful read is progress and resets the ladder, which is why a
-/// read-then-fail-per-round sequence does *not* reproduce this — it only hides
-/// it. The batch below is the honest reproduction.
-///
-/// The signal is how many provider turns were consumed, not a bus event: the
-/// global event bus is process-global, so asserting on it from a parallel test
-/// binary would be racy. A stalled turn breaks out of the loop, so the scripted
-/// provider stops being called and the turn count falls short of the two this
-/// sequence needs.
+/// Distinct failing build inputs remain distinct progress incidents in the real agent loop.
 #[tokio::test]
 async fn a_batch_of_distinct_failing_commands_does_not_stall_the_turn() {
     const ATTEMPTS: usize = 10;
@@ -1997,10 +1899,7 @@ async fn a_batch_of_distinct_failing_commands_does_not_stall_the_turn() {
     );
 }
 
-/// Coverage for the ordinary explore shape: many reads interleaved with
-/// successful shell calls, none of them repeating. This is the shape the removed
-/// `ShortCycle` arm used to kill, so it stays pinned even though that arm is
-/// long gone.
+/// Ordinary exploration with non-repeating reads and successful shell calls stays within budget.
 #[tokio::test]
 async fn exploring_with_alternating_reads_and_shell_never_stalls() {
     const ROUNDS: usize = 8;
@@ -4322,24 +4221,12 @@ async fn test_no_follow_up_latency() {
     let elapsed = start.elapsed();
 
     assert!(result.is_ok(), "Should complete successfully");
-    // The agent loop uses non-blocking try_recv() to drain follow-ups, so a
-    // run with no queued follow-up must not block. We bound wall-clock to a
-    // generous 15s ceiling (well under the legacy 30s blocking wait) while
-    // remaining strict enough to catch regressions like a stray blocking
-    // recv(). A real blocking recv() would push elapsed to the stream idle
-    // timeout (120s), so 15s is comfortably above cold-start / contention
-    // jitter (the agent_loop runs at ~0.7s isolated, ~5-10s under heavy
-    // parallel load from other tests in this binary) yet well below any
-    // possible blocking-regression signature.
+    // A no-follow-up run must finish before the provider idle timeout; the 15s bound allows parallel-test load.
     assert!(
         elapsed < std::time::Duration::from_secs(15),
         "No-follow-up run should complete quickly, took {:?}",
         elapsed
     );
-    // Behavioral check: no follow-up was sent, so the provider must have been
-    // called exactly once. This is the deterministic core of the test — the
-    // timing bound above is a sanity check that catches blocking-receive
-    // regressions, while this assertion proves the loop did not loop.
     let provider_calls = scripted_provider.request_count().await;
     assert_eq!(
         provider_calls, 1,
@@ -6957,9 +6844,7 @@ async fn test_missing_structured_tool_calls_emits_diagnostic_error_event() {
 
     let request = make_chat_request("analyze this repository");
     let result = agent_loop.run(request).await;
-    // The model asked to call tools and none could be parsed, so the
-    // turn failed. It used to publish `TurnCompleted` with the `tool_calls`
-    // finish reason and only an error toast.
+    // An unparseable tool-call stop fails the turn with a bounded diagnostic.
     let error = result.expect_err("an unparseable tool-call stop must fail the turn");
     assert!(
         error.to_string().contains("stop_reason=tool_calls"),
@@ -7312,10 +7197,7 @@ async fn test_live_dispatcher_passes_native_backend_in_context() {
 
 #[tokio::test]
 async fn test_live_dispatcher_model_output_shape_is_plain_string() {
-    // Phase 7 regression: the Message::Tool content returned to the
-    // provider must not contain provenance JSON. Use a legacy tool
-    // that does NOT override execute_structured, so the result is
-    // exactly what `execute()` returns.
+    // Legacy tools expose raw output to the provider, not provenance JSON.
     let counter = Arc::new(AtomicUsize::new(0));
     let tool_call = ToolCall {
         id: "call_plain".to_string().into(),
@@ -7904,11 +7786,7 @@ async fn shell_escalation_ask_waits_for_explicit_approval_before_dispatch() {
 
     let temp = tempfile::tempdir().unwrap();
     let marker = temp.path().join("shell-dispatched");
-    // ADR-0028: plain `$(...)` substitution alone is ordinary shell
-    // programming and no longer raises an advisory Ask signal, so this
-    // approval-path regression uses a benign sentinel plus an explicitly
-    // configured `bash_ask_patterns` rule. The command writes only inside
-    // the fresh TempDir and cannot affect host-global resources.
+    // ADR-0028: the explicit bash pattern triggers Ask; the sentinel stays in the temporary directory.
     let command = format!("printf probe-sentinel > '{}'", marker.display());
     let ask_ruleset = PermissionRuleset {
         default: PermissionLevel::Ask,
@@ -8754,8 +8632,7 @@ fn c002_message(marker: &str, assistant: bool) -> Message {
     }
 }
 
-/// Six plain messages — far below any threshold. The compaction policy keeps
-/// the first two and the last two, so `c002-m3` is what a compaction drops.
+/// Six messages stay below threshold; forced compaction drops the middle pair.
 fn c002_history() -> Vec<Message> {
     vec![
         c002_message("c002-m1", false),

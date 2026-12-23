@@ -1,6 +1,5 @@
-//! Phase F closure test matrix — integration tests for the 20-scenario
-//! plan covering repository inspection, staging, branches, stash, risk
-//! classification, config policy, hostile filenames, and more.
+//! Git integration tests cover repository inspection, staging, branches, stash,
+//! risk classification, config policy, hostile filenames, and more.
 //!
 //! Scenario 6 (merge/rebase/cherry-pick/revert) is already covered in
 //! `git_recovery_integration.rs`.  Scenarios 7, 8, 14, 15, 18, 20 are

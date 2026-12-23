@@ -1,17 +1,8 @@
 //! The footer's segment vocabulary - one table of ids, one composer.
 //!
-//! The bottom row used to be self-describing: it held thirteen fact fields and
-//! a label map, and it parsed its own chip strings back into typed fields
-//! ("subagents:", "goal:", "lsp:"). A display string was therefore an
-//! interface between the two halves of one widget, and "what does this chip
-//! mean" had no single answer.
-//!
-//! This module answers it once. SPECS is the registry of everything the row
-//! can show; compose turns the App's typed facts plus a persisted selection
-//! into the rendered segments; parse_chip is the only place that knows a chip
-//! is "tag:value". The bar partitions the result into three slots and paints
-//! it, so the bar holds no vocabulary and cannot disagree with the box that
-//! lists the same ids.
+//! `SPECS` defines the row's vocabulary; `compose` combines typed facts with
+//! persisted selection, and the bar partitions and paints the result. Only
+//! `parse_chip` knows the `tag:value` format.
 //!
 //! The compact forms are the point of the table. A footer is one row shared
 //! with the transcript, so an element says the shortest thing that is still
@@ -1431,10 +1422,7 @@ mod tests {
 
     #[test]
     fn an_unresolved_context_window_shows_no_percentage_at_all() {
-        // The regression guard the old token line carried, kept where the
-        // string is painted now: an agent that has not resolved a context
-        // window must never print a confident `0%` against a denominator it
-        // does not have. The counts stay real and the percentage is absent.
+        // Without a context denominator, show token counts but no percentage.
         let mut unresolved = facts();
         unresolved.context_pct = None;
         let rendered = texts(&unresolved, &[SegmentId::parse("tokens").expect("known")]);

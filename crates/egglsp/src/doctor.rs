@@ -602,7 +602,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Phase 13-17 corrective verification: doctor behavior coverage.
+    // Doctor behavior and observability coverage.
     // These tests exercise the doctor surface for read-only invariants,
     // common failure modes, and observability snapshot integration.
     // No test in this block starts an LSP server.

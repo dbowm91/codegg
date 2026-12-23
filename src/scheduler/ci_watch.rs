@@ -1,44 +1,3 @@
-//! GitHub Actions CI completion watching.
-//!
-//! A daemon-owned `watch_ci`-equivalent operation registers one remote
-//! GitHub Actions workflow run (or an immutable commit SHA plus a check
-//! selector that resolves to exactly one run), returns a stable watch
-//! handle, observes completion with finite daemon-owned scheduled
-//! observations — never model `gh run view` / sleep loops — and reports a
-//! single actionable terminal result.
-//!
-//! # What this is not
-//!
-//! - Not a remote process execution job and not a CPU/process permit held
-//!   for the CI duration. A dormant watcher holds no task, no permit, no
-//!   interval: only a durable row with `next_check_at`.
-//! - Not a second scheduler or per-watch timer loop. Since the canonical
-//!   idle trigger is one daemon-lifecycle-owned `CiWatchIdleDriver`
-//!   (earliest-due wake, bounded global advancement); explicit `ci_watch`
-//!   tool calls and turn-boundary advancement (both bounded) remain as
-//!   safe-boundary views. The test harness drives `observe_once` only for
-//!   unit isolation — idle qualification uses the spawned driver.
-//! - Not a webhook listener, cron/DAG engine, or multi-provider CI
-//!   platform. GitHub Actions only; anything else fails closed as
-//!   unsupported.
-//!
-//! # Scheduling authority decision (documented here, per plan work package B)
-//!
-//! The current `ScheduleStore` materializes *recurring* schedule
-//! occurrences (Subagent templates with overlap/missed-run policies). A CI
-//! watch is a *finite* observation sequence with per-watch adaptive state
-//! (ETag, exponential backoff with Retry-After, attempt budget, TTL) and
-//! terminal reconciliation into exactly one notice. Forcing watches
-//! through recurring schedules would clutter the schedule namespace,
-//! misrepresent sub-second network reads as compute jobs, and risk overlap
-//! mis-semantics. Instead this module is the narrowly typed watch
-//! schedule/record adapter the plan anticipates: each due observation is a
-//! short bounded network read executed inline under a per-watch mutex (one
-//! active occurrence), with all timing/budget state durable in `ci_watch`.
-//! The durable completion path (persist final, then one notice, then
-//! Delivery) reuses the existing scheduler-owned notification
-//! authority. A dormant watcher costs zero: no task, no permit, no poller.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -49,25 +8,19 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, RwLock};
 
 use crate::scheduler::job_notifications::{JobCompletionDisposition, JobNotificationService};
 
-/// Canonical provider identity. Only GitHub Actions is supported; any other
-/// provider string fails closed as unsupported (never probed, never watched).
 pub const PROVIDER_GITHUB_ACTIONS: &str = "github_actions";
 
-/// Default allowlisted GitHub API base URL. The effective base URL always
-/// comes from daemon configuration (see [`CiWatchConfig::allowlisted_base_urls`]),
-/// never from model input.
+/// Default API host; the effective allowlist is daemon-owned, never model-supplied.
 pub const DEFAULT_GITHUB_API_BASE_URL: &str = "https://api.github.com";
 
-/// Upper bound for a single GitHub API response body kept in memory.
+/// Bound on a single GitHub API response body.
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
-/// Upper bound for the persisted failing-step summary.
+/// Bound on persisted failing-step summaries.
 pub const MAX_FAILURE_SUMMARY_CHARS: usize = 500;
 
-/// Maximum watches listed per session (bounded operator view).
 pub const MAX_LIST_PER_SESSION: u32 = 32;
 
-/// Maximum observations advanced per turn boundary (bounded stall on turn start).
 pub const MAX_ADVANCE_PER_BOUNDARY: usize = 2;
 
 #[derive(Debug, thiserror::Error)]
@@ -98,9 +51,7 @@ pub enum CiWatchError {
     AlreadyTerminal,
 }
 
-/// Explicit watch states. GitHub `queued` / `in_progress` are nonterminal;
-/// `completed` + conclusion maps to the typed outcomes below. A watch
-/// timeout is expiration/attention, never remote cancellation.
+/// A watch timeout never cancels the remote workflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CiWatchState {
@@ -149,9 +100,7 @@ fn is_terminal_state(s: CiWatchState) -> bool {
     )
 }
 
-/// Frozen immutable watch target: canonical provider, owner/repo, and either
-/// an exact run id or an immutable commit SHA plus a precisely defined check
-/// selector. Ambiguous multiple runs/check suites never report success.
+/// Ambiguous run or check matches never report success.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CiWatchTarget {
     pub provider: String,
@@ -225,9 +174,7 @@ impl CiWatchTarget {
     }
 }
 
-/// Durable watch record. `watch_id` is deterministic per accepted invocation
-/// (`ciw-<digest(target|session|invocation)>`): retries coalesce, independent
-/// watches stay distinct.
+/// Retry identity is stable per invocation; independent watches stay distinct.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CiWatchRecord {
     pub watch_id: String,
@@ -274,22 +221,16 @@ pub struct CiWatchRecord {
     pub on_complete: JobCompletionDisposition,
     pub created_at: i64,
     pub updated_at: i64,
-    /// Persisted cross-service observation lease. `None` when unclaimed;
-    /// an expired `claim_until` is recoverable by any live service. The DB
-    /// columns are the cross-service authority; the in-memory `in_flight`
-    /// mutex remains a fast-path optimization only.
+    /// DB lease is cross-service authority; `in_flight` is process-local only.
     #[serde(default)]
     pub claim_owner: Option<String>,
     #[serde(default)]
     pub claim_until: Option<i64>,
-    /// Claim epoch. Bumped on every successful CAS claim; a slow old
-    /// holder whose generation no longer matches the durable row must not
-    /// overwrite a newer terminal state.
+    /// Claim epoch; stale holders cannot overwrite a terminal row after a newer claim.
     #[serde(default)]
     pub generation: u32,
 }
 
-/// Bounded operator view of one watch. No secrets, no unbounded text.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CiWatchView {
     pub watch_id: String,
@@ -306,10 +247,7 @@ pub struct CiWatchView {
     pub on_complete: String,
 }
 
-/// Daemon configuration for the watch service. Base URLs come from daemon
-/// configuration (env `CODEGG_GITHUB_API_ALLOWLIST`, comma-separated,
-/// defaulting to api.github.com); tests construct explicit allowlists
-/// including their loopback fixture. The base URL is never model-supplied.
+/// Daemon-owned API allowlist; URLs are never model-supplied.
 #[derive(Debug, Clone)]
 pub struct CiWatchConfig {
     pub allowlisted_base_urls: Vec<String>,
@@ -340,9 +278,6 @@ impl Default for CiWatchConfig {
 }
 
 impl CiWatchConfig {
-    /// Build from daemon environment. `CODEGG_GITHUB_API_ALLOWLIST` is an
-    /// optional comma-separated override; empty entries are dropped and an
-    /// empty result falls back to the default.
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
         if let Ok(raw) = std::env::var("CODEGG_GITHUB_API_ALLOWLIST") {
@@ -376,22 +311,15 @@ impl CiWatchConfig {
 
 pub struct CiWatchService {
     watches: RwLock<HashMap<String, CiWatchRecord>>,
-    /// Per-watch mutex: process-local fast path. Concurrent callers on this
-    /// instance observe `Busy` semantics (skip) rather than duplicate polls.
-    /// Cross-service authority is the persisted `claim_owner/claim_until`
-    /// lease; this map remains an optimization only.
+    /// Process-local fast path; cross-service authority is the persisted lease.
     in_flight: AsyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     notifier: Arc<JobNotificationService>,
     pub config: CiWatchConfig,
     pool: Option<SqlitePool>,
     http: eggfetch_core::Client,
-    /// Shared wake signal with the daemon-owned idle driver. Creating a
-    /// durable watch must interrupt an empty-queue sleep so its first due
-    /// observation does not wait for the driver's bounded 60s backstop.
+    /// Wakes the idle driver when a watch is created.
     idle_driver_notify: Arc<Notify>,
-    /// Stable per-handle identity used as `claim_owner`. Two independent
-    /// `CiWatchService` handles (two turns, two daemons, restart) never share
-    /// this value, so the DB lease distinguishes holders.
+    /// Per-handle lease owner; independent service handles never share it.
     service_id: String,
 }
 
@@ -434,25 +362,18 @@ impl CiWatchService {
         }
     }
 
-    /// Per-handle identity (the `claim_owner` value this handle writes).
     pub fn service_id(&self) -> &str {
         &self.service_id
     }
 
-    /// Shared single-consumer wake signal used only by this service's
-    /// daemon-owned idle driver.
     pub(crate) fn idle_driver_notify(&self) -> Arc<Notify> {
         self.idle_driver_notify.clone()
     }
 
-    /// Borrow the notifier (the daemon-owned singleton shares one).
     pub fn notifier(&self) -> &Arc<JobNotificationService> {
         &self.notifier
     }
 
-    /// Effective base URL: the first allowlisted entry. Single-host fleets
-    /// are the supported scope; mixed github.com + GHE fleets are out of
-    /// scope (documented). Never model-supplied.
     fn base_url(&self) -> String {
         self.config
             .allowlisted_base_urls
@@ -461,11 +382,7 @@ impl CiWatchService {
             .unwrap_or_else(|| DEFAULT_GITHUB_API_BASE_URL.to_string())
     }
 
-    /// Create a watch for one explicitly supplied remote identity. Fails
-    /// closed (no row, no spawn) on ambiguous/unsupported/invalid targets,
-    /// missing session, over-quota sessions, or unresolvable credentials
-    /// for the requested scope. Same accepted invocation coalesces to the
-    /// same `watch_id`; independent invocations stay distinct.
+    /// Reject invalid scope and coalesce retries for an accepted invocation.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_watch(
         &self,
@@ -489,8 +406,7 @@ impl CiWatchService {
                 "ci watches require an invocation key".into(),
             ));
         }
-        // A model cannot create a more privileged watch than the session's
-        // contract: principal/workspace come from the daemon boundary.
+        // Principal and workspace are trusted daemon-boundary inputs.
         let base_url = self.base_url();
         check_base_url_allowlisted(&base_url, &self.config.allowlisted_base_urls)?;
         let now = chrono::Utc::now().timestamp_millis();
@@ -522,7 +438,6 @@ impl CiWatchService {
             self.idle_driver_notify.notify_one();
             return Ok(existing);
         }
-        // Session quota: bounded watches per session.
         let session_count = self.count_for_session(session_id).await?;
         if session_count >= self.config.per_session_cap {
             return Err(CiWatchError::Conflict(format!(
@@ -573,13 +488,8 @@ impl CiWatchService {
             }
             watches.insert(watch_id.clone(), record.clone());
         }
-        // The watch row is the durable subscription proof for its exactly
-        // one terminal notice. Register the matching subscription (and
-        // opt-in resume lease) so terminal delivery reuses the verified
-        // notice/lease machinery verbatim: notice_id = `ciwatch:<watch_id>`.
+        // Bind exactly one terminal-notice subscription to the durable watch.
         let notice_job_id = codegg_core::jobs::JobId::new_unchecked(format!("ciwatch:{watch_id}"));
-        // Best-effort: a duplicate subscription for the same watch id is
-        // benign (idempotent); a real conflict fails the creation.
         self.notifier
             .subscribe_with_options(
                 &notice_job_id,
@@ -594,16 +504,12 @@ impl CiWatchService {
             )
             .await
             .map_err(|e| CiWatchError::Storage(format!("watch subscribe failed: {e}")))?;
-        // Wake after both the durable watch and its exactly-once terminal
-        // subscription are committed. The driver owns all remote polling.
+        // Wake only after the watch and terminal subscription are committed.
         self.idle_driver_notify.notify_one();
         Ok(record)
     }
 
-    /// Bounded operator view. Exact-owner: the caller session must own the
-    /// watch; anything else is `NotFound` (no existence oracle). If the
-    /// watch is due, one daemon-owned observation is performed first so
-    /// explicit checks advance the watch without model polling loops.
+    /// Cross-session watch IDs return `NotFound`; a due status advances once.
     pub async fn status(
         &self,
         watch_id: &str,
@@ -611,8 +517,6 @@ impl CiWatchService {
     ) -> Result<CiWatchView, CiWatchError> {
         let record = self.get_owned(watch_id, caller_session_id).await?;
         if !is_terminal_state(record.state) && self.is_due(&record) {
-            // Best-effort advancement; a busy watcher simply reports cached
-            // state rather than erroring the status call.
             match self.observe_once(watch_id).await {
                 Ok(_) | Err(CiWatchError::Busy) | Err(CiWatchError::AlreadyTerminal) => {}
                 Err(e) => {
@@ -625,7 +529,6 @@ impl CiWatchService {
         Ok(view_of(&record))
     }
 
-    /// Bounded per-session listing for operators/TUI (newest first).
     pub async fn list_for_session(
         &self,
         session_id: &str,
@@ -642,9 +545,7 @@ impl CiWatchService {
         Ok(out)
     }
 
-    /// Cancel watching. Stops the watch only — never the remote workflow.
-    /// A cancelled watch yields one terminal attention notice (consistent
-    /// with job cancellation) and is never polled again.
+    /// Stops observation only; it never cancels the remote workflow.
     pub async fn cancel(
         &self,
         watch_id: &str,
@@ -661,9 +562,6 @@ impl CiWatchService {
         Ok(view_of(&record))
     }
 
-    /// Advance due watches for one session (turn-boundary driver). Bounded
-    /// to [`MAX_ADVANCE_PER_BOUNDARY`] observations so turn start cannot
-    /// stall on CI polling. Returns the number of watches observed.
     pub async fn advance_due_watches(&self, session_id: &str) -> usize {
         let due: Vec<String> = {
             let watches = self.watches.read().await;
@@ -679,8 +577,6 @@ impl CiWatchService {
                 .map(|w| w.watch_id.clone())
                 .collect()
         };
-        // Pool-backed watches not yet in memory (restart): load the session
-        // slice first so due watches are visible.
         if due.is_empty() && self.pool.is_some() {
             if self.load_session(session_id).await.is_err() {
                 return 0;
@@ -718,22 +614,7 @@ impl CiWatchService {
         done
     }
 
-    // ── Daemon-owned idle observation ──────────────────────────────────
-    //
-    // The turn-boundary `advance_due_watches(session)` above stays as the
-    // safe-boundary view; the daemon-owned idle driver below is the new
-    // canonical wake path. It queries persisted due rows *globally* (any
-    // session), claims each with a persisted CAS lease, and performs the
-    // same finite `observe_once` work. No per-watch timer, no second
-    // scheduler, no model polling.
-
-    /// Persisted CAS claim for one due observation.
-    ///
-    /// Returns `Ok(true)` when this handle now owns the lease (the DB row
-    /// was atomically claimed and the in-memory copy refreshed), `Ok(false)`
-    /// when another holder owns a live lease (caller observes `Busy`).
-    /// Expired claims are recoverable by any live service. Process-local
-    /// `in_flight` remains a fast-path only; this row is the authority.
+    /// Claim the durable cross-service lease; `false` means another holder owns it.
     pub async fn try_claim_due_lease(
         &self,
         watch_id: &str,
@@ -938,22 +819,12 @@ impl CiWatchService {
         Ok(out)
     }
 
-    /// Crash repair: reconcile watches persisted without their matching
-    /// Subscription (crash between row write and `subscribe_with_options`,
-    /// subscription failure on create, restart during terminal-before-notice).
-    ///
-    /// For every nonterminal watch, ensure `job_background_subscription` row
-    /// `ciwatch:<watch_id>` exists with the same owner; a conflicting owner
-    /// fails the watch closed to `needs_attention` (no orphan forever in
-    /// `Pending`). Returns `(repaired, attentioned)`.
+    /// Repair missing subscriptions; conflicting ownership closes the watch to attention.
     pub async fn repair_registrations(&self) -> Result<(usize, usize), CiWatchError> {
         let mut repaired = 0usize;
         let mut attentioned = 0usize;
-        // Collect the nonterminal slice without holding the map across I/O.
         let snapshot: Vec<CiWatchRecord> = {
             if let Some(pool) = self.pool.as_ref() {
-                // Load all nonterminal rows directly so watches never held
-                // only in memory on a fresh handle are still repaired.
                 let ids: Vec<String> = sqlx::query_scalar(
                     "SELECT watch_id FROM ci_watch WHERE state IN ('pending', 'observing') LIMIT 256",
                 )
@@ -962,7 +833,6 @@ impl CiWatchService {
                 .map_err(|e| CiWatchError::Storage(e.to_string()))?;
                 let mut out = Vec::with_capacity(ids.len());
                 for id in ids {
-                    // `load_one` refreshes the map; a missing row is skipped.
                     if let Some(rec) = self.load_one(&id).await? {
                         if !is_terminal_state(rec.state) {
                             out.push(rec);

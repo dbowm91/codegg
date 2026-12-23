@@ -1,9 +1,8 @@
-//! The `/queue` box shows waiting prompts in daemon order. It renders
-//! `SessionState::user_prompt_queue` without sorting or reordering; pending and
-//! delivering rows remain visible, including when deletion is refused.
+//! The `/queue` box shows waiting prompts in daemon order.
 //!
-//! Text and scheduling steps own the keyboard so prompt input cannot trigger
-//! browsing actions. Adoption and transfer are not exposed by this widget.
+//! Renders `SessionState::user_prompt_queue` without sorting or reordering;
+//! pending and delivering rows stay visible. Text and scheduling steps own the
+//! keyboard so prompt input cannot trigger browsing actions.
 
 use std::sync::Arc;
 
@@ -23,18 +22,8 @@ use crate::components::hint_line::HintLine;
 use crate::theme::Theme;
 use codegg::protocol::core::UserPromptQueueEntryDto;
 
-/// The verbs this box implements while it is only navigating.
-///
-/// `handle_key` below is the implementation and this is the advertisement, so
-/// the two cannot drift. `Esc` is deliberately absent even though `handle_key`
-/// answers it, for the same reason `TreeDialog` omits it: it is the mode
-/// switch, so it means one thing modally and another in a column, and
-/// advertising it here would teach a key whose meaning this surface does not
-/// fix.
-///
-/// `Enter` is absent for a different reason and must stay that way: it is this
-/// box's **confirm** key inside a text step, so naming it here would describe a
-/// verb that does not apply to what is on screen.
+/// The verbs the box implements while navigating; `Esc` and `Enter` are
+/// excluded because they are not browsing verbs on this surface.
 fn hint_browsing() -> HintLine {
     let mut hint = HintLine::new();
     hint.push("j/k", "move")
@@ -54,12 +43,7 @@ fn hint_text() -> HintLine {
     hint
 }
 
-/// The verbs while the duration step has the keyboard.
-///
-/// Names the grammar inline because the box is the only place it is stated, and
-/// a user who has to leave the box to learn `1h` has already lost the entry
-/// they were composing. "Enter with nothing" is stated because it is the common
-/// case, not an edge case — most prompts are immediate.
+/// The verbs while the duration step has the keyboard, naming the grammar inline.
 fn hint_schedule() -> HintLine {
     let mut hint = HintLine::new();
     hint.push_required("Esc", "back")
@@ -72,44 +56,24 @@ fn hint_schedule() -> HintLine {
 /// Row height budget before the list starts paging.
 const DEFAULT_VISIBLE_HEIGHT: usize = 10;
 
-/// Width reserved on the right of every row for the status tag, including the
-/// separator and its trailing space.
+/// Width reserved on the right of every row for the status tag.
 const STATUS_COLUMN_WIDTH: usize = 12;
 
-/// Longest prompt text drawn before truncation, as a backstop for absurdly
-/// narrow terminals where the width-derived bound would still be enormous.
+/// Longest prompt text drawn before truncation, a backstop for narrow terminals.
 const MAX_TEXT_CHARS: usize = 512;
 
-/// Local guard on the compose buffer, in bytes.
-///
-/// This is a **resource** bound, not the queue's rule: the daemon's own limit
-/// is `USER_PROMPT_QUEUE_MAX_ENTRY_BYTES` (64 KiB) and it refuses over-bound
-/// text as `user_prompt_queue_entry_too_large`, which is the refusal a user
-/// actually hits. This constant sits deliberately above it so the daemon's
-/// typed refusal is what anyone sees in practice, and this only bounds a
-/// pathological paste.
-///
-/// It is reported, never silently applied: an append past the bound is refused
-/// with [`QueueStep::BufferFull`] so the user learns the text stopped rather
-/// than finding a prompt quietly shorter than what they typed. That is the
-/// "text is never silently truncated" invariant, and it is why this is a
-/// refuse rather than a `truncate`.
+/// Local compose-buffer bound, above the daemon's own limit so the daemon's
+/// typed refusal is what users hit. Appends past the bound are refused with
+/// [`QueueStep::BufferFull`], never silently truncated.
 const MAX_COMPOSE_BYTES: usize = 256 * 1024;
 
-/// The empty state names `a`, because `a` exists. Naming a verb that does
-/// nothing is worse than saying nothing, so no verb appears here until it acts.
+/// The empty state names only verbs the box implements.
 const EMPTY_STATE: &str = "no prompts queued";
-/// It promises both outcomes a queued prompt has: it waits for the next turn,
-/// or `s` hands it to the turn that is running *right now*. A hint that offered
-/// only the first would teach a user to press nothing while a turn is running.
+/// Promises both outcomes: wait for the next turn, or `s` to hand it to the running turn.
 const EMPTY_HINT: &str =
     "a adds a prompt — it waits for the next turn, or s hands it to the one running";
 
-/// Which step the box is in.
-///
-/// This box is two different surfaces behind one key handler, and the enum is
-/// what keeps them from bleeding into each other: [`Self::is_text_step`] is the
-/// single predicate every action letter is guarded by.
+/// Which step the box is in; `is_text_step` guards every browsing action letter.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum QueueStep {
     /// Navigating the list. Every action letter is live.
@@ -118,29 +82,14 @@ pub enum QueueStep {
     Adding,
     /// Revising the selected prompt's text in place. No action letter is live.
     Editing,
-    /// Typing how long until this prompt should run.
-    ///
-    /// A **separate step** rather than an inline suffix on the text field.
-    /// Prompt text is user data the box must not reinterpret, and any inline
-    /// delimiter is a character the user cannot type — so `ship the docs | 1h`
-    /// and `ship the docs | 1h | check the 1h build` are not distinguishable.
-    /// A second step makes the due time a first-class, editable field instead.
-    ///
-    /// It is still inside [`QueueDialog::is_text_step`], so it keeps every
-    /// guarantee the text step has: action letters are inert and the composer
-    /// row stays reserved.
+    /// Typing how long until this prompt should run, in a separate step so
+    /// prompt text is never parsed for delimiters.
     Scheduling,
-    /// The compose buffer is at [`MAX_COMPOSE_BYTES`]; further characters are
-    /// refused. Reachability only — nothing routes here today, so an append
-    /// past the bound is reported in place instead of latched.
+    /// Compose buffer at [`MAX_COMPOSE_BYTES`]; further input is refused in place.
     BufferFull,
 }
 
-/// Why a reorder produced no mutation.
-///
-/// Carried as a value rather than a formatted string so the message is chosen
-/// by the input layer, where toasts live, and so a test can assert *which*
-/// refusal happened rather than matching prose.
+/// Why a reorder produced no mutation, chosen by the input layer so toasts can name it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum QueueReorderRefusal {
     /// The selected entry is mid-delivery, so the daemon will not move it.
@@ -151,13 +100,8 @@ pub enum QueueReorderRefusal {
     AlreadyLatest,
 }
 
-/// Why a send-now produced no request at all.
-///
-/// Split by *which side* decided, because the two are not the same promise.
-/// [`Self::Delivering`] is a fact about the row: it is already running as its
-/// own turn, and no amount of retrying changes that. [`Self::NoActiveTurn`] is a
-/// fact about the box's own view of the session: the queued prompt simply has
-/// nowhere to go until a turn starts, which is what the queue already does.
+/// Why send-now produced no request: `Delivering` is a fact about the row,
+/// `NoActiveTurn` about the box's view of the session.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum QueueSendRefusal {
     /// The selected entry is mid-delivery, so it is already running on its own.
@@ -170,31 +114,20 @@ pub enum QueueSendRefusal {
 pub struct QueueDialog {
     pub theme: Arc<Theme>,
     entries: Vec<UserPromptQueueEntryDto>,
-    /// One cursor for the queue: it owns the highlighted row and the window,
-    /// so the row a user acts on and the row the box paints cannot disagree.
+    /// One cursor owns both the highlighted row and the window.
     cursor: ListCursor,
     visible_height: usize,
     /// Which surface has the keyboard right now.
     step: QueueStep,
-    /// The text being composed. Lives in the box rather than in
-    /// `DialogState` so it is dropped by the same `clone`/`close` path that
-    /// unmounts the box — there is no window in which a later open can commit
-    /// text the user abandoned.
+    /// Text being composed; lives on the dialog so close/drop discards it.
     compose: String,
-    /// The entry a [`QueueStep::Editing`] step is revising.
-    ///
-    /// Carried by identity, not by cursor position, for the same reason
-    /// `selected_entry_id` exists: a projection that lands mid-edit must not
-    /// silently retarget the edit at whichever row the cursor now sits on.
+    /// The entry a `Editing` step revises, keyed by identity so a mid-edit
+    /// projection cannot retarget it.
     editing_entry_id: Option<String>,
     /// The duration being typed in [`QueueStep::Scheduling`].
     schedule: String,
-    /// The entry's **existing** due time, captured when the edit step
-    /// opened.
-    ///
-    /// Held so the duration step can be seeded with what the entry already
-    /// carries, and so an edit that changes nothing still writes back the
-    /// schedule it had rather than silently clearing it.
+    /// The entry's existing due time, captured when the edit step opens, so a
+    /// no-op edit preserves the schedule.
     editing_run_at_ms: Option<i64>,
 }
 
@@ -231,17 +164,8 @@ impl QueueDialog {
         self.entries.is_empty()
     }
 
-    /// Adopt a fresh daemon projection.
-    ///
-    /// Selection follows the **entry id**, not the index. A projection that
-    /// arrives after a delete, a delivery, or a second attached frontend's
-    /// mutation will not have the same row count — keying on the index would
-    /// silently move the cursor onto a different prompt, and deleting there
-    /// would remove something the user never selected.
-    ///
-    /// When the previously selected entry is gone (it was the one deleted) the
-    /// cursor clamps to the nearest surviving row, which is what stops a stale
-    /// row from leaving a permanently unselectable index behind.
+    /// Adopt a fresh daemon projection, keeping selection on the entry id and
+    /// clamping to the nearest surviving row when it vanished.
     pub fn set_entries(&mut self, entries: Vec<UserPromptQueueEntryDto>) {
         let previously_selected = self.selected_entry_id().map(str::to_owned);
         self.entries = entries;
@@ -258,10 +182,8 @@ impl QueueDialog {
             .map(|entry| entry.id.as_str())
     }
 
-    /// The selected row's status, normalised the same way the renderer reads it.
-    ///
-    /// Absent when the box is empty, which the caller must treat as "no
-    /// row to act on" rather than as a `pending` row.
+    /// Selected row status, or `None` when empty; callers must distinguish
+    /// empty from `pending`.
     fn selected_entry_status(&self) -> Option<&str> {
         self.entries.get(self.selected_index()).map(Self::status_of)
     }
@@ -282,15 +204,10 @@ impl QueueDialog {
         self.cursor.down(self.entries.len(), self.visible_height);
     }
 
-    // Browsing and text entry use separate match branches: typing `d` into a
-    // prompt must not trigger the browsing action that deletes a prompt.
-    // Keep this predicate local to the dialog; scheduling shares text-step
-    // keyboard ownership.
+    // Browsing and text entry use separate match branches so typing a verb
+    // never deletes a prompt.
 
     /// Whether a text field or scheduling step owns the keyboard.
-    ///
-    /// Both steps consume browsing letters; without this guard, typing `2d`
-    /// could delete a prompt.
     pub fn is_text_step(&self) -> bool {
         matches!(
             self.step,
@@ -331,23 +248,16 @@ impl QueueDialog {
         self.step = QueueStep::Adding;
     }
 
-    /// `e`: start revising the selected prompt in place, seeded with its text.
-    ///
-    /// Seeds from the entry's **current** text, so an edit starts from what the
-    /// user can see on the row rather than from empty. An empty queue, or a
-    /// selection that vanished between the keystroke and this call, does
-    /// nothing at all — there is nothing to revise.
+    /// `e`: seed the edit from the selected entry's current text; an empty
+    /// queue or missing selection does nothing.
     pub fn begin_edit(&mut self) -> bool {
         let Some(entry) = self.entries.get(self.selected_index()) else {
             return false;
         };
         self.compose = entry.text.clone();
         self.editing_entry_id = Some(entry.id.clone());
-        // Seed the duration step from what the row already carries, as
-        // *remaining* time rather than the original offset. An entry scheduled
-        // an hour ago for 09:00 should open editing at `30m`, not `1h` — showing
-        // the original offset would let a user "keep" 1h and silently push the
-        // entry a full hour further out than they meant.
+        // Seed from remaining time; showing the original offset could push the
+        // due time further out.
         self.schedule = remaining_duration_text(entry.run_at_ms);
         self.editing_run_at_ms = entry.run_at_ms;
         self.step = QueueStep::Editing;
@@ -355,10 +265,6 @@ impl QueueDialog {
     }
 
     /// Abandon the text step without committing.
-    ///
-    /// Discarding rather than restoring is deliberate: the buffer was already
-    /// the user-visible content, so there is nothing to go back to, and holding
-    /// a "pre-edit" copy would be text this box has no other reason to keep.
     pub fn cancel_text_step(&mut self) {
         self.compose.clear();
         self.editing_entry_id = None;
@@ -367,12 +273,8 @@ impl QueueDialog {
         self.step = QueueStep::Browsing;
     }
 
-    /// Leave the duration step and go **back** to the text step.
-    ///
-    /// `Esc` here is not a cancel. The text the user already typed is still in
-    /// the box and still worth keeping, and making `Esc` discard it would mean a
-    /// mistyped `2d` costs the whole prompt. This is the only back-navigation in
-    /// the box, and it is one level deep by construction.
+    /// Leave the duration step back to the text step, keeping the typed prompt;
+    /// `Esc` here is not a cancel.
     fn back_to_text_step(&mut self) {
         self.schedule.clear();
         self.step = if self.editing_entry_id.is_some() {
@@ -382,12 +284,8 @@ impl QueueDialog {
         };
     }
 
-    /// Take the composed text and the finished step, for the caller to send.
-    ///
-    /// The text is handed over rather than left here so the box is never in a
-    /// state where the same characters could be committed twice. Returns `None`
-    /// outside a text step or on whitespace-only text — the daemon refuses that
-    /// too, but there is no point spending a round trip to learn it.
+    /// Take the composed text and finished step; returns `None` outside a text
+    /// step or on whitespace-only text.
     pub fn take_compose(&mut self) -> Option<(Option<String>, String, Option<i64>)> {
         if !self.is_text_step() {
             return None;
@@ -403,19 +301,11 @@ impl QueueDialog {
         Some((entry_id, text, run_at_ms))
     }
 
-    /// `Enter` in a text step: move on to the duration step.
-    ///
-    /// This advances instead of committing, because the due time is part
-    /// of what the user is specifying and guessing "immediate" for them would
-    /// silently drop a schedule they meant to set.
-    ///
-    /// The composed text **stays in the buffer** across the duration step so
-    /// `Esc` there can return to it. It is taken only by [`Self::commit_schedule_step`],
-    /// which is the single point where a compose turns into a request.
+    /// `Enter` in a text step advances to the duration step, keeping the
+    /// composed text in the buffer for `Esc` back.
     fn commit_text_step(&mut self) -> Option<TuiMsg> {
         if self.compose.trim().is_empty() {
-            // Same rule as before, moved here: an all-whitespace prompt is
-            // refused locally rather than spending a round trip on it.
+            // Refuse whitespace locally rather than spending a round trip.
             self.cancel_text_step();
             return None;
         }
@@ -423,16 +313,8 @@ impl QueueDialog {
         None
     }
 
-    /// `Enter` in the duration step: parse, and commit if it parses.
-    ///
-    /// An **empty** buffer is the ordinary "no schedule" answer and commits with
-    /// `None`. A buffer that does not parse is refused *here*, in the box,
-    /// without a request: the grammar is a UI-level fact the box already owns,
-    /// and sending a string to the daemon to be told "that is not a duration"
-    /// would spend a round trip to deliver a message the box can give first.
-    ///
-    /// The buffer is left exactly as typed on a refusal, so the fix is editing
-    /// it rather than retyping it.
+    /// `Enter` in the duration step: empty commits immediate; unparseable input
+    /// is refused in place and left as typed.
     fn commit_schedule_step(&mut self) -> Option<TuiMsg> {
         let raw = self.schedule.trim().to_string();
         let run_at_ms: Option<i64> = if raw.is_empty() {
@@ -441,18 +323,14 @@ impl QueueDialog {
             let Some(duration) = codegg::background_task_migration::parse_duration(&raw) else {
                 return Some(TuiMsg::QueueScheduleRejected { input: raw });
             };
-            // `as_millis` is `u128`; the clamp keeps a multi-century duration
-            // from wrapping into a due time in the past, which would be the one
-            // value that turns "schedule it later" into "run it now".
+            // Clamp before narrowing to i64 so a huge duration cannot wrap into the past.
             let millis = duration.as_millis().min(i64::MAX as u128) as i64;
             Some(chrono::Utc::now().timestamp_millis().saturating_add(millis))
         };
 
         let (entry_id, text, _previous_run_at) = self.take_compose()?;
         Some(match entry_id {
-            // An edit reuses the entry's existing identity. Minting a new id
-            // here would turn "correct this prompt" into "add a second prompt
-            // and orphan the first", which is the opposite of the verb.
+            // Edit reuses the entry's existing identity.
             Some(id) => TuiMsg::QueueEditCommitted {
                 entry_id: id,
                 text,
@@ -462,12 +340,7 @@ impl QueueDialog {
         })
     }
 
-    /// Put text back after a refusal, so the user can shorten it.
-    ///
-    /// This is the "a refusal is shown, not absorbed" invariant in code: a
-    /// bounds refusal (`entry_too_large`, `too_many_entries`) arrives with the
-    /// user's text still composed, and dropping it would make the fix —
-    /// shorten the prompt — impossible without retyping from nothing.
+    /// Put text back after a refusal so the user can shorten it.
     pub fn restore_compose(&mut self, entry_id: Option<String>, text: String) {
         self.step = if entry_id.is_some() {
             QueueStep::Editing
@@ -480,9 +353,7 @@ impl QueueDialog {
         self.editing_run_at_ms = None;
     }
 
-    /// Append one character to the compose buffer.
-    ///
-    /// Refuses rather than truncates at [`MAX_COMPOSE_BYTES`], and says so.
+    /// Append one character, refusing at [`MAX_COMPOSE_BYTES`].
     pub fn insert_char(&mut self, c: char) -> bool {
         if self.compose.len() + c.len_utf8() > MAX_COMPOSE_BYTES {
             self.step = QueueStep::BufferFull;
@@ -492,12 +363,8 @@ impl QueueDialog {
         true
     }
 
-    /// Append one character to the duration buffer.
-    ///
-    /// Bounded by the same local ceiling as the prompt buffer, but without the
-    /// `BufferFull` latch — a duration field cannot plausibly reach 64 KiB, and
-    /// routing it through [`QueueStep::BufferFull`] would silently drop the user
-    /// out of the step they were in.
+    /// Append one duration character, bounded by the same local ceiling without
+    /// the `BufferFull` latch.
     fn push_schedule_char(&mut self, c: char) {
         if self.schedule.len() + c.len_utf8() <= MAX_COMPOSE_BYTES {
             self.schedule.push(c);
@@ -518,36 +385,16 @@ impl QueueDialog {
         }
     }
 
-    // ── reorder ────────────────────────────────────────────────
-
-    /// Whether a row is the one the daemon will let a mutation act on.
-    ///
-    /// `pending` is not a display concern: `reorder`'s permutation is checked
-    /// against `OPERABLE_STATUS_PREDICATE` (`status = 'pending'`), so this is
-    /// exactly the set a reorder may name. An empty `status` reads as `pending`
-    /// because that is what the projection's own renderer assumes.
+    /// Whether the daemon will let a mutation act on this row: `pending`, or
+    /// empty status read as pending.
     fn is_operable(entry: &UserPromptQueueEntryDto) -> bool {
         matches!(entry.status.as_str(), "pending" | "")
     }
 
-    /// Build the permutation `UserPromptQueueReorder` expects.
-    ///
-    /// This is the milestone's sharpest edge. The projection the box renders
-    /// contains `pending` **and** `delivering` rows
-    /// (`list_projected_in`, `LIVE_STATUS_PREDICATE`), but `reorder` validates
-    /// against `list_live_in`, whose `WHERE` is `OPERABLE_STATUS_PREDICATE`
-    /// (`status = 'pending'`). `is_permutation` requires **exact length
-    /// equality**, so sending every id the box rendered is refused with
-    /// `order_mismatch` the moment a single entry is mid-delivery.
-    ///
-    /// So the permutation is built from the operable rows only, and `entry_id`
-    /// is moved within that subset. The relative order of every other row is
-    /// preserved exactly — this is a move, not a resort, and it never
-    /// re-derives an ordinal (the daemon owns those).
-    ///
-    /// Returns `None` when the move is not expressible: the selection is
-    /// `delivering`, or the selected entry is the first/last operable row, so
-    /// there is no neighbour to swap with.
+    /// Build the permutation `UserPromptQueueReorder` expects from operable
+    /// rows only, moving `entry_id` within that subset and preserving every
+    /// other row's order. Returns `None` when the move is not expressible
+    /// (delivering selection, or already first/last operable row).
     pub fn pending_permutation(&self, entry_id: &str, earlier: bool) -> Option<Vec<String>> {
         let operable: Vec<&UserPromptQueueEntryDto> = self
             .entries
@@ -559,9 +406,8 @@ impl QueueDialog {
             .iter()
             .position(|entry| entry.id == entry_id)
             .map(|index| (index, operable[index].id.clone()))?;
-        // The neighbour we swap with. `checked_sub`/`checked_add` rather than
-        // saturating arithmetic so "already first" is a `None` (nothing to do)
-        // instead of an off-by-one that swaps the row with itself.
+        // Checked arithmetic so "already first/last" returns None instead of
+        // swapping the row with itself.
         let neighbour = if earlier {
             from.0.checked_sub(1)
         } else {
@@ -579,9 +425,8 @@ impl QueueDialog {
     /// Emit a reorder for the selected entry, or explain why there is none.
     fn reorder_selected(&self, earlier: bool) -> Option<TuiMsg> {
         let entry_id = self.selected_entry_id().map(str::to_owned)?;
-        // Checked before the permutation because the two failures read very
-        // differently to the user: "that one is being delivered" is about the
-        // entry, "already at the front" is about the position.
+        // Check reorderability first: "delivering" is about the entry,
+        // "already first/last" about position.
         if !self.selected_is_reorderable() {
             return Some(TuiMsg::QueueReorderUnavailable {
                 reason: QueueReorderRefusal::Delivering,
@@ -598,12 +443,8 @@ impl QueueDialog {
             }),
         }
     }
-    /// Whether the selected row can be reordered at all.
-    ///
-    /// Separate from [`Self::pending_permutation`] so the *reason* a move is
-    /// refused can be told apart: a `delivering` selection and an
-    /// already-first/last selection are different answers to the user, and
-    /// only the first one is about the entry's state.
+    /// Whether the selected row can be reordered, separate from
+    /// `pending_permutation` so the refusal reason is distinguishable.
     pub fn selected_is_reorderable(&self) -> bool {
         self.selected_entry_id()
             .is_some_and(|id| QueueDialog::is_operable(self.entry(id)))
@@ -616,11 +457,7 @@ impl QueueDialog {
             .expect("caller resolved the id from this list")
     }
 
-    /// Put the cursor on a named entry, if it is in the list.
-    ///
-    /// Used after an add, so the cursor lands on the prompt the user just wrote
-    /// rather than wherever the previous selection happened to be. Returns
-    /// whether the entry was found — a refused add never moves the cursor.
+    /// Put the cursor on a named entry; returns whether it was found.
     pub fn select_entry_id(&mut self, id: &str) -> bool {
         let Some(index) = self.entries.iter().position(|entry| entry.id == id) else {
             return false;
@@ -638,11 +475,7 @@ impl QueueDialog {
         }
     }
 
-    /// The status tag for a row, read from the DTO.
-    ///
-    /// Never hardcoded to `pending`: the projection deliberately contains
-    /// `delivering` rows, and a row whose turn is running is precisely the one
-    /// the user must be able to see.
+    /// Status tag from the DTO; never hardcoded so `delivering` rows stay visible.
     fn status_of(entry: &UserPromptQueueEntryDto) -> &str {
         let status = entry.status.as_str();
         if status.is_empty() {
@@ -652,11 +485,7 @@ impl QueueDialog {
         }
     }
 
-    /// One row, bounded to `text_width` columns with an announced truncation.
-    ///
-    /// Truncation is marked rather than silent: a quietly shortened prompt
-    /// reads as the whole prompt, which would let the user act on text they
-    /// never actually saw.
+    /// One row bounded to `text_width`, with truncation announced rather than silent.
     fn bounded_text(text: &str, text_width: usize) -> String {
         if text_width == 0 {
             return String::new();
@@ -701,10 +530,7 @@ impl QueueDialog {
                 let inner = Section::new(&title, theme)
                     .focused(true)
                     .draw(area, frame.buffer_mut());
-                // The composer only takes a row when a text step is
-                // actually running. Reserving it unconditionally would reflow
-                // the list on every `a` and `Esc`, which is the same class of
-                // defect as the working strip's reserved row 0.
+                // Reserve the composer row only while a text step is running.
                 let mut constraints = vec![ratatui::layout::Constraint::Min(1)];
                 if self.is_text_step() {
                     constraints.push(ratatui::layout::Constraint::Length(1));
@@ -720,11 +546,7 @@ impl QueueDialog {
                 (chunks[0], compose, Some(hint))
             }
             SectionFrame::Hosted => {
-                // The host has already painted a border, a title, and the focus
-                // marker into this rect. A second border overwrites all three
-                // and a focused column renders like an unfocused one. The
-                // hosted arm of `Section` is that rule as a variant: it writes
-                // nothing and answers the rect the host's edge leaves.
+                // Host already painted border, title, and focus; do not overwrite them.
                 let inner = Section::plain(theme)
                     .frame(SectionFrame::Hosted)
                     .draw(area, frame.buffer_mut());
@@ -736,10 +558,7 @@ impl QueueDialog {
             return;
         }
 
-        // Re-clamp against the height actually available. `visible_height` is a
-        // nominal budget set at construction; a short terminal gives fewer rows
-        // than that, and paging computed against the larger number would show
-        // a half-empty window instead of scrolling.
+        // Re-clamp to the height actually available for paging.
         self.visible_height = rows_area.height as usize;
         self.clamp_selection();
 
@@ -778,9 +597,7 @@ impl QueueDialog {
                     let marker = if is_selected { ">" } else { " " };
                     let ordinal = format!("{:>3}", entry.ordinal);
                     let body = QueueDialog::bounded_text(&entry.text, text_width);
-                    // A scheduled row is marked by a **character**, not a
-                    // colour, so the distinction survives a monochrome terminal and
-                    // a colourblind reader.
+                    // Mark scheduled rows with a character, not only colour.
                     let due = due_marker(entry.run_at_ms, now_ms);
                     out.push(Line::from(vec![
                         Span::styled(format!("{marker} {ordinal}{due} "), style),
@@ -799,9 +616,7 @@ impl QueueDialog {
 
         if let Some(compose_area) = compose_area {
             if compose_area.height > 0 && compose_area.width > 0 {
-                // The composer renders whichever field owns the cursor.
-                // Showing the prompt text while the user types a duration would
-                // make the box look like it had dropped their input.
+                // Render whichever field owns the cursor.
                 let field = if self.is_schedule_step() {
                     &self.schedule
                 } else {
@@ -837,11 +652,6 @@ impl QueueDialog {
     }
 
     /// The hint for the step actually on screen.
-    ///
-    /// Two constants rather than one composed string: the browsing verbs are
-    /// *inert* in a text step, so advertising them while a composer is open
-    /// teaches keys that would not work. Rendering the browsing hint under an
-    /// active text field is the same lie as advertising an unimplemented key.
     fn hint(&self) -> HintLine {
         if self.is_schedule_step() {
             hint_schedule()
@@ -853,25 +663,11 @@ impl QueueDialog {
     }
 }
 
-// ── due-time display ────────────────────────────────────────
-//
-// Deliberately *not* a relative-time framework. A human-readable relative-time
-// renderer is out of scope, so this is the one helper that rounds a remaining
-// duration to a coarse unit and nothing more. Anything that needs a calendar, a
-// timezone, or "in 3 days 4 hours" is a different feature, not a wider form of
-// this one.
-
-/// Render a remaining duration as `30m`, `2h`, `3d` — the largest whole unit.
-///
-/// **Rounds up**, which is the direction a "time until" display needs. Flooring
-/// shows an entry due in 59m59s as `59m`, so a prompt the user scheduled "for an
-/// hour" reads back as "59m" and looks like something went wrong. Rounding up
-/// makes the worst case an entry due in 60s read as `2m`, which is harmless —
-/// and `now` is still reserved for under a minute, where it is the truth.
+/// Render a remaining duration as `30m`, `2h`, `3d` — the largest whole unit,
+/// rounded up so a nearly-elapsed hour still reads as `1h`.
 fn format_remaining(remaining_ms: i64) -> String {
     let seconds = remaining_ms.max(0) / 1000;
-    // Ceiling division, spelled out: `i64::div_ceil` is still unstable, and
-    // `(a + b - 1) / b` is the idiom for it.
+    // Ceiling division; `i64::div_ceil` is unstable.
     let ceil = |unit: i64| (seconds + unit - 1) / unit;
     if seconds < 60 {
         return "now".to_string();
@@ -883,9 +679,7 @@ fn format_remaining(remaining_ms: i64) -> String {
         return format!("{}h", ceil(3_600));
     }
     let minutes = ceil(60);
-    // Round *up into the next unit* rather than printing "60m". An entry due in
-    // 59m59s reads as "1h" on a row that otherwise speaks in whole units;
-    // printing "60m" makes a correct value look like an off-by-one.
+    // Roll up into the next unit rather than printing "60m".
     if minutes >= 60 {
         format!("{}h", ceil(3_600))
     } else {
@@ -893,14 +687,8 @@ fn format_remaining(remaining_ms: i64) -> String {
     }
 }
 
-/// The two-character due tag for a row, or the empty string.
-///
-/// Three states, all distinguishable without colour:
-///
-/// - `"  "` — no due time: the entry has been eligible since it was queued.
-/// - `"@3h"` — scheduled and still waiting.
-/// - `"@·"` — due, i.e. the time has arrived and it is waiting for the next
-///   turn rather than for the clock.
+/// Two-character due tag: empty when unscheduled, `@3h` while waiting, `@·`
+/// once due.
 fn due_marker(run_at_ms: Option<i64>, now_ms: i64) -> String {
     match run_at_ms {
         None => "  ".to_string(),
@@ -909,13 +697,8 @@ fn due_marker(run_at_ms: Option<i64>, now_ms: i64) -> String {
     }
 }
 
-/// Seed text for the duration step from an entry's **remaining** time.
-///
-/// Returns `""` for an unscheduled entry, so an edit opens on an empty duration
-/// field and the user can press `Enter` to keep it immediate. A due time already
-/// in the past renders as `"now"`, which parses back to a due time that has
-/// already passed — and the store accepts that, because a time the user has
-/// already reached is eligible immediately rather than an error.
+/// Seed text for the duration step from remaining time; `""` when unscheduled,
+/// `"now"` when already due.
 fn remaining_duration_text(run_at_ms: Option<i64>) -> String {
     match run_at_ms {
         None => String::new(),
@@ -932,17 +715,12 @@ fn compose_label(step: QueueStep) -> String {
         QueueStep::Adding => "+ ".to_string(),
         QueueStep::Editing => "~ ".to_string(),
         QueueStep::Scheduling => "@ ".to_string(),
-        // Says *why* the text stopped instead of leaving the user to wonder
-        // why their keystroke did nothing.
+        // `! ` says why input stopped.
         QueueStep::BufferFull => "! ".to_string(),
     }
 }
 
-/// Terminal cell width for the characters this box renders.
-///
-/// A prompt is user text, so it can be non-ASCII. Counting `char`s would
-/// mis-measure a CJK or emoji prompt and let the status column wrap out of
-/// alignment; one cell per wide char is the conservative answer.
+/// Terminal cell width; one cell per wide char so CJK/emoji prompts do not misalign.
 fn unicode_width_char(ch: char) -> usize {
     if ch.is_ascii() {
         1
@@ -959,31 +737,17 @@ impl Component for QueueDialog {
             crate::components::component::DialogEscDisposition::CloseInNormal
         }
     }
-    /// A plain viewer box: no composer, no filter buffer, no mode of its own.
-    ///
-    /// The dialog map gives Queue no dock target, so the panel docking
-    /// gesture is refused for this box either way; declaring the capability
-    /// keeps the claim honest rather than accidental.
+    /// A plain viewer box; Queue has no dock target.
     fn docks_as_viewer(&self) -> bool {
         true
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
-        // The text step is matched **first and separately**, so no action
-        // letter can be live in it by accident. The alternative — a guard on
-        // each action arm — is the shape that produces the bug this ordering
-        // exists to avoid: add a sixth action, forget one guard, and `d`
-        // deletes a prompt the user was typing. Here the browsing arm is simply
-        // unreachable from a text step.
-        //
-        // This branch also answers keys the browsing arm owns. `Esc` cancels
-        // the step rather than closing the box, so abandoning half-typed text
-        // does not also unmount the list the user was working in.
+        // Match the text step first and separately so no browsing action can
+        // fire while typing; `Esc` cancels the step rather than closing the box.
         if self.is_text_step() {
-            // The duration step is a distinct field inside the same
-            // guarded branch, so it inherits every property that keeps a stray
-            // `d` from deleting a prompt. Its `Esc` goes *back* rather than
-            // cancelling, because the prompt text is still in the buffer.
+            // The duration step shares this guard and inherits its isolation from
+            // browsing letters; its `Esc` goes back because the text is still buffered.
             return match key.code {
                 KeyCode::Esc if self.is_schedule_step() => {
                     self.back_to_text_step();
@@ -1043,24 +807,14 @@ impl Component for QueueDialog {
                 self.begin_edit();
                 None
             }
-            // `delivering` is refused by the daemon; the box still offers the
-            // key so the refusal is the daemon's answer to a real attempt
-            // rather than a silent no-op the user cannot interpret.
+            // Offer `d` even on `delivering`; let the daemon refuse it.
             KeyCode::Char('d') if key.modifiers == KeyModifiers::NONE => self
                 .selected_entry_id()
                 .map(|id| TuiMsg::QueueDeleteSelected {
                     entry_id: id.to_string(),
                 }),
-            // `s` is refused **locally** on a `delivering` row for the
-            // same reason reorder is: that entry is already running as its own
-            // turn, so the daemon could only answer "no", and a refusal the
-            // daemon had to be asked for would cost a round trip to deliver a
-            // fact the box already knows.
-            //
-            // There is no local check for "is a turn running" that would be
-            // trustworthy — `active_turn_id` is a snapshot — so that one is
-            // decided by the input layer, not here, and the daemon is the
-            // authority when the two disagree.
+            // Refuse `s` locally on `delivering`; whether a turn is running is
+            // left to the input layer.
             KeyCode::Char('s') if key.modifiers == KeyModifiers::NONE => {
                 let entry_id = self.selected_entry_id()?;
                 if self.selected_entry_status() == Some("delivering") {
@@ -1072,20 +826,8 @@ impl Component for QueueDialog {
                     entry_id: entry_id.to_string(),
                 })
             }
-            // `[`/`]` rather than `Shift+K`/`Shift+J`: the box already uses
-            // `j`/`k` for movement, and a shifted variant of the movement key
-            // to do something *other* than move is the kind of pairing people
-            // misfire. `panels::direction_of` only claims bare `H`/`J`/`K`/`L`,
-            // and the whole docking-steal branch is additionally dead for this
-            // box because the dialog map gives `DialogType::Queue` no target —
-            // asserted by the host-first test rather than assumed here.
-            //
-            // A `delivering` selection is refused **locally**, which is the one
-            // place this box departs from "let the daemon refuse". It has to:
-            // the permutation would otherwise be built from the pending subset,
-            // succeed, and reorder nothing — a silent no-op rather than an
-            // honest refusal. There is no daemon call that can express "this
-            // particular row is not yours to move".
+            // `[`/`]` avoid clashing with movement keys; a `delivering`
+            // selection is refused locally because the daemon cannot express it.
             KeyCode::Char('[') | KeyCode::Char(']') if key.modifiers == KeyModifiers::NONE => {
                 self.reorder_selected(key.code == KeyCode::Char('['))
             }
@@ -1202,9 +944,7 @@ mod tests {
         );
     }
 
-    /// A `delivering` row is offered to the daemon and refused there. The box
-    /// must not pre-empt that: the refusal is the authority's answer, and a
-    /// local "you can't delete that" would be a second, weaker one.
+    /// A `delivering` row is offered to the daemon and refused there.
     #[test]
     fn user_prompt_queue_delete_is_still_offered_for_a_delivering_row() {
         let mut d = dialog(vec![entry("a", 0, "first", "delivering")]);
@@ -1222,9 +962,7 @@ mod tests {
         assert_eq!(d.handle_key(key(KeyCode::Char('d'))), None);
     }
 
-    /// Selection follows the entry id across a projection that dropped a
-    /// different row. Keying on the index would silently slide the cursor onto
-    /// a prompt the user never looked at.
+    /// Selection follows the entry id across a projection that dropped a different row.
     #[test]
     fn user_prompt_queue_selection_follows_the_entry_id_not_the_index() {
         let mut d = dialog(vec![
@@ -1234,7 +972,6 @@ mod tests {
         d.handle_key(key(KeyCode::Char('j')));
         assert_eq!(d.selected_entry_id(), Some("b"));
 
-        // `a` was delivered and left the projection; `b` moved up a row.
         d.set_entries(vec![entry("b", 0, "second", "pending")]);
 
         assert_eq!(
@@ -1245,8 +982,7 @@ mod tests {
         assert_eq!(d.selected_index(), 0);
     }
 
-    /// The deleted row is the one that disappears, so selection has to land on
-    /// something real rather than leave an index pointing past the end.
+    /// The deleted row's disappearance lands selection on a real row.
     #[test]
     fn user_prompt_queue_selection_clamps_when_the_selected_entry_is_gone() {
         let mut d = dialog(vec![
@@ -1275,9 +1011,7 @@ mod tests {
         assert_eq!(d.handle_key(key(KeyCode::Char('d'))), None);
     }
 
-    /// The empty state names `a` because `a` exists — naming a verb that does
-    /// nothing is worse than saying nothing — and it names no verb this box does
-    /// not implement.
+    /// The empty state names only verbs the box implements.
     #[test]
     fn user_prompt_queue_empty_state_names_add_and_nothing_it_cannot_do() {
         let text = rendered(Vec::new(), 80, 12);
@@ -1287,17 +1021,13 @@ mod tests {
             text.contains('a'),
             "an empty queue must now say how to put something in it: {text:?}"
         );
-        // This list is "what this box still cannot do". A verb that gets
-        // implemented must leave it, or the test fails on the very hint the box
-        // is meant to teach: `s send now` reaches the browsing hint, and a list
-        // that still forbade it would assert the opposite of what the box says.
+        // Implemented verbs must leave this forbidden list.
         for forbidden in ["adopt", "transfer", "timer", "later"] {
             assert!(
                 !text.contains(forbidden),
                 "empty state advertised {forbidden:?}, which this box does not implement: {text:?}"
             );
         }
-        // The verbs that *are* implemented must be advertised.
         assert!(
             text.contains("send now"),
             "M006 teaches `s send now` in the browsing hint; the empty state must not hide it: {text:?}"
@@ -1344,8 +1074,7 @@ mod tests {
         );
     }
 
-    /// Rows must page rather than silently clip: a queue of 40 with a 10-row
-    /// window that never scrolls makes entries past the tenth unreachable.
+    /// A 40-row queue with a 10-row window pages rather than clipping.
     #[test]
     fn user_prompt_queue_pages_when_rows_exceed_the_visible_height() {
         let entries: Vec<UserPromptQueueEntryDto> = (0..40)
@@ -1395,10 +1124,7 @@ mod tests {
         for named in ["j", "k", "r", "d", "a", "e", "[", "]"] {
             assert!(hint.contains(named), "hint is missing {named}: {hint:?}");
         }
-        // `Esc` is answered by the host before this box; `Enter` is this box's
-        // **confirm** key, which is not a browsing verb. Neither belongs in the
-        // browsing hint, and advertising either teaches a key that either never
-        // arrives or does something other than what the browsing line implies.
+        // `Esc` is answered by the host; `Enter` is the text-step confirm key.
         for forbidden in ["Esc", "Enter", "move up", "move down"] {
             assert!(
                 !hint.contains(forbidden),
@@ -1407,11 +1133,7 @@ mod tests {
         }
     }
 
-    /// The hint must describe the step that is actually on screen.
-    ///
-    /// Advertising `d delete` above an open composer is the same lie as
-    /// advertising an unimplemented key: the user reads a promise the box does
-    /// not keep until they press the key.
+    /// The hint describes the step actually on screen.
     #[test]
     fn user_prompt_queue_hint_follows_the_step() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
@@ -1438,8 +1160,7 @@ mod tests {
         );
     }
 
-    /// Every key the hint names must actually reach an action through
-    /// `handle_key`. Non-vacuous: `z` is asserted to do nothing.
+    /// Every key the hint names must reach an action through `handle_key`.
     #[test]
     fn user_prompt_queue_every_hinted_key_reaches_an_action() {
         let mut d = dialog(vec![
@@ -1484,8 +1205,6 @@ mod tests {
         assert!(d.is_modal());
     }
 
-    // ── the text step ───────────────────────────────────────────
-
     /// Type into an open composer through the real key path.
     fn type_text(d: &mut QueueDialog, text: &str) {
         for c in text.chars() {
@@ -1493,12 +1212,9 @@ mod tests {
         }
     }
 
-    /// WP-A's acceptance sweep: every action letter, typed into a text step,
-    /// must land in the buffer and trigger nothing.
+    /// Every browsing action letter typed into a text step lands in the buffer.
     #[test]
     fn user_prompt_queue_text_step_swallows_every_action_letter() {
-        // Each of these is a verb in the browsing step. If any reaches its
-        // action here, the guard is missing.
         for letter in ['d', 'e', 'a', 'j', 'k', 'r', '[', ']'] {
             let mut d = dialog(vec![
                 entry("a", 0, "first", "pending"),
@@ -1527,21 +1243,16 @@ mod tests {
         }
     }
 
-    /// Non-vacuity for the sweep above, and the reason the sweep means
-    /// anything: the *same* keys are live verbs outside a text step. If these
-    /// also did nothing, the sweep would be satisfied by a box implementing no
-    /// keys at all.
+    /// The same keys are live verbs outside a text step, so the sweep is non-vacuous.
     #[test]
     fn user_prompt_queue_action_letters_are_live_outside_a_text_step() {
         let mut d = dialog(vec![
             entry("a", 0, "first", "pending"),
             entry("b", 1, "second", "pending"),
         ]);
-        // `j` moves the cursor — no message, but a real effect.
         assert_eq!(d.handle_key(key(KeyCode::Char('j'))), None);
         assert_eq!(d.selected_index(), 1);
 
-        // `d` and `r` emit their messages.
         assert!(matches!(
             d.handle_key(key(KeyCode::Char('d'))),
             Some(TuiMsg::QueueDeleteSelected { .. })
@@ -1551,7 +1262,6 @@ mod tests {
             Some(TuiMsg::QueueRefreshRequested)
         ));
 
-        // `a` and `e` enter their text steps.
         assert_eq!(d.handle_key(key(KeyCode::Char('a'))), None);
         assert_eq!(d.step(), QueueStep::Adding);
         d.cancel_text_step();
@@ -1559,8 +1269,7 @@ mod tests {
         assert_eq!(d.step(), QueueStep::Editing);
     }
 
-    /// Backspace edits text; it never deletes a row. The two meanings sit one
-    /// keystroke apart while this box is authoring.
+    /// Backspace edits text and never deletes a row.
     #[test]
     fn user_prompt_queue_backspace_edits_text_and_never_deletes() {
         let mut d = dialog(vec![
@@ -1574,17 +1283,12 @@ mod tests {
         assert_eq!(d.entries().len(), 2, "backspace must not delete a row");
     }
 
-    // ── add ─────────────────────────────────────────────────────
-
     #[test]
     fn user_prompt_queue_add_commits_text_without_an_entry_id() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
         d.handle_key(key(KeyCode::Char('a')));
         type_text(&mut d, "ship it");
-        // The text step *advances* to the duration step; committing is the
-        // second Enter. The contract this test asserts is unchanged — the add
-        // carries the composed text and no entry id — it is just reached one
-        // step later.
+        // The first Enter advances to the duration step; the second commits.
         assert!(
             d.handle_key(key(KeyCode::Enter)).is_none(),
             "Enter on the text step advances rather than committing"
@@ -1602,8 +1306,7 @@ mod tests {
         );
     }
 
-    /// Whitespace is refused without spending a round trip: the daemon would
-    /// refuse it too, but this box already knows.
+    /// Whitespace is refused without a round trip.
     #[test]
     fn user_prompt_queue_add_of_blank_text_is_not_a_commit() {
         let mut d = dialog(Vec::new());
@@ -1612,9 +1315,7 @@ mod tests {
         assert_eq!(d.handle_key(key(KeyCode::Enter)), None);
     }
 
-    /// Two identical prompts are two entries. Idempotency is entry identity,
-    /// never text equality — this is the invariant that stops "add the same
-    /// thing twice" from being quietly deduplicated into one.
+    /// Two identical prompts are two entries; idempotency is entry identity, not text equality.
     #[test]
     fn user_prompt_queue_identical_text_is_not_a_duplicate() {
         let mut d = dialog(Vec::new());
@@ -1639,8 +1340,6 @@ mod tests {
         );
     }
 
-    // ── edit ────────────────────────────────────────────────────
-
     #[test]
     fn user_prompt_queue_edit_is_seeded_with_the_selected_text() {
         let mut d = dialog(vec![
@@ -1658,8 +1357,7 @@ mod tests {
         );
     }
 
-    /// An edit reuses the entry's identity. Minting a new id would turn
-    /// "correct this prompt" into "add a second prompt and orphan the first".
+    /// An edit reuses the entry's identity rather than adding a second prompt.
     #[test]
     fn user_prompt_queue_edit_commits_the_same_entry_id() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
@@ -1682,8 +1380,7 @@ mod tests {
         assert_eq!(d.step(), QueueStep::Browsing);
     }
 
-    /// A bounds refusal must leave the user's words in the composer — the fix
-    /// is to shorten them, and that is impossible if they were dropped.
+    /// A bounds refusal leaves the user's words in the composer.
     #[test]
     fn user_prompt_queue_a_refusal_restores_the_composed_text() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
@@ -1698,8 +1395,7 @@ mod tests {
         assert_eq!(d.editing_entry_id(), Some("a"));
     }
 
-    /// Restoring an *add* returns to the add step, not the edit step — the step
-    /// is what the box renders and what the next `Enter` means.
+    /// Restoring an add returns to the add step, not the edit step.
     #[test]
     fn user_prompt_queue_restoring_an_add_returns_to_the_add_step() {
         let mut d = dialog(Vec::new());
@@ -1711,15 +1407,8 @@ mod tests {
         assert_eq!(d.editing_entry_id(), None);
     }
 
-    // ── reorder ─────────────────────────────────────────────────
-
-    /// The sharpest edge of the reorder contract.
-    ///
-    /// The rendered projection contains `pending` **and** `delivering`; the
-    /// daemon's `reorder` checks the permutation against pending rows only,
-    /// with exact length equality. A client that sends everything it rendered
-    /// is refused the moment one row is mid-delivery — so the permutation
-    /// built here must name the pending rows alone.
+    /// The permutation must name pending rows only; a delivering row would make
+    /// the daemon's exact-length check refuse the reorder.
     #[test]
     fn user_prompt_queue_permutation_omits_delivering_rows() {
         let d = dialog(vec![
@@ -1744,8 +1433,7 @@ mod tests {
         );
     }
 
-    /// The complement of the filter: the move is a swap with the immediate
-    /// neighbour — never a resort, and never a locally invented ordinal.
+    /// The move swaps with the immediate neighbour, never a resort or local ordinal.
     #[test]
     fn user_prompt_queue_permutation_is_a_neighbour_swap_not_a_resort() {
         let d = dialog(vec![
@@ -1772,8 +1460,7 @@ mod tests {
         );
     }
 
-    /// At the ends there is nothing to swap with, which is a refusal rather
-    /// than a no-op move that reports success.
+    /// At the ends there is nothing to swap with: a refusal, not a no-op success.
     #[test]
     fn user_prompt_queue_permutation_at_the_ends_is_refused() {
         let d = dialog(vec![
@@ -1784,11 +1471,7 @@ mod tests {
         assert_eq!(d.pending_permutation("b", false), None, "already last");
     }
 
-    /// A `delivering` row cannot be reordered, and this box says so itself.
-    ///
-    /// This refusal is local rather than answered by the daemon, and it has to
-    /// be: the permutation would otherwise be built from the pending subset,
-    /// succeed, and reorder nothing — a silent no-op.
+    /// A delivering row is refused locally; the daemon cannot express it.
     #[test]
     fn user_prompt_queue_reorder_of_a_delivering_row_is_refused_locally() {
         let mut d = dialog(vec![
@@ -1808,8 +1491,7 @@ mod tests {
         }
     }
 
-    /// The refusal names *which* end the row is at, because "already first" and
-    /// "being delivered" call for different user actions.
+    /// The refusal names which end the row is at.
     #[test]
     fn user_prompt_queue_reorder_at_an_end_names_which_end() {
         let mut d = dialog(vec![
@@ -1831,9 +1513,7 @@ mod tests {
         );
     }
 
-    /// A `delivering` row *elsewhere* in the queue must not block a reorder of
-    /// a pending one. This is the counterpart to the filter above: the row is
-    /// excluded, not fatal.
+    /// A delivering row elsewhere does not block reordering a pending one.
     #[test]
     fn user_prompt_queue_a_delivering_row_elsewhere_does_not_block_a_reorder() {
         let mut d = dialog(vec![
@@ -1853,8 +1533,7 @@ mod tests {
         );
     }
 
-    /// A key the box does not bind still does nothing, so the assertions above
-    /// about `[`/`]` reaching an action are not vacuous.
+    /// An unbound key does nothing, so the key assertions are non-vacuous.
     #[test]
     fn user_prompt_queue_an_unbound_key_still_does_nothing() {
         let mut d = dialog(vec![
@@ -1865,10 +1544,7 @@ mod tests {
         assert_eq!(d.selected_index(), 0);
     }
 
-    // ── lifecycle ───────────────────────────────────────────────
-
-    /// Acceptance criterion "closing the box with unsaved text adds nothing and
-    /// edits nothing".
+    /// Closing the box with unsaved text adds nothing and edits nothing.
     #[test]
     fn user_prompt_queue_escaping_a_text_step_discards_it() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
@@ -1882,10 +1558,7 @@ mod tests {
         assert_eq!(d.editing_entry_id(), None);
     }
 
-    /// `Esc` cancels the composer; it does not close the list underneath it.
-    /// Whether the host claims `Esc` before this widget is a host question, and
-    /// the box must be safe either way — so it never answers `CloseDialog`
-    /// from a text step.
+    /// `Esc` cancels the composer without closing the list; the host may claim `Esc` first.
     #[test]
     fn user_prompt_queue_escape_from_a_text_step_is_never_a_close() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
@@ -1898,8 +1571,7 @@ mod tests {
         );
     }
 
-    /// A buffer at its bound refuses the next character and says so, rather
-    /// than quietly shortening the prompt.
+    /// A buffer at its bound refuses the next character and says so.
     #[test]
     fn user_prompt_queue_a_full_buffer_refuses_rather_than_truncating() {
         let mut d = dialog(Vec::new());
@@ -1919,14 +1591,12 @@ mod tests {
         );
         assert_eq!(d.step(), QueueStep::BufferFull);
 
-        // Backspacing clears the latch and resumes composing.
         d.handle_key(key(KeyCode::Backspace));
         assert_eq!(d.step(), QueueStep::Adding);
         assert!(d.insert_char('y'));
     }
 
-    /// The local bound must sit above the daemon's own, or this box would be
-    /// the thing refusing prompts the queue would have accepted.
+    /// The local bound sits above the daemon's so the daemon's refusal is what users hit.
     #[test]
     fn user_prompt_queue_the_local_buffer_bound_is_above_the_daemon_limit() {
         let daemon = codegg_core::session::user_prompt_queue::USER_PROMPT_QUEUE_MAX_ENTRY_BYTES;
@@ -1937,9 +1607,7 @@ mod tests {
         );
     }
 
-    /// Selection is keyed on identity, so an add that lands a new row can move
-    /// the cursor onto it — and a row that is not there fails rather than
-    /// clamping onto a different prompt.
+    /// Selection is keyed on identity, so a new row can move the cursor and a missing row fails.
     #[test]
     fn user_prompt_queue_select_entry_id_moves_the_cursor_by_identity() {
         let mut d = dialog(vec![entry("a", 0, "alpha", "pending")]);
@@ -1958,9 +1626,7 @@ mod tests {
         assert_eq!(d.selected_entry_id(), Some("new"));
     }
 
-    /// A projection landing mid-edit must not retarget the edit or clear the
-    /// buffer: the edit names an id, and the buffer is the seed plus whatever
-    /// the user has typed since.
+    /// A projection landing mid-edit does not retarget the edit or clear the buffer.
     #[test]
     fn user_prompt_queue_a_projection_mid_edit_preserves_the_buffer() {
         let mut d = dialog(vec![
@@ -1973,7 +1639,6 @@ mod tests {
         let edit_id = d.editing_entry_id().map(str::to_owned);
         let compose = d.compose().to_owned();
 
-        // `b` is delivered and leaves the projection while the edit is open.
         d.set_entries(vec![entry("a", 0, "alpha", "pending")]);
 
         assert_eq!(
@@ -1987,8 +1652,7 @@ mod tests {
 
     // ── the duration step (ADR-0039) ──────────────────────────
 
-    /// A scheduled entry helper, so a test can express "due in an hour"
-    /// without repeating the DTO literal.
+    /// A scheduled entry helper.
     fn scheduled(id: &str, ordinal: i64, text: &str, run_at_ms: i64) -> UserPromptQueueEntryDto {
         UserPromptQueueEntryDto {
             run_at_ms: Some(run_at_ms),
@@ -2000,8 +1664,7 @@ mod tests {
         chrono::Utc::now().timestamp_millis()
     }
 
-    /// Adding is two steps: text, then duration. `Enter` on the text step must
-    /// NOT commit, or a schedule could never be expressed.
+    /// Adding is two steps: Enter on the text step advances rather than commits.
     #[test]
     fn user_prompt_queue_add_advances_to_a_duration_step_before_committing() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
@@ -2027,8 +1690,7 @@ mod tests {
         );
     }
 
-    /// A parsed duration becomes an absolute due time, not a string — and not a
-    /// duration that would be re-resolved at submit time.
+    /// A parsed duration becomes an absolute due time, not a string.
     #[test]
     fn user_prompt_queue_duration_step_resolves_a_parsed_delay_to_an_instant() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
@@ -2049,8 +1711,7 @@ mod tests {
         );
     }
 
-    /// An unparseable duration is refused **in the box**, with no request, and
-    /// the input is preserved so the fix is an edit rather than a retype.
+    /// An unparseable duration is refused in the box with its input preserved.
     #[test]
     fn user_prompt_queue_unparseable_duration_is_refused_locally_and_preserved() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
@@ -2076,8 +1737,7 @@ mod tests {
         );
     }
 
-    /// The duration grammar, asserted where the user meets it: a bare number is
-    /// refused rather than guessed, and `1 hr` is not a spelling.
+    /// Duration grammar: a bare number is refused and `1 hr` is not a spelling.
     #[test]
     fn user_prompt_queue_a_bare_number_is_refused_rather_than_guessed() {
         for input in ["5", "1 hr", "2 hours", "1h30m", ""] {
@@ -2086,7 +1746,6 @@ mod tests {
             type_text(&mut d, "prompt");
             d.handle_key(key(KeyCode::Enter));
             if input.is_empty() {
-                // Empty is the legitimate "no schedule" answer, not a refusal.
                 assert!(
                     matches!(
                         d.handle_key(key(KeyCode::Enter)),
@@ -2105,8 +1764,7 @@ mod tests {
         }
     }
 
-    /// `Esc` in the duration step goes **back**, not out. Discarding the prompt
-    /// a mistyped `2d` would be the wrong cost.
+    /// `Esc` in the duration step goes back to the prompt, not out.
     #[test]
     fn user_prompt_queue_escape_in_the_duration_step_returns_to_the_text() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
@@ -2126,13 +1784,11 @@ mod tests {
         );
         assert_eq!(d.schedule(), "", "the abandoned duration is cleared");
 
-        // A second Esc, from the text step, does cancel.
         d.handle_key(key(KeyCode::Esc));
         assert_eq!(d.step(), QueueStep::Browsing);
     }
 
-    /// Editing a due time is first-class: it opens seeded with what the entry
-    /// already carries, as **remaining** time, and commits a new one.
+    /// Editing a due time opens seeded with its remaining time and commits a new one.
     #[test]
     fn user_prompt_queue_edit_opens_seeded_with_the_entries_remaining_time() {
         let mut d = dialog(vec![scheduled("a", 0, "scheduled", now_ms() + 3_600_000)]);
@@ -2145,7 +1801,6 @@ mod tests {
         );
         type_text(&mut d, "!");
 
-        // Enter on the text, then change the duration, then commit.
         d.handle_key(key(KeyCode::Enter));
         for _ in 0..seeded.len() {
             d.handle_key(key(KeyCode::Backspace));
@@ -2169,8 +1824,7 @@ mod tests {
         );
     }
 
-    /// Editing an unscheduled entry opens on an empty duration, and committing
-    /// it empty keeps the entry immediate rather than scheduling it.
+    /// Editing an unscheduled entry opens empty and commits immediate.
     #[test]
     fn user_prompt_queue_editing_an_unscheduled_entry_stays_immediate() {
         let mut d = dialog(vec![entry("a", 0, "plain", "pending")]);
@@ -2195,9 +1849,7 @@ mod tests {
         );
     }
 
-    /// The duration step is inside `is_text_step`, so the browsing verbs stay
-    /// inert while a duration is being typed. `d` typing into a duration must
-    /// not delete anything.
+    /// The duration step stays inside `is_text_step`, keeping browsing verbs inert.
     #[test]
     fn user_prompt_queue_browsing_actions_are_inert_in_the_duration_step() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
@@ -2229,8 +1881,7 @@ mod tests {
         assert_eq!(d.entries().len(), 1, "nothing was deleted");
     }
 
-    /// The hint follows the step, and the duration hint names the grammar
-    /// rather than leaving the user to guess it.
+    /// The hint follows the step and names the duration grammar.
     #[test]
     fn user_prompt_queue_duration_hint_names_the_grammar_and_the_empty_case() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
@@ -2251,7 +1902,6 @@ mod tests {
                 "the duration hint must state {expected}: {schedule:?}"
             );
         }
-        // The browsing verbs are inert here, so the hint must not offer them.
         for inert in ["reorder", "delete", "send now"] {
             assert!(
                 !schedule.contains(inert),
@@ -2260,8 +1910,7 @@ mod tests {
         }
     }
 
-    /// A scheduled row is distinguishable without colour, and a due one is
-    /// distinguishable from one still waiting.
+    /// A scheduled row is distinguishable without colour, and due differs from waiting.
     #[test]
     fn user_prompt_queue_scheduled_rows_are_marked_without_depending_on_colour() {
         let now = now_ms();
@@ -2306,8 +1955,7 @@ mod tests {
         assert_eq!(due_marker(Some(now - 1), now), "@·", "a passed time is due");
     }
 
-    /// Remaining time renders coarsely and never below zero — an overdue row
-    /// must not show a negative or a nonsensical value.
+    /// Remaining time renders coarsely and never below zero.
     #[test]
     fn user_prompt_queue_remaining_time_never_renders_negative() {
         assert_eq!(format_remaining(-5_000), "now");
@@ -2343,7 +1991,6 @@ mod tests {
                 })
                 .collect();
             let mut dialog = QueueDialog::new(Arc::clone(&theme), entries);
-            // The first paint fixes the window height at this terminal size.
             let _ = rendered_buffer(&mut dialog, width, height);
             for _ in 0..8 {
                 dialog.handle_key(key(KeyCode::Char('j')));

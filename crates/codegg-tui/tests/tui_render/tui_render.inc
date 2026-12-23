@@ -1,9 +1,4 @@
-//! TUI layout and render regression tests.
-//!
-//! Uses `ratatui::backend::TestBackend` to exercise `App::render()` across
-//! multiple terminal sizes and app states without requiring an interactive
-//! terminal. Covers pathological content, dialog states, sidebar variants,
-//! completion overlays, toasts, and component-level panic fallbacks.
+//! TUI rendering contracts exercised with `TestBackend` across terminal sizes and app states.
 
 use codegg::session::events::{AgentPlan, AgentPlanItem, PlanItemStatus};
 use codegg::session::message::ToolStatus;
@@ -2416,7 +2411,7 @@ fn render_memory_and_doctor_toasts() {
 }
 
 // ---------------------------------------------------------------------------
-// Regression: Bug 1 — info dialog content updates on reopen while mounted.
+// Mounted info-dialog updates
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -2490,11 +2485,7 @@ fn info_dialog_reopen_updates_focus_stack_content() {
     );
 }
 
-/// Regression: the palette sized its list at `max_h + 1` while drawing a
-/// `Borders::ALL` block, so a single exact match rendered zero rows.
-///
-/// Reads only the text *above* the prompt row band, so a popup assertion cannot
-/// be satisfied by the prompt's own echoed input.
+/// A single exact match renders inside the bordered popup; the check excludes echoed prompt text.
 fn text_above_prompt(buffer: &Buffer, prompt_top: u16) -> String {
     let mut text = String::new();
     for y in 0..prompt_top.min(buffer.area.height) {
@@ -2541,10 +2532,7 @@ fn command_palette_shows_single_exact_match() {
     );
 }
 
-/// The completion popup is the single slash-command surface now: it is driven
-/// by real typing, not by poking `CommandPalette` state directly. Poking that
-/// state no longer renders anything, because `CommandPalette` was retired as
-/// the popup renderer.
+/// Slash-command completion is driven by typed prompt input.
 #[test]
 fn command_palette_renders_navigation_hint() {
     let mut app = test_app();
@@ -2579,16 +2567,11 @@ fn command_palette_respects_small_terminals() {
     }
 }
 
-/// Regression: with inline completions open, `handle_completion_key` pushed
-/// typed characters into `completion_filter` and returned `true`, which made
-/// `on_key` return before `TuiMsg::CharInput` could reach `on_char`. The
-/// character never entered the prompt widget, so the prompt froze after the
-/// trigger character and the filter drifted away from the visible text.
+/// Typing with inline completions open still updates the prompt.
 #[test]
 fn prompt_still_accepts_characters_while_completions_are_open() {
     let mut app = test_app();
-    // `@` opens agent/file completions without entering command mode, which is
-    // the state that used to swallow every subsequent keystroke.
+    // `@` opens completions without entering command mode.
     for c in "@re".chars() {
         app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
@@ -2607,8 +2590,7 @@ fn prompt_still_accepts_characters_while_completions_are_open() {
     );
 }
 
-/// The mirror case: Backspace used to pop only the filter, desynchronising it
-/// from the prompt text and leaving both permanently out of step.
+/// Backspace keeps the completion filter synchronized with prompt text.
 #[test]
 fn backspace_updates_prompt_and_filter_together_while_completions_open() {
     let mut app = test_app();
@@ -2627,14 +2609,7 @@ fn backspace_updates_prompt_and_filter_together_while_completions_open() {
     );
 }
 
-/// The popup, keyboard navigation, mouse hit-testing, and Tab-accept each
-/// used to derive their own ordering. The popup rendered fuzzy-ranked
-/// matches, `accept_completion` resolved through a prefix filter in catalog
-/// order, and the hit-test rect was sized from the unfiltered list — so
-/// selecting a highlighted entry could insert a different command.
-///
-/// This asserts the invariant directly: whatever the popup draws first is
-/// what accepting that row inserts.
+/// Accepting or clicking a ranked completion selects the row shown by the popup.
 #[test]
 fn completion_popup_order_matches_tab_accept_order() {
     let mut app = test_app();
@@ -2679,9 +2654,7 @@ fn completion_popup_order_matches_tab_accept_order() {
     assert!(app.ui_state.command_mode, "Tab must not execute a command");
 }
 
-/// A filtered completion list must not size its click target from the
-/// unfiltered catalog: clicks landing below the drawn rows previously
-/// selected entries that were never rendered.
+/// Click targets stop at the last rendered filtered completion.
 #[test]
 fn completion_hit_rect_covers_only_drawn_rows() {
     let mut app = test_app();
@@ -2766,12 +2739,7 @@ fn slash_completion_levels_render_breadcrumbs_and_argument_hints() {
 // Outer frame corners
 // ---------------------------------------------------------------------------
 
-/// The bottom-left cell of the frame must be a corner, not the vertical bar
-/// of the left strip.
-///
-/// Regression: the lower corners were anchored on the footer's last row, one
-/// row *above* the bottom edge, so the status line wore a stray `└` and the
-/// frame never closed.
+/// The bottom-left terminal cell is the frame corner, not the left strip.
 #[test]
 fn the_bottom_left_cell_is_a_corner_and_not_a_bare_vertical_bar() {
     let mut app = test_app();

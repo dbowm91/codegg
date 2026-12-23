@@ -1,10 +1,10 @@
-//! Named bridges between canonical Phase 5 context types and
+//! Named bridges between canonical context types and
 //! presentation/derivative DTOs.
 //!
-//! # Drift guardrails (Pass 4)
+//! # Canonical model
 //!
 //! `LspContextPacket` (see [`crate::context`]) is the **single
-//! canonical Phase 5 context model**. Tool-local and presentation
+//! canonical context model**. Tool-local and presentation
 //! DTOs (e.g. `SemanticContextPacket` in `src/tool/lsp.rs`,
 //! `SecurityContextPacket` in `src/tool/lsp.rs`) must NOT introduce
 //! parallel canonical packet shapes — they are presentation
@@ -104,7 +104,7 @@ fn resolve_semantic_provenance(
 /// canonical [`LspContextItem`]s.
 ///
 /// This is the **canonical entry point** for folding a semantic
-/// read model into the Phase 5 packet. It converts:
+/// read model into the packet. It converts:
 ///
 /// - diagnostics → `LspContextItemKind::Diagnostic`
 /// - symbols → `LspContextItemKind::WorkspaceSymbol`
@@ -878,10 +878,7 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // Hierarchy plumbing sanity (regression: ensure bridge does not
-    // accidentally drop semantic call/type hierarchy data — it stays
-    // on the source response; we just verify the bridge does not
-    // panic on responses that include it).
+    // The bridge leaves hierarchy data on the source response and accepts it without panicking.
     // -------------------------------------------------------------------
 
     #[test]

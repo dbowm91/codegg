@@ -208,9 +208,8 @@ async fn managed_process_owner_applies_authenticated_offline_network_intent() {
 /// execs. This is the managed-process owner half of the restricted-userns
 /// qualification; the PTY and LSP owners carry their own proofs.
 ///
-/// The hosted job that runs this probe used to filter on this test name
-/// before the test existed, so the step matched zero tests and stayed
-/// vacuously green. The name is kept stable for that job.
+/// The hosted qualification job selects this exact test name; keep it stable
+/// so the required-process probe runs.
 #[tokio::test]
 async fn required_process_tier_fails_closed_when_user_namespaces_are_restricted() {
     if std::env::var(RESTRICTED_USERNS_OPT_IN).as_deref() != Ok("1") {
@@ -550,9 +549,8 @@ else:
 /// The delegated Tool Program child route's accepted ceiling reaches the
 /// process owner, and the owner enforces it on a qualified Linux host.
 ///
-/// The payload is built by the production delegated-child builder, so the axes
-/// under test are exactly the ones the Tool Program route now carries — the
-/// route that previously hard-coded an unrestricted intent and no profile.
+/// The production delegated-child builder supplies the intent and profile
+/// exercised by the Tool Program route.
 ///
 /// The executable is a network probe rather than `cargo`, because the Tool
 /// Program contract restricts a delegated child's argv to `cargo`

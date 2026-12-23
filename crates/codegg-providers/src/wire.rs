@@ -611,8 +611,7 @@ pub fn encode_anthropic_messages(request: &ChatRequest) -> Result<Value, Provide
     Ok(body)
 }
 
-/// Preserve a provider's previously qualified OpenAI-compatible omission
-/// contract for optional fields it does not accept.
+/// Preserve each provider's qualified OpenAI-compatible omission contract.
 pub fn omit_openai_fields(body: &mut Value, fields: &[&str]) {
     if let Some(object) = body.as_object_mut() {
         for field in fields {
@@ -1146,8 +1145,7 @@ impl SharedStreamDecoder {
     /// for a call that already exists. The accumulator then rejects the turn
     /// — `tool call identity conflicts with an active call`, or
     /// `tool call has no stable identity` once the empty id is filtered out —
-    /// which is a regression against the pre-shared-wire parser that keyed
-    /// fragments by array position.
+    /// so identity-free fragments need normalization before accumulation.
     ///
     /// The repair is deliberately narrow and Chat-only:
     /// - An empty or whitespace-only `call_id`/`name` is treated as absent,
@@ -2138,12 +2136,9 @@ mod tests {
     /// `/messages` surface when a model narrates and then calls a tool:
     /// a text block closes before the tool block opens.
     ///
-    /// The text block's `content_block_stop` describes no tool call, so it must
-    /// not reach the shared tool-call accumulator. It used to: the accumulator
-    /// answered `MissingIdentity` for the text block's index and latched
-    /// `terminal` on that push error, which turned every later tool call in the
-    /// same turn into "canonical events arrived after terminal completion" and
-    /// failed every OpenCode Go turn that narrates before acting.
+    /// A text block's `content_block_stop` carries no tool identity and must
+    /// not reach the shared accumulator; doing so would latch `terminal` before
+    /// a later tool call in the same turn.
     const OPENCODE_GO_ANTHROPIC_NARRATE_THEN_ACT: &str = concat!(
         "event: message_start\n",
         "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\",",

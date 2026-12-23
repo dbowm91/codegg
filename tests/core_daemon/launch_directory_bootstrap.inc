@@ -1,4 +1,4 @@
-//! Launch-directory project bootstrap regression coverage.
+//! Launch-directory project bootstrap contract.
 //!
 //! Launching CodeGG in a directory it has never seen must be able to create a
 //! session. The daemon resolves a directory locator through the project
@@ -374,9 +374,7 @@ async fn session_load_refuses_a_missing_workspace_root() {
     assert_eq!(error_of(&loaded).0, "session_workspace_unavailable");
 }
 
-/// A path in `project_id` with no `workspace_id` is rejected by construction.
-/// The new-session command used to send exactly that shape, which is why
-/// ctrl+N could only ever fail with "must be provided together".
+/// Path-shaped project IDs require a workspace ID before session creation.
 #[tokio::test(flavor = "current_thread")]
 async fn path_shaped_project_id_without_workspace_is_rejected() {
     let pool = test_pool().await;

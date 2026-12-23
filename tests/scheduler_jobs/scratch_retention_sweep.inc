@@ -672,14 +672,7 @@ async fn the_census_measures_a_populated_scratch_tree() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// The sweep fires in a **live daemon**, with no human action.
-///
-/// This is the end-to-end shape of the milestone: the daemon reclaims its
-/// own disposable scratch on its own schedule. The population is planted
-/// through the daemon's own provisioning path, aged past the orphan grace
-/// period, and owns no durable session — so it is exactly what the sweep's
-/// orphan rule is for. A fresh tree is planted alongside them and must
-/// survive.
+/// The live daemon reclaims aged scratch created through its provisioning path and preserves fresh trees.
 #[tokio::test(flavor = "current_thread")]
 async fn the_live_daemon_reclaims_its_own_aged_trees() {
     let root = temp_root("lv");

@@ -103,7 +103,6 @@ pub(crate) fn dispatch_revert(app: &mut App, argument: &str) {
         );
     } else {
         // The daemon owns the write.
-        // The TUI no longer spawns `git` for this.
         crate::commands::revert::start_revert(app, path_arg.to_string());
     }
 }

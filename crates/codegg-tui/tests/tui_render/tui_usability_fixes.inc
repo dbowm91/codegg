@@ -1,23 +1,4 @@
-//! Regression tests for the TUI usability fixes.
-//!
-//! Covers four independent defects that all made the terminal hard to use:
-//!
-//! 1. The main pane had no bottom border, so it read as an open-ended window
-//!    next to the fully-bordered sidebar.
-//! 2. The slash-command completion popup was pinned to 40 columns, clipping
-//!    descriptions, and its selected row resolved its foreground against the
-//!    popup background instead of the selection fill — on themes whose accent
-//!    and selection sit at the same luminance the highlighted row rendered as
-//!    an unreadable block.
-//! 3. Mouse reporting suppressed the terminal's own drag-select, so rendered
-//!    output could not be copied at all.
-//!
-//! The `/sessions` stale-clone regression is covered in-crate in
-//! `crates/codegg-tui/src/commands/sessions.rs`, because the reload entry point is
-//! crate-private.
-//!
-//! Plus: `/connections` accepted destructive lifecycle keys while showing
-//! only the "Loading connections and models…" placeholder.
+//! TUI contracts for rendering, completion, selection, session refresh, and prompt submission.
 
 use codegg_tui::app::state::session::GitSidebarInfo;
 use codegg_tui::app::App;
@@ -160,7 +141,7 @@ fn bottom_border_survives_the_tiny_terminal_degrades() {
 fn completion_popup_is_wide_enough_for_descriptions() {
     let mut app = test_app();
     app.ui_state.sidebar_visible = true;
-    // A long description is exactly what used to be clipped away.
+    // The full description remains visible at this terminal width.
     let long = "Show the aggregated token and cost usage breakdown for this session";
     app.prompt_state.file_completions =
         vec![codegg_tui::components::completion_overlay::CompletionItem {
@@ -209,11 +190,9 @@ fn selected_completion_row_is_readable_on_the_selection_fill() {
         border: ratatui::style::Color::Rgb(46, 60, 73),
         selection: ratatui::style::Color::Rgb(26, 30, 37),
         selection_dim: ratatui::style::Color::Rgb(26, 30, 37),
-        // Derived on the same rule the importers use, so this hostile palette
-        // gets the real answer rather than a hand-picked one: `foreground`
-        // (220,220,225) reads on the near-black selection fill. Previously the
-        // row was painted `primary`, which here is the fill itself — this
-        // fixture is the same defect the derived token retires.
+        // Derived by the importer rule, this hostile palette tests the actual
+        // result: `foreground` (220,220,225) contrasts with the near-black
+        // selection fill, unlike `primary`, which matches the fill.
         selection_text: ratatui::style::Color::Rgb(220, 220, 225),
         accent_text: ratatui::style::Color::Rgb(220, 220, 225),
         alternate_bg: ratatui::style::Color::Rgb(13, 15, 20),
@@ -1273,10 +1252,8 @@ fn sidebar_distinguishes_loading_failure_and_absence() {
 
 #[tokio::test]
 async fn a_session_bound_before_the_command_channel_still_refreshes_git() {
-    // Startup order regression: `main` called `set_session` (whose tail is
-    // `start_refresh_git_sidebar`) before `ensure_tui_cmd_channel`; the probe
-    // found a `None` sender, `spawn_registered_tui_task` returned `None`, and
-    // the work was dropped with no diagnostic, leaving `branch` at `None`.
+    // Binding the session before the TUI command channel is ready still
+    // schedules the Git sidebar refresh once the channel is available.
     let mut app = test_app();
     app.session_state.session = Some(codegg::session::Session {
         id: "s1".to_string(),
@@ -1410,9 +1387,8 @@ fn contention_keeps_the_running_turn_and_gives_the_prompt_back() {
     assert!(!app.prompt_state.pending_send);
 }
 
-/// A submit with no core client and no session has no carrier at all. Both
-/// used to `return` silently, leaving the session on `Working` for a turn that
-/// was never attempted.
+/// Without a core client or session, a submit has no carrier and reports the
+/// failure instead of leaving the session marked Working.
 #[test]
 fn a_submit_with_nothing_to_carry_it_reports_instead_of_returning_silently() {
     let mut app = test_app();

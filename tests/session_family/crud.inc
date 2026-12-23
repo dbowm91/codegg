@@ -1088,13 +1088,8 @@ async fn test_import_session_invalid_data() {
     assert!(result.is_err());
 }
 
-/// Regression coverage for session transcript persistence.
-///
-/// A completed agent run used to write nothing, so reloading a session
-/// replaced the transcript with whatever imports had left behind — usually
-/// nothing. These tests pin the properties that write depends on: write order
-/// survives the read order, an assistant reply stays an assistant reply, and a
-/// session that does not exist is never invented.
+/// Completed agent runs persist transcripts so reload preserves write order
+/// and assistant roles without inventing missing sessions.
 mod transcript_persistence {
     use super::*;
     use codegg::session::message::{MessageData, MessageRole, PartData, PartInfo};

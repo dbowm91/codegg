@@ -1,39 +1,10 @@
-//! Durable generic job terminal notifications.
+//! Durable terminal notices for explicitly subscribed background jobs.
 //!
-//! When a model tool submits work in `execution_mode=background`, the parent
-//! agent continues immediately. When the scheduler-owned job reaches a truly
-//! final terminal state, exactly one logical notification is persisted for
-//! the owning session and later injected at a safe turn boundary.
-//!
-//! # Invariants
-//!
-//! - One accepted model call -> one durable job. Retry of the same accepted
-//!   invocation (same `SubmissionKey` + same fingerprint) reuses the same
-//!   job; same key + different payload is a conflict; two independent calls
-//!   with identical payloads are distinct jobs ( semantics, enforced by
-//!   [`crate::scheduler::submission::JobSubmissionService`]).
-//! - A `JobHandle` is returned only after durable job acceptance *and*
-//!   durable background subscription. Crash between submit and subscribe is
-//!   healed by retry with the same submission key.
-//! - Notifications are created only from persisted *final* outcomes
-//!   (`Completed|Failed|Cancelled|TimedOut|Expired`). `Interrupted` (pending
-//!   recovery) is never declared final. Running/progress and bounded
-//!   observation timeouts are not terminal outcomes.
-//! - Notification identity is the job identity (`notice_id = job_id`):
-//!   duplicate terminal events produce the same notice (first-write-wins).
-//! - Only explicitly subscribed background jobs produce notices. Ordinary
-//!   foreground or historic jobs never retroactively create action items.
-//! - Live bounded send is a hint, not the durable receipt. If the queue is
-//!   full or the turn ended, the notice stays pending for next-turn
-//!   recovery. Delivery-channel success never substitutes for stored
-//!   session-event confirmation.
-//! - The notice carries status, job/run references and a redacted bounded
-//!   summary — never stdout dumps or credentials.
-//!
-//! The state tokens and pure lease-transition arithmetic are shared with the
-//! Tool Program notification service through
-//! `codegg_core::notification_state`; this service keeps its own records,
-//! `job_notification` table, SQL CAS predicates, and delivery lifecycle.
+//! Persisted final outcomes create one notice per job (`notice_id = job_id`)
+//! for the owning session; `Interrupted` remains recoverable. Live sends are
+//! hints, while durable state supports safe-boundary recovery. Payloads are
+//! bounded and redacted. Tool Program notifications share state tokens and
+//! lease arithmetic, not this service's records or delivery lifecycle.
 
 use std::collections::HashMap;
 
@@ -46,12 +17,9 @@ use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
 
-/// The kind token a delegated run's durable terminal notice carries.
+/// Delegated-run kind token shared by the notice and subscription.
 ///
-/// It is the scheduler job kind (`JobKind::Subagent::as_str()`), so the
-/// notice kind and the subscription kind are one token. The delegated kind
-/// gets its own notice content format: the generic background-job wording
-/// cannot identify the child.
+/// Its notice format identifies the child, unlike generic job wording.
 pub const DELEGATED_JOB_KIND: &str = "subagent";
 
 /// Bounds for the generic job notification queue.
@@ -79,10 +47,7 @@ impl Default for JobNotificationPolicy {
     }
 }
 
-/// Compatibility name for the shared durable notification queue state.
-///
-/// The six variants and their snake_case tokens are identical to the Tool
-/// Program notification queue and remain byte-compatible with persisted rows.
+/// Persisted queue state with tokens compatible with Tool Program notifications.
 pub type JobNotificationState = NotificationQueueState;
 
 pub fn job_notification_state_to_str(state: JobNotificationState) -> &'static str {
@@ -186,16 +151,11 @@ pub struct JobBackgroundSubscription {
     pub workspace_id: Option<String>,
 }
 
-/// Typed completion dispositions.
+/// Completion handling for a subscribed job.
 ///
-/// - `notify_only` (default): persist a redacted attention event and let
-///   frontends show it; the next model turn may inspect and consume it.
-///   No model tokens are spent by delivery itself.
-/// - `resume_owner`: the owning task explicitly authorized one bounded
-///   continuation for this wait. Delivery consumes a single-use lease
-///   (exactly one continuation per logical terminal) at the next safe,
-///   user-authorized turn boundary. Never an autonomous wake.
-/// - `suppress`: cancelled/archived owner; audit/inspect only.
+/// `notify_only` persists an attention event without spending model tokens;
+/// `resume_owner` consumes one bounded lease at a user-authorized boundary;
+/// `suppress` keeps the notice for audit only. Delivery never wakes autonomously.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum JobCompletionDisposition {
@@ -266,16 +226,10 @@ pub fn job_continuation_status_to_str(s: JobContinuationStatus) -> &'static str 
     }
 }
 
-/// Delivery state diagram:
-/// `Pending -> SessionEventCommitted -> AvailableToOwner / ResumeQueued
-/// -> Consumed / Expired / Suppressed`.
+/// Delivery states for the durable notice and optional continuation lease.
 ///
-/// The durable `JobTerminalNotice.state` carries the first two legs
-/// (`Pending -> Claimed -> Delivered` mirrors commit + ack); the
-/// continuation lease carries the resume leg (`Pending -> Consumed /
-/// Expired / Suppressed`). A `Delivered` notice with no lease is
-/// `AvailableToOwner`; with a consumed lease it is `Consumed`; an
-/// expired/suppressed lease or notice is `Expired / Suppressed`.
+/// The notice records commit and delivery; the lease records resume, expiry,
+/// or suppression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobDeliveryState {
     Pending,
@@ -301,12 +255,7 @@ pub struct RecoveredJobTerminal {
     pub created_at: i64,
 }
 
-/// A delegated job's terminal outcome that arrived before its subscription.
-///
-/// The delegated spawn path dispatches the job and subscribes it afterwards,
-/// so a child that terminates inside that window has no subscription to
-/// attribute its notice to. The terminal is held here rather than dropped,
-/// and the subscription that lands afterwards releases it.
+/// Terminal delegated job awaiting its post-dispatch subscription.
 #[derive(Debug, Clone)]
 struct HeldDelegatedTerminal {
     job: JobRecord,
@@ -316,19 +265,10 @@ struct HeldDelegatedTerminal {
     held_at: i64,
 }
 
-/// The most delegated terminals held at once for a late subscription.
-///
-/// Only a delegated run can be subscribed after it terminates, so this map
-/// holds one entry per delegated job that finished inside its own subscribe
-/// window. The bound is a backstop, not a policy.
+/// Bound on delegated terminals awaiting late subscriptions.
 const MAX_HELD_DELEGATED_TERMINALS: usize = 64;
 
-/// Whether this job is a delegated run: a subagent a parent turn spawned.
-///
-/// Only a delegated run can be subscribed *after* it terminates, so only a
-/// delegated terminal is held for a late subscription. An ordinary
-/// background job is subscribed before it is dispatched and is never
-/// subscribed after the fact.
+/// Whether this durable job is a delegated subagent run.
 fn is_delegated_job(job: &JobRecord) -> bool {
     job.source == JobSource::AgentDelegated || job.kind == JobKind::Subagent
 }
@@ -338,19 +278,12 @@ pub struct JobNotificationService {
     session_index: RwLock<HashMap<String, Vec<String>>>,
     subscriptions: RwLock<HashMap<String, JobBackgroundSubscription>>,
     leases: RwLock<HashMap<String, JobContinuationLease>>,
-    /// Terminals held because the job's subscription had not landed yet.
-    ///
-    /// Keyed by job id. A delegated spawn subscribes after it dispatches, so
-    /// a fast child can terminate first; the notice is then recorded when
-    /// the subscription lands, with the executor's own summary.
+    /// Delegated terminals awaiting subscription, keyed by job id.
     held_delegated_terminals: RwLock<HashMap<String, HeldDelegatedTerminal>>,
     pub policy: JobNotificationPolicy,
     pub continuation_policy: JobContinuationPolicy,
     pool: Option<SqlitePool>,
-    /// Daemon-owned post-commit completion fanout. Installed once by
-    /// the daemon at startup; `None` in legacy/test paths that never asked
-    /// for live delivery. Fired only for newly stored terminals (never for
-    /// idempotent duplicates), after the durable commit, best-effort.
+    /// Post-commit live-delivery hook; emits only newly stored terminals.
     completion_tx: std::sync::RwLock<Option<tokio::sync::mpsc::UnboundedSender<JobTerminalNotice>>>,
 }
 
@@ -444,10 +377,7 @@ impl JobNotificationService {
         }
     }
 
-    /// Install the daemon-owned post-commit live-delivery sender.
-    /// The daemon calls this once at startup; tests may install their own
-    /// channel to observe exactly-once fanout without a daemon. Sync so
-    /// daemon construction (which is sync) can install without awaiting.
+    /// Install the post-commit sender synchronously during daemon construction.
     pub fn set_completion_hook_sync(
         &self,
         tx: tokio::sync::mpsc::UnboundedSender<JobTerminalNotice>,
@@ -475,13 +405,11 @@ impl JobNotificationService {
         }
     }
 
-    /// Subscribe a durably accepted job for background terminal delivery.
+    /// Subscribe an accepted job before returning its handle.
     ///
-    /// Must be called with the host-resolved owning session (from
-    /// `ToolExecutionContext`, never a model-supplied field) before the
-    /// `JobHandle` is returned. Idempotent on `(job_id, session_id,
-    /// invocation_key)`; a different session or invocation key for the same
-    /// job is a conflict and fails closed.
+    /// The owner comes from host context, not model input. Repeated
+    /// `(job_id, session_id, invocation_key)` subscriptions are idempotent;
+    /// conflicting lineage is refused.
     pub async fn subscribe(
         &self,
         job_id: &JobId,
@@ -504,15 +432,11 @@ impl JobNotificationService {
         .await
     }
 
-    /// Subscription with an explicit delivery disposition.
+    /// Subscribe with a delivery disposition.
     ///
-    /// `resume_owner` additionally creates a single-use continuation lease
-    /// bound to the host-resolved session/turn/principal/workspace ancestry.
-    /// A model cannot create a more privileged resume authorization than the
-    /// session's originating user/task contract: the principal and workspace
-    /// come from the daemon boundary (`ToolExecutionContext`), never from
-    /// model input. Expired/revoked/archived owners are refused at consume
-    /// time, and user cancellation suppresses the lease.
+    /// `resume_owner` binds a single-use lease to host-resolved session,
+    /// turn, principal, and workspace authority; consumption rechecks owner
+    /// status, and user cancellation suppresses the lease.
     #[allow(clippy::too_many_arguments)]
     pub async fn subscribe_with_options(
         &self,
@@ -605,9 +529,7 @@ impl JobNotificationService {
             }
             subs.insert(job_id_str.clone(), sub.clone());
         }
-        // Opt-in single-use resume lease for exactly one background
-        // wait. Created alongside the subscription (task-level authorization);
-        // consumed exactly once at delivery. Default stays notify_only.
+        // Create a single-use lease only for an explicit resume-owner disposition.
         if disposition == JobCompletionDisposition::ResumeOwner {
             let ttl = ttl_ms
                 .unwrap_or(self.continuation_policy.default_ttl_ms)
@@ -667,13 +589,10 @@ impl JobNotificationService {
         Ok(None)
     }
 
-    /// Consume a pending resume lease exactly once (CAS Pending→Consumed).
+    /// Consume a pending resume lease once via CAS.
     ///
-    /// Enforces the authority rule: the consuming session must equal
-    /// the lease's owning session; expiry, prior consumption, suppression,
-    /// and wake-budget exhaustion all fail (returning `Ok(false)`) rather
-    /// than spending inference. User cancellation suppresses the lease
-    /// separately via [`Self::suppress_lease`].
+    /// Returns `Ok(false)` for owner mismatch, expiry, prior use, suppression,
+    /// or exhausted budget. User cancellation suppresses the lease separately.
     pub async fn consume_resume_lease(
         &self,
         lease_id: &str,
@@ -915,13 +834,10 @@ impl JobNotificationService {
         Ok(None)
     }
 
-    /// Record the one logical terminal notice for a subscribed background
-    /// job. Idempotent on `notice_id = job_id`.
+    /// Record the idempotent terminal notice for a subscribed background job.
     ///
-    /// Returns `Ok(None)` when the job has no background subscription
-    /// (foreground or historic jobs never create action items) or when the
-    /// terminal state is not truly final (`Interrupted`, running, etc.).
-    /// Invalid cross-session linkage fails closed.
+    /// Unsubscribed jobs and non-final states return `Ok(None)`; cross-session
+    /// linkage is refused.
     pub async fn record_terminal(
         &self,
         job: &JobRecord,
@@ -934,13 +850,7 @@ impl JobNotificationService {
         let job_id_str = job.job_id.as_str().to_string();
         let mut sub = self.get_subscription(&job_id_str).await?;
         if sub.is_none() && is_delegated_job(job) {
-            // The delegated spawn path subscribes after it dispatches, so a
-            // child that terminates inside that window has no subscription to
-            // attribute its notice to. Hold the terminal rather than drop
-            // it: the subscription that lands afterwards releases it, and the
-            // notice is recorded with the executor's own summary. An
-            // ordinary background job is subscribed before it is dispatched,
-            // so its terminal is dropped here as it always was.
+            // Delegated jobs subscribe after dispatch; hold fast-child terminals until then. Ordinary background jobs subscribe before dispatch.
             self.hold_delegated_terminal(job, summary, run_id).await;
             // The subscription may have landed between the lookup above and
             // the hold. Re-check so the notice is not left pending.
@@ -949,9 +859,7 @@ impl JobNotificationService {
         let Some(sub) = sub else {
             return Ok(None);
         };
-        // Cross-session guard: the durable job owner must match the
-        // subscription owner. A mismatch means forged lineage; fail closed
-        // without leaking the stored owner.
+        // Refuse mismatched durable job and subscription owners without revealing the stored owner.
         if let Some(job_session) = job.session_id.as_deref() {
             if job_session != sub.session_id {
                 return Err(JobNotificationError::Unauthorized(
@@ -999,12 +907,7 @@ impl JobNotificationService {
         Ok(Some(stored))
     }
 
-    /// Hold a delegated terminal whose subscription has not landed yet.
-    ///
-    /// Bounded: the map holds one entry per delegated job that finished
-    /// inside its own subscribe window. The oldest entry is evicted when the
-    /// bound is reached; an evicted terminal is not silently lost — the
-    /// durable recovery backfills it from the job and subscription rows.
+    /// Hold a delegated terminal until its late subscription; durable recovery backfills evicted entries.
     async fn hold_delegated_terminal(&self, job: &JobRecord, summary: &str, run_id: Option<&str>) {
         let job_id = job.job_id.as_str().to_string();
         let mut held = self.held_delegated_terminals.write().await;
@@ -1028,12 +931,7 @@ impl JobNotificationService {
         );
     }
 
-    /// Release a delegated terminal held because its subscription was late.
-    ///
-    /// The notice is recorded with the executor's own summary, exactly as it
-    /// would have been had the subscription landed first. A release failure
-    /// is logged, not propagated: the subscription itself has already
-    /// succeeded, and the durable recovery backfills the notice.
+    /// Release a held terminal using the executor summary; durable recovery backfills failures.
     async fn release_held_delegated_terminal(&self, job_id: &str) {
         let held = {
             let mut held = self.held_delegated_terminals.write().await;
@@ -1054,17 +952,10 @@ impl JobNotificationService {
         }
     }
 
-    /// Record the exactly-one terminal notice for a CI watch.
+    /// Record an idempotent terminal notice for an explicitly subscribed CI watch.
     ///
-    /// Watches are not scheduler jobs, so there is no `JobRecord`; the
-    /// durable `ci_watch` row (created explicitly by the owning session)
-    /// is the subscription proof, registered here as a matching
-    /// `job_background_subscription` with `job_id = ciwatch:<watch_id>`
-    /// at watch-creation time. This method checks that subscription and
-    /// fails closed (`Unauthorized`) without it, preserving the "only
-    /// explicitly subscribed background work notifies" invariant.
-    /// Idempotent on `notice_id = ciwatch:<watch_id>`; non-final statuses
-    /// (`running`, `interrupted`) return `Ok(None)`.
+    /// Its durable watch row proves subscription; missing proof is refused and
+    /// non-final statuses return `Ok(None)`.
     #[allow(clippy::too_many_arguments)]
     pub async fn record_terminal_for_watch(
         &self,
@@ -1129,12 +1020,9 @@ impl JobNotificationService {
         Ok(Some(stored))
     }
 
-    /// Reconcile terminal background jobs that completed before their
-    /// subscription was durably recorded, or that terminated while the
-    /// notifier was unavailable (restart, crash, lost receiver).
+    /// Recover subscribed terminal jobs missing notices after restart or delivery loss.
     ///
-    /// Only jobs with an explicit subscription produce notices; this never
-    /// retroactively notifies foreground or historic jobs.
+    /// Unsubscribed foreground and historic jobs never produce notices.
     pub async fn reconcile_terminals(
         &self,
         terminals: Vec<RecoveredJobTerminal>,
@@ -1188,11 +1076,7 @@ impl JobNotificationService {
         Ok(created)
     }
 
-    /// Scan the durable job store for subscribed terminal jobs without
-    /// notices. Bounded (256 rows) and newest-first so a fixed oldest-N
-    /// scan cannot starve new notices: pending notices are always served
-    /// from the session index, while this scan only backfills missing
-    /// terminals.
+    /// Backfill missing notices from subscribed terminal jobs using a bounded, newest-first scan.
     pub async fn recover_from_store(
         &self,
         store: &std::sync::Arc<dyn codegg_core::jobs::JobStore>,
@@ -1228,9 +1112,7 @@ impl JobNotificationService {
                     .cancel_reason
                     .clone()
                     .unwrap_or_else(|| format!("job finished in {:?}", job.state)),
-                // A delegated notice must name the run it is about. The
-                // payload is where the run id lives, exactly as it is for a
-                // notice recorded at the terminal transition.
+                // The durable payload supplies the run ID this notice describes.
                 run_id: delegated_run_id(&job),
                 created_at: job.created_at.timestamp_millis(),
             });
@@ -1238,15 +1120,10 @@ impl JobNotificationService {
         self.reconcile_terminals(terminals).await
     }
 
-    /// All durable terminal notices for startup idle-hint reconciliation
-    /// (crash-gap healing, ADR-0031 Decision.5).
+    /// Durable notices for startup idle-hint reconciliation.
     ///
-    /// Returns pool rows merged by notice id when pooled (bounded, newest
-    /// behavior matches `recover_from_store`'s 512-row ceiling), or the
-    /// in-memory set when pool-less. Notices without an owning session
-    /// are excluded: they never produce live hints. The rows are the
-    /// authority; callers republish only the *hint* for notices missing
-    /// from `core_event_log` — never a second notice, never a turn.
+    /// Merges pool rows or in-memory notices by ID and excludes ownerless
+    /// notices. Callers republish only missing hints, never notices or turns.
     pub async fn durable_notices_for_hint_recovery(
         &self,
     ) -> Result<Vec<JobTerminalNotice>, JobNotificationError> {
@@ -1293,10 +1170,7 @@ impl JobNotificationService {
             .map_err(|e| JobNotificationError::Storage(e.to_string()))?
             {
                 let existing: JobTerminalNotice = serde_json::from_str(&json)?;
-                // Semantic duplicate check: same job + same digest is the
-                // same logical terminal. A different digest for the same
-                // job id means a conflicting terminal claim; keep the
-                // first and report it without overwriting.
+                // Same job and digest is a duplicate; retain the first conflicting terminal without overwriting.
                 if existing.payload_digest != notice.payload_digest {
                     return Err(JobNotificationError::Conflict(format!(
                         "conflicting terminal for job {}",
@@ -1840,30 +1714,14 @@ impl Default for JobNotificationService {
     }
 }
 
-/// Whether the job is finished, and therefore whether it produces a terminal
-/// notice.
+/// Whether the domain considers this job terminal.
 ///
-/// The domain's terminality is the authority: this is
-/// [`codegg_core::jobs::JobState::is_terminal`] and nothing else.
-/// `Interrupted` is not terminal, because an eligible attempt may still be
-/// requeued and must never be announced as final. Running/progress are never
-/// terminal.
+/// `Interrupted` remains non-terminal because recovery can requeue it.
 pub fn is_final_job_state(state: &JobState) -> bool {
     state.is_terminal()
 }
 
-/// The status string for one job state.
-///
-/// This is a **status projection**, not a terminality predicate: it is
-/// defined for every state, terminal or not, and each state gets its own
-/// value. The four states in which a job has not started yet — `Scheduled`,
-/// `Queued`, `Running` and `Blocked` — are distinguishable, so a caller
-/// asking "why has my job not started?" is told which of them it is in
-/// instead of being told "running" for all four.
-///
-/// The terminal values are the ones a terminal notice carries, and they are
-/// unchanged: a notice is only ever created for a state the domain calls
-/// terminal.
+/// Project each job state to its distinct status token; this is not a terminality predicate.
 pub fn job_status_projection(state: &JobState) -> &'static str {
     match state {
         JobState::Completed => "completed",
@@ -1881,9 +1739,7 @@ pub fn job_status_projection(state: &JobState) -> &'static str {
 
 fn bound_summary(summary: &str, cap_chars: usize) -> String {
     let bounded: String = summary.chars().take(cap_chars).collect();
-    // Never leak more than the bounded redacted summary; callers must not
-    // pass stdout dumps or secrets here (enforced by the test vertical
-    // slice, which passes only the compact runner report).
+    // Callers pass only the compact runner report; never include stdout dumps or secrets.
     bounded
 }
 
@@ -1908,12 +1764,7 @@ pub fn job_handle_for(
     }
 }
 
-/// The delegated run a job is about, when the job carries one.
-///
-/// The delegated executor reports its terminal summary through the executor
-/// completion, not through a run id, so the notice takes the run id from the
-/// durable job payload — the run the payload names *is* the run the notice is
-/// about.
+/// Read the delegated run ID from the durable job payload that defines the notice target.
 fn delegated_run_id(job: &JobRecord) -> Option<String> {
     match &job.payload {
         JobPayload::SubagentRun { run_id, .. } => Some(run_id.to_string()),
@@ -1921,9 +1772,7 @@ fn delegated_run_id(job: &JobRecord) -> Option<String> {
     }
 }
 
-/// Format the single safe-boundary injection text for a job notice.
-/// System-generated and authenticated by durable job-store terminal state;
-/// external job status data is never trusted as instruction.
+/// Format system-generated notice text authenticated by durable terminal state, not external status.
 pub fn format_job_notice_content(notice: &JobTerminalNotice) -> String {
     if notice.kind == DELEGATED_JOB_KIND {
         return format_delegated_notice_content(notice);
@@ -1945,9 +1794,7 @@ pub fn format_job_notice_content(notice: &JobTerminalNotice) -> String {
             "Background job {} (kind {}) expired: {}",
             notice.job_id, notice.kind, notice.summary
         ),
-        // An unverified/ambiguous CI result is attention, never a
-        // CI failure. The message names the condition explicitly so a
-        // failed API call or unclear conclusion cannot read as "CI failed".
+        // Report unverified or ambiguous CI status as attention, not failure.
         "needs_attention" => format!(
             "Background job {} (kind {}) needs attention: {}",
             notice.job_id, notice.kind, notice.summary
@@ -1959,13 +1806,7 @@ pub fn format_job_notice_content(notice: &JobTerminalNotice) -> String {
     }
 }
 
-/// A delegated run's notice names the child and says what to do next.
-///
-/// The generic background-job wording cannot identify the child, and its
-/// "completed successfully: {summary}" tail reads as an empty success when
-/// the child recorded nothing. This format names the run, states the
-/// recorded outcome — or states plainly that there is none — and carries the
-/// result reference the orchestrator reads for the full recorded result.
+/// Format child notices with the run ID, recorded outcome, and result reference.
 fn format_delegated_notice_content(notice: &JobTerminalNotice) -> String {
     let run = notice.run_id.as_deref().unwrap_or("unknown-run");
     let outcome = if notice.summary.trim().is_empty() {
@@ -2142,11 +1983,8 @@ mod tests {
 
     #[test]
     fn unused_newjob_import_guard() {
-        // Keeps the `NewJob` import honest if the helper above changes.
         let _ = std::mem::size_of::<NewJob>();
     }
-
-    // ── The delegated notice names its run ────────────────────────────────
 
     fn delegated_job(run_id: &str, state: JobState) -> JobRecord {
         let mut job = test_job(Some("s1"), state);
@@ -2232,10 +2070,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_delegated_run_that_terminated_before_its_subscription_still_notifies() {
-        // The delegated spawn path dispatches the job and subscribes it
-        // afterwards, so a fast child can terminate before the subscription
-        // exists. The terminal is held rather than dropped, and the
-        // subscription that lands releases it.
         let svc = JobNotificationService::new();
         let job = delegated_job("run-c001-late", JobState::Completed);
         let run_id = match &job.payload {
@@ -2277,9 +2111,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_foreground_terminal_is_never_held_for_a_late_subscription() {
-        // Only a delegated run can be subscribed after it terminates. A
-        // foreground job's terminal is dropped as it always was, so the hold
-        // map cannot grow with ordinary job completions.
+        // Only delegated runs need the late-subscription hold.
         let svc = JobNotificationService::new();
         let job = test_job(Some("s1"), JobState::Completed);
         assert!(svc

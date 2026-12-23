@@ -1,4 +1,4 @@
-//! Work package D: the recorder.
+//! Recording and content-safety tests.
 //!
 //! A fixture should be **recorded** from a real run rather than invented. The
 //! recorder is a decorator that tees a provider's stream, and its writer

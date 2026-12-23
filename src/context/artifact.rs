@@ -29,7 +29,7 @@ pub enum ArtifactKind {
 pub const MAX_MEDIA_ARTIFACT_BYTES: usize = 16_777_216;
 
 /// True for checkpoint-scoped evidence handles (`ctx://evidence/...`).
-/// Used to scope deterministic-identity collision checks without paying a
+/// Scopes deterministic-identity collision checks without paying a
 /// full typed parse on every artifact write.
 pub fn is_evidence_handle(handle: &str) -> bool {
     handle.starts_with("ctx://evidence/")
@@ -965,7 +965,7 @@ mod tests {
             .put(evidence_artifact(handle, "s1", "original"))
             .await
             .unwrap();
-        // Tamper the stored file so its embedded handle no longer matches
+        // Tamper the stored file so its embedded handle differs from
         // the lookup handle.
         let path = dir
             .path()

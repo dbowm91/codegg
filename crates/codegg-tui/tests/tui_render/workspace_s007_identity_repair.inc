@@ -1,4 +1,4 @@
-//! S007 regression: Workspace submission follows the selected tab-less project.
+//! Workspace submissions follow the selected tab-less project.
 
 use codegg::protocol::dto::ProjectWorkspaceSummaryDto;
 use codegg::protocol::work_order::ProjectActivitySummaryDto;

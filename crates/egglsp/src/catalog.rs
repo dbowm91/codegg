@@ -346,10 +346,11 @@ impl LanguageCatalog {
             server.extensions = languages
                 .iter()
                 .flat_map(|language| {
-                    language.file_types.iter().filter_map(|file_type| {
-                        (file_type.kind == CatalogFileTypeKind::Extension)
-                            .then(|| file_type.value.clone())
-                    })
+                    language
+                        .file_types
+                        .iter()
+                        .filter(|file_type| file_type.kind == CatalogFileTypeKind::Extension)
+                        .map(|file_type| file_type.value.clone())
                 })
                 .collect();
             server.extensions.sort();

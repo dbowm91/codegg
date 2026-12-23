@@ -643,9 +643,6 @@ mod tests {
 
     #[test]
     fn preview_and_commit_emit_ids_not_display_names() {
-        // Regression: the picker emitted `Theme.name`, but the registry is
-        // keyed by id, so every theme whose display name differed silently
-        // failed to apply.
         let themes = make_display_named_themes(&[
             ("cyber-red", "Cyber Red"),
             ("catppuccin-mocha", "Catppuccin Mocha"),
@@ -667,8 +664,6 @@ mod tests {
 
     #[test]
     fn revert_captures_the_original_id_not_the_display_name() {
-        // Regression: `original_id` came from `Theme.name`, so Esc could not
-        // resolve it.
         let themes = make_display_named_themes(&[("nord", "Nord"), ("gruvbox", "Gruvbox")]);
         let mut picker = ThemePickerDialog::with_themes(Arc::new(themes[0].clone()), themes);
         let _ = picker.select_down();
@@ -687,8 +682,6 @@ mod tests {
 
     #[test]
     fn default_highlight_falls_back_to_the_default_theme_id() {
-        // Regression: comparing `Theme.name` against an id can never match, so
-        // the fallback was dead code.
         let themes = make_display_named_themes(&[("nord", "Nord"), ("cyber-red", "Cyber Red")]);
         // An active theme that is not in the list forces the fallback.
         let active = Theme {

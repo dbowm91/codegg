@@ -72,7 +72,7 @@ fn prompt_text(app: &App) -> String {
 
 /// The table is the guard's input, so it must be a table and not a pile of
 /// match arms. It is also the composer's whole key surface, so an empty one
-/// would mean the milestone policed nothing.
+/// would leave the guard checking nothing.
 #[test]
 fn the_claim_table_is_not_empty_and_has_no_duplicate_letters() {
     assert!(
@@ -289,10 +289,7 @@ fn a_claimed_lowercase_letter_is_not_claimed_in_its_shifted_spelling() {
 // The re-spellings
 // ---------------------------------------------------------------------------
 
-/// `d` no longer opens the diff from the main buffer.
-///
-/// ADR-0042's negative test, and the one the terminal panel's dispatch
-/// comment records: an unclaimed `d` would silently become `OpenDiff`.
+/// In the main buffer, `d` is not dispatched as `OpenDiff`.
 #[test]
 fn d_does_not_open_the_diff_in_the_main_buffer() {
     let mut app = test_app();
@@ -312,7 +309,7 @@ fn d_does_not_open_the_diff_in_the_main_buffer() {
     );
 }
 
-/// `x` no longer stops the turn from the main buffer.
+/// In the main buffer, `x` does not stop a turn.
 #[test]
 fn x_does_not_stop_the_turn_in_the_main_buffer() {
     let mut app = test_app();
@@ -360,7 +357,7 @@ fn space_opens_the_contextual_menu_and_question_mark_opens_help() {
     }
 }
 
-/// `i` no longer focuses the prompt from the main buffer.
+/// In the main buffer, `i` does not focus the prompt.
 #[test]
 fn i_does_not_focus_the_prompt_in_the_main_buffer() {
     let mut app = test_app();
@@ -382,11 +379,8 @@ fn i_does_not_focus_the_prompt_in_the_main_buffer() {
 /// `i` is the composer's, and its verb is **live**: the transition to Insert
 /// mode.
 ///
-/// The verb is the app's *existing* gesture — the one that used to live in
-/// the `None` arm of the key chain — moved into the claim table. It has to
-/// be live rather than reserved: `i` is the only route back to Insert mode,
-/// so a reserved `i` would swallow the key and leave the user in Normal mode
-/// with no way to type at all.
+/// The claim table owns the live Insert-mode transition for `i`, giving users
+/// a path back to typing while the composer is in Normal mode.
 #[test]
 fn i_runs_the_insert_transition_in_the_main_buffer() {
     for vim_mode in [false, true] {

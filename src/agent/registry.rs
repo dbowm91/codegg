@@ -17,7 +17,7 @@ use super::file_agents::{load_agents_from_dir_with_diagnostics, FileAgent};
 /// An explicit `Some(false)` on `hidden` should override a base `Some(true)`.
 #[derive(Debug, Clone, Default)]
 pub struct AgentSpec {
-    /// Optional built-in or previously resolved agent to inherit from.
+    /// Optional built-in or already-resolved agent to inherit from.
     pub extends: Option<String>,
     pub name: Option<String>,
     pub role: Option<String>,
@@ -102,7 +102,7 @@ impl AgentSpec {
     }
 
     /// Create an AgentSpec from a concrete Agent, wrapping all fields in Some.
-    /// Used to capture the base agent's state before merging overlays.
+    /// Captures the base agent's state before merging overlays.
     pub fn from_agent(agent: &Agent) -> Self {
         AgentSpec {
             extends: None,
@@ -1732,8 +1732,8 @@ mod tests {
 
     #[test]
     fn test_agent_spec_merge_overlay_explicit_false_overrides_true() {
-        // Proves that an explicit `hidden = false` in the overlay overrides
-        // a base `hidden = true`, which was previously impossible with Agent::merge_overlay.
+        // An explicit `hidden = false` in the overlay overrides a base
+        // `hidden = true` in `Agent::merge_overlay`.
         let base = AgentSpec {
             name: Some("test".into()),
             hidden: Some(true),

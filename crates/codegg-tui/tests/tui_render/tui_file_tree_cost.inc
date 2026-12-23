@@ -22,9 +22,7 @@
 //! evidence. The equivalence and stale-path tests pass on the baseline too,
 //! which is exactly what makes them guard rails rather than evidence.
 //!
-//! The stale-path tests are the milestone's load-bearing ones: a cache that
-//! survives a listing change displays a path that is gone, which is exactly
-//! why the cache must not outlive the listing.
+//! Stale-path tests ensure a cached tree cannot survive a listing change and show removed paths.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -342,8 +340,7 @@ fn a_docked_files_panel_that_changed_nothing_builds_and_filters_nothing() {
 
 // ── WP3: a stale path is never displayed ────────────────────────────────
 
-/// The stop condition, at the frame: a listing that no longer holds a
-/// path must not draw it on the next frame.
+/// A path absent from the current listing is not drawn on the next frame.
 #[test]
 fn a_removed_path_never_reaches_a_drawn_frame() {
     let root = workspace();
@@ -525,7 +522,7 @@ fn the_pane_draws_the_same_buffer_warm_and_cold() {
         let state = state_for(&fixture, root.path());
         // The first draw rebuilds anything the fixture's last mutation left
         // stale; the second draw reads the cache. Same picture, or the
-        // milestone's primary acceptance property is broken.
+        // the cached and uncached frames differ.
         let cold = pane_text(&state, 48, 12);
         let warm = pane_text(&state, 48, 12);
         assert_eq!(

@@ -141,7 +141,7 @@ impl CoreDaemon {
         // session may read its transcript.
         //
         // A store read that fails is answered like a missing run, so a
-        // failing run store cannot be used to probe which run ids exist.
+        // failing run store cannot reveal which run ids exist.
         let run = match self.deps.agent_run_store.get_run(&run_id).await {
             Ok(Some(run)) => run,
             Ok(None) => return Ok(agent_run_not_found()),
@@ -473,8 +473,8 @@ impl CoreDaemon {
             // The finished jobs are exactly the states the domain calls
             // terminal (`JobState::terminal_states`). An interrupted job is
             // **not** among them: it is not finished, and it is already
-            // projected above with the live jobs, so nothing the inclusive
-            // query used to select is lost by this change.
+            // projected above with the live jobs, so the inclusive query
+            // still selects it.
             let terminal_jobs = self
                 .deps
                 .job_store
@@ -1460,7 +1460,7 @@ impl CoreDaemon {
     /// Resolve a session_id to a bound runtime, looking up the session in
     /// storage, resolving its workspace, and creating the runtime. Returns
     /// `Err` when the session is unbound and the directory cannot be
-    /// turned into a workspace (e.g., the directory no longer exists).
+    /// turned into a workspace (e.g., the directory does not exist).
     pub async fn bind_runtime_for_session(
         &self,
         session_id: &str,
@@ -2681,8 +2681,8 @@ mod tests {
             .get_or_register(&workspace_root("retired"))
             .await
             .expect("register workspace");
-        // The run's task names a parent turn that no longer exists: the
-        // delegated run has finished and its turn has been retired.
+        // The run's task names a parent turn that is gone: the delegated
+        // run has finished and its turn has been retired.
         let run_id = delegated_run(&daemon, "session-retired", &workspace.id).await;
         append_rows(&daemon, &run_id, 2, "row").await;
 

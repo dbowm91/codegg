@@ -37,14 +37,8 @@ const CORE_EVENT_DRAIN_LIMIT: usize = 64;
 /// It fired on the first message of a new session. `elapsed` is read twice per
 /// iteration: once for `should_render`, once here. Between those reads the loop
 /// can start a turn or dispatch a submit, so the second read is routinely the
-/// larger one. Streaming moved `render_interval` from zero to 16ms, the two
-/// reads diverged past it, and the eager `16ms - elapsed` panicked with
-/// `overflow when subtracting durations` — outside the render's `catch_unwind`,
-/// so it killed the TUI outright instead of degrading.
-///
-/// `saturating_sub` is kept alongside the lazy closure: laziness fixes the
-/// underflow, and saturation means a future refactor that reorders these two
-/// lines cannot reintroduce a crash.
+/// larger one. Lazy evaluation avoids subtracting a longer elapsed duration
+/// from the render interval; saturating subtraction keeps the result bounded.
 fn render_delay_after(last_render: Option<Instant>, render_interval: Duration) -> Option<Duration> {
     last_render.and_then(|last| {
         let elapsed = last.elapsed();
@@ -82,14 +76,7 @@ pub(crate) fn animation_interval(app: &app::App) -> Option<Duration> {
     } else if !app.messages_state.toasts.is_empty() {
         Some(TOAST_RENDER_INTERVAL)
     } else if crate::commands::interactive_terminal::terminal_pull_armed(app) {
-        // A mounted terminal is the fourth contributor, and it is the one that
-        // decides the case a user actually notices: everything above is
-        // transient. A turn finishes, its toast expires, and the frame goes
-        // completely idle — at which point this used to return `None`, the
-        // timed arm parked on `pending()`, and the terminal stopped being read
-        // even though it was on screen and attached. The bytes were already in
-        // the daemon's ring; the panel just showed them when the user next
-        // pressed something. Same tick, no timer of its own (I4).
+        // Keep polling a mounted terminal even when other UI work is idle.
         Some(crate::commands::interactive_terminal::TERMINAL_PULL_RENDER_INTERVAL)
     } else if let Some(interval) = crate::commands::workspace_changes::tick_interval(app) {
         // The change projection refreshes on the existing tick while a
@@ -656,13 +643,7 @@ mod render_delay_tests {
 
     #[test]
     fn a_stale_last_render_reports_no_delay_instead_of_underflowing() {
-        // Regression: this used to be written as
-        // `(elapsed < render_interval).then_some(render_interval - elapsed)`.
-        // `then_some` is eager, so the subtraction ran on this stale `elapsed`
-        // regardless of the guard and panicked with "overflow when subtracting
-        // durations", taking the TUI down on the first message of a new
-        // session. `elapsed` is read twice per loop iteration and the work
-        // between the two reads is what makes them diverge.
+        // Subtract only when the elapsed duration is below the render interval.
         let long_gone = Instant::now() - Duration::from_millis(500);
         assert_eq!(
             render_delay_after(Some(long_gone), STREAM_RENDER_INTERVAL),

@@ -1,8 +1,5 @@
-//! The `/compact` command's truthfulness.
-//!
-//! The command no longer claims a compaction it did not cause. ADR-0060
-//! gives it a **sender**: it asks the daemon to compact, and it
-//! reports the daemon's answer — a refusal included, as a refusal.
+//! The `/compact` command requests daemon compaction and reports the daemon's
+//! response, including refusals.
 
 use super::App;
 use codegg::core::CoreClient;

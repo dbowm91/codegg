@@ -18,14 +18,14 @@
 # what a reduction frees is to bank again, which is visible in review.
 
 [metric.comment_artifact_lines]
-measured = 197
-ceiling = 197
+measured = 17
+ceiling = 17
 direction = "max"
 why = "A comment states the rule the code obeys. A milestone id, a closure or a section symbol records the change that introduced the rule, which git already holds."
 
 [metric.history_narration_lines]
-measured = 944
-ceiling = 944
+measured = 69
+ceiling = 69
 direction = "max"
 why = "A history in a comment describes a tree that no longer exists. The sentence states the rule; the incident belongs in the architecture document that owns it."
 
@@ -54,14 +54,14 @@ direction = "max"
 why = "A guard that cannot fail on an injected defect is not evidence."
 
 [metric.agents_md_bytes]
-measured = 25265
-ceiling = 25265
+measured = 25263
+ceiling = 25263
 direction = "max"
 why = "The runtime hands an agent at most 32768 bytes of project instructions; everything past that is lost mid-sentence."
 
 [metric.rust_files_scanned]
-measured = 1689
-ceiling = 1689
+measured = 1712
+ceiling = 1712
 direction = "min"
 why = "A metric that fell because the scan read fewer files is not a reduction. The floor makes a partial scan fail."
 
@@ -72,16 +72,16 @@ direction = "max"
 why = "The registry is an index, not an archive. A row a reader cannot take in at a glance has stopped indexing anything, and the narrative it carried belongs in the document that owns the requirement."
 
 [secondary.comment_lines]
-measured = 145536
+measured = 116643
 direction = "target"
 why = "Context for the artifact share. Comment mass is gated by docs/comment-budget.toml, not here."
 
 [secondary.skill_bytes]
-measured = 351160
+measured = 387441
 direction = "target"
 why = "Recorded, not gated: what an agent needs is a judgement, not a ceiling."
 
 [secondary.tui_skill_lines]
-measured = 740
+measured = 946
 direction = "target"
 why = "Recorded, not gated: a skill's context cost is its bytes, which docs/skill-budget.toml owns. Lines follow the wrap width, and a narrower wrap is worth more lines than a wider one is worth less."

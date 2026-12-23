@@ -1243,7 +1243,7 @@ pub struct EvidenceRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ordinal: Option<usize>,
     /// Originating tool call ID for tool-derived evidence, when known.
-    /// Used to reuse an existing `ctx://tool/...` artifact instead of
+    /// Lets an existing `ctx://tool/...` artifact be reused instead of
     /// writing a duplicate evidence artifact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
@@ -1318,7 +1318,7 @@ pub fn resolve_effective_strategy(
     EffectiveCompactionStrategy::ResolvedPolicy
 }
 
-/// Human-readable production strategy/default matrix for docs and closure.
+/// Human-readable production strategy/default matrix for docs and operators.
 pub fn production_strategy_matrix() -> &'static str {
     "explicit mode=programmatic|agent|hybrid honored; auto=false -> DropMiddleMessages (compat); auto=true + mode omitted -> resolved default Hybrid (deterministic programmatic frame when no provider/model, hybrid enrichment when model-backed auto configured); legacy auto_compact helpers retained for compat/tests only"
 }
@@ -3195,7 +3195,7 @@ mod tests {
     #[test]
     fn test_truncation_helpers_are_utf8_boundary_safe() {
         // Each '字' is 3 bytes; a naive `&content[..N]` cut at N=500/300/400
-        // splits a character mid-sequence and used to panic.
+        // splits a character mid-sequence and panics.
         let content = "字".repeat(200); // 600 bytes
 
         let messages = vec![Message::Tool {

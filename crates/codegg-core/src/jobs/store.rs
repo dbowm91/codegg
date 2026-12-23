@@ -120,8 +120,7 @@ pub fn job_state_transitions(from: JobState) -> &'static [JobState] {
     }
 }
 
-/// Attempt-state transition table. Used to validate attempt-side
-/// transitions before they are persisted.
+/// Attempt-state transition table for validating transitions before persistence.
 pub fn attempt_state_transitions(from: AttemptState) -> &'static [AttemptState] {
     use AttemptState::*;
     match from {

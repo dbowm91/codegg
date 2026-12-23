@@ -1,16 +1,6 @@
-//! `/agents`: the box and the panel are one widget.
-//!
-//! Regression history. `Agents` used to be a *bespoke* panel that *also* got a
-//! hosted placeholder, so `materialize_hosted_panel` read the placeholder as
-//! "an unloaded box", called `open_panel_box`, which called `select_panel`,
-//! which called `materialize_hosted_panel`: pressing Enter on `/agents`
-//! overflowed the stack and aborted the process.
-//!
-//! The first fix made the two predicates agree. This milestone removes the
-//! second implementation instead — `Agents` is a **hosted** panel whose widget
-//! is the `/agents` box itself — so there is no bespoke `AgentsPanel` left for
-//! anything to disagree with. These drive the real key path (`/`, the
-//! characters, Enter) because the recursion started at submit time.
+//! `/agents` is a hosted panel whose widget is the `/agents` box itself.
+//! This integration drives the real key path to verify that submission opens
+//! the panel without changing the selected agent.
 
 use codegg_tui::app::App;
 use codegg_tui::components::component::DialogType;
@@ -54,22 +44,6 @@ fn bare_agents_opens_the_agents_box() {
         "opening the management surface must not select an agent"
     );
 }
-
-// **Removed as vacuous.** This test used to assert that `/agents` and `/agent`
-// open the same surface. It could not fail.
-//
-// Both spellings resolve through the completion popup: `handle_command_key`
-// prefers `completion_rows()[completion_sel].label` over the raw query, and
-// "agent" ranks `/agents` above `/agent`, so **both executed the same command**
-// and the assertion compared a value with itself. Repointing bare `/agents` at
-// `Dialog::Help` left it green.
-//
-// It is deleted rather than rewritten here. The assertion that *should* exist —
-// that `/agent <name>` changes the selected agent — is not this file's to settle:
-// it is a different command (`B::AgentSelect`), and driving it from an
-// integration test runs into completion-popup routing that is a product
-// question rather than a missing assertion. See
-// `plans/closure/tui-subagent-and-job-visibility-convergence/006-status.md`.
 
 /// Selecting the Agents *panel* is still a real thing; it just lives on the
 /// panel manager now. The panel is hosted, so selecting it adopts the box.

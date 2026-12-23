@@ -268,11 +268,8 @@ impl McpDialog {
     /// One routine for both render paths, so the two panes cannot disagree
     /// about who owns the chrome.
     ///
-    /// `mcp` is the one box in this milestone that paints **two** bordered
-    /// panes rather than one, which is what makes a partial fix so easy to
-    /// write: a hosted `mcp` that dropped the outer box and kept the inner one
-    /// still overwrote the host's title. Both blocks and both footers are
-    /// behind `SectionFrame::Owned`, and `SectionFrame::Hosted` draws neither.
+    /// Both panes and their footers render only with `SectionFrame::Owned`;
+    /// hosted mode draws neither.
     fn render_body(&self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>, chrome: SectionFrame) {
         let chunks = Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
             .split(area);

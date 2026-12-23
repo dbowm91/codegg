@@ -1,53 +1,25 @@
-//! Scheduler-owned PTY engine for local interactive processes.
+//! Scheduler-admitted PTY sessions are ephemeral; admission precedes child creation.
 //!
-//! This module owns the daemon/execution-node interactive-process service.
-//! It is the single production owner of PTY-backed child lifecycle:
-//! admission-checked spawn under an immutable [`ExecutionContext`], bounded
-//! sequence-numbered scrollback, input/resize/termination, process-group
-//! cleanup, and daemon-shutdown cancellation.
+
 //!
-//! ```
+
 //!
-//! # Ownership and non-goals
+
 //!
-//! - PTY lifecycle is distinct from the human `Session` (conversation) and
-//!   from scheduler `Job`/`Run` identities. Handles are ephemeral UUIDs.
-//! - No model-facing tool is registered here. The deferred `terminal` tool
-//!   keeps its existing one-shot managed-process behavior.
-//! - No durable job record is created: interactive PTYs are ephemeral and
-//!   do not survive daemon restart. Restart reports prior handles gone.
-//! - This is not a second general process supervisor: finite argv work
-//!   stays with `ManagedProcessService`.
+
 //!
-//! # Scheduler admission contract
+
 //!
-//! Every spawn acquires a [`ResourcePermitGuard`] via
-//! [`AdmissionController::try_admit_arc`] with the dimensions returned by
-//! [`permit_dimensions_for_interactive`] (the `ManagedProcess` resource
-//! class: one process slot) *before* any PTY or child is created. Spawn
-//! failure releases the permit and no handle becomes live. The guard is held
-//! inside the live session and dropped on natural exit, terminate, or
-//! shutdown, releasing capacity.
+
 //!
-//! # Platform support
+
 //!
-//! Supported: Unix hosts where `libc::openpty` exists (Linux, macOS).
-//! Unsupported: non-Unix targets, where [`InteractiveProcessService::spawn`]
-//! returns [`InteractiveError::PlatformUnsupported`] without spawning.
+
 //!
-//! # Bounds
+
 //!
-//! - Scrollback: [`DEFAULT_SCROLLBACK_BYTES`] retained per session
-//!   (configurable within [`MIN_SCROLLBACK_BYTES`]..=[`MAX_SCROLLBACK_BYTES`]).
-//! - Input: each write call is capped at [`MAX_INPUT_WRITE_BYTES`].
-//! - PTY size: 1..=[`MAX_PTY_DIMENSION`] columns/rows.
-//! - Environment overrides: at most [`MAX_ENV_OVERRIDES`] entries, each name
-//!   and value bounded; denied command-bearing variables can never be
-//!   reintroduced (the canonical sanitized policy owns the deny list).
-//! - Termination: SIGTERM to the child process group, escalating to SIGKILL
-//!   after [`TERMINATE_GRACE`]. Shutdown uses [`SHUTDOWN_GRACE`] per session.
+
 //!
-//! See `architecture/process-tool-execution-ownership.md` for the contract.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -72,30 +44,21 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use crate::scheduler::admission::{AdmissionController, AdmissionDecision};
 use crate::scheduler::permit::{PermitDimensions, ResourcePermitGuard};
 
-/// Default per-session scrollback retention.
 pub const DEFAULT_SCROLLBACK_BYTES: usize = 256 * 1024;
-/// Minimum configurable scrollback retention.
+
 pub const MIN_SCROLLBACK_BYTES: usize = 4 * 1024;
-/// Maximum configurable scrollback retention.
+
 pub const MAX_SCROLLBACK_BYTES: usize = 4 * 1024 * 1024;
-/// Maximum bytes accepted by a single [`InteractiveProcessService::write_input`] call.
+
 pub const MAX_INPUT_WRITE_BYTES: usize = 32 * 1024;
-/// Maximum columns or rows for [`PtySize`].
+
 pub const MAX_PTY_DIMENSION: u16 = 1000;
-/// Maximum environment override entries per spawn.
+
 pub const MAX_ENV_OVERRIDES: usize = 64;
-/// Maximum bytes per environment override name or value.
+
 pub const MAX_ENV_ENTRY_BYTES: usize = 32 * 1024;
-/// Loader-injection variables the PTY service never sets, even when
-/// requested via overrides.
-///
-/// The canonical sanitized policy already owns the Git command-bearing deny
-/// list. Interactive children additionally execute arbitrary user binaries
-/// under a PTY, so dynamic-loader injection (`LD_PRELOAD`, `DYLD_*`) is
-/// denied at this boundary too. This matches the deferred `terminal` tool's
-/// dangerous-variable set and is documented here rather than widening the
-/// Git-scoped canonical list, whose threat model is fixed-argv Git
-/// execution.
+
+/// Dynamic-loader injection variables denied even for arbitrary PTY child binaries.
 pub const PTY_HARD_DENIED_ENV_VARS: &[&str] = &[
     "LD_PRELOAD",
     "LD_LIBRARY_PATH",
@@ -103,14 +66,13 @@ pub const PTY_HARD_DENIED_ENV_VARS: &[&str] = &[
     "DYLD_LIBRARY_PATH",
     "DYLD_FRAMEWORK_PATH",
 ];
-/// Grace between SIGTERM and SIGKILL escalation on terminate.
+
 pub const TERMINATE_GRACE: Duration = Duration::from_secs(2);
-/// Per-session grace used by [`InteractiveProcessService::shutdown`].
+
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-/// Cap for a single scrollback read.
+
 pub const MAX_READ_BYTES: usize = 256 * 1024;
 
-/// Terminal dimensions in character cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PtySize {
     pub cols: u16,
@@ -118,7 +80,6 @@ pub struct PtySize {
 }
 
 impl PtySize {
-    /// Validate character-cell dimensions.
     pub fn new(cols: u16, rows: u16) -> Result<Self, InteractiveError> {
         if cols == 0 || rows == 0 {
             return Err(InteractiveError::InvalidSize {
@@ -144,7 +105,6 @@ impl Default for PtySize {
     }
 }
 
-/// Opaque ephemeral handle for one interactive process.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InteractiveHandle(String);
 
@@ -153,13 +113,8 @@ impl InteractiveHandle {
         Self(uuid::Uuid::new_v4().to_string())
     }
 
-    /// Rebuild a handle from a previously issued wire string.
+    /// Handle shape is checked here; an unknown valid token remains a distinct lookup error.
     ///
-    /// Only the token shape is validated here (`1..=128` chars,
-    /// alphanumeric/`-`/`_`, matching the UUIDs issued by [`Self::fresh`]).
-    /// A well-formed but unknown handle resolves to
-    /// [`InteractiveError::UnknownHandle`] at lookup, never to another
-    /// session: handles are map keys, so parsing cannot alias.
     pub fn parse(value: &str) -> Result<Self, InteractiveError> {
         if value.is_empty() || value.len() > 128 {
             return Err(InteractiveError::InvalidArgument(
@@ -188,13 +143,7 @@ impl std::fmt::Display for InteractiveHandle {
     }
 }
 
-/// Lifecycle state of one interactive process.
-///
-/// ```text
-/// Starting -> Running -> Terminating -> Exited
-///              |                         ^
-///              +-------------------------+  (natural exit)
-/// ```
+/// Lifecycle state of an interactive session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
     Starting,
@@ -218,18 +167,15 @@ impl SessionState {
     }
 }
 
-/// How the child stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitInfo {
     pub code: Option<i32>,
     pub signal: Option<i32>,
 }
 
-/// Bounded tail-only scrollback with a global output sequence.
+/// Tail-only scrollback uses a global byte sequence so readers can detect truncated output.
 ///
-/// `next_seq` counts every byte ever produced. `retained` holds the newest
-/// `cap` bytes. The gap `next_seq - retained.len()` is the oldest retained
-/// sequence, so readers can detect truncation deterministically.
+
 #[derive(Debug)]
 pub struct SequenceRing {
     cap: usize,
@@ -238,10 +184,6 @@ pub struct SequenceRing {
 }
 
 impl SequenceRing {
-    /// Build a ring retaining the newest `cap` bytes. Only positivity and
-    /// the global maximum are enforced here; spawn-time policy additionally
-    /// enforces [`MIN_SCROLLBACK_BYTES`] so production sessions cannot
-    /// configure degenerate retention.
     pub fn new(cap: usize) -> Result<Self, InteractiveError> {
         if cap == 0 || cap > MAX_SCROLLBACK_BYTES {
             return Err(InteractiveError::InvalidScrollback { requested: cap });
@@ -262,7 +204,6 @@ impl SequenceRing {
             return;
         }
         self.total_bytes = self.total_bytes.saturating_add(bytes.len() as u64);
-        // A single write larger than the cap replaces retention entirely.
         if bytes.len() >= self.cap {
             self.retained.clear();
             self.retained
@@ -274,7 +215,6 @@ impl SequenceRing {
         self.retained.drain(..excess);
     }
 
-    /// Next sequence number (total bytes produced so far).
     pub fn next_seq(&self) -> u64 {
         self.total_bytes
     }
@@ -295,16 +235,12 @@ impl SequenceRing {
         self.omitted_bytes() > 0
     }
 
-    /// Oldest retained sequence number.
     pub fn base_seq(&self) -> u64 {
         self.omitted_bytes()
     }
 
-    /// Read up to `max_bytes` starting at `seq`.
+    /// A stale cursor returns retained bytes with `gap: true` for explicit resynchronization.
     ///
-    /// When `seq` predates retention, the oldest retained bytes are
-    /// returned with `gap: true` so the caller can report a
-    /// typed truncation instead of silently shifting history.
     pub fn read_from(&self, seq: u64, max_bytes: usize) -> RingRead {
         let max_bytes = max_bytes.min(MAX_READ_BYTES);
         let next = self.total_bytes;
@@ -340,39 +276,25 @@ impl SequenceRing {
     }
 }
 
-/// Result of [`SequenceRing::read_from`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RingRead {
     pub bytes: Vec<u8>,
     pub next_seq: u64,
-    /// True when `from_seq` predated retention (caller must resync).
     pub gap: bool,
 }
 
-/// Spawn parameters for one interactive process.
 #[derive(Debug)]
 pub struct SpawnSpec {
-    /// Executable plus arguments. Must be non-empty with no interior NULs.
-    /// Unlike the one-shot `terminal` tool, no `sh -c` join is performed:
-    /// argv is executed directly so there is no shell-quoting boundary.
+    /// Executed directly as argv; no shell command string is constructed.
     pub argv: Vec<OsString>,
-    /// Working directory relative to the workspace root (`None` = root).
-    /// Absolute paths are rejected; use a relative path under the workspace.
+    /// Relative to the workspace root; absolute paths are refused.
     pub cwd: Option<PathBuf>,
-    /// Extra environment variables. The canonical sanitized policy owns the
-    /// deny list; denied names are silently dropped, never reintroduced.
-    /// The PTY service additionally denies loader-injection variables
-    /// ([`PTY_HARD_DENIED_ENV_VARS`]).
+    /// Overrides cannot restore denied command-bearing or loader-injection variables.
     pub env_overrides: Vec<(OsString, OsString)>,
-    /// Initial PTY dimensions.
     pub size: PtySize,
-    /// Scrollback retention override (`None` = default).
     pub scrollback_bytes: Option<usize>,
-    /// Daemon-resolved profile for internal production-owner routing. Wire
-    /// requests cannot populate this field; the daemon-owned protocol sets it
-    /// only after resolving principal policy for the qualified owner.
+    /// Daemon-resolved profile; wire requests cannot set it.
     pub(crate) constrained_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// Daemon-resolved network intent; wire requests cannot set it.
     pub(crate) network_intent: codegg_core::approval::NetworkIntent,
 }
 
@@ -405,14 +327,11 @@ impl SpawnSpec {
     }
 }
 
-/// Point-in-time snapshot of one session (no secret material).
 #[derive(Debug, Clone)]
 pub struct SessionSnapshot {
     pub handle: InteractiveHandle,
     pub workspace_id: WorkspaceId,
-    /// Canonical workspace root the child was spawned under.
     pub workspace_root: PathBuf,
-    /// Executable name (no arguments; arguments may carry secrets).
     pub command: String,
     pub state: SessionState,
     pub size: PtySize,
@@ -422,16 +341,13 @@ pub struct SessionSnapshot {
     pub total_bytes: u64,
     pub truncated: bool,
     pub exit: Option<ExitInfo>,
-    /// Time since spawn.
     pub age: Duration,
 }
 
-/// Output read plus resumption cursor.
 #[derive(Debug, Clone)]
 pub struct OutputRead {
     pub bytes: Vec<u8>,
     pub next_seq: u64,
-    /// True when the requested sequence predated retention.
     pub gap: bool,
 }
 
@@ -467,8 +383,7 @@ pub enum InteractiveError {
     PlatformUnsupported { platform: &'static str },
     #[error("interactive process spawn failed: {0}")]
     SpawnFailed(String),
-    /// The restricted shared-checkout profile refused
-    /// the PTY launch before the child existed.
+    /// Shared-checkout policy refused the PTY before child creation.
     #[error("interactive process launch refused: {0}")]
     ProcessDenied(String),
     #[error("unknown interactive handle")]
@@ -491,13 +406,7 @@ pub enum InteractiveError {
     Io(String),
 }
 
-/// Scheduler resource dimensions for one interactive PTY.
-///
-/// This is the documented permit contract: an interactive process reserves
-/// the `ManagedProcess` resource class (one process slot, minimal
-/// CPU/memory/IO weights, no exclusivity key). Interactive sessions never
-/// claim `workspace-mutation` exclusivity; workspace file policy is enforced
-/// separately by the execution context.
+/// One `ManagedProcess` slot; workspace mutation remains governed by the execution context.
 pub fn permit_dimensions_for_interactive() -> PermitDimensions {
     let request = ResourceRequest::for_kind(JobKind::ManagedProcess);
     PermitDimensions {
@@ -512,12 +421,10 @@ pub fn permit_dimensions_for_interactive() -> PermitDimensions {
     }
 }
 
-/// Platform display name for closure matrices.
 pub fn platform_name() -> &'static str {
     std::env::consts::OS
 }
 
-/// Whether this host can back PTY sessions.
 pub fn is_supported() -> bool {
     cfg!(unix)
 }
@@ -554,18 +461,11 @@ struct ServiceInner {
     shutting_down: AtomicBool,
 }
 
-/// Daemon-owned scheduler-admitted interactive-process service.
-///
-/// Constructed once per execution node with the daemon's
-/// [`AdmissionController`]. All spawns require an [`ExecutionContext`]
-/// (immutable workspace/execution target); there is deliberately no
-/// constructor that infers a working directory from process-global state.
+/// PTY service bound to daemon admission and an immutable execution context.
 pub struct InteractiveProcessService {
     inner: Arc<ServiceInner>,
-    /// The daemon's process admission authority.
+    /// `None` means no durable checkout reservation authority is available.
     ///
-    /// `None` means the daemon has no durable reservation authority, so no
-    /// checkout is ever reserved and the PTY keeps its older behavior.
     process_admission:
         parking_lot::RwLock<Option<Arc<codegg_core::process_admission::ProcessAdmissionService>>>,
 }
@@ -583,8 +483,6 @@ impl InteractiveProcessService {
         }
     }
 
-    /// Install the daemon's process admission
-    /// authority.
     pub fn set_process_admission(
         &self,
         service: Arc<codegg_core::process_admission::ProcessAdmissionService>,
@@ -592,7 +490,6 @@ impl InteractiveProcessService {
         *self.process_admission.write() = Some(service);
     }
 
-    /// Number of tracked handles (live plus retained-exited).
     pub fn session_count(&self) -> usize {
         self.inner.sessions.len()
     }
@@ -601,13 +498,8 @@ impl InteractiveProcessService {
         self.inner.shutting_down.load(Ordering::SeqCst)
     }
 
-    /// Spawn a PTY-backed child admitted by the scheduler.
+    /// Validate and admit before PTY/child creation; earlier failures leave no live handle or permit.
     ///
-    /// Order of checks (stable, relied on by tests):
-    /// shutdown -> argv/size/env validation -> workspace/cwd policy ->
-    /// platform support -> scheduler admission -> PTY/child creation.
-    /// Anything before PTY/child creation leaves no handle live and holds
-    /// no permit.
     pub async fn spawn(
         &self,
         ctx: &Arc<ExecutionContext>,
@@ -624,8 +516,7 @@ impl InteractiveProcessService {
                 requested: scrollback,
             });
         }
-        // Validate the ring bound before admission so invalid requests never
-        // consume scheduler capacity.
+        // Validate scrollback bounds before consuming admission capacity.
         let _ = SequenceRing::new(scrollback)?;
         if let Some(cwd) = spec.cwd.as_ref() {
             if cwd.is_absolute() {
@@ -665,17 +556,9 @@ impl InteractiveProcessService {
         }
 
         // c005-denial: interactive-pty
-        // The restricted shared-checkout profile
-        // refuses a PTY launch before the child exists.
+        // Shared-checkout refusal precedes child creation and uses the daemon-resolved workspace root.
         //
-        // The check sits between the scheduler admission and the child
-        // creation, so a refused spawn leaves no live session, no handle
-        // and no permit. The scope is the execution's daemon-resolved
-        // workspace root — never the spec's own working directory.
         //
-        // It is Unix-only because the interactive PTY is refused outright on
-        // every other platform by the block above: there is no child to deny,
-        // and the refusal there is the platform's, not the profile's.
         #[cfg(unix)]
         {
             let admission_service = self.process_admission.read().clone();
@@ -733,9 +616,7 @@ impl InteractiveProcessService {
                 reader_cancel.clone(),
                 child_started.clone(),
             );
-            // Register the PTY master before the child can write. Before the
-            // slave is inherited, Linux reports EIO; the reader keeps polling
-            // through that initial state until spawn is complete.
+            // Register the master before spawn; initial Linux EIO persists until the child inherits the slave.
             tokio::task::yield_now().await;
             let spawned = match spawn_unix_child(
                 &spec,
@@ -798,7 +679,6 @@ impl InteractiveProcessService {
             .ok_or(InteractiveError::UnknownHandle)
     }
 
-    /// Write bounded input bytes to the PTY master.
     pub async fn write_input(
         &self,
         handle: &InteractiveHandle,
@@ -828,7 +708,6 @@ impl InteractiveProcessService {
         }
     }
 
-    /// Forward a terminal resize (SIGWINCH + size record).
     pub async fn resize(
         &self,
         handle: &InteractiveHandle,
@@ -854,7 +733,6 @@ impl InteractiveProcessService {
         Ok(())
     }
 
-    /// Read bounded scrollback from a sequence cursor.
     pub async fn read_output(
         &self,
         handle: &InteractiveHandle,
@@ -874,7 +752,6 @@ impl InteractiveProcessService {
         })
     }
 
-    /// Snapshot session metadata (no secret material, no output bytes).
     pub async fn snapshot(
         &self,
         handle: &InteractiveHandle,
@@ -905,11 +782,8 @@ impl InteractiveProcessService {
         })
     }
 
-    /// Snapshot metadata for every tracked handle.
+    /// Returns sorted point-in-time metadata without output bytes or secrets.
     ///
-    /// Snapshots are point-in-time and carry no output bytes or secrets.
-    /// Handles removed concurrently are skipped. Callers apply their own
-    /// list bound; the returned order is sorted by handle for determinism.
     pub async fn snapshot_all(&self) -> Vec<SessionSnapshot> {
         let mut handles: Vec<String> = self
             .inner
@@ -952,11 +826,8 @@ impl InteractiveProcessService {
         out
     }
 
-    /// Gracefully terminate a session (SIGTERM, escalate to SIGKILL).
+    /// Termination signals the process group; scrollback remains available until removal.
     ///
-    /// The child process group is always signalled so descendants die with
-    /// the leader. The scheduler permit is released and scrollback is
-    /// retained for post-mortem reads until [`Self::remove`].
     pub async fn terminate(
         &self,
         handle: &InteractiveHandle,
@@ -996,8 +867,7 @@ impl InteractiveProcessService {
             if exited.is_err() {
                 signal_process_group(session.child_pid, libc::SIGKILL);
             }
-            // Bounded join for the reaper: escalation guarantees exit on a
-            // supported host; never wait unboundedly for a wedged child.
+            // Escalation bounds reaper wait even if the child is wedged.
             let _ = tokio::time::timeout(SHUTDOWN_GRACE, session.notify_exit.notified()).await;
             finish_session(&session).await;
             let exit = *session.exit.read().await;
@@ -1005,10 +875,8 @@ impl InteractiveProcessService {
         }
     }
 
-    /// Drop a terminal handle, freeing scrollback memory.
+    /// Live sessions are terminated before their scrollback is removed.
     ///
-    /// Live sessions are terminated first (bounded escalation); already
-    /// exited sessions are removed immediately. Unknown handles error.
     pub async fn remove(&self, handle: &InteractiveHandle) -> Result<(), InteractiveError> {
         let session = self.lookup(handle).await?;
         if session.state.read().await.is_live() {
@@ -1019,7 +887,6 @@ impl InteractiveProcessService {
         Ok(())
     }
 
-    /// Cancel all sessions then join their cleanup (bounded per session).
     pub async fn shutdown(&self) {
         if self
             .inner
@@ -1058,9 +925,7 @@ impl InteractiveProcessService {
 impl Drop for InteractiveProcessService {
     fn drop(&mut self) {
         self.inner.shutdown.cancel();
-        // Best-effort group cleanup for any session still tracked. The async
-        // reaper cannot be joined from Drop; SIGKILL is immediate and the
-        // OS reaps the orphaned group.
+        // Drop cannot await the reaper; kill any still-tracked process group.
         #[cfg(unix)]
         for entry in self.inner.sessions.iter() {
             signal_process_group(entry.child_pid, libc::SIGKILL);
@@ -1184,8 +1049,7 @@ fn build_m004_pty_spec(
 async fn finish_session(session: &Arc<LiveSession>) {
     session.cancel.cancel();
     session.reader_cancel.cancel();
-    // Releasing the permit is the scheduler-resource release proof: capacity
-    // returns to the admission controller exactly once per session.
+    // Release the admission permit exactly once when the session exits.
     session.permit.lock().await.take();
     *session.state.write().await = SessionState::Exited;
     session.notify_exit.notify_waiters();
@@ -1217,8 +1081,6 @@ fn spawn_reader_task(
                             }
                         };
                         match guard.try_io(|afd| {
-                            // Delegated to the owned master fd; no shared
-                            // mutable aliasing beyond this closure.
                             #[allow(unsafe_code)]
                             unsafe {
                                 let slice = &mut buffer[..];
@@ -1242,17 +1104,13 @@ fn spawn_reader_task(
                                     tokio::time::sleep(Duration::from_millis(1)).await;
                                     continue;
                                 }
-                                // Slave closed (child exited) surfaces as EIO
-                                // on Linux/macOS master reads: terminal output
-                                // is complete, not a failure.
+                                // EIO after slave close is EOF-equivalent on supported PTYs.
                                 break;
                             }
                             Ok(Err(error)) => {
                                 tracing::debug!("interactive PTY read failed: {error}");
                                 break;
                             }
-                            // Spurious readiness; the guard already cleared
-                            // the tokio-side flag, so poll again.
                             Err(_) => continue,
                         }
                     };
@@ -1276,10 +1134,7 @@ fn spawn_waiter_task(session: Arc<LiveSession>) {
             };
             child.wait().await
         };
-        // Keep one slave descriptor until the direct child exits. Otherwise a
-        // very short command can close the final slave before the PTY master
-        // reader runs, and Linux may report EIO without delivering buffered
-        // output. Closing it now lets the reader drain queued bytes to EOF.
+        // Keep a slave open until child exit so the master can drain buffered output.
         #[cfg(unix)]
         session.pty_slave_keeper.lock().await.take();
         #[cfg(target_os = "linux")]
@@ -1373,8 +1228,7 @@ async fn write_pty_bytes(pty: &Arc<AsyncFd<std::os::fd::OwnedFd>>, bytes: &[u8])
             }
             Ok(Ok(count)) => written += count,
             Ok(Err(error)) => return Err(error),
-            // Spurious readiness; the guard already cleared the tokio-side
-            // flag, so poll again.
+            // Spurious readiness; poll again.
             Err(_) => continue,
         }
     }
@@ -1398,7 +1252,6 @@ fn open_pty_pair(size: PtySize) -> io::Result<(OwnedFd, OwnedFd)> {
     let mut master: libc::c_int = -1;
     let mut slave: libc::c_int = -1;
     let mut winsize: libc::winsize = unsafe { std::mem::zeroed() };
-    // winsize fields are platform-typed integers; character cells always fit.
     winsize.ws_col = size.cols;
     winsize.ws_row = size.rows;
     let result = unsafe {
@@ -1454,9 +1307,6 @@ async fn spawn_unix_child(
     ctx: &Arc<ExecutionContext>,
     handle: &str,
     sandbox_spec: Option<crate::security::sandbox::SandboxLaunchSpec>,
-    // The shutdown token is observed only by the sandboxed interactive child,
-    // which exists on Linux alone. The parameter is cfg-split rather than
-    // suppressed so the non-Linux build carries no dead binding.
     #[cfg(target_os = "linux")] shutdown: &CancellationToken,
     #[cfg(not(target_os = "linux"))] _shutdown: &CancellationToken,
     slave_fd: OwnedFd,
@@ -1471,18 +1321,14 @@ async fn spawn_unix_child(
         )
     })?;
 
-    // Canonical sanitized environment, reused rather than duplicated. Denied
-    // command-bearing variables stay denied; caller overrides cannot
-    // reintroduce them. Values are never logged.
+    // Reuse canonical sanitization; denied variables stay denied and values are never logged.
     let mut policy = crate::managed_process::EnvironmentPolicy::sanitized();
     for (name, value) in &spec.env_overrides {
-        // Skip NUL-bearing names defensively; validated above, but the child
-        // boundary must fail closed even if validation evolves.
+        // Reject NUL-bearing names at the child boundary as defense in depth.
         if name.as_bytes().contains(&0) || value.as_bytes().contains(&0) {
             continue;
         }
-        // Loader-injection hardening (see PTY_HARD_DENIED_ENV_VARS): never
-        // set these, even when explicitly requested.
+        // Loader-injection variables remain denied even when requested.
         if PTY_HARD_DENIED_ENV_VARS
             .iter()
             .any(|denied| name.as_bytes() == denied.as_bytes())
@@ -1541,9 +1387,7 @@ async fn spawn_unix_child(
                 if libc::setsid() == -1 {
                     return Err(io::Error::last_os_error());
                 }
-                // Attach the slave as the controlling terminal of the new
-                // session so job control, SIGWINCH, and line discipline behave
-                // like a real terminal.
+                // Attach the controlling terminal for normal job-control and signal behavior.
                 let result = libc::ioctl(0, libc::TIOCSCTTY as libc::c_ulong, 0);
                 if result == -1 {
                     return Err(io::Error::last_os_error());
@@ -1590,7 +1434,6 @@ async fn spawn_unix_child(
         command.spawn()?
     };
     let pid = child.id();
-    // Log only shapes, never environment content.
     tracing::info!(
         workspace_id = %ctx.workspace_id,
         child_pid = ?pid,
@@ -1627,10 +1470,8 @@ fn apply_winsize(
     if result == -1 {
         return Err(io::Error::last_os_error());
     }
-    // Forward SIGWINCH so full-screen programs reflow promptly.
     if let Some(pid) = child_pid {
         unsafe {
-            // Best effort: a vanished group is not a resize failure.
             libc::kill(-(pid as libc::pid_t), libc::SIGWINCH);
         }
     }
@@ -1643,9 +1484,7 @@ fn signal_process_group(child_pid: Option<u32>, signal: libc::c_int) {
     let Some(pid) = child_pid else {
         return;
     };
-    // The child is a session leader (setsid in pre_exec), so negative-PID
-    // signaling reaches the whole interactive process group, including
-    // backgrounded descendants like `sleep 60 &`.
+    // Signal the child process group so backgrounded descendants also terminate.
     unsafe {
         libc::kill(-(pid as libc::pid_t), signal);
     }
@@ -1691,7 +1530,6 @@ mod tests {
         assert_eq!(read.bytes, b"world!");
         assert!(!read.gap);
 
-        // Overflow drops the oldest bytes and reports the gap.
         ring.push(b"0123456789ABCDEF");
         assert_eq!(ring.next_seq(), 28);
         assert_eq!(ring.retained_bytes(), 16);
@@ -1701,7 +1539,6 @@ mod tests {
         assert_eq!(read.bytes.len(), 16);
         assert_eq!(read.next_seq, 28);
 
-        // A single write larger than the cap keeps only its tail.
         ring.push(&[b'x'; MAX_SCROLLBACK_BYTES]);
         assert_eq!(
             ring.retained_bytes(),
@@ -1865,7 +1702,6 @@ mod tests {
     async fn scheduler_contention_spawns_nothing_without_a_permit() {
         let dir = tempfile::tempdir().expect("workspace");
         let ctx = test_context(dir.path()).await;
-        // One process slot: the first session exhausts admission.
         let service = InteractiveProcessService::new(test_admission(1));
         let first = service
             .spawn(&ctx, SpawnSpec::new(vec![OsString::from("cat")]))

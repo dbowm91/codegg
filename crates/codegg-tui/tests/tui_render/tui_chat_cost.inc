@@ -231,8 +231,7 @@ fn buffer_text(buffer: &Buffer) -> String {
 
 // ── The docked panel: one build per content change ───────────────────────
 
-/// The property the milestone exists for: a draw that applied nothing wraps
-/// nothing.
+/// A no-op draw performs no wrapping.
 #[test]
 fn a_chat_panel_frame_that_changed_nothing_rebuilds_and_wraps_nothing() {
     let mut app = test_app();
@@ -382,10 +381,7 @@ fn a_cursor_move_rebuilds_the_panel_rows() {
     );
 }
 
-/// A redaction that arrives while the panel is open reaches the **next
-/// frame**: the reducer moves its sequence, so the cache cannot serve the
-/// pre-redaction body. This is the milestone's security property at the
-/// frame, not just at the key.
+/// The next panel frame must observe the redacted body after the reducer advances its sequence.
 #[test]
 fn a_redaction_reaches_the_next_frame() {
     let mut app = test_app();
@@ -723,8 +719,7 @@ fn open_review(app: &mut App, patch: &str) {
     );
 }
 
-/// A review frame copies no hunks — at a small patch and at the 512 KiB
-/// bound, which used to be cloned whole on every frame.
+/// A review frame copies no patch hunks, including at the 512 KiB bound.
 #[test]
 fn a_review_frame_copies_no_hunks() {
     let at_bound = patch_of(256, 230);

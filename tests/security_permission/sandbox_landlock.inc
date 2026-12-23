@@ -429,10 +429,8 @@ fn the_default_grant_set_denies_another_processes_proc_entry() {
 /// The narrowing is sufficient for the toolchain, and its `/proc` entries are
 /// load-bearing rather than decorative.
 ///
-/// This is the committed matrix the plan asked for, reduced from three arms to
-/// two: `/var/run` is no longer granted at all, so the "without `/var/run`" arm
-/// has nothing left to remove — its only surviving entries are the resolver
-/// files, and they are conditional on the distribution's layout.
+/// The committed matrix has two grant sets: `/var/run` is excluded, and
+/// resolver entries are included only when required by the distribution layout.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_narrowed_grant_set_runs_the_toolchain_and_its_proc_entries_are_load_bearing() {
@@ -483,10 +481,8 @@ fn the_narrowed_grant_set_runs_the_toolchain_and_its_proc_entries_are_load_beari
 
 /// A green qualification lane implies a Landlock ABI 6 runner.
 ///
-/// The two failure modes used to be indistinguishable from a green run: a
-/// runner without a backend *skipped* the fixtures, and a pre-6.12 kernel
-/// *failed* the ABI-6 assertions. With the marker set the first becomes a
-/// failure too, and this test names the ABI the run actually obtained.
+/// A green qualification lane requires Landlock ABI 6. The marker makes a
+/// missing backend fail instead of skip, and this test reports the acquired ABI.
 ///
 /// The marker itself is asserted on every host, so a typo in `ci.yml` cannot
 /// silently disable the lane and leave this test green for the wrong reason.

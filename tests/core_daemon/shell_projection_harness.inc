@@ -1,6 +1,6 @@
 //! Shell output projection evaluation harness.
 //!
-//! Phase 9: Regression corpus and evaluation for projection quality.
+//! Test corpus measuring projection quality through token reduction and correctness preservation.
 //! Measures token reduction and correctness preservation across projectors.
 
 use std::path::{Path, PathBuf};

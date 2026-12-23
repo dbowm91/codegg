@@ -835,8 +835,8 @@ impl RuntimePreference {
     /// preference is present. Scoped independently of
     /// [`Self::has_model_preference`]: writing the ordinary session
     /// preference never sets this, and writing the Task preference never
-    /// sets the ordinary one. A remembered Task model that no longer
-    /// exists falls back to the normal current/default selection before
+    /// sets the ordinary one. An unavailable remembered Task model falls back
+    /// to the normal current/default selection before
     /// creation (with a visible notice); an already-created WorkOrder
     /// never silently changes model.
     pub fn has_task_model_preference(&self) -> bool {
@@ -1600,7 +1600,7 @@ impl RuntimePreferenceStore {
     /// The reasoning-selection write's compare-and-swap.
     ///
     /// `Ok(true)` means the row was written. `Ok(false)` means the row's
-    /// revision was no longer `observed_revision` when the statement
+    /// revision did not equal `observed_revision` when the statement
     /// landed, so the statement's `DO UPDATE` was skipped and **nothing
     /// was written**.
     async fn upsert_reasoning_selection(
@@ -1717,7 +1717,7 @@ impl RuntimePreferenceRow {
 
 /// The durable value is the protocol's own serialized shape, so there is
 /// no second vocabulary to keep in sync. A value that does not decode —
-/// or that no longer passes the shape check — is **not authority**: it
+/// or that fails the shape check — is **not authority**: it
 /// degrades to "no explicit selection" rather than failing the read.
 fn decode_reasoning_selection(value: Option<String>) -> Option<ReasoningOverride> {
     let raw = value?;
@@ -2724,10 +2724,8 @@ mod tests {
 
     /// The model and the thinking level are one preference write.
     ///
-    /// The regression this pins is the user's own two writes conflicting:
-    /// the model write bumped the row revision and the reasoning write then
-    /// compared its cached expected revision against the new one
-    /// ("expected 180, current 183"). One call, one bump, both dimensions.
+    /// One preference write persists both dimensions with a single revision
+    /// bump.
     #[tokio::test(flavor = "current_thread")]
     async fn model_and_reasoning_are_written_in_one_revision_bump() {
         let store = RuntimePreferenceStore::new(temp_pool().await);

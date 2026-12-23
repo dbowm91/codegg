@@ -84,30 +84,21 @@ impl SubAgentReport {
     }
 }
 
-/// The provenance of a delegated run's attempt.
-///
-/// A durable delegated run reaches a provider entry only as the run's
-/// original attempt or as a claimed continuation of a terminal failure. The
-/// provenance is resolved from the run's attempt record, so a dispatch that
-/// carries neither cannot be told apart from an authorized attempt.
+/// The provenance of a delegated run's attempt: original attempt or claimed
+/// continuation, resolved from the run's attempt record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DelegatedAttemptProvenance {
-    /// The run's first attempt.
     Original,
-    /// A claimed continuation: a new attempt of the same run, seeded from the
-    /// run's recorded transcript.
+    /// A claimed continuation: a new attempt seeded from the run's recorded transcript.
     Continuation,
 }
 
 #[derive(Debug, Clone)]
 pub struct SubAgentRequest {
     pub task_id: u64,
-    /// Stable identity for this dispatch generation, independent of the
-    /// legacy numeric task id and durable AgentRun identity.
+    /// Stable identity for this dispatch generation, separate from legacy task id and run id.
     pub child_instance_id: String,
-    /// Immutable parent-turn lineage when this dispatch has a controlling turn.
     pub originating_turn_id: Option<String>,
-    /// Durable identity of the run being executed, when scheduler-owned.
     pub run_id: Option<codegg_core::identity::AgentRunId>,
     pub prompt: String,
     pub agent: String,
@@ -118,63 +109,34 @@ pub struct SubAgentRequest {
     pub description: String,
     pub depth: usize,
     pub max_tool_calls: Option<usize>,
-    /// Durable per-attempt wall-clock budget. The configured child ceiling
-    /// still wins when it is smaller.
+    /// Durable per-attempt wall-clock budget; the configured child ceiling still wins when smaller.
     pub max_wall_clock_secs: Option<u64>,
     pub parent_model: Option<String>,
     pub workspace_root: Option<PathBuf>,
-    /// Remote execution binding when this child descends from a remote
-    /// workspace turn. A remote child carries no local workspace root and
-    /// builds a remote proxy tool registry; it never falls back to local.
+    /// Remote execution binding for a child of a remote turn; never falls back to local.
     pub remote_execution:
         Option<std::sync::Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
-    /// Relative directory captured from the parent turn. It is resolved
-    /// beneath this child's workspace root, including an isolated checkout.
+    /// Relative directory from the parent turn, resolved beneath this child's workspace root.
     pub default_working_directory: Option<PathBuf>,
-    /// The daemon-owned workspace identity this child runs under.
-    ///
-    /// A tool call is authorized against a workspace identity and a path
-    /// policy; a child that carries neither has every tool refused with
-    /// "verified tool authority is missing workspace identity". The
-    /// scheduler binds the workspace the job was admitted for, so the child
-    /// inherits it rather than inventing one.
+    /// The daemon-owned workspace identity this child runs under; the scheduler binds it so
+    /// the child inherits workspace authority rather than inventing one.
     pub workspace_id: Option<codegg_core::workspace::WorkspaceId>,
-    /// Shared with the owning turn when the child runs in the same workspace.
     pub workspace_locks: Option<Arc<codegg_core::workspace_services::WorkspaceLockTable>>,
-    /// Parent turn sandbox ceiling (`None` = older default
-    /// `WorkspaceWrite`). The child effective profile is narrowed against
-    /// this and can never broaden it.
+    /// Parent sandbox ceiling (`None` = `WorkspaceWrite`); the child never broadens it.
     pub parent_sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// Explicitly requested child profile (`None` = inherit parent).
-    /// A request for `FullHost` under a constrained parent fails closed.
+    /// Explicitly requested child profile; `FullHost` under a constrained parent fails closed.
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// Dispatching turn's approval mode; `None` preserves the Interactive default.
+    /// Dispatching turn's approval mode; `None` preserves Interactive.
     pub parent_approval_mode: Option<codegg_core::approval::ApprovalMode>,
-    /// The parent's process admission policy.
-    ///
-    /// A nested subagent **inherits the narrow profile**: it can never be
-    /// handed a wider authority than the execution that delegated to it.
-    /// The child builds its own scope over its own workspace root, but the
-    /// authority it consults is the same one.
+    /// The parent's process admission policy: a nested subagent inherits the narrow
+    /// profile and can never be handed wider authority than the delegating execution.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
-    /// The writer fence for this child's checkout.
-    ///
-    /// The daemon resolves it from the child's own durable run record, so a
-    /// child placed on a shared checkout takes that checkout's writer permit
-    /// while a child on an isolated checkout keeps the containment-only
-    /// profile it always had. When it is absent the child falls back to
-    /// containment over its workspace root.
+    /// The writer fence for this child's checkout, resolved from its own durable run record;
+    /// absent means containment-only over its workspace root.
     pub writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
-    /// The dispatching turn's transport-bound actor,
-    /// carried so the child's own writes are attributed to it.
-    ///
-    /// A delegated child has no daemon-owned turn of its own, so it cannot
-    /// resolve an actor from a turn-scope attribution. The dispatch site
-    /// carries the dispatching turn's already-admitted attribution in
-    /// instead. `None` means the dispatching turn bound no actor — an
-    /// in-process run, or a turn that was never admitted through the
-    /// daemon — and the child's write then stays unattributed, which the
-    /// shared-checkout fence refuses on a daemon with a team policy.
+    /// The dispatching turn's transport-bound actor for attributing the child's writes.
+    /// A delegated child has no turn of its own; `None` leaves writes unattributed, which
+    /// the shared-checkout fence refuses on a team-policy daemon.
     pub execution_audit: Option<codegg_core::audit_instrumentation::TrustedExecutionAuditContext>,
 }
 
@@ -247,9 +209,7 @@ where
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(error),
         Err(_) => {
-            // Ask the child loop to stop its current provider/tool work before
-            // dropping its future. Tool execution receives the same watch
-            // signal, so scheduler-backed work can observe cancellation too.
+            // Ask the child loop to stop its current work before dropping its future; tools see the same watch.
             let _ = cancellation.send(true);
             let _ = tokio::time::timeout(SUBAGENT_TIMEOUT_CANCELLATION_GRACE, &mut execution).await;
             Err(Box::new(codegg_core::error::AppError::Tool(
@@ -362,8 +322,7 @@ mod child_approval_mode_tests {
     }
 }
 
-/// Stable, typed compatibility lineage for the pre-durable AgentRun path.
-/// These identifiers are deliberately separate from display/session IDs.
+/// Stable, typed compatibility lineage for the pre-durable AgentRun path, separate from display/session ids.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AgentLineageId(pub String);
 
@@ -404,8 +363,7 @@ pub struct SubAgentResult {
     pub validation: Vec<codegg_core::run_result::ValidationEvidence>,
     pub artifacts: Vec<codegg_core::run_result::AgentRunArtifact>,
     pub peer_fenced_response_aborted: bool,
-    /// The classified failure class, when the run failed with a recognised
-    /// one. It is what the continuability decision is made against.
+    /// Classified failure class, when recognised; the continuability decision is made against it.
     pub failure_class: Option<String>,
 }
 
@@ -585,25 +543,11 @@ pub struct SubAgentPool {
     durable_run_control: Arc<TokioMutex<Option<Arc<crate::agent::run_control::RunControlService>>>>,
     durable_run_groups:
         Arc<TokioMutex<Option<Arc<codegg_core::agent_run_group::AgentRunGroupService>>>>,
-    /// Active-scoped display names for delegated runs.
-    ///
-    /// Shared across every clone of the pool so a name is unique
-    /// among *all* live subagents, not merely among those one worker
-    /// happens to own. Held on the pool because the pool is the one
-    /// thing both the spawn site and the completion paths can reach.
+    /// Active-scoped display names for delegated runs, shared across pool clones so names
+    /// are unique among all live subagents.
     name_registry: Arc<crate::agent::subagent_names::SubagentNameRegistry>,
-    /// The post-commit publisher a delegated child uses to announce
-    /// that its run's committed transcript advanced.
-    ///
-    /// It is installed **after** the pool is built, by the daemon that owns
-    /// it: the publisher reaches the daemon's event log, which does not
-    /// exist when the pool is constructed. A pool with no publisher
-    /// installed records transcripts exactly as it did before, and the
-    /// durable store stays the only truth.
-    ///
-    /// Holding it on the pool is what makes the injection explicit: the
-    /// child obtains the publisher from the runtime it was dispatched
-    /// through, not from a process-wide registry.
+    /// Post-commit publisher installed by the owning daemon after pool construction;
+    /// records transcript advancement without a process-wide registry.
     transcript_publisher:
         Arc<Mutex<Option<Arc<dyn crate::agent::transcript_publisher::TranscriptAdvancePublisher>>>>,
 }
@@ -812,12 +756,8 @@ impl SubAgentPool {
                         let handle = tokio::spawn(async move {
                             let _lease = lease;
 
-                            // Wait for semaphore permit, but also check for cancellation
                             let permit = if scheduled {
-                                // Scheduler admission already owns the machine
-                                // capacity for this execution. Waiting on the
-                                // pool semaphore here would create a second
-                                // daemon capacity queue.
+                                // Scheduler admission already owns machine capacity; waiting on the pool semaphore would double-queue.
                                 None
                             } else { Some(tokio::select! {
                                 biased;
@@ -925,18 +865,9 @@ impl SubAgentPool {
         self.admission.active_count()
     }
 
-    /// Resolve the isolation policy from effective capability inputs before
-    /// the child loop is constructed. Unknown/custom agents are conservative:
-    /// an undeclared mutating tool is still potentially mutating and therefore
-    /// requires a managed worktree.
-    ///
-    /// Every tool in this list must be one an agent can actually mutate
-    /// through. A read-only agent has to deny *all* of them or it is
-    /// classified as mutating: `git` was the gap that made `explore`, `plan`,
-    /// and `research` demand isolation even though they deny every other
-    /// mutating tool, and `lsp_preview_apply` mutates the buffer but was not
-    /// listed at all. Keep this list and the `[agent.permissions]` blocks in
-    /// `assets/agents/` in agreement.
+    /// Resolve isolation policy from effective capability inputs before the child loop
+    /// exists. Unknown/custom agents are conservative; keep this list and the
+    /// `[agent.permissions]` blocks in `assets/agents/` in agreement.
     pub fn requires_isolation(&self, agent_name: &str, denied_tools: &[String]) -> bool {
         let Some(agent) = self.agents.iter().find(|agent| agent.name == agent_name) else {
             return true;
@@ -954,19 +885,12 @@ impl SubAgentPool {
         ]
         .into_iter()
         .any(|tool| {
-            // `git_read_only` is inspection, not mutation: an agent that may
-            // only run read-only git commands has not been granted the ability
-            // to change the repository, so it must not be pushed back into
-            // isolation for merely reading one. Without this the declaration
-            // would reintroduce the very bug that made `explore` demand a
-            // worktree — the same failure mode `git = "deny"` was added to fix.
+            // `git_read_only` is inspection, not mutation: an agent limited to read-only git does
+            // not gain repository write authority and must not be pushed into isolation.
             if tool == "git" && agent.git_read_only {
                 return false;
             }
-            // A `verify` agent's `bash` is bounded by the read-only command
-            // classifier and it holds no writer, so it cannot change the checkout --
-            // the same reasoning as the `git_read_only` exemption above, one level up.
-            // `terminal` stays in scope: no classifier bounds it.
+            // A `verify` agent's bash is bounded by the read-only classifier and holds no writer, like `git_read_only`.
             if tool == "bash" && agent.capability == crate::agent::AgentCapability::Verify {
                 return false;
             }
@@ -982,9 +906,7 @@ impl SubAgentPool {
         self.task_store.clone()
     }
 
-    /// Install the daemon-owned delegation boundary after scheduler
-    /// construction. Standalone pools leave this unset and retain their
-    /// explicit compatibility behavior.
+    /// Install the daemon-owned delegation boundary after scheduler construction; standalone pools leave it unset.
     pub fn configure_durable_delegation(
         &self,
         submission: Arc<crate::scheduler::JobSubmissionService>,
@@ -1006,12 +928,7 @@ impl SubAgentPool {
         }
     }
 
-    /// Install the post-commit publisher a delegated child uses to announce
-    /// that its run's committed transcript advanced.
-    ///
-    /// The daemon that owns this pool installs it once the daemon's event
-    /// log exists. A pool with no publisher installed records transcripts
-    /// exactly as it does with no publisher installed.
+    /// Install the post-commit publisher after the daemon's event log exists; absent means no signalling.
     pub fn set_transcript_publisher(
         &self,
         publisher: Arc<dyn crate::agent::transcript_publisher::TranscriptAdvancePublisher>,
@@ -1023,7 +940,6 @@ impl SubAgentPool {
         *slot = Some(publisher);
     }
 
-    /// The installed post-commit publisher, when the pool has one.
     pub fn transcript_publisher(
         &self,
     ) -> Option<Arc<dyn crate::agent::transcript_publisher::TranscriptAdvancePublisher>> {
@@ -1047,14 +963,12 @@ impl SubAgentPool {
         tracing::info!("SubAgentPool initiating shutdown");
         self.cancel_token.cancel();
 
-        // Wait briefly for cooperative cancellation to finish
         let mut attempts = 0;
         while self.admission.active_count() > 0 && attempts < 10 {
             tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
             attempts += 1;
         }
 
-        // Abort only as a fallback if tasks haven't completed
         let mut active_handles = self.active_handles.lock().await;
         let remaining_count = active_handles.len();
         if remaining_count > 0 {
@@ -1068,7 +982,6 @@ impl SubAgentPool {
         }
         drop(active_handles);
 
-        // Wait for worker loop to finish
         let workers = std::mem::take(&mut *self.workers.lock().await);
         for handle in workers {
             if let Err(error) = handle.await {
@@ -1076,7 +989,6 @@ impl SubAgentPool {
             }
         }
 
-        // Wait for aborted tasks to complete (active_count to reach 0)
         let mut attempts = 0;
         while self.admission.active_count() > 0 && attempts < 10 {
             tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
@@ -1115,8 +1027,7 @@ impl Clone for SubAgentPool {
             durable_agent_runs: Arc::clone(&self.durable_agent_runs),
             durable_run_control: Arc::clone(&self.durable_run_control),
             durable_run_groups: Arc::clone(&self.durable_run_groups),
-            // Shared, not re-created: a fresh registry per clone would let
-            // two workers hand out the same name simultaneously.
+            // Shared, not re-created: a fresh registry per clone could duplicate names.
             name_registry: Arc::clone(&self.name_registry),
             transcript_publisher: Arc::clone(&self.transcript_publisher),
         }
@@ -1147,15 +1058,8 @@ impl SubAgentSpawner {
                         .await
                         .set_result(task_id, display_result)
                         .await;
-                } else if result.result == "Task cancelled" {
-                    // Cancelled during shutdown - set Interrupted status
-                    task_store
-                        .lock()
-                        .await
-                        .set_interrupted(task_id, result.result.clone())
-                        .await;
-                } else if result.result == "pool shutting down" {
-                    // Pool shutting down before task started
+                } else if result.result == "Task cancelled" || result.result == "pool shutting down"
+                {
                     task_store
                         .lock()
                         .await
@@ -1341,17 +1245,13 @@ impl SubAgentSpawner {
         Ok(())
     }
 
-    /// Enqueue a request and wait for the worker result. Scheduler-owned
-    /// callers use this form so their durable attempt and admission permit
-    /// remain active until the subagent actually finishes.
+    /// Enqueue and wait for the worker result while durable attempt and admission permit remain active.
     pub async fn send_and_wait(&self, request: SubAgentRequest) -> Result<SubAgentResult, String> {
         self.send_and_wait_with_mode(request, CancellationToken::new(), false)
             .await
     }
 
-    /// Scheduler-owned execution path. Semantic descendant limits remain
-    /// enforced by the pool, while machine-capacity admission is owned by
-    /// the scheduler and therefore does not acquire the pool semaphore.
+    /// Scheduler-owned path: pool enforces descendant limits; scheduler owns capacity admission.
     pub async fn send_and_wait_scheduled(
         &self,
         request: SubAgentRequest,
@@ -1361,9 +1261,7 @@ impl SubAgentSpawner {
             .await
     }
 
-    /// Enqueue an ordinary pool child and cancel its worker when the owning
-    /// specialized coordinator is cancelled. These evidence children remain
-    /// subject to the pool semaphore and descendant limits.
+    /// Enqueue an ordinary pool child, cancelling its worker when the owning coordinator cancels.
     pub async fn send_and_wait_cancellable(
         &self,
         request: SubAgentRequest,
@@ -1423,8 +1321,7 @@ impl SubAgentSpawner {
     }
 }
 
-/// The delegated transcript store for one run. The transcript is keyed by the
-/// durable `AgentRunId`, so the legacy, non-durable delegated path has none.
+/// Delegated transcript store for one run, keyed by durable `AgentRunId`; legacy path has none.
 fn delegated_transcript_store(
     pool: Option<&SqlitePool>,
     run_id: Option<&codegg_core::identity::AgentRunId>,
@@ -1435,8 +1332,7 @@ fn delegated_transcript_store(
     }
 }
 
-/// Append one row to the delegated transcript. A write failure never fails
-/// the delegated work: the run still completes and records its result.
+/// Append one row; a write failure never fails the delegated work.
 async fn capture_transcript(
     store: Option<&Arc<dyn AgentRunTranscriptStore>>,
     run_id: Option<&codegg_core::identity::AgentRunId>,
@@ -1468,12 +1364,7 @@ fn delegated_attempt_store(
     })
 }
 
-/// The provenance of a delegated run's attempt, read from the run's attempt
-/// record.
-///
-/// A durable delegated run reaches a provider entry only as the run's original
-/// attempt or as a claimed continuation. The attempt record is where that is
-/// decided, so a run with no attempt record has no authorized attempt.
+/// Provenance of a delegated run's attempt, read from the run's attempt record.
 async fn delegated_attempt_provenance(
     store: Option<&Arc<dyn codegg_core::agent_run_attempt::AgentRunAttemptStore>>,
     run_id: Option<&codegg_core::identity::AgentRunId>,
@@ -1502,13 +1393,8 @@ async fn delegated_attempt_provenance(
     }))
 }
 
-/// Read back the recorded transcript and re-verify its redaction.
-///
-/// The seeded context of a continuation is **exactly** what the store holds:
-/// the rows are read back from the store, never reconstructed from a live
-/// in-memory channel, and every row is re-verified with the repository's own
-/// recogniser before it may be seeded. A row that fails re-verification is
-/// refused rather than seeded.
+/// Read back the recorded transcript and re-verify its redaction; a continuation's
+/// seeded context is exactly what the store holds. A failed row is refused.
 async fn seed_delegated_context(
     store: Option<&Arc<dyn AgentRunTranscriptStore>>,
     run_id: Option<&codegg_core::identity::AgentRunId>,
@@ -1527,9 +1413,7 @@ async fn seed_delegated_context(
         .map_err(|error| format!("the delegated transcript could not be read back: {error}"))?;
     let page = match read {
         codegg_core::agent_run_transcript::AgentRunTranscriptRead::Absent => {
-            // A run with no recorded transcript has nothing to seed. A
-            // continuation must never start from nothing and present itself
-            // as a continuation.
+            // A continuation must have a recorded transcript to seed; never start from nothing.
             if provenance == Some(DelegatedAttemptProvenance::Continuation) {
                 return Err(
                     "the delegated run has no recorded transcript, so the continuation is refused"
@@ -1554,20 +1438,13 @@ async fn seed_delegated_context(
     )))
 }
 
-/// The failure class a delegated child's terminal error names.
-///
-/// The classification uses the repository's own provider taxonomy, so a
-/// provider authentication failure and a provider rate limit are told apart
-/// without a second recogniser. `None` means the failure has no recognised
-/// class, which the continuability decision treats as not continuable.
+/// The failure class a delegated child's terminal error names, using the provider taxonomy;
+/// `None` means unrecognised, treated as not continuable.
 pub fn classify_delegated_failure(
     error: &(dyn std::error::Error + 'static),
 ) -> Option<&'static str> {
     use codegg_core::error::{AppError, ToolError};
-    // The wall-clock timeout is a plain string error from the worker's own
-    // `tokio::time::timeout`, not an `AppError`, so it never reaches the
-    // taxonomy below. Name it here so the durable record carries
-    // `deadline_exceeded` instead of falling back to `"executor"`.
+    // The worker's `tokio::time::timeout` error is a plain string; name it here as `deadline_exceeded`.
     if error.to_string().contains("wall-clock timeout") {
         return Some("deadline_exceeded");
     }
@@ -1587,14 +1464,8 @@ pub fn classify_delegated_failure(
     }
 }
 
-/// The terminal text of a delegated run's provider events.
-///
-/// The boundary is the last tool interaction: everything after the final
-/// `ToolCall`/`ToolResult` is the terminal turn. Text before that boundary
-/// is pre-tool narration the transcript already records as its own context,
-/// so carrying it into the recorded result would append the stream onto the
-/// terminal message instead of replacing it. A run with no tool interaction
-/// has no boundary and keeps the whole stream.
+/// The terminal text of a delegated run's provider events: the last tool interaction
+/// is the boundary; a no-tool run keeps the whole stream.
 fn terminal_text(events: &[crate::provider::ChatEvent]) -> String {
     let mut boundary: Option<usize> = None;
     for (index, event) in events.iter().enumerate() {
@@ -1634,20 +1505,14 @@ async fn run_subagent_task_with_cancel(
     let child_instance_id = request.child_instance_id.clone();
     let session_id = request.parent_id.clone().unwrap_or_default();
 
-    // Draw the display name exactly once, here at spawn, and carry it in the
-    // event. The lease is bound to this function's stack frame, so *every*
-    // exit path below — success, each early failure return, cancellation, and
-    // a panic — releases the name back to the pool through `Drop`. No call
-    // site has to remember, which is what keeps the pool from slowly draining.
+    // Draw the display name once at spawn and carry it in the event; the lease's
+    // stack frame releases the name on every exit path, including panic.
     let name_lease = crate::agent::subagent_names::SubagentNameLease::acquire(
         Arc::clone(&subagent_pool.name_registry),
         task_id,
     );
 
-    // The descriptor is read off the lease rather than through a second,
-    // caller-keyed lookup: it is by construction the entry behind the name
-    // this subagent was actually given. A fallback name yields `None`, which
-    // is carried honestly instead of substituting some other entry's profile.
+    // Read the descriptor off the lease; a fallback name yields `None` rather than another entry's profile.
     let descriptor = name_lease.entry();
 
     GlobalEventBus::publish(AppEvent::SubagentStarted {
@@ -1658,15 +1523,10 @@ async fn run_subagent_task_with_cancel(
         agent: request.agent.clone(),
         description: request.description.clone(),
         display_name: Some(name_lease.name_owned()),
-        // Carried in the event for the same reason as the name: the projection
-        // must be a pure function of its input, so it copies these verbatim
-        // rather than re-deriving them from a name it cannot resolve.
+        // Carry name/profile verbatim so the projection stays a pure function of its input.
         profile: descriptor.map(|entry| entry.profile.to_string()),
         usefulness: descriptor.map(|entry| entry.usefulness.to_string()),
-        // The durable run id travels with the event. The TUI cannot recover it
-        // by joining `task_id`: this node's `task_id` is a daemon-local `u64`
-        // while `AgentRunSummary::task_id` is a UUID string, so that join can
-        // never match.
+        // Carry the durable run id: `task_id` is a daemon-local u64 and cannot join to the run id.
         run_id: request.run_id.as_ref().map(|id| id.to_string()),
     });
 
@@ -1745,20 +1605,8 @@ async fn run_subagent_task_with_cancel(
         }
         result = async {
             let (child_cancel_tx, child_cancel_rx) = tokio::sync::watch::channel(false);
-            // The delegated task's future is boxed, and that is a stack
-            // decision rather than a style one. This async fn is the whole
-            // agent loop, so in an **unoptimized** build its generator's poll
-            // frame is roughly 158 KB — rustc keeps a yielded local in a stack
-            // slot and copies it into the generator state. The worker's stack
-            // is 2 MiB (libtest's thread, and tokio's worker and blocking
-            // threads alike), and the delegated chain from the worker loop down
-            // to the transcript redaction is long enough that the unboxed
-            // frame tipped it over: the delegated transcript test aborted with
-            // a stack overflow.
-            //
-            // Boxing moves the state to the heap and leaves the poll frame
-            // small, so the chain fits on a stock 2 MiB thread. The task's
-            // behaviour is unchanged — a boxed future is polled identically.
+            // Box the delegated task future: the unboxed poll frame (~158 KB in debug) overflowed
+            // stock 2 MiB stacks; boxing moves state to the heap with unchanged behavior.
             let execution = Box::pin(execute_agent_task(
                 &request,
                 &session_id,
@@ -1784,7 +1632,6 @@ async fn run_subagent_task_with_cancel(
                         agent: request.agent.clone(),
                         result_summary: output.chars().take(200).collect(),
                     });
-                    // Don't update task store here - let handle_response do it
                     let mut result = if let Some(report) = report {
                         SubAgentResult::success_with_report(task_id, output, report)
                     } else {
@@ -1808,13 +1655,9 @@ async fn run_subagent_task_with_cancel(
                         agent: agent_name,
                         error: error_for_bus,
                     });
-                    // Don't update task store here - let handle_response do it
                     let failure_class =
                         classify_delegated_failure(e.as_ref()).map(str::to_string);
-                    // The failure is the last note in the transcript, and it
-                    // names the class the continuability decision reads. A
-                    // note whose failure has no recognised class says so,
-                    // rather than implying a class it does not have.
+                    // Failure note names the class the continuability decision reads, or says none was recognised.
                     let terminal_note = match failure_class.as_deref() {
                         Some(class) => format!("{error_msg} [class={class}]"),
                         None => format!("{error_msg} [class=unclassified]"),
@@ -1871,21 +1714,17 @@ async fn execute_agent_task(
         return Err("remote subagent request must not carry a local workspace root".into());
     }
 
-    // Resolved before the pool is handed to the child's loop.
     let transcript_store = delegated_transcript_store(pool.as_ref(), request.run_id.as_ref());
     let attempt_store = delegated_attempt_store(pool.as_ref());
     let transcript_run_id = request.run_id.clone();
 
-    // Phase 3: Apply safety envelope to prevent custom files from escalating
-    // permissions beyond session/config/hard policy bounds.
+    // Apply the safety envelope so custom files cannot exceed session/config/hard policy bounds.
     let session_rules = crate::permission::PermissionRuleset::default();
     let config_rules = crate::permission::config_ruleset(Some(&config));
     let mut hard_deny = vec!["todowrite".to_string(), "todoread".to_string()];
     let safe_without_commit =
         agent.apply_safety_envelope(&session_rules, &config_rules, &hard_deny);
-    // A child may only commit after the scheduler has given it an owned
-    // worktree. Pushes, history rewrites, and destructive cleanup remain
-    // independently denied by the child tool surface and Git policy.
+    // A child may commit only after the scheduler grants an owned worktree; other git mutations stay denied.
     if request.workspace_root.is_none() || !has_explicit_git_write(&safe_without_commit) {
         hard_deny.push("commit".to_string());
     }
@@ -1967,25 +1806,13 @@ async fn execute_agent_task(
         None
     };
 
-    // Provider identity is resolved exactly as the parent turn resolves it
-    // (`turn_runtime.rs`): one helper owns the runtime `<provider>/<model>`
-    // grammar, and the provider half is a registry id while the model half is
-    // the bare id the provider's wire profile actually knows.
-    //
-    // Two separate mistakes lived here. Splitting the string by hand made a
-    // bare model id (`gpt-4o`) look like a provider name, and the `openai`
-    // fallback below reinstated exactly the default `runtime_model_provider_
-    // segment` exists to forbid — "an empty segment is simply unknown".
-    // Passing the *prefixed* string on as the request model was the other:
-    // `opencode_go` matches its wire mapping by exact model id, so a child
-    // asking for `opencode_go/longcat-2.5-preview-free` failed closed with
-    // "has no reviewed wire mapping" while the parent, sending the bare id
-    // through the very same connection, succeeded.
+    // Resolve provider identity exactly as the parent turn does (`turn_runtime.rs`): one
+    // `<provider>/<model>` grammar, registry-id provider, and the bare model id the
+    // provider's wire profile matches.
     let provider_name =
         crate::core::session_selection::runtime_model_provider_segment(&profile.resolved_model)
             .to_string();
-    // The segment names an instance (KIND or KIND:NAME); the builtin behind it
-    // is keyed by the kind.
+    // The segment names an instance (KIND or KIND:NAME); the builtin is keyed by the kind.
     let provider_kind =
         codegg_core::session::qualified_model::kind_of_segment(&provider_name).to_string();
     let model_name = match profile.resolved_model.split_once('/') {
@@ -2000,11 +1827,8 @@ async fn execute_agent_task(
         .into());
     }
 
-    // A delegated run is the parent turn's own continuation, so it authenticates
-    // with the parent session's durable connection rather than the ambient
-    // registry. The ambient registry is built once with no connection authority,
-    // which is why a provider holding several stored accounts resolves as
-    // permanently ambiguous there and no subagent could ever run on one.
+    // A delegated run authenticates with the parent session's durable connection, not the
+    // ambient registry (which has no connection authority).
     let credential_locator = match pool.as_ref() {
         Some(pool) => {
             crate::core::session_selection::session_connection_credential_locator(
@@ -2032,34 +1856,21 @@ async fn execute_agent_task(
             "delegated run credential resolution failed"
         );
     }
-    // Prefer the connection-scoped registry; keep the ambient registry as a
-    // fallback so a provider this path does not build (a plugin-registered one,
-    // say) still behaves exactly as it did before.
+    // Prefer the connection-scoped registry; fall back to ambient for other providers.
     let provider = turn_registry
         .get(&provider_name)
         .or_else(|| provider_registry.get(&provider_name))
         .ok_or_else(|| format!("Provider '{}' not found", provider_name))?
         .clone_box();
 
-    // Bootstraps the search backend (eggsearch by default) before the
-    // agent loop starts, returning an explicit runtime context.
-    // The bootstrap is idempotent: if the parent process has already
-    // populated the shared daemon `McpService`, this reuses the
-    // existing service without spawning a new eggsearch connection. If
-    // the backend is `disabled`, the context carries no service and
-    // the loop runs without MCP tools. Wrappers below receive this
-    // context explicitly and never consult process-global slots.
+    // Bootstrap search (eggsearch by default) before the loop; idempotent, reuses the
+    // daemon's McpService, and passes the context explicitly with no global lookup.
     let (search_runtime, _report) =
         crate::search_backend::bootstrap::bootstrap_search_runtime(&config).await;
 
-    // Child sandbox ceiling is the intersection/no-broader-than
-    // parent plus child worktree ownership. `None` parent means the
-    // older default (WorkspaceWrite, never FullHost). A requested
-    // FullHost under a constrained parent fails closed here, before any
-    // child loop or tool registry exists. The child's writable sandbox
-    // root is its own workspace_root: for isolated worktree children that
-    // is the leased worktree, for shared read-only children it is the
-    // inherited parent root.
+    // Child sandbox ceiling: no broader than parent plus child worktree ownership.
+    // `None` parent means `WorkspaceWrite`; a requested `FullHost` under a constrained
+    // parent fails closed before any child loop or tool registry exists.
     let effective_child_approval_mode =
         resolve_child_approval_mode(request.parent_approval_mode.unwrap_or_default(), None);
     let parent_profile = request
@@ -2069,8 +1880,7 @@ async fn execute_agent_task(
     let mut effective_child =
         codegg_core::approval::resolve_child_sandbox(parent_profile, requested_child)
             .map_err(|e| format!("child sandbox exceeds parent ceiling: {e}"))?;
-    // Read-only child agents are narrowed to ReadOnly (always ≤ parent
-    // except when parent is already ReadOnly, where it is equal).
+    // Read-only child agents are narrowed to `ReadOnly`.
     let existing_worktree_read_only = request
         .denied_tools
         .iter()
@@ -2123,14 +1933,8 @@ async fn execute_agent_task(
     } else {
         None
     };
-    // Receive or refuse: the service a turn hands its tools is the daemon's, or
-    // a containment-scoped one this turn owns. Building one here would start
-    // language servers from a child turn with no admission, no live-process
-    // budget and no contained profile, which is exactly the fallback
-    // `scripts/check_lsp_service_identity.py` rejects. `create_m004_lsp_service_scope`
-    // answers `Some` only under filesystem containment, so an unconstrained
-    // profile gets `None` here and the LSP tools report themselves unavailable
-    // instead of running unadmitted.
+    // Receive the daemon's service or a containment-scoped turn-owned one; never build
+    // one here, which would start language servers without admission or containment.
     let lsp_service = if is_remote {
         None
     } else {
@@ -2164,18 +1968,14 @@ async fn execute_agent_task(
                 .as_ref()
                 .map(|_| crate::tool::git::ChildGitPolicy::LocalCommitOnly)
         },
-        // Read-only git is a grant to *inspect*, and only to the agent that
-        // asked for it. The tool re-checks per invocation, because `git` is one
-        // tool covering both `branch` and `branch -d`.
+        // Read-only git is inspection only and re-checked per invocation (`git` covers both branch and branch -d).
         git_read_only: safe_agent.git_read_only.then(|| agent.name.clone()),
         tool_backends: crate::tool::ToolBackendConfig::from_config(&config),
         lsp_cache_config: crate::tool::convert_lsp_cache_config(&config.lsp_semantic_cache),
         search_runtime: Some(search_runtime.clone()),
         sandbox_profile: Some(effective_child),
         lsp_service: lsp_service.clone(),
-        // A nested subagent inherits the parent's
-        // process admission policy. The child can never be handed a wider
-        // profile than the execution that delegated to it.
+        // A nested subagent inherits the parent's process admission policy, never wider.
         process_admission: if is_remote {
             None
         } else {
@@ -2183,12 +1983,8 @@ async fn execute_agent_task(
         },
         ..Default::default()
     });
-    // Subagents must NEVER have access to in-flight planning tools
-    // (todowrite/todoread), long-horizon goal tools (goal_get,
-    // goal_update_progress, goal_request_completion — not in
-    // `with_defaults()` so already absent), or plan-mode control
-    // (plan_enter, plan_exit). The parent's planning is the source of
-    // truth; the subagent does the work.
+    // Subagents get no in-flight planning tools (todowrite/todoread), goal tools, or
+    // plan-mode control; the parent's planning is the source of truth.
     let subagent_blocked_tools: Vec<String> = vec![
         "todowrite".to_string(),
         "todoread".to_string(),
@@ -2219,9 +2015,7 @@ async fn execute_agent_task(
         })?;
     }
 
-    // Nested delegation is opt-in at the resolved agent definition. The
-    // shared pool is installed only when the target has an explicit `task`
-    // permission and the request did not inherit a task denial.
+    // Nested delegation is opt-in at the resolved agent definition (explicit `task` permission).
     let can_delegate = agent
         .permissions
         .get("task")
@@ -2230,8 +2024,7 @@ async fn execute_agent_task(
         && !request.denied_tools.iter().any(|tool| tool == "task")
         && config.subagent.as_ref().and_then(|s| s.enabled) != Some(false);
     if can_delegate {
-        // Acquire the four option slots concurrently rather than in
-        // sequence; each is uncontended and the clones are cheap Arcs.
+        // Acquire the four option slots concurrently; each is uncontended.
         let (durable_submission, durable_agent_runs, durable_run_control, durable_run_groups) = tokio::join!(
             async { subagent_pool.durable_submission.lock().await.clone() },
             async { subagent_pool.durable_agent_runs.lock().await.clone() },
@@ -2342,7 +2135,6 @@ async fn execute_agent_task(
     let mut agent_authority = profile.agent.resolved_authority();
     if !request.allowed_paths.is_empty() {
         for path in &request.allowed_paths {
-            // Allow the path itself and everything under it
             agent_authority
                 .permission_ruleset
                 .path_rules
@@ -2368,7 +2160,6 @@ async fn execute_agent_task(
                     });
             }
         }
-        // Deny everything else if specific paths are allowed
         agent_authority
             .permission_ruleset
             .path_rules
@@ -2380,9 +2171,7 @@ async fn execute_agent_task(
 
     let denied: std::collections::BTreeSet<String> = request.denied_tools.iter().cloned().collect();
     let disabled = std::collections::BTreeSet::new();
-    // Resolved against the provider *and* the bare model id, exactly as the
-    // parent turn does. Passing the prefixed string here made every adapter
-    // lookup miss the profile's per-model entries.
+    // Resolve against provider and bare model id, matching the parent turn.
     let adapter = codegg_core::model_profile::resolve_adapter(Some(&provider_name), &model_name);
     let wire_to_canonical: std::collections::BTreeMap<_, _> = adapter
         .tool_aliases
@@ -2410,9 +2199,7 @@ async fn execute_agent_task(
         .with_agent_authority(agent_authority)
         .with_child_git_read_preapproval();
 
-    // The subagent loop receives the MCP handle from the explicit
-    // runtime context bootstrapped above (no second bootstrap, no
-    // global lookup at execution time).
+    // The loop receives the MCP handle from the explicit runtime context above.
     let mcp_service = search_runtime.mcp();
 
     let subagent_session_id = request
@@ -2442,22 +2229,9 @@ async fn execute_agent_task(
             .clone()
             .ok_or_else(|| "subagent execution requires an explicit workspace root".to_string())?
     };
-    // A delegated run executes inside the managed checkout the
-    // scheduler leased for it, so that checkout is the scope its native
-    // writers are contained to.
-    //
-    // When the daemon resolved a writer fence for this
-    // run, that fence is authoritative — it is the one that knows whether the
-    // checkout is shared and takes the writer permit when it is. The
-    // containment-only fence below is the fallback for a run that holds no
-    // managed checkout.
-    //
-    // That fallback is now CONDITIONAL. The
-    // containment-only fence can never take the writer permit, so using it
-    // for a run that holds a managed checkout lets a nested child write
-    // into the shared checkout while a group sibling holds the permit. A
-    // run that holds a managed checkout must therefore receive a real fence
-    // or be REFUSED — never silently downgraded.
+    // A delegated run executes in the scheduler-leased managed checkout. When a writer
+    // fence was resolved for the run it is authoritative; a containment-only fence is
+    // only a fallback for runs with no managed checkout, never substituted for one.
     let writer_fence: Option<crate::tool::writer_fence::SharedWriterFence> = if is_remote {
         None
     } else {
@@ -2498,22 +2272,11 @@ async fn execute_agent_task(
         },
     );
     agent_loop.set_usage_session_id(usage_session_id);
-    // The child's writes run on behalf of the actor
-    // that admitted the dispatching turn. The child has no turn of its own,
-    // so the dispatch site's attribution is what resolves its writer.
+    // The child's writes use the dispatching turn's actor; it has no turn of its own.
     agent_loop.set_inherited_execution_audit(request.execution_audit.clone());
-    // The delegated run's transcript is captured **while the child runs**, not
-    // after it finishes. The loop reports the model's message, an accepted
-    // tool call, and a delivered tool result at the seam each one happens, and
-    // this sink writes them to the run's durable transcript. A parent that
-    // opens the child's transcript mid-run sees what the child has already
-    // done, and a child that dies mid-turn leaves the observations it had
-    // already made.
-    // The delegated child's runtime obtains the post-commit
-    // publisher from the runtime it was dispatched through — the subagent
-    // pool the daemon owns and installed it on. There is no process-wide
-    // registry, no TUI dependency, and no lookup at write time: a pool
-    // with no publisher installed simply records without signalling.
+    // Capture the delegated transcript while the child runs, writing each model message,
+    // accepted tool call, and delivered tool result at the seam; the publisher, when
+    // installed on the pool, announces committed advances without any global registry.
     let transcript_publisher = subagent_pool.transcript_publisher();
     let transcript_capture = match (transcript_store.as_ref(), transcript_run_id.as_ref()) {
         (Some(store), Some(run_id)) => Some(Arc::new(match transcript_publisher.clone() {
@@ -2584,13 +2347,8 @@ async fn execute_agent_task(
     if let Some(locks) = request.workspace_locks.clone() {
         agent_loop.set_workspace_locks(locks);
     }
-    // A delegated child holds no workspace services lease, so it would
-    // otherwise reach the broker with no workspace identity and no path
-    // policy, and have every tool call refused with "verified tool
-    // authority is missing workspace ...". Inherit the identity the
-    // scheduler bound this job to, and install the policy for the root the
-    // executor bound this run to. When that root is the workspace's
-    // canonical root this is the same policy the parent turn holds.
+    // A delegated child holds no workspace-services lease; inherit the scheduler-bound
+    // workspace identity and path policy so tool authority is not missing.
     if let Some(workspace_id) = request.workspace_id.clone().or_else(|| {
         remote_execution
             .as_ref()
@@ -2611,13 +2369,8 @@ async fn execute_agent_task(
     agent_loop.set_sandbox_profile(effective_child);
     agent_loop.set_subagent_pool(Arc::clone(&subagent_pool));
 
-    // The durable control service feeds these existing loop channels.  The
-    // registration happens only after the loop owns the receivers, so a
-    // persisted control can never race provider transcript mutation.
-    // The child loop always observes the cancellation watch: wall-clock
-    // timeout and run-control cancellation both flip it, and tools (including
-    // remote proxies) must see the signal before their invocation is
-    // abandoned.
+    // Durable control registration happens after the loop owns the receivers; the child
+    // observes the cancellation watch so tools see timeout/control cancellation.
     agent_loop.set_cancel_receiver(child_cancel_rx.clone());
     let live_registration = if let Some(run_id) = request.run_id.clone() {
         let (steer_tx, steer_rx) = tokio::sync::mpsc::channel(32);
@@ -2688,9 +2441,7 @@ async fn execute_agent_task(
     };
     agent_loop.tighten_max_tool_calls(child_tool_limit);
 
-    // Defense in depth: even if a todo/goal tool somehow gets registered,
-    // the task state policy rejects writes. Subagents do not manage
-    // in-flight todos or long-horizon goals — that's the parent's job.
+    // Defense in depth: the task-state policy rejects todo/goal writes from subagents.
     use crate::model_profile::types::{TaskStatePolicy, TodoMode};
     agent_loop.set_task_state_policy(TaskStatePolicy {
         mode: TodoMode::Disabled,
@@ -2751,9 +2502,7 @@ async fn execute_agent_task(
     agent_loop.set_prompt_section_digests(crate::agent::prompt::section_digests(
         &compiled_prompt.blocks,
     ));
-    // Captured where the child's messages are produced, so the stored body
-    // is the text the child acted on. The system message is the child's
-    // internal channel; the prompt is the orchestrator-visible one.
+    // Capture at message production so the stored body is what the child acted on.
     capture_transcript(
         transcript_store.as_ref(),
         transcript_run_id.as_ref(),
@@ -2770,14 +2519,8 @@ async fn execute_agent_task(
         &request.prompt,
     )
     .await;
-    // The delegated run's provider entry.
-    //
-    // A durable delegated run reaches a provider entry only as the run's
-    // original attempt or as a claimed continuation, and the attempt record
-    // is where that is decided. A continuation must also carry its seeded
-    // context: the recorded transcript, read back and re-verified, so a
-    // continuation cannot smuggle an unreviewed context into a new provider
-    // request.
+    // The delegated run's provider entry requires original or claimed-continuation
+    // provenance; a continuation also carries its re-verified seeded context.
     let provenance =
         delegated_attempt_provenance(attempt_store.as_ref(), transcript_run_id.as_ref()).await?;
     let seeded_context = seed_delegated_context(
@@ -2796,10 +2539,7 @@ async fn execute_agent_task(
         content: compiled_prompt.text.into(),
     }];
 
-    // The seeded context leads the child's own turn: it is what the previous
-    // attempt recorded, read back and re-verified. It is a separate part so
-    // the child can tell the recorded conversation from the request that
-    // continues it.
+    // Seed the child's turn with the re-verified recorded context as a separate part.
     let mut user_content = Vec::new();
     if let Some(seed) = seeded_context {
         user_content.push(crate::provider::ContentPart::Text { text: seed.into() });
@@ -2811,11 +2551,7 @@ async fn execute_agent_task(
         content: user_content,
     });
 
-    // The bare model id, never the `<provider>/<model>` string. This is the value
-    // the provider's own wire profile matches against
-    // (`opencode_go::resolve` → `resolve_route`), so sending the prefixed form
-    // here is what made every delegated run on an adapted provider die with
-    // "has no reviewed wire mapping".
+    // Send the bare model id, never `<provider>/<model>`; the wire profile matches the bare id.
     let model = model_name.clone();
     let request = crate::provider::ChatRequest {
         messages,
@@ -2841,10 +2577,7 @@ async fn execute_agent_task(
     if let Some((control, run_id)) = live_registration {
         control.unregister_live(&run_id).await;
     }
-    // The transcript's own health, reported after the run on both the success
-    // and the failure path. A transcript that stopped recording is not a
-    // transcript that is complete, and the run's own outcome says nothing
-    // about that.
+    // Report transcript health after the run on both success and failure paths.
     if let Some(capture) = transcript_capture.as_ref() {
         if capture.write_failed() {
             tracing::warn!(
@@ -2861,26 +2594,16 @@ async fn execute_agent_task(
             );
         }
     }
-    // The run is over, so the advisory that was coalesced away must
-    // not be left waiting for an append that will never come. The flush
-    // publishes the run's final committed watermark.
+    // Flush the coalesced advisory so it is not left waiting for an append that will never come.
     if let (Some(publisher), Some(run_id)) =
         (transcript_publisher.as_ref(), transcript_run_id.as_ref())
     {
         publisher.flush(run_id.as_str()).await;
     }
-    // A failed run keeps the observations it had already made: they were
-    // committed while the run was executing, at the seam each one happened.
-    // The failure itself is classified and noted by the caller, so this path
-    // never depends on an event stream the failed run did not produce.
+    // A failed run keeps the observations already committed while executing.
     let events = events?;
 
-    // A14: the recorded result is the terminal message, not the accumulated
-    // stream. Text before the last tool interaction is pre-tool narration
-    // (e.g. "I'll read the file..."), and appending it to the final answer
-    // repeats content the transcript already holds as its own rows. Only a
-    // run that never touched a tool has no boundary, and then the whole
-    // stream is the terminal message.
+    // The recorded result is the terminal message after the last tool interaction, not accumulated narration.
     let mut output = terminal_text(&events);
 
     if output.is_empty() {
@@ -2891,16 +2614,8 @@ async fn execute_agent_task(
         );
     }
 
-    // The child's conversation is already recorded. The capture happened
-    // inside the run: the model's message, an accepted tool call, and a
-    // delivered tool result were written to the durable transcript at the
-    // seam each one happened, so the transcript is readable while the child
-    // is still running and stays readable when the child dies mid-turn.
-    //
-    // Nothing here reconstructs it from the event stream. The stream cannot
-    // be the source of a tool result — no adapter constructs one — and a
-    // batch reconstruction after the fact could only ever describe a child
-    // that had already finished.
+    // The transcript was recorded at the seam each message/tool event happened; nothing
+    // here reconstructs it from the event stream or a post-hoc batch.
 
     let mut report = serde_json::from_str::<SubAgentReport>(&output).ok();
     let (mut validation, mut artifacts) =
@@ -2944,8 +2659,7 @@ fn extract_validation_evidence(
 ) {
     let mut validation = Vec::new();
     let mut artifacts = Vec::new();
-    // The marker is written into a tool's output, and the executed outcomes
-    // are where that output is.
+    // The marker lives in tool output; executed outcomes carry that output.
     for outcome in &outcomes.entries {
         for line in outcome.output.lines() {
             let Some(payload) = line.strip_prefix(VALIDATION_RESULT_PREFIX) else {
@@ -2959,9 +2673,7 @@ fn extract_validation_evidence(
                 "failed" => codegg_core::run_result::ValidationStatus::Failed,
                 "cancelled" => codegg_core::run_result::ValidationStatus::Cancelled,
                 "timed_out" => codegg_core::run_result::ValidationStatus::TimedOut,
-                // A3: a vacuous run selected zero tests — not evidence of a
-                // pass and not a failure. Map to `Unknown` so it never reads
-                // green downstream.
+                // A zero-test run maps to `Unknown`, never `Passed`, so it cannot read green.
                 "no_tests" => codegg_core::run_result::ValidationStatus::Unknown,
                 _ => codegg_core::run_result::ValidationStatus::Unknown,
             };
@@ -2980,32 +2692,10 @@ fn extract_validation_evidence(
     (validation, artifacts)
 }
 
-/// Does this request's workspace root belong to a
-/// managed checkout?
-///
-/// The durable run record is the authority. A run bound to a worktree
-/// executes inside the daemon-managed checkout the scheduler leased for it,
-/// and that checkout may be shared with a group sibling, so a write from
-/// that run has to take the writer permit. A run with no worktree holds no
-/// managed checkout, and the containment-only fence is the correct fallback
-/// for it.
-///
-/// The lookup is best-effort in one direction only: a run store that is
-/// absent answers "no", and a run record that cannot be **read** answers
-/// "managed" — the refusal. The direction is deliberate, and it matches the
-/// team-policy probe in the same change set, which withholds its fallback
-/// on an unreadable store. Reading an unreadable record as "unmanaged" would
-/// substitute a containment-only fence for a run that may in fact hold the
-/// group's shared checkout, which is the anonymous-writer hole this
-/// milestone exists to close.
-///
-/// The question is whether **this run** holds a managed checkout, so the
-/// run's **own** durable record is authoritative. The parent's record is a
-/// fallback for a request that carries no run id at all, and it is not a
-/// second opinion: a delegated child of an isolated (mutating) parent holds
-/// no checkout of its own, and reading the parent's checkout as the child's
-/// would refuse the ordinary "a mutating agent spawns a read-only explorer"
-/// pattern for a run that can never write.
+/// Whether this request's workspace root belongs to a managed checkout. The run's own
+/// durable record is the authority; absent store answers "no", an unreadable record
+/// answers "managed" (fail closed). The parent's record is only a fallback when the
+/// request carries no run id.
 async fn request_holds_managed_checkout(
     store: Option<Arc<dyn codegg_core::agent_run::AgentRunStore>>,
     request: &SubAgentRequest,
@@ -3021,8 +2711,7 @@ async fn request_holds_managed_checkout(
         // The run's durable record is gone: it cannot be running.
         Ok(None) => false,
         Err(error) => {
-            // An unreadable run record is an **unresolved** liveness, not an
-            // absent one, and the refusal is the only safe direction.
+            // An unreadable run record is unresolved liveness: refusal is the only safe direction.
             tracing::warn!(
                 error = %error,
                 run_id = %run_id,
@@ -3054,11 +2743,7 @@ fn is_read_only_agent(agent: &Agent) -> bool {
 }
 
 fn has_explicit_git_write(agent: &Agent) -> bool {
-    // `git_read_only` grants inspection, not write authority: the tool refuses
-    // every invocation codegg-git does not classify read-only, so this agent
-    // has not been given the ability to change the repository and must not be
-    // treated as having it (which would push it into isolation and, below,
-    // strip its `commit`).
+    // `git_read_only` grants inspection only; the tool refuses non-read-only invocations, so no write authority.
     if agent.git_read_only {
         return false;
     }
@@ -3216,8 +2901,7 @@ mod admission_tests {
         assert_eq!(artifacts[0].reference.as_deref(), Some("job:job-1"));
     }
 
-    /// A3: a `no_tests` marker is vacuous evidence — it maps to `Unknown`,
-    /// never `Passed`, so a zero-test run cannot read green downstream.
+    /// A `no_tests` marker maps to `Unknown`, never `Passed`.
     #[test]
     fn no_tests_marker_maps_to_unknown_not_passed() {
         let outcomes = crate::agent::r#loop::ExecutedToolOutcomes {
@@ -3240,13 +2924,8 @@ mod admission_tests {
         );
     }
 
-    /// The delegated transcript capture reads the child's events; it never
-    /// writes to them.
-    ///
-    /// The parent's turn transcript is built from the same event vector, so a
-    /// tool call the provider emitted with no matching result must still be
-    /// stored as `Pending`. A capture path that appended a synthetic
-    /// `ChatEvent::ToolResult` would claim an outcome that never happened.
+    /// The capture reads the child's events and never writes them; a tool call with no
+    /// result stays `Pending` rather than gaining a synthetic `ToolResult`.
     #[test]
     fn the_delegated_capture_leaves_a_tool_call_without_a_result_pending() {
         let events = vec![crate::provider::ChatEvent::ToolCall(
@@ -3289,15 +2968,8 @@ mod admission_tests {
         );
     }
 
-    /// The provider/model split a delegated run performs.
-    ///
-    /// Kept as a named helper so the rule is testable directly: the identity is
-    /// derived by the same helper the main loop uses, and the model half is the
-    /// **bare** id. The bug this guards is that the child sent
-    /// `opencode_go/longcat-2.5-preview-free` where the provider's wire profile
-    /// matches on `longcat-2.5-preview-free`, so every adapted-provider
-    /// subagent failed closed with "has no reviewed wire mapping" while the
-    /// parent turn on the same connection succeeded.
+    /// The provider/model split a delegated run performs: same helper as the main loop,
+    /// with the bare model id the provider's wire profile matches.
     fn split_runtime_model(resolved_model: &str) -> (String, String) {
         let provider =
             crate::core::session_selection::runtime_model_provider_segment(resolved_model)
@@ -3323,13 +2995,8 @@ mod admission_tests {
 
     #[test]
     fn a_bare_model_id_never_falls_back_to_openai() {
-        // The old worker did `split('/').next()…unwrap_or("openai")`. The
-        // regression that matters is the silent `openai` default: with no
-        // provider segment to go on it invented one, so a bare id was routed
-        // to whatever `openai` happened to be configured as instead of failing
-        // with a name. `runtime_model_provider_segment` keeps the whole string
-        // (it only strips a storage-key prefix), so the lookup simply misses and
-        // the caller reports an unknown provider.
+        // No silent `openai` default: with no provider segment the lookup misses and the
+        // caller reports an unknown provider.
         let (provider, model) = split_runtime_model("gpt-4o");
         assert_eq!(model, "gpt-4o");
         assert_ne!(
@@ -3341,9 +3008,7 @@ mod admission_tests {
 
     #[test]
     fn a_storage_key_provider_segment_is_normalised() {
-        // `other:opencode_go` is a storage key, not a registry id; the helper
-        // strips the prefix exactly as `ProviderKind::from_storage_key` in
-        // reverse would produce it.
+        // `other:opencode_go` is a storage key; the helper strips the prefix.
         assert_eq!(
             split_runtime_model("other:opencode_go/glongcat-2.5-preview-free"),
             (
@@ -3355,10 +3020,7 @@ mod admission_tests {
 
     #[test]
     fn read_only_git_is_not_treated_as_git_write_authority() {
-        // `git_read_only` grants inspection only. Counting it as git write
-        // would re-create the isolation regression: a read-only agent must not
-        // be pushed into a managed worktree merely for being allowed to read
-        // `git status`.
+        // `git_read_only` grants inspection only, not git write authority or isolation.
         let mut agent = Agent {
             name: "explore".into(),
             description: "read-only".into(),
@@ -3387,12 +3049,7 @@ mod admission_tests {
         assert!(has_explicit_git_write(&agent));
     }
 
-    /// A14: the recorded result is the terminal message, not the stream.
-    ///
-    /// Text before the last tool interaction is pre-tool narration the
-    /// transcript already holds; the terminal turn replaces it. A two-turn
-    /// run that calls a tool and then emits two paragraphs must record each
-    /// paragraph exactly once.
+    /// The recorded result is the terminal message after the last tool interaction.
     #[test]
     fn terminal_text_replaces_pre_tool_narration() {
         use crate::provider::{ChatEvent, ToolCall};
@@ -3433,17 +3090,14 @@ mod admission_tests {
         );
     }
 
-    /// `SessionStore` needs a pool; these assertions are about agent
-    /// classification and never touch it.
+    /// `SessionStore` needs a pool; these assertions only cover agent classification.
     async fn test_pool() -> SqlitePool {
         SqlitePool::connect("sqlite::memory:").await.unwrap()
     }
 
     #[tokio::test]
     async fn a_read_only_git_agent_does_not_require_isolation() {
-        // Uses the real shipped `explore` definition rather than a hand-built
-        // stand-in: this is about the agent an operator actually gets, and a
-        // fixture that quietly forgot a `deny` would pass vacuously.
+        // Use the real shipped `explore` definition so classification tests cannot pass vacuously.
         let pool = SubAgentPool::new_with_store(
             &Config::default(),
             Arc::new(TokioMutex::new(TaskStore::new())),
@@ -3478,9 +3132,7 @@ mod admission_tests {
 
     #[tokio::test]
     async fn read_only_agents_do_not_demand_a_worktree() {
-        // The exact regression: every one of these denied every mutating tool
-        // and still demanded isolation, so every read-only subagent failed with
-        // `isolation_unavailable`.
+        // A read-only agent that denies every mutating tool must not demand isolation.
         let pool = SubAgentPool::new_with_store(
             &Config::default(),
             Arc::new(TokioMutex::new(TaskStore::new())),
@@ -3525,13 +3177,8 @@ mod admission_tests {
     }
 }
 
-/// The containment-only fence is never substituted for a
-/// run that holds a managed checkout.
-///
-/// The containment-only fence can never take the writer permit, so using it
-/// for a managed checkout lets a nested child write into the shared checkout
-/// while a group sibling holds the permit. The run's durable record is the
-/// authority on whether the run holds one.
+/// The containment-only fence is never substituted for a run that holds a managed
+/// checkout; the run's durable record is the authority.
 #[cfg(test)]
 mod writer_fence_tests {
     use super::*;
@@ -3573,8 +3220,7 @@ mod writer_fence_tests {
         }
     }
 
-    /// A durable run store holding one run, optionally placed on a managed
-    /// checkout.
+    /// A durable run store holding one run, optionally on a managed checkout.
     async fn store_with_run(managed: bool) -> (Arc<dyn AgentRunStore>, AgentRunId) {
         let runs: Arc<dyn AgentRunStore> = Arc::new(InMemoryAgentRunStore::new());
         let run_id = AgentRunId::new();
@@ -3646,15 +3292,8 @@ mod writer_fence_tests {
         );
     }
 
-    /// A delegated child is
-    /// judged by its **own** durable record, not by its parent's.
-    ///
-    /// A delegated child of an isolated (mutating) parent holds no checkout
-    /// of its own — the parent's checkout is the parent's — so reading the
-    /// parent's checkout as the child's would refuse the ordinary "a mutating
-    /// agent spawns a read-only explorer" pattern, for a run that can never
-    /// write. The probe answers a question about *this* run, and this run's
-    /// record is the only one that answers it.
+    /// A delegated child is judged by its own durable record, not its parent's; the parent's
+    /// checkout is the parent's, so a read-only explorer from a mutating parent still works.
     #[tokio::test]
     async fn a_delegated_child_is_judged_by_its_own_record_not_its_parents() {
         let runs: Arc<dyn AgentRunStore> = Arc::new(InMemoryAgentRunStore::new());

@@ -525,9 +525,8 @@ fn rustup_read_allowances(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Windows runtime and installed-tool locations required to execute native
-/// commands. These roots are read inputs for a future enforcement backend;
-/// they do not enable Windows constrained launches in this milestone.
+/// Windows runtime and installed-tool roots used as read inputs. The current
+/// Windows policy does not enable constrained launches.
 #[cfg(windows)]
 pub fn tool_read_allowances() -> Vec<PathBuf> {
     let mut paths = Vec::new();

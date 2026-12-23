@@ -1370,35 +1370,20 @@ impl ModelDialog {
         }
     }
 
-    /// Map a rendered row (relative to dialog area, EXCLUDING borders) to a model index in flat_filtered().
-    /// Returns None if the row doesn't correspond to a selectable model.
-    ///
-    /// Coordinate contract:
-    /// - This function expects `rel_y` to be content-relative (excluding top/bottom borders)
-    /// - Row 0 = tab line ("[ Select Model ] | [ Configure ]")
-    /// - Row 1 = blank line
-    /// - Optional filter lines follow (if filter is not empty)
-    /// - Then model rows with provider headers
-    ///
-    /// Note: `Component::hit_test()` (which calls this function) receives dialog-relative
-    /// coordinates (including borders) and subtracts 1 for the top border before calling
-    /// this function.
+    /// Map a content-relative row, excluding borders, to a selectable model index.
     pub fn hit_test_model_row(&self, rel_y: usize) -> Option<usize> {
         let mut row = rel_y;
 
-        // Row 0: tab line "[ Select Model ] | [ Configure ]"
         if row < 1 {
             return None;
         }
         row -= 1;
 
-        // Row 1: blank line ""
         if row < 1 {
             return None;
         }
         row -= 1;
 
-        // Filter line + blank line, always drawn.
         if row < 1 {
             return None;
         }
@@ -1416,8 +1401,6 @@ impl ModelDialog {
         }
         row -= extra;
 
-        // Hit testing ignores the viewport height: the click row already tells
-        // which painted row was reached, and the dialog clips the rest.
         let lines = self.display_rows(self.scroll.get(), usize::MAX);
         match lines.get(row) {
             Some(ModelDisplayLine::Model(flat_idx)) => Some(*flat_idx),
@@ -2166,7 +2149,7 @@ fn test_paste_configure_does_not_corrupt_filter() {
     dialog.tab = ModelDialogTab::Configure;
     dialog.filter = "test".to_string();
     dialog.handle_paste("paste".to_string());
-    assert_eq!(dialog.filter, "test"); // filter unchanged
+    assert_eq!(dialog.filter, "test");
 }
 
 #[test]
@@ -2241,15 +2224,13 @@ fn test_vim_keys_still_move_selection_outside_the_add_model_form() {
 
 #[test]
 fn test_vim_keys_are_literal_text_in_insert_mode() {
-    // Regression: `j`/`k` must be typeable in Insert, or a model called
-    // `jam` is unsearchable.
+    // `j` navigates in Normal mode and types into the filter in Insert mode.
     let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
     dialog.tab = ModelDialogTab::SelectModel;
     dialog.models = vec!["openai/j-alpha".to_string(), "openai/j-beta".to_string()];
     dialog.update_cache();
     assert_eq!(dialog.selected, 0);
 
-    // Normal mode: `j` navigates.
     dialog.handle_key(crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Char('j'),
         crossterm::event::KeyModifiers::NONE,
@@ -2257,7 +2238,6 @@ fn test_vim_keys_are_literal_text_in_insert_mode() {
     assert_eq!(dialog.selected, 1);
     assert!(dialog.filter.is_empty());
 
-    // Insert: `j` is literal text.
     dialog.handle_key(crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Char('i'),
         crossterm::event::KeyModifiers::NONE,
@@ -2271,10 +2251,8 @@ fn test_vim_keys_are_literal_text_in_insert_mode() {
         dialog.filter, "j",
         "j must type into the filter while Insert is live"
     );
-    // The filter text proves `j` was typed, not consumed as navigation.
     assert_eq!(dialog.selected, 0, "typing resets to the first match");
 
-    // Esc returns to Normal and keeps the filter.
     dialog.handle_key(crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Esc,
         crossterm::event::KeyModifiers::NONE,
@@ -2554,10 +2532,7 @@ impl Component for ModelDialog {
 
     fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
         self.set_theme(theme);
-        // The frame is drawn first, so the body's viewport is measured from
-        // the rect the section answers rather than guessed from `area`.
-        // The verbs ride its bottom edge, so the body keeps every row the
-        // list needs and no dialog paints them as a body line.
+        // Use the section's inner rect; hints occupy the frame edge, not body rows.
         let budget = usize::from(area.width.saturating_sub(4)).max(1);
         let hint = self.frame_hint(budget);
         // The title names the decision: the two modes write to different owners.
@@ -2690,11 +2665,6 @@ impl Component for ModelDialog {
                 }
 
                 if is_empty {
-                    // An unfiltered empty list almost always means "no provider
-                    // is connected", not "you filtered everything out". The
-                    // old text (`(no models available)`) left the user with no
-                    // idea what to do next, which is why switching models read
-                    // as a broken dialog on a fresh install.
                     let message = if self.filter.is_empty() {
                         "  No models — connect a provider first (/connect), then /models refresh"
                     } else {
@@ -2716,7 +2686,6 @@ impl Component for ModelDialog {
                 lines.push(Line::from(""));
 
                 if self.adding_model {
-                    // Render custom model input fields
                     let fields = [
                         ("Name", &self.new_model_name, 0),
                         ("Provider", &self.new_model_provider, 1),
@@ -2736,7 +2705,6 @@ impl Component for ModelDialog {
                         ]));
                     }
                 } else {
-                    // Render provider configs
                     if self.provider_configs.is_empty() {
                         lines.push(Line::from(Span::styled(
                             "  (no providers configured)",
@@ -2837,7 +2805,7 @@ impl Component for ModelDialog {
     fn hit_test(&self, rel_y: usize) -> Option<usize> {
         // rel_y is dialog-relative (including borders), subtract top border (1 row)
         if rel_y < 1 {
-            return None; // Clicked on top border
+            return None;
         }
         self.hit_test_model_row(rel_y - 1)
     }
@@ -2863,9 +2831,6 @@ mod hit_test_tests {
         dialog.models = vec!["openai/gpt4".to_string(), "anthropic/claude".to_string()];
         dialog.visible_height = 20;
         dialog.update_cache();
-        // The filter row is always drawn, so the layout is fixed:
-        // Row 0: tab, Row 1: blank, Row 2: filter, Row 3: blank,
-        // Row 4: provider header, Row 5: first model
         let result = dialog.hit_test_model_row(5);
         assert_eq!(result, Some(0));
     }
@@ -2878,12 +2843,8 @@ mod hit_test_tests {
         dialog.filter = "gpt".to_string();
         dialog.visible_height = 20;
         dialog.update_cache();
-        // A typed query does not move the model rows.
-        // Row 0: tab, Row 1: blank, Row 2: "filter: gpt", Row 3: blank,
-        // Row 4: provider header, Row 5: first matching model
         let result = dialog.hit_test_model_row(5);
         assert_eq!(result, Some(0));
-        // Row 6 should be None (only 1 match)
         let result2 = dialog.hit_test_model_row(6);
         assert_eq!(result2, None);
     }
@@ -2892,9 +2853,7 @@ mod hit_test_tests {
     fn test_hit_test_model_row_out_of_bounds() {
         let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
         dialog.tab = ModelDialogTab::SelectModel;
-        // Row 0 (tab line) should return None
         assert_eq!(dialog.hit_test_model_row(0), None);
-        // Row 1 (blank line) should return None
         assert_eq!(dialog.hit_test_model_row(1), None);
         assert_eq!(dialog.hit_test_model_row(2), None);
         assert_eq!(dialog.hit_test_model_row(3), None);
@@ -2909,25 +2868,15 @@ mod hit_test_tests {
             "openai/gpt4".to_string(),
             "anthropic/claude".to_string(),
         ];
-        // visible_height is the model area height (after subtracting tab/blank lines)
-        // We need flat.len() > visible_height for scrolling to work
-        // With 3 models and visible=2: max_scroll = 3-2 = 1
         dialog.visible_height = 2;
         dialog.update_cache();
         let flat = dialog.flat_filtered();
-        // flat is sorted by provider name: anthropic first, then openai
         assert_eq!(flat.len(), 3);
-        // scroll.clamp(1, 3, 2): cursor=1, total=3, visible=2
-        // max_scroll = 1, middle = 1, cursor >= max_scroll → new_scroll = 1
         dialog.scroll.clamp(1, flat.len(), dialog.visible_height);
         assert_eq!(dialog.scroll.get(), 1);
 
-        // With scroll=1, we skip flat[0] = ("anthropic", "claude")
-        // First visible provider is "openai" (flat[1]), which renders a provider header
-        // Row 0: tab, Row 1: blank
-        // Row 4: provider header "openai" → None
         let result = dialog.hit_test_model_row(4);
-        assert_eq!(result, None); // Clicking on provider header returns None
+        assert_eq!(result, None);
 
         let result2 = dialog.hit_test_model_row(5);
         assert_eq!(result2, Some(1));
@@ -2943,14 +2892,11 @@ mod hit_test_tests {
         dialog.models = vec!["openai/gpt4".to_string(), "anthropic/claude".to_string()];
         dialog.update_cache();
 
-        // Initially selected should be 0
         assert_eq!(dialog.selected, 0);
 
-        // Call set_selected to change selection
         dialog.set_selected(1);
         assert_eq!(dialog.selected, 1);
 
-        // Call set_selected with out of bounds index (should still set)
         dialog.set_selected(5);
         assert_eq!(dialog.selected, 5);
     }
@@ -2961,7 +2907,6 @@ mod hit_test_tests {
         dialog.tab = ModelDialogTab::Configure;
         assert!(!dialog.adding_model);
 
-        // Press 'a' in Configure tab
         dialog.handle_key(event::KeyEvent::new(
             event::KeyCode::Char('a'),
             event::KeyModifiers::empty(),
@@ -2977,11 +2922,9 @@ mod hit_test_tests {
         dialog.start_adding_model();
         dialog.visible_height = 20;
 
-        // Simplified render check: ensure adding_model is true and fields are tracked
         assert!(dialog.adding_model);
         assert_eq!(dialog.field_index, 0);
 
-        // Simulate typing in name field
         dialog.handle_key(event::KeyEvent::new(
             event::KeyCode::Char('t'),
             event::KeyModifiers::empty(),
@@ -2998,14 +2941,12 @@ mod hit_test_tests {
         dialog.new_model_provider = "test-provider".to_string();
         dialog.new_model_api_key = "test-key".to_string();
         dialog.new_model_base_url = "http://test.com".to_string();
-        dialog.field_index = 3; // Last field (Base URL)
+        dialog.field_index = 3;
 
-        // Press Enter on last field
         dialog.handle_key(event::KeyEvent::new(
             event::KeyCode::Enter,
             event::KeyModifiers::empty(),
         ));
-        // After saving, adding_model should be false, model added to list
         assert!(!dialog.adding_model);
         assert_eq!(dialog.custom_models.len(), 1);
         assert_eq!(dialog.custom_models[0].name, "test-model");
@@ -3016,20 +2957,17 @@ mod hit_test_tests {
     fn the_configure_verbs_offer_a_delete_only_with_custom_models() {
         let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
         dialog.tab = ModelDialogTab::Configure;
-        // No custom models: the verbs must not offer a delete.
         assert!(
             !dialog.frame_hint(200).contains("d delete"),
             "with no custom model there is nothing to delete"
         );
 
-        // Add a custom model
         dialog.custom_models.push(CustomModel {
             name: "test".to_string(),
             provider: "test".to_string(),
             api_key: None,
             base_url: None,
         });
-        // Now the delete verb appears.
         assert!(
             dialog.frame_hint(200).contains("d delete"),
             "a custom model gives the box a delete verb"
@@ -3044,15 +2982,12 @@ mod hit_test_tests {
         dialog.visible_height = 20;
         dialog.update_cache();
 
-        // Dialog-relative row = content-relative +1 (top border) =6
-        let result = dialog.hit_test(6); // dialog-relative row 6
-        assert_eq!(result, Some(0)); // first model index 0
+        let result = dialog.hit_test(6);
+        assert_eq!(result, Some(0));
 
-        // Click on top border (dialog-relative row 0) → None
         let result_border = dialog.hit_test(0);
         assert_eq!(result_border, None);
 
-        // Click on tab line (dialog-relative row 1) → None
         let result_tab = dialog.hit_test(1);
         assert_eq!(result_tab, None);
     }
@@ -3062,33 +2997,26 @@ mod hit_test_tests {
         let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
         dialog.tab = ModelDialogTab::SelectModel;
         dialog.models = vec!["openai/gpt4".to_string()];
-        // Small height: area.height = 10 → visible_height = 10-2=8
-        // The body's fixed rows are the tab line, its spacer, the filter
-        // line and its spacer: budget = 8 - 4 = 4.
-        dialog.visible_height = 8; // area.height -2
+        dialog.visible_height = 8;
         dialog.update_cache();
         let budget = dialog.model_row_budget();
         assert_eq!(
             budget, 4,
             "the verbs live on the edge, so they cost no body row"
         );
-        assert!(budget >= 1); // At least 1 model row fits
+        assert!(budget >= 1);
     }
 
     #[test]
     fn test_small_height_no_header_without_model_row() {
         let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
         dialog.tab = ModelDialogTab::SelectModel;
-        // Only 1 model, height so small that header can't fit with model row
         dialog.models = vec!["openai/gpt4".to_string()];
-        dialog.visible_height = 5; // area.height=7 → after borders 5
-                                   // budget = 5 - 4 = 1: only the model row fits.
+        dialog.visible_height = 5;
         dialog.update_cache();
         let budget = dialog.model_row_budget();
-        assert_eq!(budget, 1); // Only 1 row for model, no header
+        assert_eq!(budget, 1);
         let visible = dialog.count_visible_models(0);
-        // count_visible_models() now shows model WITHOUT header when budget is tight
-        // So with budget=1, we can show 1 model (without header)
         assert_eq!(visible, 1);
     }
 }

@@ -2,7 +2,7 @@
 //! sanitization at the secret boundary, and single-option credential
 //! auto-advance.
 //!
-//! Regression cover for three reported `/connect` defects:
+//! The `/connect` input contract covers typeable vim keys, sanitized pasted credentials, and
 //!  - `j`/`k` were swallowed on every text-input step, so a display name or
 //!    host containing them silently lost those characters.
 //!  - A pasted credential carrying the source line's trailing newline was

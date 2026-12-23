@@ -1,9 +1,7 @@
 //! The delegated tab renders the delegated run's recorded transcript.
 //!
-//! The delegated tab used to be a run inspector: it named the agent, the
-//! task, the status and the ids, and deliberately showed no conversation.
-//! It is now both — the inspector metadata is **retained**, and the child's
-//! recorded transcript is rendered beneath it.
+//! The delegated tab presents the child's recorded transcript beneath its
+//! retained inspector metadata: agent, task, status, and ids.
 //!
 //! The three transcript states are three different facts and each one is
 //! rendered distinctly:
@@ -355,10 +353,8 @@ fn a_transcript_longer_than_the_viewport_is_navigable_and_says_more_exists() {
 
 #[test]
 fn an_older_daemon_leaves_the_tab_as_the_run_inspector() {
-    // No transcript supplied at all — a daemon older than the transcript
-    // milestone, or a summary built for a lifecycle event. The tab stays the
-    // inspector it was, and it does not claim the run recorded nothing: that
-    // is a different fact.
+    // No transcript supplied — the daemon may not support it, or this may be a lifecycle summary.
+    // The tab remains the inspector without claiming that the run recorded nothing.
     let mut app = app_with_delegated_tab(None);
     let buffer = render_app_to_buffer(&mut app, 120, 40);
     assert!(

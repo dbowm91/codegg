@@ -22,24 +22,11 @@ use codegg::security::workflow::{
 
 /// The verbs this box implements, for the panel host to reuse verbatim.
 ///
-/// `handle_key` is the implementation and this is the advertisement. Two of
-/// the old footer's tokens are deliberately absent even though the arms exist:
-///
-/// - `Esc close` means two different things in the two surfaces: it closes the
-///   modal box and it is the mode switch in a column, where
-///   [`SidePanelHost::handle_key`](crate::panels::SidePanelHost) no
-///   longer claims it at all. A hosted hint cannot promise either, so the pair
-///   below `PgUp/PgDn` in the retired footer was teaching a docked box a key
-///   whose meaning it could not fix.
-/// - `H copy hunk` cannot fire at all. `handle_key` has a real `Char('H')`
-///   arm, but `insert_panel_direction_bindings` binds **bare uppercase `H`** as
-///   `InputAction::DirectionLeft`, unmodified and shifted, so the host claims
-///   the keystroke first and the arm is unreachable from a column — dead code
-///   that reads exactly like a working key. That is the reason this hint is
-///   written next to the arms rather than next to the footer.
-///
-/// The page verb is spelled `PgUp/PgDn` because those are the keys
-/// `handle_key` answers; no arm has ever seen `^d/^u`.
+/// This advertises only keys available on both modal and hosted surfaces.
+/// `Esc close` is omitted because it closes a modal but switches mode in a
+/// column. `H copy hunk` is omitted because the host consumes bare uppercase
+/// `H` as left navigation before the widget sees it. Paging uses `PgUp/PgDn`,
+/// the keys `handle_key` answers.
 fn hint() -> HintLine {
     let mut hint = HintLine::new();
     hint.push("j/k", "move")
@@ -422,10 +409,7 @@ impl Component for SecurityReviewDialog {
 }
 
 impl SecurityReviewDialog {
-    /// One body routine for both render paths, including the empty-receipt
-    /// branch — which is a render path too, and the one most easily left
-    /// behind: it has its own block and would otherwise have been the one
-    /// corner of this box that still drew a box over the host's.
+    /// One body routine applies both render paths' chrome policy to every branch.
     fn render_body(&self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>, chrome: SectionFrame) {
         if area.height < 6 || area.width < 20 {
             return;
@@ -495,9 +479,7 @@ impl SecurityReviewDialog {
                 )));
                 frame.render_widget(header_para, header_inner);
 
-                // The two panes now fill everything below the header, and the
-                // verbs ride the edge of the box that holds them: the footer
-                // box they used to sit in was a third frame around one row.
+                // The panes fill below the header; the box edge carries the verbs.
                 (chunks[1], Some(chunks[1]))
             }
             SectionFrame::Hosted => {

@@ -301,9 +301,8 @@ impl SidePanel for TerminalPanel {
                 _ => {}
             }
             // No `Esc` arm: in NOR there is no mode to leave, and the host
-            // no longer treats `Esc` as a panel exit, so `Esc` lands here as
-            // an ordinary key and is handled by the navigation seam below
-            // (or consumed). The panel keeps the keyboard and the selection;
+            // routes `Esc` through the navigation seam below (or consumes it).
+            // The panel keeps the keyboard and the selection;
             // `Shift+Q` is how the user leaves it.
             // The selection survives the blur anyway — it lives on the
             // controller, not the panel — so stepping out and back keeps the
@@ -359,7 +358,7 @@ impl SidePanel for TerminalPanel {
     ///
     /// The host drops panel focus *without consulting the controller*, so a
     /// focused terminal that declined the key left the two focus flags
-    /// disagreeing: the panel was no longer focused, but the view still read
+    /// disagreeing: the panel had lost focus, but the view still read
     /// `TerminalFocus::Focused`. Claiming the key routes it through
     /// [`Self::handle_key`], which owns the mode rule and ends in
     /// `TuiMsg::TerminalPanelBlur` — the one call that clears the view's focus.
@@ -464,12 +463,7 @@ mod tests {
         }
     }
 
-    /// The reported defect, at the seam: the row above the composer must
-    /// describe whoever holds the keyboard, and after a `Shift+←/→` swap the
-    /// terminal no longer holds it. Every branch of the old answer named
-    /// *terminal* verbs — `focus to scroll, select and type` — at a user whose
-    /// keys were going to the LLM buffer, which is the one thing that line
-    /// exists to prevent.
+    /// Composer hints follow keyboard ownership; an unfocused terminal advertises none.
     #[test]
     fn the_panel_declines_the_row_when_another_surface_holds_the_keyboard() {
         let mut panel = TerminalPanel::default();
@@ -598,9 +592,7 @@ mod tests {
         buffer
     }
 
-    /// The reported defect at the surface the user is actually looking at:
-    /// the docked caret was painted once and never changed, so a user could
-    /// not tell from the column that the PTY was live.
+    /// The docked caret visibly follows the PTY's blink phase.
     #[test]
     fn the_docked_caret_blinks_on_the_phase_the_host_grants() {
         assert_eq!(

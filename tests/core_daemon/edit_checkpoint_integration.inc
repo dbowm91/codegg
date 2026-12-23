@@ -652,8 +652,7 @@ async fn persisted_checkpoint_survives_manager_recreation() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn foreign_file_changed_event_not_in_checkpoint() {
-    // Verify durable checkpoint contents no longer depend on unscoped FileChanged draining.
-    // A foreign workspace FileChanged event should not enter another turn's checkpoint.
+    // A foreign workspace FileChanged event is excluded from another turn's durable checkpoint.
     use codegg::bus::events::AppEvent;
     use codegg::bus::global::GlobalEventBus;
     let pool = isolated_pool().await;

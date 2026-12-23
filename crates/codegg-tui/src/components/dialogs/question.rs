@@ -297,10 +297,7 @@ impl QuestionDialog {
         let budget = usize::from(area.width.saturating_sub(4)).max(1);
         let footer_text = footer.render(budget);
 
-        // One outer edge for the box: title above, the exit verbs on the bottom
-        // edge. The question rows keep their own inner box, and its
-        // navigate/type advertisement rides that box's edge — so the third
-        // footer box the verbs used to sit in is gone.
+        // The outer edge carries exit verbs; the question box carries its navigate/type hint.
         let inner = Section::new("Question", theme)
             .focused(true)
             .hint(&footer_text)
@@ -479,8 +476,7 @@ mod vim_key_tests {
 
     #[test]
     fn arrow_keys_still_move_between_questions() {
-        // Up/Down remain the unambiguous way to change question, which is
-        // exactly what j/k used to duplicate in this dialog.
+        // Up/Down change questions; j/k type into the active answer.
         let mut d = QuestionDialog::new(vec![spec("first"), spec("second")]);
         d.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         assert_eq!(

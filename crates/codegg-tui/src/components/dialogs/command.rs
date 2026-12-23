@@ -121,13 +121,7 @@ impl CommandPalette {
             return;
         }
 
-        // Rows reserved by the list's own border. The verbs are the border's
-        // bottom title now, so they cost no row of their own. Previously
-        // `list_height = max_h + 1` handed the border only one row, leaving
-        // `max_h - 1` usable rows: at a single exact match (`max_h == 1`) that
-        // is zero rows, so the one command the user had just fully typed was
-        // clipped away and the popup looked empty. The hint bar had the same
-        // off-by-one and rendered no text at all.
+        // The hint shares the list's bottom edge, leaving an exact-match row visible.
         const LIST_BORDER_ROWS: u16 = 2;
         const CHROME_ROWS: u16 = LIST_BORDER_ROWS;
         const MIN_POPUP_WIDTH: u16 = 3;

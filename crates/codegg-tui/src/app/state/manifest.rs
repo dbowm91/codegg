@@ -113,7 +113,7 @@ pub struct PersistedProjectTab {
     /// agent registry at restore time.
     #[serde(default)]
     pub selected_agent: Option<String>,
-    /// Stable order key used to sort tabs on restore. Persisted as
+    /// Stable order key for sorting tabs on restore. Persisted as
     /// a sortable string (lexicographic on UTF-8). When missing, the
     /// manifest position is used as the order key.
     #[serde(default)]
@@ -397,8 +397,7 @@ pub fn validate_manifest(manifest: &mut TuiWorkspaceManifest) -> Result<(), Mani
 }
 
 /// Convert a non-empty string to `Some`, returning `None` for empty
-/// or whitespace-only strings. Used to avoid persisting empty
-/// optional identity fields.
+/// or whitespace-only strings, mapping empty optional identity fields to `None`.
 fn non_empty(input: String) -> Option<String> {
     if input.trim().is_empty() {
         None

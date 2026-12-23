@@ -2592,7 +2592,7 @@ async fn eight_transition_trajectory_with_epoch_reset() {
         messages.push(user(&format!("more context {epoch} {}", "y".repeat(1200))));
     }
 
-    // ── Trajectory closure ──
+    // ── Trajectory expectations ──
     assert_eq!(rows.len(), 8);
     assert_eq!(
         rows.iter().map(|r| r.remaining).collect::<Vec<_>>(),

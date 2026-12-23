@@ -2640,9 +2640,6 @@ mod tests {
 
     #[test]
     fn default_read_timeout_is_bounded() {
-        // The regression that motivated this constant: structured reads used
-        // an unbounded `spawn_blocking` wait, so a stuck git could hang a
-        // `git_query` call indefinitely.
         assert!(DEFAULT_READ_TIMEOUT <= Duration::from_secs(60));
     }
 
@@ -4025,11 +4022,8 @@ mod tests {
         marker
     }
 
-    /// `git status` and `git diff` compare the working tree against the index
-    /// *through the clean filter*, so a repository that declares a filter and
-    /// ships an attribute that selects it used to get that command executed
-    /// by an ordinary status read. The route has no containment, so it must
-    /// refuse instead.
+    /// `git status` and `git diff` apply clean filters selected by repository
+    /// attributes. The uncontained trusted-read route refuses such repositories.
     #[cfg(unix)]
     #[tokio::test]
     async fn trusted_git_read_route_refuses_a_repository_that_declares_a_filter_command() {

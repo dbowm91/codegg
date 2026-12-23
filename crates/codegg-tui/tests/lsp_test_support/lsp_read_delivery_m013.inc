@@ -1645,13 +1645,10 @@ async fn several_warm_servers_are_ambiguous_not_not_ready() {
     // mapped to `NotReady`, so two healthy servers and no servers were the
     // same answer with the same absent payload.
     //
-    // Workspace symbols, deliberately. A *point* read carries a target whose
-    // extension can settle the choice, and this milestone settles it -- see
-    // `the_targets_extension_selects_one_of_two_warm_servers`. A
-    // project-wide read has no target and no language to infer, so it is the
-    // read that genuinely cannot be answered without choosing. It is also the
-    // read that used to be routed to `first_client_key()`, which made the
-    // answer depend on hash-map iteration order rather than on the request.
+    // Workspace symbols have no target path or language to select a warm
+    // server, so an ambiguous project-wide read must not choose one by map
+    // iteration order. Point reads use the target extension; see
+    // `the_targets_extension_selects_one_of_two_warm_servers`.
     let fixture = fixture(RustBehaviour::Hover, go_only_warming()).await;
     fixture.open_lib().await;
     warm_both_servers(&fixture).await;

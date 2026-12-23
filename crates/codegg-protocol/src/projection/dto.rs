@@ -21,9 +21,7 @@ use crate::projection::limits::{
 
 /// Visibility classification carried on every projection DTO.
 ///
-/// The redactor uses this classification to decide whether the field
-/// is safe to share. The full policy lands in a later milestone; this
-/// milestone only exposes the typed seam.
+/// The redactor uses this classification to decide whether the field is safe to share.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum VisibilityClass {
@@ -869,9 +867,8 @@ pub struct AgentRunSummary {
     pub updated_at: i64,
     /// The run's recorded transcript, and how complete it is.
     ///
-    /// `None` means **no transcript was supplied at all** — a daemon older
-    /// than the transcript milestone, or a summary built for a lifecycle
-    /// event rather than read at a boundary. It is distinct from
+    /// `None` means **no transcript was supplied at all**, such as for a summary
+    /// built from a lifecycle event rather than read at a boundary. It is distinct from
     /// [`AgentRunTranscriptProjection::Absent`], which says the run has no
     /// recorded transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1293,7 +1290,7 @@ pub struct TestStateProjection {
     pub summary: Option<String>,
 }
 
-/// Bounded projection of a durable job (Phase 4 contract).
+/// Bounded projection of a durable job.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JobProjection {
     pub job_id: String,

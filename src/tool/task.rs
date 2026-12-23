@@ -301,8 +301,7 @@ impl TaskStore {
         }
     }
 
-    /// Set the task as interrupted with a custom message.
-    /// This preserves the Interrupted status (unlike set_failed which sets Failed).
+    /// Set the task as interrupted with a custom message, preserving the Interrupted status.
     pub async fn set_interrupted(&self, id: u64, msg: String) {
         let db_update = {
             let mut tasks = self.tasks.lock().await;
@@ -321,8 +320,7 @@ impl TaskStore {
         }
     }
 
-    /// Set the task as failed, but only if it's not already Interrupted.
-    /// Returns true if the status was changed.
+    /// Set the task as failed only if not already Interrupted; returns whether the status changed.
     pub async fn set_failed_if_not_interrupted(&self, id: u64, error: String) -> bool {
         let db_update = {
             let mut tasks = self.tasks.lock().await;
@@ -429,9 +427,7 @@ pub struct TaskTool {
     parent_model: Option<String>,
     submission: Option<Arc<crate::scheduler::JobSubmissionService>>,
     workspace_root: Option<std::path::PathBuf>,
-    /// Remote execution binding inherited by delegated children when the
-    /// parent turn runs against an SSH workspace. Remote delegation never
-    /// carries a local workspace root or durable local scheduler placement.
+    /// Remote execution binding inherited by delegated children; never carries a local root or placement.
     remote_execution: Option<Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
     default_working_directory: Option<std::path::PathBuf>,
     workspace_locks: Option<Arc<codegg_core::workspace_services::WorkspaceLockTable>>,
@@ -450,33 +446,18 @@ pub struct TaskTool {
     max_wall_clock_secs: Option<u64>,
     convergence_store: Option<Arc<dyn ConvergenceStore>>,
     orchestration_config: crate::config::schema::OrchestrationConfig,
-    /// The parent's checkout writer fence.
-    ///
-    /// A nested subagent must write under the same fence its parent writes
-    /// under. The containment-only fallback the worker used to substitute
-    /// can never take the writer permit, so a nested child that inherited
-    /// the parent's *managed* checkout under that fallback wrote into the
-    /// shared checkout while a group sibling held the permit. The fence
-    /// travels with the dispatch instead.
+    /// The parent's checkout writer fence, inherited by nested subagents so they write
+    /// under the same authority; a containment-only fallback cannot take the writer permit.
     writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
-    /// The durable job-terminal notifier (ADR-0031).
-    ///
-    /// `None` in a standalone harness: the delegated spawn then skips the
-    /// subscription (logged) instead of failing. With a handle, the durable
-    /// notice row is the authoritative channel for the child's terminal
-    /// state — the in-band push is only a fast path.
+    /// The durable job-terminal notifier (ADR-0031). `None` in a standalone harness skips
+    /// the subscription; with a handle the notice row is authoritative and the push a fast path.
     job_notifications: Option<Arc<crate::scheduler::job_notifications::JobNotificationService>>,
-    /// The durable delegated-run transcript.
-    ///
-    /// A continuation seeds its child from the transcript **as it was
-    /// recorded**: the rows are read back from this store, never rebuilt from
-    /// a live in-memory channel, and their redaction is re-verified before
-    /// they may be seeded.
+    /// The durable delegated-run transcript a continuation seeds from: rows are read
+    /// back from this store, never rebuilt from a live channel, with redaction re-verified.
     transcript_store: Option<Arc<dyn codegg_core::agent_run_transcript::AgentRunTranscriptStore>>,
 }
 
-/// Explicit owner of orchestration operations. A root turn owns its direct
-/// fan-out; a durable run owns only its direct descendants.
+/// Explicit owner of orchestration operations: a root turn owns its fan-out; a durable run only its descendants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentOrchestrationOwner {
     Turn { session_id: String, turn_id: String },
@@ -548,9 +529,7 @@ fn mailbox_state_str(state: &codegg_core::agent_run_control::MailboxState) -> &'
     }
 }
 
-/// Seconds since `since_ms` (a millisecond wall-clock timestamp), or
-/// `None` when the clock is unreadable. Progress ages are observational:
-/// a missing clock degrades the field to null rather than failing `get`.
+/// Seconds since `since_ms`, or `None` when the clock is unreadable (degrades to null, never fails `get`).
 fn age_secs(since_ms: i64) -> Option<u64> {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -561,11 +540,7 @@ fn age_secs(since_ms: i64) -> Option<u64> {
         .map(|age_ms| (age_ms / 1000) as u64)
 }
 
-/// Q5/S1/S2/R7: normalize a pasted run/task ref.
-///
-/// Trims whitespace, strips every `agent-run-result:` prefix, then the caller
-/// parses. Keeps `IdentityParseError` for the remainder: a stripped value
-/// that still fails to parse returns the underlying parse error unchanged.
+/// Normalize a pasted run/task ref: trim, strip `agent-run-result:` prefixes, leave parse errors intact.
 fn normalize_id_ref(raw: &str) -> String {
     let mut value = raw.trim().to_string();
     while let Some(rest) = value.strip_prefix("agent-run-result:") {
@@ -574,24 +549,18 @@ fn normalize_id_ref(raw: &str) -> String {
     value
 }
 
-/// Q5: whole-float-tolerant timeout coercion for `timeout_ms`.
-///
-/// Coerces finite whole floats (1000.0 -> 1000) via the shared tolerant
-/// parser; rejects fractions, negatives, NaN, and non-numbers. Default
-/// 1000, clamped to 1..=30000 as before.
+/// Whole-float-tolerant `timeout_ms` coercion: finite whole floats accepted, fractions/negatives/NaN
+/// rejected; default 1000, clamped to 1..=30000.
 fn coerce_timeout_ms(value: Option<&serde_json::Value>) -> Option<u64> {
     let v = value?;
     crate::tool::util::json_usize(v).map(|n| n as u64)
 }
 
-/// Bounds for the parent-visible transcript tail in `task action=get`:
-/// the last few rows, hard-capped in characters.
+/// Bounds for the parent-visible transcript tail in `task action=get`.
 const TRANSCRIPT_TAIL_LINES: usize = 20;
 const TRANSCRIPT_TAIL_CHARS: usize = 2000;
 
-/// Extract the tool name from a captured `ToolCall` transcript row body
-/// (`tool_call_id=... tool=<name> arguments=...`), as captured in
-/// `worker.rs`. Unknown shapes read as `unknown`, never fail `get`.
+/// Tool name from a captured `ToolCall` transcript row; unknown shapes read as `unknown`, never fail `get`.
 fn transcript_tool_name(body: &str) -> String {
     body.split_whitespace()
         .find_map(|token| token.strip_prefix("tool="))
@@ -616,12 +585,7 @@ fn format_control_outcome(outcome: ControlOutcome) -> String {
                 message.sequence,
                 mailbox_state_str(&message.state),
             );
-            // D7: a cancel the store already shows as cancelling/cancelled
-            // (or flagged cancellation_requested) leads with acknowledgement
-            // — the live-handoff detail is secondary. "Queued for later" is
-            // reserved for a control with no live loop attached. The service
-            // may already lead with the same acknowledgement; strip it so
-            // the lead appears exactly once.
+            // A cancel the store already shows as cancelling/cancelled leads with acknowledgement, once.
             let cancel_acknowledged = message.kind == AgentRunControlKind::Cancel
                 && (reason.contains("cancelling")
                     || reason.contains("cancelled")
@@ -1581,12 +1545,7 @@ impl TaskTool {
         self
     }
 
-    /// Attach the durable job-terminal notifier (ADR-0031).
-    ///
-    /// With a handle, a delegated spawn subscribes for its own terminal
-    /// notice, so the orchestrator hears about the child even when its turn
-    /// has ended. `None` leaves the delegated spawn on the in-band push only
-    /// (the standalone-harness case).
+    /// Attach the durable job-terminal notifier (ADR-0031); `None` leaves the in-band push only.
     pub fn with_job_notifications(
         mut self,
         service: Option<Arc<crate::scheduler::job_notifications::JobNotificationService>>,
@@ -1600,7 +1559,6 @@ impl TaskTool {
         self
     }
 
-    /// The durable delegated-run transcript a continuation seeds from.
     pub fn with_transcript_store(
         mut self,
         store: Option<Arc<dyn codegg_core::agent_run_transcript::AgentRunTranscriptStore>>,
@@ -1666,9 +1624,7 @@ impl TaskTool {
         self
     }
 
-    /// Carry the parent turn's remote execution binding into delegated
-    /// children. A remote delegation runs against the same host/root and
-    /// never falls back to a local workspace root.
+    /// Carry the parent turn's remote execution binding into delegated children (never local fallback).
     pub fn with_remote_execution(
         mut self,
         remote_execution: Option<Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
@@ -1767,7 +1723,7 @@ impl TaskTool {
         self
     }
 
-    /// Restrict descendant path requests to the scope inherited by this task.
+    /// Restrict descendant path requests to the inherited scope.
     pub fn with_parent_allowed_paths(mut self, paths: Vec<String>) -> Self {
         self.parent_allowed_paths = paths;
         self
@@ -1798,12 +1754,8 @@ impl TaskTool {
         self
     }
 
-    /// Bind the parent's checkout writer fence.
-    ///
-    /// The nested dispatch inherits the parent's fence, so the child writes
-    /// under the same authority the parent writes under. The fence the
-    /// execution context carries wins over this one; this is the fallback
-    /// for a tool that was constructed with an explicit fence.
+    /// Bind the parent's checkout writer fence for nested dispatch; the execution context's
+    /// fence wins over this fallback.
     pub fn with_writer_fence(
         mut self,
         fence: Option<crate::tool::writer_fence::SharedWriterFence>,
@@ -1812,10 +1764,8 @@ impl TaskTool {
         self
     }
 
-    /// The fence a nested dispatch inherits from its parent.
-    ///
-    /// The execution context's fence is authoritative — it is the loop's
-    /// own fence, resolved for the checkout this run actually holds.
+    /// The fence a nested dispatch inherits from its parent; the execution context's fence
+    /// is authoritative for the checkout this run holds.
     fn inherited_writer_fence(
         &self,
         ctx: Option<&ToolExecutionContext>,
@@ -1824,28 +1774,16 @@ impl TaskTool {
             .or_else(|| self.writer_fence.clone())
     }
 
-    /// Render a durable `task action=get` answer.
-    ///
-    /// Ordering is deliberate (F6): the recorded result, with its status and
-    /// byte size, leads both the text and the JSON; the `result_ref` pointer
-    /// follows for compatibility; the transcript tail comes last. Each value
-    /// has one carrier - `recorded_result` holds the payload and
-    /// `transcript_tail` the tail - and the prose names them rather than
-    /// repeating them. An empty result says so plainly.
-    ///
-    /// The tail skips `Internal` rows, the ordinal-0 model message (the
-    /// child's system prompt) and, when a payload is recorded, the terminal
-    /// model message: that one is the answer, and `recorded_result` owns
-    /// it. Both exclusions are marked, never silent. Every progress source
-    /// degrades to a null or absent marker - a missing store never fails
-    /// `get`.
+    /// Render a durable `task action=get` answer: recorded result first, then `result_ref` for
+    /// compatibility, then the bounded transcript tail. Each value has one carrier; the tail
+    /// skips `Internal` rows and the system/terminal model messages (marked, never silent), and
+    /// every progress source degrades to a null/absent marker.
     async fn format_durable_task_get(
         &self,
         task: &codegg_core::agent_run::AgentTaskRecord,
         run: &codegg_core::agent_run::AgentRunRecord,
         recorded: Option<codegg_core::run_result::AgentRunResult>,
     ) -> String {
-        // Recorded result first: what succeeded, the payload, and its bound.
         let (state, note, body, recorded_status) = match recorded {
             Some(result) if !result.summary.trim().is_empty() => (
                 "recorded",
@@ -1868,8 +1806,7 @@ impl TaskTool {
         };
         let recorded_bytes = body.as_deref().map(str::len).unwrap_or(0);
         let result_ref = run.result_ref.clone().unwrap_or_default();
-        // The payload is owned by `recorded_result`. Inlining it here as well
-        // sent every poll's answer twice inside one result.
+        // The payload is owned by `recorded_result`; do not inline it again.
         let mut text = match &body {
             Some(_) => format!(
                 "Recorded result ({}): {recorded_bytes} bytes (limit {}), see recorded_result",
@@ -1895,18 +1832,13 @@ impl TaskTool {
         ));
         text = append_run_failure(text, run);
         text = append_terminal_recovery_guidance(text, run, true);
-        // Parent-visible liveness: whether a live run loop is attached right
-        // now. A non-terminal run with no live loop is queued or between
-        // attempts, not executing. Absent without a control service.
+        // Parent-visible liveness: whether a live run loop is attached right now; absent without a control.
         let live_attached = match &self.run_control {
             Some(control) => control.is_live(&run.run_id).await,
             None => false,
         };
         let cancellation_requested = run.cancellation_requested;
-        // Queue-vs-executing age from the scheduler job row, when the run
-        // names one and the submission boundary is available, plus the job
-        // heartbeat age (the attempt heartbeat the scheduler records).
-        // Unavailable reads degrade to nulls rather than failing `get`.
+        // Queue-vs-executing and heartbeat ages from the scheduler job/attempt rows; unavailable degrades to null.
         let mut job_state: Option<String> = None;
         let mut job_age_secs: Option<u64> = None;
         let mut job_cancel_requested = false;
@@ -1916,9 +1848,7 @@ impl TaskTool {
                 job_state = Some(job.state.as_str().to_string());
                 job_age_secs = age_secs(job.created_at.timestamp_millis());
                 job_cancel_requested = job.cancel_requested_at.is_some();
-                // Heartbeat age from the attempt rows (`JobStore::
-                // record_heartbeat`): the newest heartbeat across the job's
-                // attempts. Unavailable reads degrade to null.
+                // Newest heartbeat across the job's attempts; unavailable reads degrade to null.
                 if let Ok(attempts) = submission.scheduler().store().list_attempts(&job_id).await {
                     let newest = attempts
                         .iter()
@@ -1935,12 +1865,8 @@ impl TaskTool {
             .map(|attempt| attempt.as_str().to_string());
         let run_age_secs = age_secs(run.created_at);
         let run_started_age_secs = run.started_at.and_then(age_secs);
-        // Bounded transcript tail: the last rows, hard-capped in
-        // characters. `absent` is typed — a run recorded before transcripts
-        // existed reads as "no transcript recorded", not as an empty one.
-        // `Internal`-role rows and the ordinal-0 model message (the child's
-        // system prompt, ~60% of a naive tail) are filtered behind the same
-        // caps; the exclusion is marked, never silent.
+        // Bounded transcript tail: last rows, hard-capped. `absent` is typed (no transcript recorded,
+        // not empty); `Internal` rows and the ordinal-0 system prompt are filtered, marked, never silent.
         let mut transcript_state = "unavailable";
         let mut transcript_tail = String::new();
         let mut transcript_tail_truncated = false;
@@ -1959,9 +1885,7 @@ impl TaskTool {
                     if page.total_entries == 0 {
                         transcript_state = "empty";
                     } else {
-                        // One bounded window holds the tail, the last tool
-                        // call, and the turn count together: the newest
-                        // rows, capped at the store's own read bound.
+                        // One bounded window holds the tail, last tool call, and turn count.
                         let window = page.total_entries.min(
                             codegg_core::agent_run_transcript::MAX_TRANSCRIPT_READ_LIMIT as i64,
                         );
@@ -2001,9 +1925,7 @@ impl TaskTool {
                                     }
                                 }
                                 transcript_excluded_system_prompt = excluded > 0;
-                                // Turn count derives from the visible
-                                // orchestrator model messages; liveness is
-                                // the newest tool call in the window.
+                                // Turn count from visible orchestrator model messages; liveness is the newest tool call.
                                 turn_count = Some(
                                     visible
                                         .iter()
@@ -2029,9 +1951,7 @@ impl TaskTool {
                                     || tail.has_more;
                                 let start = visible.len().saturating_sub(TRANSCRIPT_TAIL_LINES);
                                 let mut tail_rows = visible[start..].to_vec();
-                                // The recorded payload owns the answer: the
-                                // tail's terminal message is the same fact
-                                // twice, so it goes, and the drop is marked.
+                                // The recorded payload owns the answer; drop the terminal message and mark the drop.
                                 if body.is_some() {
                                     if let Some(last) = tail_rows.last() {
                                         if last.kind
@@ -2133,8 +2053,7 @@ impl TaskTool {
             text.push_str(&format!("\n{warning}"));
         }
         if !transcript_tail.is_empty() {
-            // Same rule for the tail: `transcript_tail` owns it, and a
-            // supervisor reading this prose is pointed at the field.
+            // `transcript_tail` owns the tail; point the prose at the field.
             text.push_str(&format!(
                 "\nRecent transcript: see transcript_tail (system prompt excluded: {transcript_excluded_system_prompt}; terminal answer excluded: {transcript_tail_excluded_terminal_answer})"
             ));
@@ -2176,11 +2095,7 @@ impl TaskTool {
         .to_string()
     }
 
-    /// The same snapshot `get` returns, reused when `wait` times out (D6):
-    /// a timeout carries the recorded result, liveness and transcript tail
-    /// instead of a bare timeout line. `None` when the durable stores are
-    /// unavailable, in which case the caller falls back to the control
-    /// outcome.
+    /// Same snapshot `get` returns for a `wait` timeout; `None` when durable stores are unavailable.
     async fn durable_get_snapshot(
         &self,
         run: &codegg_core::agent_run::AgentRunRecord,
@@ -2191,20 +2106,9 @@ impl TaskTool {
         Some(self.format_durable_task_get(&task, run, recorded).await)
     }
 
-    /// Subscribe the delegated job for its own durable terminal notice.
-    ///
-    /// The durable notice row is the authoritative channel: the in-band push
-    /// (`RunControlService::record_terminal`) reaches a live parent turn only
-    /// while its channel accepts, and reaches nobody once the turn has ended.
-    /// The subscription is created with the same invocation key the submit
-    /// used, so a retried spawn is idempotent and a crash between submit and
-    /// subscribe is healed by that retry.
-    ///
-    /// A subscription failure never fails the delegated work: it is logged at
-    /// `warn` and the orchestrator falls back to the in-band push. A
-    /// *conflicting owner* on the same invocation key is the one exception —
-    /// it fails the spawn rather than silently re-targeting the notice at
-    /// another session.
+    /// Subscribe the delegated job for its own durable terminal notice (ADR-0031). Uses the same
+    /// invocation key as submit, so retries are idempotent; a subscription failure is logged
+    /// and falls back to the in-band push, while a conflicting owner fails the spawn.
     async fn subscribe_delegated_notice(
         &self,
         job_id: &codegg_core::jobs::JobId,
@@ -2222,10 +2126,7 @@ impl TaskTool {
             );
             return Ok(());
         };
-        // The job's owning session is the parent's: the durable terminal
-        // notice is refused when the subscription owner and the job owner
-        // differ, so this must be the same identity the job was submitted
-        // with. A missing parent session is a skip, not a fabrication.
+        // The job's owning session must match the parent session, or the notice is refused; missing is a skip.
         let Some(session_id) = self
             .parent_session_id
             .as_deref()
@@ -2338,9 +2239,7 @@ impl Tool for TaskTool {
             .is_some()
             && std::env::var_os("CODEGG_HARNESS_MAX_PROVIDER_ALLOWANCE_USD").is_some());
         let placement_description = placement_schema_description(advisor_enabled);
-        // An unconfigured roster has nothing to advertise. Emitting `"enum": []`
-        // would describe a property no value can satisfy, so the constraint is
-        // omitted rather than empty.
+        // Omit an unconfigured roster's enum constraint rather than emit an unsatisfiable `"enum": []`.
         let agent_property = if spawnable_agents.is_empty() {
             json!({
                 "type": "string",
@@ -2532,12 +2431,8 @@ impl Tool for TaskTool {
 }
 
 impl TaskTool {
-    /// Continue a delegated run that failed with a continuable failure.
-    ///
-    /// The flow is the plan's, in order, and every step is decided before any
-    /// provider entry: resolve, authorize, classify, claim, read back, seed
-    /// and dispatch. A refusal at any step is a typed reason, and the run's
-    /// one continuation is not consumed by a refusal.
+    /// Continue a delegated run that failed with a continuable failure: decide every step
+    /// before any provider entry; a refusal is typed and does not consume the one continuation.
     async fn continue_delegated_run(
         &self,
         input: &serde_json::Value,
@@ -2578,16 +2473,14 @@ impl TaskTool {
             turn_id: self.parent_turn_id.clone(),
         };
 
-        // 1-5. Resolve, authorize, classify. Every denial case is decided
-        // here, before any provider entry.
+        // 1-5. Resolve, authorize, classify; every denial is decided before any provider entry.
         let grant = match control.authorize_continuation(&actor, &run_id).await {
             Ok(grant) => grant,
             Err(refusal) => return Ok(format_continuation_refusal(&run_id, &refusal)),
         };
         let attempt_store = agent_runs.attempt_store().await;
 
-        // 6. Claim. The compare-and-swap decides exactly one winner: a
-        // duplicate request is refused, never replayed.
+        // 6. Claim: compare-and-swap decides one winner; a duplicate is refused, never replayed.
         let claim = NewContinuationClaim {
             run_id: run_id.clone(),
             attempt_ordinal: grant.attempt_ordinal,
@@ -2629,7 +2522,6 @@ impl TaskTool {
         };
 
         // 7. Read back the recorded transcript and re-verify its redaction.
-        // The seeded context is exactly what the store holds.
         let read = match transcript_store
             .read(&run_id, 0, MAX_TRANSCRIPT_READ_LIMIT)
             .await
@@ -2664,8 +2556,7 @@ impl TaskTool {
         let seeded_context = build_seeded_context(&page);
         let digest = transcript_digest(&page.entries);
 
-        // 8. The ceiling: the attempt's own payload, carried through
-        // unchanged. A continuation may narrow it; it may never widen it.
+        // 8. The ceiling: the attempt's own payload, unchanged; continuation may narrow, never widen.
         let Some(ceiling_json) = grant.ceiling_json.clone() else {
             release().await;
             return Ok(format_continuation_refusal(
@@ -2707,8 +2598,7 @@ impl TaskTool {
             }
         }
 
-        // The continuation's own delegation key: a new attempt of the same
-        // run, not a second submission of the first attempt.
+        // The continuation's own delegation key: a new attempt, not a second submission.
         let continuation_key = format!(
             "{}#continue#{}",
             delegation_key_of(&payload)?,
@@ -2717,8 +2607,7 @@ impl TaskTool {
         let payload = continuation_payload(payload, continuation_key.clone())
             .ok_or_else(|| ToolError::Execution("the attempt's ceiling is unreadable".into()))?;
 
-        // The attempt's record. It is written before the dispatch so the
-        // attempt's own provenance is durable before the attempt can run.
+        // Write the attempt record before dispatch so its provenance is durable first.
         let attempt = NewAgentRunAttempt {
             run_id: run_id.clone(),
             attempt_ordinal: grant.attempt_ordinal,
@@ -2770,10 +2659,7 @@ impl TaskTool {
                         codegg_core::jobs::JobKind::Subagent,
                     ),
                     timeout: None,
-                    // A continuation is an explicitly authorized new attempt of
-                    // the same run, not the scheduler retrying a `no_retry`
-                    // job. The delegated job's retry policy and idempotency
-                    // class are unchanged by it.
+                    // A continuation is a new attempt of the same run; the job's retry policy and idempotency class are unchanged.
                     retry_policy: codegg_core::jobs::RetryPolicy::no_retry(),
                     idempotency: codegg_core::jobs::IdempotencyClass::NonIdempotent,
                     not_before: None,
@@ -2805,10 +2691,8 @@ impl TaskTool {
         let _ = agent_runs
             .attach_job(&run_id, submitted.job_id.clone())
             .await;
-        // The continuation's outcome arrives on the **same** durable notice
-        // channel the first attempt's outcome arrived on: the dispatched job
-        // subscribes for its own terminal notice, keyed by the continuation's
-        // own invocation key. No second channel is created.
+        // The continuation's outcome arrives on the same durable notice channel, keyed by its own
+        // invocation key; no second channel is created.
         self.subscribe_delegated_notice(
             &submitted.job_id,
             &continuation_key,
@@ -2825,7 +2709,6 @@ impl TaskTool {
     }
 }
 
-/// The delegation key a delegated run's payload carries.
 fn delegation_key_of(payload: &codegg_core::jobs::JobPayload) -> Result<String, ToolError> {
     match payload {
         codegg_core::jobs::JobPayload::SubagentRun { delegation_key, .. } => {
@@ -2844,8 +2727,7 @@ fn parent_approval_mode_from_context(
         .map(|authorization| authorization.snapshot.approval_mode())
 }
 
-/// The payload a continuation runs under: the attempt's own payload, with
-/// only the delegation key changed.
+/// The payload a continuation runs under: the attempt's own payload with only the delegation key changed.
 fn continuation_payload(
     payload: codegg_core::jobs::JobPayload,
     delegation_key: String,
@@ -2886,7 +2768,6 @@ fn continuation_payload(
     }
 }
 
-/// A continuation's refusal: the run, and the typed reason.
 fn format_continuation_refusal(
     run_id: &AgentRunId,
     refusal: &codegg_core::agent_run_attempt::ContinuationRefusal,
@@ -2897,7 +2778,6 @@ fn format_continuation_refusal(
     )
 }
 
-/// A continuation's acceptance: the run, the attempt, and what was seeded.
 fn format_continuation_accepted(
     run_id: &AgentRunId,
     attempt_ordinal: i64,
@@ -3053,12 +2933,8 @@ impl TaskTool {
                 ),
             };
             if matches!(action, "spawn_many" | "create_group") {
-                // The group's identity is settled
-                // **before** any child is spawned, because a child placed on
-                // the shared checkout names that group in its own durable
-                // payload, and the payload is written before the job is
-                // submitted. The group record itself is created once the
-                // children have their durable run handles.
+                // Settle the group's identity before spawning any child: a shared child's durable payload
+                // names the group before submission, while the group record is created after children have run handles.
                 let group_id = input["group_id"]
                     .as_str()
                     .map(AgentRunGroupId::parse)
@@ -3084,22 +2960,9 @@ impl TaskTool {
                             ToolError::Execution("each spawn_many request must be an object".into())
                         })?;
                         object.insert("action".into(), serde_json::Value::String("spawn".into()));
-                        // A child's placement is the
-                        // request's own placement, falling back to the
-                        // group's placement. A shared child is bound to the
-                        // group that this call is about to create, so the
-                        // group identity travels with the child.
-                        //
-                        // The effective placement must
-                        // reach the child **object**, not only the
-                        // `group_id` decision. It used to be computed here
-                        // and then discarded, so the nested spawn re-read
-                        // `input["placement"]`, found the key absent, and
-                        // parsed `Auto` — the documented group-level form
-                        // was inert. The value written back is the
-                        // **parsed** form, so the child carries the same
-                        // canonical string the parser accepts and the shared
-                        // tool narrowing is applied.
+                        // A child's placement is the request's own, falling back to the group's; a shared child
+                        // binds the group identity. Write back the **parsed** form so the nested spawn carries the
+                        // canonical value and the shared tool narrowing is applied.
                         let effective_placement = object
                             .get("placement")
                             .and_then(|value| value.as_str())
@@ -3114,10 +2977,7 @@ impl TaskTool {
                         ) {
                             Ok(placement) => placement,
                             Err(error) => {
-                                // An unhonourable placement is
-                                // reported as a rejected child, never as an
-                                // accepted one, and never leaves the group
-                                // half-created.
+                                // An unhonourable placement is a rejected child, never an accepted one or half-created group.
                                 rejected.push(format!("child {index}: {error}"));
                                 continue;
                             }
@@ -3233,7 +3093,7 @@ impl TaskTool {
                     .await
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
                 self.publish_group_projection(&summary);
-                let progress = group_member_progress(&self, &summary).await;
+                let progress = group_member_progress(self, &summary).await;
                 let mut output =
                     format_group_summary(&summary, !rejected.is_empty(), &rejected, &progress);
                 if !placement_reasons.is_empty() {
@@ -3266,8 +3126,7 @@ impl TaskTool {
             };
             return match result {
                 Ok(summary) => {
-                    // Unified with `RunControl::wait`: a timeout is the
-                    // current summary with `timed_out: true`, not an error.
+                    // Unified with `RunControl::wait`: a timeout is the current summary with `timed_out: true`.
                     let timed_out = summary.timed_out;
                     if let Ok(claim_actor) = self.workstream_actor(ctx) {
                         self.publish_workstream_board_projection(&summary, &claim_actor)
@@ -3275,12 +3134,10 @@ impl TaskTool {
                     } else {
                         self.publish_group_projection(&summary);
                     }
-                    let progress = group_member_progress(&self, &summary).await;
+                    let progress = group_member_progress(self, &summary).await;
                     Ok(format_group_summary(&summary, timed_out, &[], &progress))
                 }
-                // Legacy path: `wait` used to return `WaitTimedOut(summary)`.
-                // No production caller constructs it anymore, but the shape
-                // is handled so an older summary still renders as timed out.
+                // Legacy `WaitTimedOut` summary shape still renders as timed out.
                 Err(codegg_core::agent_run_group::AgentRunGroupError::WaitTimedOut(summary)) => {
                     if let Ok(claim_actor) = self.workstream_actor(ctx) {
                         self.publish_workstream_board_projection(&summary, &claim_actor)
@@ -3288,7 +3145,7 @@ impl TaskTool {
                     } else {
                         self.publish_group_projection(&summary);
                     }
-                    let progress = group_member_progress(&self, &summary).await;
+                    let progress = group_member_progress(self, &summary).await;
                     Ok(format_group_summary(&summary, true, &[], &progress))
                 }
                 Err(error) => Err(ToolError::Execution(error.to_string())),
@@ -3366,10 +3223,7 @@ impl TaskTool {
                 }
             }
             .map_err(|e| ToolError::Execution(e.to_string()))?;
-            // D6: a `wait` timeout returns the same snapshot `get` would —
-            // recorded result, liveness, transcript tail — instead of a bare
-            // timeout line. A parent deciding cancel-vs-keep needs the
-            // evidence, and the timeout is when it most needs it.
+            // A `wait` timeout returns the same snapshot `get` would: recorded result, liveness, tail.
             if action == "wait" {
                 if let ControlOutcome::Wait {
                     run,
@@ -3389,24 +3243,14 @@ impl TaskTool {
         }
 
         if action == "get" {
-            // Alias: a run_id (or pasted `agent-run-result:<run>` ref, which
-            // `normalize_id_ref` strips) is resolved to its task so callers
-            // holding only the wait/status Run id can fetch the recorded
-            // result. A pasted ref in `task_id` is also accepted as a run
-            // alias so the `Result ref: agent-run-result:<run>` line the
-            // tool emits pastes back into either field and the loop closes.
-            //
-            // Both id kinds share one lexical contract, so a bare run UUID
-            // also parses as a task id. A `task_id` that names no task must
-            // therefore fall through to the run lookup below instead of
-            // returning "not found" here.
+            // A run_id (or pasted `agent-run-result:<run>` ref) resolves to its task; a pasted ref in
+            // `task_id` is also accepted as a run alias. Since a bare run UUID parses as a task id, a
+            // `task_id` that names no task must fall through to the run lookup instead of "not found".
             let resolved_task_id = if let Some(raw_task) = input["task_id"].as_str() {
                 let had_prefix = raw_task.trim().starts_with("agent-run-result:");
                 let normalized = normalize_id_ref(raw_task);
                 if had_prefix {
-                    // Pasted `Result: agent-run-result:<run>` — resolve as a
-                    // run first so the alias holds even though the UUID also
-                    // parses as a task id.
+                    // Pasted `Result: agent-run-result:<run>` — resolve as a run first.
                     if let Ok(run_id) = AgentRunId::parse(&normalized) {
                         let agent_runs = self.agent_runs.clone().ok_or_else(|| {
                             ToolError::Execution("missing 'task_id' parameter".to_string())
@@ -3420,13 +3264,11 @@ impl TaskTool {
                             })?;
                         Some(run.task_id.to_string())
                     } else {
-                        // Leave the normalized value for the parse below so
-                        // the remainder keeps its `IdentityParseError`.
+                        // Leave the normalized value for the parse below to preserve `IdentityParseError`.
                         Some(normalized)
                     }
                 } else if AgentTaskId::parse(&normalized).is_ok() {
-                    // Defer to the task fetch below, which falls back to a
-                    // run lookup when no task bears this id.
+                    // Defer to the task fetch below, which falls back to a run lookup.
                     Some(normalized)
                 } else if let Ok(run_id) = AgentRunId::parse(&normalized) {
                     let agent_runs = self.agent_runs.clone().ok_or_else(|| {
@@ -3439,8 +3281,7 @@ impl TaskTool {
                         .ok_or_else(|| ToolError::Execution(format!("Run {run_id} not found")))?;
                     Some(run.task_id.to_string())
                 } else {
-                    // Leave the normalized value for the parse below so the
-                    // remainder keeps its `IdentityParseError`.
+                    // Leave the normalized value for the parse below so `IdentityParseError` is preserved.
                     Some(normalized)
                 }
             } else if let Some(raw_run) = input["run_id"].as_str() {
@@ -3477,11 +3318,8 @@ impl TaskTool {
                     .await
                     .map_err(|e| ToolError::Execution(e.to_string()))?;
                 let Some(task) = task else {
-                    // No task bears this id, but both id kinds share one
-                    // lexical contract: a bare run UUID also parses as a task
-                    // id. Fall back to the run lookup so `get(task_id=<run>)`
-                    // resolves as documented instead of reporting "not found"
-                    // for an id the caller legitimately holds.
+                    // No task bears this id, but a bare run UUID also parses as a task id: fall back
+                    // to the run lookup rather than reporting "not found".
                     if let Ok(run_id) = AgentRunId::parse(&normalize_id_ref(raw_id)) {
                         if let Ok(Some(run)) = agent_runs.get_run(&run_id).await {
                             let aliased = agent_runs
@@ -3530,10 +3368,7 @@ impl TaskTool {
                     .map_err(|e| ToolError::Execution(e.to_string()))?;
                 return Ok(match run {
                     Some(run) => {
-                        // The recorded result is the child's own durable
-                        // outcome, read from the run-result store and bounded
-                        // by that store's own bound. A pointer alone leaves
-                        // the orchestrator guessing what the child produced.
+                        // The recorded result is the child's durable outcome, bounded by the run-result store.
                         let recorded = agent_runs
                             .get_result(&run.run_id)
                             .await
@@ -3567,10 +3402,7 @@ impl TaskTool {
                 .as_str()
                 .unwrap_or(crate::agent::names::GENERAL)
                 .to_string();
-            // An unconfigured roster cannot answer "who is spawnable". Both
-            // production constructors supply the pool's set, so this arm is
-            // reached only by a tool that was never given one, and refusing
-            // there would refuse every spawn instead of the excluded ones.
+            // An unconfigured roster cannot answer "who is spawnable"; both constructors supply the pool's set.
             if !self.spawnable_agents.is_empty()
                 && !self.spawnable_agents.iter().any(|name| name == &agent)
             {
@@ -3599,15 +3431,8 @@ impl TaskTool {
                 }
             }
 
-            // The placement decides how this child is
-            // bound to a checkout.
-            //
-            // A shared placement is refused outright on a platform with no
-            // native containment evidence, and it **narrows the child's
-            // effective tool profile**: every process-capable tool is denied
-            // for the child before it runs, which is the profile-level half
-            // of the process deny contract. The other half — the
-            // admission authority — still refuses the launch at execution.
+            // Placement decides checkout binding: a shared placement is refused without native
+            // containment evidence and narrows the child's tools by denying every process-capable tool.
             let placement = parse_run_placement(
                 input["placement"].as_str(),
                 input["group_id"].as_str(),
@@ -3668,8 +3493,7 @@ impl TaskTool {
                     .workspace_id_for_root(&workspace_root)
                     .await
                     .map_err(|e| ToolError::Execution(e.to_string()))?;
-                // The subscription's workspace: the parent's, resolved once
-                // for both the first submit and a retry after a restart.
+                // The subscription's workspace: the parent's, resolved once for submit and restart retry.
                 let notification_workspace_id = workspace_id.clone();
                 let durable = if let Some(agent_runs) = self.agent_runs.clone() {
                     let delegation_key = delegation_key(&call_identity);
@@ -3766,12 +3590,8 @@ impl TaskTool {
                         }
                     }
                     if created.run.job_id.is_some() || created.run.status.is_terminal() {
-                        // A retry after a restart: the job is already
-                        // submitted, so the subscription the interrupted
-                        // attempt may never have created is completed here.
-                        // The invocation key is the one the submit used, so
-                        // an existing subscription is reused rather than
-                        // duplicated.
+                        // A retry after restart completes the subscription the interrupted attempt may not have
+                        // created, reusing the submit invocation key.
                         if let Some(existing_job_id) = created.run.job_id.clone() {
                             self.subscribe_delegated_notice(
                                 &existing_job_id,
@@ -3920,9 +3740,7 @@ impl TaskTool {
                 let durable_ids = durable
                     .as_ref()
                     .map(|(task_id, run_id, _)| (task_id.clone(), run_id.clone()));
-                // Durable subscription before reporting acceptance. A retried
-                // spawn reuses the same invocation key, so it re-subscribes
-                // the same job instead of creating a second notice.
+                // Subscribe durably before reporting acceptance; a retried spawn reuses the invocation key.
                 if let Some((_, _, delegation_key)) = durable.as_ref() {
                     self.subscribe_delegated_notice(
                         &submitted.job_id,
@@ -4005,10 +3823,7 @@ impl TaskTool {
                 .await;
 
             if let Some(ref spawner) = self.spawner {
-                // Parent sandbox ceiling comes from the captured batch
-                // snapshot threaded through ToolExecutionContext. Approval
-                // mode never mutates it; unknown/missing defaults to
-                // WorkspaceWrite (never FullHost).
+                // Sandbox ceiling from the captured batch snapshot; unknown/missing defaults to WorkspaceWrite, never FullHost.
                 let parent_sandbox = ctx
                     .and_then(|c| c.sandbox_profile.as_deref())
                     .and_then(codegg_core::approval::SandboxProfile::parse)
@@ -4052,33 +3867,22 @@ impl TaskTool {
                     workspace_locks: self.workspace_locks.clone(),
                     parent_sandbox_profile: Some(parent_sandbox),
                     parent_approval_mode,
-                    // Inherit parent by default; worker narrows for
-                    // read-only/shared paths and enforces the ceiling.
+                    // Inherit parent by default; the worker narrows for read-only/shared paths and enforces the ceiling.
                     sandbox_profile: None,
-                    // A nested subagent inherits the
-                    // parent's process admission policy, so it can never be
-                    // handed a wider profile than its parent.
+                    // A nested subagent inherits the parent's process admission policy, never a wider one.
                     process_admission: if self.remote_execution.is_some() {
                         None
                     } else {
                         ctx.and_then(|c| c.process_admission.clone())
                     },
-                    // Forward the parent's checkout
-                    // writer fence. The nested child inherits the parent's
-                    // workspace root, which for a delegated run IS the
-                    // managed checkout; dropping the fence here left the
-                    // child writing into the shared checkout without
-                    // taking the writer permit, overlapping the group
-                    // sibling that holds it.
+                    // Forward the parent's checkout writer fence: the nested child inherits the parent's
+                    // workspace root (the managed checkout) and must write under the same permit.
                     writer_fence: if self.remote_execution.is_some() {
                         None
                     } else {
                         self.inherited_writer_fence(ctx)
                     },
-                    // The nested child runs on behalf of
-                    // the same actor as this execution, so it carries the
-                    // same trusted attribution. The nested child has no turn
-                    // of its own to resolve an actor from.
+                    // The nested child carries the same trusted actor attribution; it has no turn to resolve one.
                     execution_audit: ctx.and_then(|c| c.execution_audit().cloned()),
                 };
                 if let (Some(notifications), Some(parent_session)) = (
@@ -4202,15 +4006,8 @@ fn parse_join_policy(value: &str) -> Result<RunJoinPolicy, ToolError> {
     }
 }
 
-/// Parse the placement request, returning the child's own placement when it
-/// has one and the group's otherwise, in the **parsed** form: the caller
-/// writes back a canonical value, the shared narrowing is applied, and the
-/// nested spawn reads exactly what the parser accepts.
-///
-/// The shared profile is opt-in and platform-gated: a platform with no native
-/// containment evidence refuses it here, naming the missing evidence rather
-/// than degrading to a profile that was never qualified. A placement that
-/// cannot be honoured is an **error**, not a silent `Auto`.
+/// Parse the child's placement or the group's, in the parsed/canonical form. A shared
+/// profile without native containment evidence is an error, never a silent `Auto`.
 fn effective_child_placement(
     effective_placement: Option<&str>,
     group_id: &str,
@@ -4306,8 +4103,7 @@ struct GroupMemberProgress {
     stall_warning: Option<String>,
 }
 
-/// Bounded per-member progress, using the same transcript windows and
-/// stall threshold as `task get`.
+/// Bounded per-member progress, using the same transcript windows and stall threshold as `task get`.
 async fn group_member_progress(
     tool: &TaskTool,
     summary: &AgentRunGroupSummary,
@@ -4612,18 +4408,9 @@ fn authority_digest(denied_tools: &[String], allowed_paths: &[String]) -> String
 mod tests {
     use super::*;
 
-    /// The nested dispatch inherits the parent's fence.
-    ///
-    /// The containment-only fence the worker used to substitute can never take
-    /// the writer permit, so a nested child that inherited the parent's
-    /// *managed* checkout under that fallback wrote into the shared checkout
-    /// while a group sibling held the permit. The fence travels with the
-    /// dispatch instead.
-    ///
-    /// The wiring — that the `SubAgentRequest` really carries this value —
-    /// is owned by the static guard
-    /// `scripts/check_writer_fence_completeness.py`; this test owns the
-    /// resolution.
+    /// The nested dispatch inherits the parent's fence: a containment-only fallback cannot
+    /// take the writer permit. The wiring is owned by `scripts/check_writer_fence_completeness.py`;
+    /// this test owns the resolution.
     #[test]
     fn the_nested_dispatch_inherits_the_parents_writer_fence() {
         let fence: crate::tool::writer_fence::SharedWriterFence =
@@ -4651,12 +4438,8 @@ mod tests {
         );
     }
 
-    /// The group-level placement must reach the
-    /// child.
-    ///
-    /// It used to be computed and then discarded, so the nested spawn re-read
-    /// `input["placement"]`, found the key absent, and parsed `Auto` — the
-    /// documented group-level form was inert.
+    /// The group-level placement reaches the child: the value is written back in the
+    /// parsed form the nested spawn reads.
     #[test]
     fn the_group_level_placement_reaches_the_child() {
         let group_id = AgentRunGroupId::new();
@@ -4681,8 +4464,7 @@ mod tests {
             "the child's own placement is not overridden by the group's",
         );
 
-        // A placement that cannot be honoured is an error, never a silent
-        // `Auto`.
+        // A placement that cannot be honoured is an error, never a silent `Auto`.
         let error =
             effective_child_placement(Some("not_a_placement"), group_id.to_string().as_str(), None)
                 .expect_err("an unknown placement must be refused");
@@ -4745,14 +4527,8 @@ mod tests {
         ));
     }
 
-    /// The shared placement the group asked for
-    /// reaches the child as the **parsed** form, carrying the group's
-    /// identity.
-    ///
-    /// The shared profile is unavailable on a platform without native
-    /// containment evidence, so this asserts the *rule* — the child's own
-    /// placement wins, and an absent placement falls back to the group's —
-    /// and the shared form is asserted where the platform supports it.
+    /// A group's shared placement reaches the child as the parsed form; the child's own
+    /// placement wins, and an absent one falls back to the group's.
     #[test]
     fn the_shared_placement_carries_the_groups_identity() {
         let group_id = AgentRunGroupId::new();
@@ -4772,10 +4548,7 @@ mod tests {
                 );
             }
             Err(error) => {
-                // The shared profile is unavailable on a platform without
-                // native containment evidence. The refusal is still the
-                // contract: an unhonourable placement is an error, not a
-                // silent `Auto`.
+                // Shared profile is unavailable without native containment evidence; refusal is still the contract.
                 assert!(
                     matches!(error, ToolError::Execution(_)),
                     "the refusal must be typed, got {error:?}",
@@ -5340,8 +5113,6 @@ mod tests {
         );
     }
 
-    // ── The delegated run's durable terminal notice ────────────────────────
-
     use crate::scheduler::job_notifications::{JobCompletionDisposition, JobNotificationService};
     use codegg_core::jobs::JobId;
     use codegg_core::workspace::WorkspaceId;
@@ -5365,8 +5136,7 @@ mod tests {
         context
     }
 
-    /// The subscription must carry the owner the plan names, so the notice
-    /// lands in the parent's session and no one else's.
+    /// The subscription carries the owner the plan names, so the notice lands in the parent's session.
     #[tokio::test(flavor = "current_thread")]
     async fn the_delegated_subscription_records_the_agreed_owner() {
         let service = Arc::new(JobNotificationService::new());
@@ -5404,8 +5174,7 @@ mod tests {
         assert_eq!(subscription.workspace_id.as_deref(), Some("ws-c001"));
     }
 
-    /// No host-originated parent session means no owner to notify. The
-    /// subscription is skipped, not fabricated, and the spawn still succeeds.
+    /// No host-originated parent session means no owner to notify; the subscription is skipped, spawn still succeeds.
     #[tokio::test(flavor = "current_thread")]
     async fn a_delegated_spawn_without_a_parent_session_skips_the_subscription() {
         let service = Arc::new(JobNotificationService::new());
@@ -5427,8 +5196,7 @@ mod tests {
         );
     }
 
-    /// Another owner already holds the job: the spawn fails rather than
-    /// silently re-targeting the notice at a session that did not ask.
+    /// Another owner holds the job: spawn fails rather than re-targeting the notice.
     #[tokio::test(flavor = "current_thread")]
     async fn a_conflicting_owner_fails_the_delegated_spawn() {
         let service = Arc::new(JobNotificationService::new());
@@ -5454,9 +5222,7 @@ mod tests {
         );
     }
 
-    /// A notification store that cannot answer must not take the delegated
-    /// work down with it: the failure is logged at `warn` and the spawn
-    /// proceeds on the in-band push.
+    /// A notification-store failure is logged at `warn`; the spawn proceeds on the in-band push.
     #[test]
     fn a_failed_subscription_does_not_fail_the_delegated_spawn() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -5516,7 +5282,6 @@ mod tests {
         );
     }
 
-    /// Captures the daemon's own account of what it did.
     #[derive(Clone, Default)]
     struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -5544,8 +5309,6 @@ mod tests {
             self.clone()
         }
     }
-
-    // ── F6/D6/D7: get ordering, liveness, wait snapshot, cancel wording ──
 
     fn pending_cancel_message() -> codegg_core::agent_run_control::AgentRunMailboxMessage {
         codegg_core::agent_run_control::AgentRunMailboxMessage {
@@ -5717,8 +5480,7 @@ mod tests {
                 .await
                 .expect("advance run");
         }
-        // Ordinal 0: the child's internal system prompt. It must never
-        // dominate the parent-visible tail.
+        // Ordinal 0 is the child's system prompt; it must never dominate the visible tail.
         transcript
             .append(
                 &created.run.run_id,
@@ -5814,8 +5576,7 @@ mod tests {
             text.starts_with("Recorded result (succeeded)"),
             "recorded result leads the text, got: {text}"
         );
-        // The payload and the tail are each owned by their own field; the
-        // prose names where they are instead of repeating them.
+        // The payload and tail each have their own field; the prose points at them.
         assert!(
             !text.contains("PROBE_OK"),
             "the prose must not repeat the recorded payload, got: {text}"
@@ -5901,7 +5662,7 @@ mod tests {
             "a terminal snapshot does not warn, got: {text}"
         );
 
-        // D6: the wait-timeout snapshot is this same answer.
+        // The wait-timeout snapshot is this same answer.
         let snapshot = tool
             .durable_get_snapshot(&run)
             .await

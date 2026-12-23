@@ -1,9 +1,6 @@
 #![cfg(test)]
 use super::*;
 
-// Only the stepping tests' fixtures need these; the module above has no use
-// for them, and a module-level import would be dead weight in the shipped
-// binary.
 use crate::app::state::EditorNoticeSeverity;
 use crate::editor::EditorPoint;
 use crate::helix_selection::Selection;
@@ -95,8 +92,6 @@ fn rejects_over_long_and_over_deep_paths() {
 
 #[test]
 fn a_rejected_path_never_reaches_the_session() {
-    // The command layer refuses before any controller call, so no
-    // attachment and no buffer can exist for a traversal attempt.
     let error = normalize_relative_path("../outside.txt").unwrap_err();
     assert!(error.contains("escapes the project"));
     let state = EditorState::default();
@@ -117,9 +112,6 @@ fn lifecycle_error_messages_never_contain_document_text() {
     }
 }
 
-// ── Scripted document.v1 daemon ──────────────────────────────────────
-
-/// Minimal in-memory daemon for `document.v1`.
 struct FakeDaemon {
     text: std::sync::Mutex<String>,
     revision: AtomicU64,
@@ -282,7 +274,6 @@ impl DocumentTransport for FakeDaemon {
     }
 }
 
-/// A transport that never answers, for the partial-open-failure path.
 struct DeadTransport;
 
 #[async_trait]
@@ -292,7 +283,6 @@ impl DocumentTransport for DeadTransport {
     }
 }
 
-/// A transport that answers with a fixed script.
 struct ScriptedTransport(AsyncMutex<VecDeque<CoreResponse>>);
 
 #[async_trait]
@@ -306,21 +296,14 @@ impl DocumentTransport for ScriptedTransport {
     }
 }
 
-// ── Fixtures ──────────────────────────────────────────────────────────
-
-/// Open one document into an `EditorState` over `daemon`.
 async fn open_state(daemon: &Arc<FakeDaemon>, writer: bool) -> EditorState {
     open_state_at(daemon, writer, "src/lib.rs").await
 }
 
-/// The same fixture attached to `path`, for a test whose subject is the
-/// grammar the path selects.
 async fn open_state_at(daemon: &Arc<FakeDaemon>, writer: bool, path: &str) -> EditorState {
     open_scoped_state(daemon, writer, path, DocumentScope::Workspace).await
 }
 
-/// Open one document in an explicit scope, for the commit-message tab whose
-/// attachment is daemon-owned under `DocumentScope::CommitMessage`.
 async fn open_scoped_state(
     daemon: &Arc<FakeDaemon>,
     writer: bool,
@@ -357,22 +340,18 @@ async fn opened_writer(text: &str) -> (EditorState, Arc<FakeDaemon>) {
     (state, daemon)
 }
 
-/// `opened_writer` attached to `path` rather than the Rust fixture.
 async fn opened_writer_at(path: &str, text: &str) -> (EditorState, Arc<FakeDaemon>) {
     let daemon = FakeDaemon::new(text, true);
     let state = open_state_at(&daemon, true, path).await;
     (state, daemon)
 }
 
-/// The same attachment without the writer lease, so every local edit is
-/// refused by `editable`.
 async fn opened_reader(text: &str) -> (EditorState, Arc<FakeDaemon>) {
     let daemon = FakeDaemon::new(text, true);
     let state = open_state(&daemon, false).await;
     (state, daemon)
 }
 
-/// The commit-message document attached as its own scope, ready to edit.
 async fn opened_commit_writer(text: &str) -> (EditorState, Arc<FakeDaemon>) {
     let daemon = FakeDaemon::new(text, true);
     let state = open_scoped_state(
@@ -385,7 +364,6 @@ async fn opened_commit_writer(text: &str) -> (EditorState, Arc<FakeDaemon>) {
     (state, daemon)
 }
 
-/// The controller's own snapshot — the only text the editor may read.
 fn snapshot_of(state: &EditorState) -> codegg_document::DocumentSnapshot {
     state
         .session
@@ -397,7 +375,6 @@ fn snapshot_of(state: &EditorState) -> codegg_document::DocumentSnapshot {
         .0
 }
 
-/// The only text the editor may have: the controller's own snapshot.
 fn editor_text(state: &EditorState) -> String {
     state
         .session
@@ -420,11 +397,6 @@ fn cursor(state: &EditorState) -> usize {
 }
 
 /// The armed prefix as the pending indicator renders it.
-///
-/// Deliberately `display()` rather than the enum: the `gg` assertions this
-/// replaces read `"g"` and `""`, and keeping that spelling is what lets
-/// them pass *unmodified* — which is the strongest available evidence the
-/// gesture did not change.
 fn pending(state: &EditorState) -> String {
     state
         .session
@@ -436,7 +408,6 @@ fn pending(state: &EditorState) -> String {
         .to_string()
 }
 
-/// Whether the buffer is holding a selection.
 fn selection_of(state: &EditorState) -> Option<Selection<EditorPoint>> {
     state
         .session
@@ -448,7 +419,6 @@ fn selection_of(state: &EditorState) -> Option<Selection<EditorPoint>> {
         .copied()
 }
 
-/// Index of the distinguished member, or 0 when nothing is held.
 fn presentation_primary_index(state: &EditorState) -> usize {
     state
         .session
@@ -461,20 +431,12 @@ fn has_selection(state: &EditorState) -> bool {
     selection_of(state).is_some()
 }
 
-/// Drop the held selection set, the way `submit_edit` does once an edit
-/// lands.
-///
-/// A verb that reports its effect (`d`) deliberately leaves the set for the
-/// App layer, because that is what lets the undo entry record it. Tests
-/// that drive the buffer half of that handoff on its own call this to
-/// finish the transaction the way the dispatcher would.
 fn consume_selection(state: &mut EditorState) {
     if let Some(session) = state.session.as_mut() {
         session.presentation_mut().clear_selections();
     }
 }
 
-/// Byte length of the held selection, or 0 when nothing is selected.
 fn selection_len(state: &EditorState) -> usize {
     let Some(session) = state.session.as_ref() else {
         return 0;
@@ -488,23 +450,13 @@ fn selection_len(state: &EditorState) -> usize {
     range.end - range.start
 }
 
-/// How many nodes of the history are applied — the depth `u` walks.
-///
-/// Not the cursor's identity. A node's `created` id is stable across
-/// branching and pruning, so once the tree has a sibling branch the id is
-/// no longer a count of what is applied; this asks the model.
+/// Applied history depth walked by `u`.
 fn undo_depth(state: &EditorState) -> usize {
     let presentation = state.session.as_ref().expect("open").presentation();
     editor::history_depth(presentation, presentation.history_cursor)
 }
 
-/// How many redo steps `U` can take from here: one when the cursor has a
-/// child, none when it is a tip.
-///
-/// **Not** the arena's length minus the cursor. A length and an identity
-/// are not positions: the subtraction read `0` at a branch tip — where a
-/// sibling branch exists but `U` has nowhere to go — and read numbers that
-/// meant nothing once ids and positions parted.
+/// Redo steps available from the cursor: one when it has a child, none at a tip.
 fn redo_depth(state: &EditorState) -> usize {
     let presentation = state.session.as_ref().expect("open").presentation();
     if editor::redo_entry(presentation).is_some() {
@@ -514,10 +466,6 @@ fn redo_depth(state: &EditorState) -> usize {
     }
 }
 
-/// How many nodes the tree retains, applied or not.
-///
-/// The one question an arena length answers honestly, under its own name —
-/// a branch the reader walked away from is retained without being applied.
 fn history_len(state: &EditorState) -> usize {
     state
         .session
@@ -623,28 +571,21 @@ async fn redo_restores_edit_end_without_resurrecting_selection() {
     assert!(!has_selection(&state));
 }
 
-// ── Trajectory: open → edit → undo → redo → save → reopen ────────────
-
 #[tokio::test]
 async fn editor_keeps_edit_through_undo_redo_save_and_reopen() {
     let (mut state, daemon) = opened_writer("alpha\nbeta\n").await;
     assert_eq!(state.status, EditorStatus::Synced);
     assert_eq!(editor_text(&state), "alpha\nbeta\n");
 
-    // Insert through the editor path: move to line 1, enter insert
-    // mode at its end, type, submit.
     editor_motion(&mut state, EditorCommand::MoveDown, 10);
     assert_eq!(cursor(&state), 6);
     enter_insert(&mut state, EditorCommand::InsertLineEnd);
     editor_insert_literal(&mut state, "!");
     assert_eq!(editor_text(&state), "alpha\nbeta!\n");
     assert_eq!(state.status, EditorStatus::DirtyLocal);
-    // Leaving insert mode closes the typing burst, and a closed burst is
-    // one undo step.
     leave_insert_mode(&mut state);
     assert_eq!(undo_depth(&state), 1);
 
-    // Undo restores both the text and the cursor the user left.
     let after_edit = cursor(&state);
     editor_undo(&mut state);
     assert_eq!(editor_text(&state), "alpha\nbeta\n");
@@ -653,7 +594,6 @@ async fn editor_keeps_edit_through_undo_redo_save_and_reopen() {
     assert_eq!(undo_depth(&state), 0);
     assert_eq!(redo_depth(&state), 1);
 
-    // Redo re-applies the forward transaction, not the undo.
     editor_redo(&mut state);
     assert_eq!(
         editor_text(&state),
@@ -663,14 +603,12 @@ async fn editor_keeps_edit_through_undo_redo_save_and_reopen() {
     assert_eq!(undo_depth(&state), 1);
     assert_eq!(redo_depth(&state), 0);
 
-    // Save flushes the queue and lands on disk.
     let controller = state.session.as_ref().expect("open").controller();
     controller.flush().await.expect("flush");
     controller.save().await.expect("save");
     assert_eq!(daemon.daemon_text(), "alpha\nbeta!\n");
     assert_eq!(controller.state().await, DocumentState::Synced);
 
-    // Reopen: the saved text comes back from the daemon.
     controller.close().await.expect("close");
     controller
         .open(
@@ -696,16 +634,12 @@ async fn editor_delete_and_motion_commands_produce_the_expected_text() {
 
     editor_motion(&mut state, EditorCommand::BufferStart, 10);
     editor_editing_command(&mut state, EditorCommand::DeleteToLineEnd);
-    // `D` removes to the end of the line, not the terminator.
     assert_eq!(editor_text(&state), "\nthree\n");
 
-    // Undo twice walks back through both edits.
     editor_undo(&mut state);
     assert_eq!(editor_text(&state), "one\nthree\n");
     editor_undo(&mut state);
     assert_eq!(editor_text(&state), "one\ntwo\nthree\n");
-    // The second undo restores the position that second edit was made
-    // from, which was the line-1 start, not the buffer start.
     assert_eq!(cursor(&state), 4);
     assert_eq!(undo_depth(&state), 0);
 }
@@ -732,15 +666,12 @@ async fn editor_motion_alone_never_changes_text_or_history() {
     assert_eq!(state.status, EditorStatus::Synced);
 }
 
-// ── Read-only and contention ─────────────────────────────────────────
-
 #[tokio::test]
 async fn a_read_only_attachment_renders_but_refuses_every_edit() {
     let daemon = FakeDaemon::new("locked\n", false);
     let mut state = open_state(&daemon, false).await;
     assert_eq!(state.status, EditorStatus::ReadOnly);
     assert!(!state.is_writer());
-    // Text is still available for rendering.
     assert_eq!(editor_text(&state), "locked\n");
 
     editor_insert_literal(&mut state, "x");
@@ -773,9 +704,6 @@ async fn a_rapid_edit_burst_serializes_with_one_change_in_flight() {
     );
     assert!(daemon.change_count.load(Ordering::Acquire) > 0);
     assert_eq!(daemon.daemon_text(), "a".repeat(25));
-    // The daemon still saw one change per keystroke; the *history* does
-    // not, because a typing burst is one undo step. Leaving insert
-    // mode closes the burst.
     leave_insert_mode(&mut state);
     assert_eq!(
         undo_depth(&state),
@@ -786,17 +714,11 @@ async fn a_rapid_edit_burst_serializes_with_one_change_in_flight() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_local_edit_during_a_destructive_phase_is_refused_and_history_survives() {
-    // Real concurrency: a reload is held open on another thread while
-    // the editor attempts an undo, so the destructive phase is
-    // genuinely in flight.
     let (mut state, daemon) = opened_writer("base").await;
     editor_insert_literal(&mut state, "!");
     assert_eq!(editor_text(&state), "!base");
     assert_eq!(cursor(&state), 1);
 
-    // Reload refuses a non-empty queue with `ResyncRequired` *before*
-    // it reaches the transport, so the phase must be armed on a drained
-    // queue or it would never become observable.
     let controller = state.session.as_ref().expect("open").controller();
     controller.flush().await.expect("flush");
 
@@ -805,7 +727,6 @@ async fn a_local_edit_during_a_destructive_phase_is_refused_and_history_survives
         let controller = Arc::clone(&controller);
         tokio::spawn(async move { controller.reload_from_disk().await })
     };
-    // Wait for the phase to become observable instead of sleeping blindly.
     daemon.reload_entered.notified().await;
 
     editor_undo(&mut state);
@@ -821,11 +742,9 @@ async fn a_local_edit_during_a_destructive_phase_is_refused_and_history_survives
         "a busy controller is an expected condition, not a failure"
     );
 
-    // The same refusal applies to a fresh edit.
     editor_insert_literal(&mut state, "?");
     assert_eq!(editor_text(&state), "!base", "no edit may land either");
 
-    // Release the phase and confirm the editor is usable again.
     daemon.reload_release.notify_one();
     let outcome = reloading.await.expect("reload task");
     assert!(outcome.is_ok(), "reload should succeed once released");
@@ -834,8 +753,6 @@ async fn a_local_edit_during_a_destructive_phase_is_refused_and_history_survives
     assert_eq!(editor_text(&state), "base");
     assert_eq!(cursor(&state), 0, "undo restores the pre-edit cursor");
 }
-
-// ── Conflict, gone, and transport failure ────────────────────────────
 
 #[tokio::test]
 async fn a_disk_conflict_retains_and_surfaces_the_draft_without_resolving_it() {
@@ -846,16 +763,12 @@ async fn a_disk_conflict_retains_and_surfaces_the_draft_without_resolving_it() {
 
     *daemon.conflicts_on_save.lock().expect("conflict lock") = true;
     let controller = state.session.as_ref().expect("open").controller();
-    // Let the edit reach the daemon first, so the save is what meets the
-    // disk conflict.
     controller.flush().await.expect("flush");
     let first = controller.save().await.expect_err("save meets conflict");
     assert!(
         matches!(first, DocumentControllerError::Response(_)),
         "the first conflicting save reports the raw response"
     );
-    // The controller latches the conflict; a second save is refused
-    // before any request, and the draft is still intact.
     let error = controller.save().await.expect_err("save refused");
     assert!(matches!(error, DocumentControllerError::Conflict));
     state.status = EditorStatus::from_state(&controller.state().await);
@@ -870,8 +783,6 @@ async fn a_disk_conflict_retains_and_surfaces_the_draft_without_resolving_it() {
     let notice = state.notice.as_ref().expect("notice");
     assert_eq!(notice.severity(), EditorNoticeSeverity::Actionable);
     assert!(notice.message().contains("draft is kept"));
-    // No auto-resolution: the daemon text is untouched and the editor
-    // has not reloaded.
     assert_eq!(daemon.daemon_text(), "-minebase");
 }
 
@@ -958,9 +869,6 @@ async fn a_second_open_of_the_same_document_is_refused_not_silently_orphaned() {
             DocumentScope::Workspace,
         )
         .await;
-    // The scripted daemon allows both, so the first attachment must
-    // still be intact and readable; the editor surfaces a refusal
-    // rather than taking over.
     if let Err(error) = error {
         assert!(matches!(error, DocumentControllerError::AlreadyOpen));
     }
@@ -974,7 +882,6 @@ async fn switching_documents_clears_history_and_drops_the_previous_attachment() 
     leave_insert_mode(&mut state);
     assert_eq!(undo_depth(&state), 1);
 
-    // Switching documents detaches the old session entirely.
     let mut previous = state.session.take().expect("open");
     previous.presentation_mut().reset_for_open();
     let daemon = FakeDaemon::new("second document\n", true);
@@ -1001,20 +908,15 @@ async fn switching_documents_clears_history_and_drops_the_previous_attachment() 
     );
 }
 
-// ── History does not survive reconciliation ─────────────────────────
-
 #[tokio::test]
 async fn undo_history_does_not_survive_reload_resync_or_close() {
     for reconcile in ["reload", "resync", "close"] {
         let (mut state, daemon) = opened_writer("base").await;
         editor_insert_literal(&mut state, "!");
-        // The burst is closed, so there is a step for the reconciliation
-        // to clear.
         leave_insert_mode(&mut state);
         assert_eq!(undo_depth(&state), 1, "{reconcile}");
 
         let controller = state.session.as_ref().expect("open").controller();
-        // Reload and close both require the queue to be empty.
         controller.flush().await.expect("flush");
         let outcome = match reconcile {
             "reload" => controller.reload_from_disk().await,
@@ -1030,8 +932,6 @@ async fn undo_history_does_not_survive_reload_resync_or_close() {
             }
         }
         if reconcile == "close" {
-            // Close detaches the whole attachment, so nothing is left
-            // that could carry history.
             assert!(
                 state.session.is_none(),
                 "close must leave no attachment behind"
@@ -1051,9 +951,6 @@ async fn a_divergent_resync_keeps_the_draft_and_clears_undo() {
     editor_insert_literal(&mut state, "-mine");
     let draft = editor_text(&state);
 
-    // The daemon moves to different text with no pending queue, so the
-    // controller cannot reconcile and must require an explicit
-    // resync/reload decision.
     *daemon.text.lock().expect("text lock") = "theirs".to_string();
     let controller = state.session.as_ref().expect("open").controller();
     controller.flush().await.ok();
@@ -1072,8 +969,6 @@ async fn a_divergent_resync_keeps_the_draft_and_clears_undo() {
         "the local draft was never silently accepted"
     );
 }
-
-// ── Semantic stale lifecycle ────────────────────────────────────────
 
 fn seed_semantic(state: &mut EditorState) {
     use codegg_protocol::lsp::LspSemanticTokenDto;
@@ -1111,12 +1006,10 @@ async fn a_local_edit_undo_and_redo_clear_stale_semantic_state() {
     editor_undo(&mut state);
     assert_no_semantic(&state);
 
-    // Redo needs an undone entry: edit, undo, then redo clears again.
     editor_insert_literal(&mut state, "?");
     seed_semantic(&mut state);
     editor_undo(&mut state);
     assert_no_semantic(&state);
-    // Re-seed to prove redo also clears (revision changed again).
     seed_semantic(&mut state);
     editor_redo(&mut state);
     assert_no_semantic(&state);
@@ -1130,33 +1023,23 @@ async fn detach_clears_semantic_so_reopened_path_starts_fresh() {
     state.detach();
     assert_no_semantic(&state);
     assert_ne!(state.generation, generation);
-    // Reopening the same path starts with no highlight until the next
-    // validated read; a late completion for the old generation must be
-    // discarded by the caller (generation check in apply_editor_lsp_read).
     let daemon = FakeDaemon::new("base", true);
     let reopened = open_state(&daemon, true).await;
     assert_no_semantic(&reopened);
 }
 
-// ── Key routing ─────────────────────────────────────────────────────
-
-/// Dispatch one key in Normal mode.
 fn normal(state: &mut EditorState, code: KeyCode) -> BufferKey {
     editor_buffer_key(state, InputMode::Normal, key(code))
 }
 
-/// Dispatch one key in Insert mode.
 fn insert(state: &mut EditorState, code: KeyCode) -> BufferKey {
     editor_buffer_key(state, InputMode::Insert, key(code))
 }
 
-/// Dispatch one fully-specified key event in Insert mode, for the sweeps
-/// that need to vary the modifiers rather than only the key code.
 fn insert_event(state: &mut EditorState, event: KeyEvent) -> BufferKey {
     editor_buffer_key(state, InputMode::Insert, event)
 }
 
-/// Dispatch one fully-specified key event in Normal mode.
 fn normal_event(state: &mut EditorState, event: KeyEvent) -> BufferKey {
     editor_buffer_key(state, InputMode::Normal, event)
 }
@@ -1169,28 +1052,15 @@ fn configure_editor_keymap(state: &mut EditorState, source: &str) {
     state.keymap = keymap;
 }
 
-/// The cursor's byte offset, and the desired column beside it, as one read
-/// so a test can assert a *pair* of facts about one keystroke without two
-/// lookups that could disagree if one of them is re-derived.
 fn cursor_and_column(state: &EditorState) -> (usize, Option<usize>) {
     let presentation = state.session.as_ref().expect("open").presentation();
     (presentation.cursor_byte, presentation.desired_column)
 }
 
-// ── Goto leaves and long-word motions ─────────────────────────────
-
-/// Every goto leaf, driven as two real keystrokes through the dispatch
-/// path. The leaf table is what resolves them, so a leaf present in the
-/// table but unreachable from the keyboard would pass every unit test of
-/// the table and fail this one.
 #[tokio::test]
 async fn every_goto_leaf_is_reachable_through_two_dispatch_keystrokes() {
-    // `    let x = 1;` is 0..14 with `\n` at 14, `second` is 15..21 with
-    // `\n` at 21, `third line` is 22..32 with `\n` at 32. The trailing
-    // newline opens a final empty line, so the buffer ends at 33.
     let text = "    let x = 1;\nsecond\nthird line\n";
 
-    // `gs` reaches the first non-whitespace character; `0` reaches column zero.
     let (mut state, _daemon) = opened_writer(text).await;
     assert_eq!(normal(&mut state, KeyCode::Char('g')), BufferKey::Consumed);
     assert_eq!(pending(&state), "g", "the armed prefix is visible");
@@ -1198,14 +1068,11 @@ async fn every_goto_leaf_is_reachable_through_two_dispatch_keystrokes() {
     assert_eq!(cursor(&state), 4, "`gs` reached the first non-whitespace");
     assert_eq!(pending(&state), "", "and disarmed");
 
-    // `ge` — end of file, which is also where bare `G` lands.
     let (mut state, _daemon) = opened_writer(text).await;
     normal(&mut state, KeyCode::Char('g'));
     assert_eq!(normal(&mut state, KeyCode::Char('e')), BufferKey::Consumed);
     assert_eq!(cursor(&state), 33, "`ge` reached the end of the last line");
 
-    // `gh` / `gl` — line start and line end, on the second line so the two
-    // are visibly different keys rather than two spellings of byte 0.
     let (mut state, _daemon) = opened_writer(text).await;
     normal(&mut state, KeyCode::Char('g'));
     normal(&mut state, KeyCode::Char('j'));
@@ -1217,8 +1084,6 @@ async fn every_goto_leaf_is_reachable_through_two_dispatch_keystrokes() {
     normal(&mut state, KeyCode::Char('h'));
     assert_eq!(cursor(&state), 15, "`gh` reached the start of that line");
 
-    // `gj` / `gk` — Helix's *textual* line motions. This editor renders one
-    // screen row per logical line, so they are the same move as `j`/`k`.
     let (mut state, _daemon) = opened_writer(text).await;
     normal(&mut state, KeyCode::Char('g'));
     normal(&mut state, KeyCode::Char('j'));
@@ -1227,27 +1092,15 @@ async fn every_goto_leaf_is_reachable_through_two_dispatch_keystrokes() {
     normal(&mut state, KeyCode::Char('k'));
     assert_eq!(cursor(&state), 0, "`gk` moved back up");
 
-    // `gg` is unchanged by the leaf table: it still lands on byte 0.
     let (mut state, _daemon) = opened_writer(text).await;
     normal(&mut state, KeyCode::Char('g'));
     normal(&mut state, KeyCode::Char('g'));
     assert_eq!(cursor(&state), 0, "`gg` still lands on the buffer start");
 }
 
-/// Every goto leaf resolves through the raw motion path, which is how `gg`
-/// has always behaved — and `apply_motion` never touches `selection`. So a
-/// leaf neither extends a held selection the way `j`/`w` do, nor clears
-/// one.
-///
-/// This pins **parity with `gg`**, which is what promised, rather than
-/// asserting an absolute. Clearing the selection would be the
-/// Helix-faithful choice — a goto in Helix drops it — but `apply_motion`
-/// does not clear it for `gg` either, and making the goto leaves clear it
-/// would change `gg`'s behaviour. This is a known divergence from Helix,
-/// recorded rather than absorbed silently.
+/// Goto leaves neither extend nor clear a held selection, matching `gg` (recorded Helix divergence).
 #[tokio::test]
 async fn every_goto_leaf_leaves_a_held_selection_exactly_as_gg_does() {
-    // Establish the `gg` baseline first.
     let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
     normal(&mut state, KeyCode::Char('v'));
     assert!(has_selection(&state), "the selection was established");
@@ -1276,13 +1129,8 @@ async fn every_goto_leaf_leaves_a_held_selection_exactly_as_gg_does() {
     }
 }
 
-/// An unbound second key still takes goto's swallow-and-consume path. The
-/// cursor assertion is what makes this meaningful: a *disarmed* prefix that
-/// did not move the cursor would pass a test that only checked the
-/// indicator.
 #[tokio::test]
 async fn an_unbound_goto_second_key_still_swallows_and_resolves_normally() {
-    // `gp` is Helix's "previous buffer", which this editor has no leaf for.
     let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
     normal(&mut state, KeyCode::Char('g'));
     assert_eq!(normal(&mut state, KeyCode::Char('p')), BufferKey::Consumed);
@@ -1293,7 +1141,6 @@ async fn an_unbound_goto_second_key_still_swallows_and_resolves_normally() {
         "and the swallowed key did not also resolve against the keymap"
     );
 
-    // `gp` has no goto leaf, so it remains swallowed without movement.
     for glyph in ['p'] {
         let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
         normal(&mut state, KeyCode::Char('g'));
@@ -1307,8 +1154,6 @@ async fn an_unbound_goto_second_key_still_swallows_and_resolves_normally() {
     }
 }
 
-/// `W`/`B`/`E` are reachable, and observably different from `w`/`b`/`e` on
-/// punctuation — the only reason to have two sets of word motions.
 #[tokio::test]
 async fn long_word_motions_are_reachable_and_differ_from_the_word_motions() {
     let (mut state, _daemon) = opened_writer("foo.bar baz").await;
@@ -1334,21 +1179,16 @@ async fn long_word_motions_are_reachable_and_differ_from_the_word_motions() {
     assert_eq!(normal(&mut state, KeyCode::Char('e')), BufferKey::Consumed);
     assert_eq!(cursor(&state), 10, "`e` still stops at the end of `baz`");
 
-    // Terminals disagree about how a capital is encoded, so both spellings
-    // have to work — the same rule `G`, `D` and `U` already follow.
     let (mut state, _daemon) = opened_writer("foo.bar baz").await;
     let shift = KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT);
     assert_eq!(normal_event(&mut state, shift), BufferKey::Consumed);
     assert_eq!(cursor(&state), 8, "`W`+SHIFT is the same motion");
 }
 
-/// The remembered column has to survive the real dispatch path, not just
-/// the unit-level motion call, or the feature is unreachable in practice.
 #[tokio::test]
 async fn a_vertical_run_through_dispatch_keeps_its_column_across_a_short_line() {
     let (mut state, _daemon) = opened_writer("aaaaaaaaaa\nbb\ncccccccccc\n").await;
 
-    // Column 9, down onto a two-character line, down again, then back up.
     for _ in 0..9 {
         normal(&mut state, KeyCode::Char('l'));
     }
@@ -1367,8 +1207,6 @@ async fn a_vertical_run_through_dispatch_keeps_its_column_across_a_short_line() 
     normal(&mut state, KeyCode::Char('k'));
     assert_eq!(cursor(&state), 9, "back where the run started");
 
-    // `gj` is the same motion, so it shares the column rather than
-    // starting a second, disagreeing run.
     normal(&mut state, KeyCode::Char('g'));
     normal(&mut state, KeyCode::Char('j'));
     assert_eq!(
@@ -1378,9 +1216,6 @@ async fn a_vertical_run_through_dispatch_keeps_its_column_across_a_short_line() 
     );
 }
 
-/// A run is a run: `w` and `G` end it, so the next `j` re-establishes a
-/// column from where the cursor actually is rather than from a line the
-/// cursor has left.
 #[tokio::test]
 async fn a_non_column_motion_ends_the_vertical_run() {
     let (mut state, _daemon) = opened_writer("aaaaaaaaaa\nbb\ncccccccccc\n").await;
@@ -1400,9 +1235,6 @@ async fn a_non_column_motion_ends_the_vertical_run() {
     );
 }
 
-/// Insert mode owns every printable character, so the whole surface
-/// must be literal text there. `W`, `B` and `E` are the risky ones: they
-/// are capitals, and Insert already claims shifted letters as text.
 #[tokio::test]
 async fn none_of_the_m005_keys_are_captured_in_insert_mode() {
     for glyph in ['g', 'G', 'W', 'B', 'E', 's', 'j', 'k'] {
@@ -1421,36 +1253,17 @@ async fn none_of_the_m005_keys_are_captured_in_insert_mode() {
     }
 }
 
-/// 60 fixed-width lines, so every cursor assertion below is arithmetic
-/// rather than a guess: line `i` starts at byte `7 * i` and each line's
-/// content ends at `7 * i + 6`.
 fn numbered_lines(count: usize) -> String {
     (0..count)
         .map(|i| format!("line{i:02}\n"))
         .collect::<String>()
 }
 
-/// Every arm `handle_normal_key` declares, driven through the real
-/// dispatch path, each with the observable effect it promises.
-///
-/// The path is the whole point of this table: every arm must be reached
-/// through a key, not merely by calling its handler directly. A guard that
-/// claims a chord first makes the arm below it unreachable, and a test that
-/// calls the handler directly cannot detect that. A binding nobody pressed
-/// is a binding nobody proved reachable.
 #[tokio::test]
 async fn every_normal_mode_motion_is_reachable_through_dispatch() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(60)).await;
     assert_eq!(cursor(&state), 0);
 
-    // ── Paging: Ctrl+d/Ctrl+u and the two page keys are distinct arms
-    //    that resolve to the same motion, so both are listed. Each starts
-    //    from the top of the buffer — a page motion advances the viewport
-    //    as well as the cursor, so running them back to back would compound
-    //    and prove nothing about either key. The chords go through
-    //    `normal_event` — `normal` rebuilds the event with no modifiers,
-    //    which would silently turn `Ctrl+d` into a bare `d` and test the
-    //    delete-selection arm instead of the page.
     let ctrl = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
     assert_eq!(
         normal_event(&mut state, ctrl('d')),
@@ -1470,11 +1283,6 @@ async fn every_normal_mode_motion_is_reachable_through_dispatch() {
     assert_eq!(normal(&mut state, KeyCode::PageUp), BufferKey::Consumed);
     assert_eq!(cursor(&state), 0, "PageUp moves a full page up");
 
-    // ── Character and line motions, letters and arrows both. These are
-    //    sequential rather than a table of independent cases: each
-    //    assertion states the absolute offset it expects, so a key that
-    //    moved the wrong distance or in the wrong direction fails on the
-    //    number instead of on a comparison against itself.
     for (label, code, expect) in [
         ("l", KeyCode::Char('l'), 1),
         ("Right", KeyCode::Right, 2),
@@ -1489,7 +1297,6 @@ async fn every_normal_mode_motion_is_reachable_through_dispatch() {
         assert_eq!(cursor(&state), expect, "{label} moves the cursor");
     }
 
-    // ── Line and buffer bounds.
     normal(&mut state, KeyCode::Char('$'));
     assert_eq!(cursor(&state), 6, "$ lands at the end of the line content");
     assert_eq!(normal(&mut state, KeyCode::Char('0')), BufferKey::Consumed);
@@ -1502,15 +1309,12 @@ async fn every_normal_mode_motion_is_reachable_through_dispatch() {
         "G goes to the end of the buffer"
     );
 
-    // `gg` is the one multi-key prefix, so it is two events and the
-    // intermediate `g` must itself be reachable.
     assert_eq!(normal(&mut state, KeyCode::Char('g')), BufferKey::Consumed);
     assert_eq!(pending(&state), "g", "the first g arms the prefix");
     assert_eq!(normal(&mut state, KeyCode::Char('g')), BufferKey::Consumed);
     assert_eq!(cursor(&state), 0, "gg goes to the start of the buffer");
     assert_eq!(pending(&state), "", "the prefix disarms itself");
 
-    // ── Word motions.
     assert_eq!(normal(&mut state, KeyCode::Char('w')), BufferKey::Consumed);
     assert_eq!(cursor(&state), 7, "w goes to the next word start");
     assert_eq!(normal(&mut state, KeyCode::Char('b')), BufferKey::Consumed);
@@ -1523,14 +1327,10 @@ async fn every_normal_mode_motion_is_reachable_through_dispatch() {
     );
 }
 
-/// Selection, delete, yank, and the two prefix-driven verbs, each
-/// asserted through dispatch rather than through the helper that
-/// implements it.
 #[tokio::test]
 async fn every_normal_mode_change_verb_is_reachable_through_dispatch() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(4)).await;
 
-    // `v` selects a character and `x` selects whole lines.
     assert_eq!(normal(&mut state, KeyCode::Char('v')), BufferKey::Consumed);
     assert!(has_selection(&state), "v holds a selection");
     assert_eq!(normal(&mut state, KeyCode::Char('x')), BufferKey::Consumed);
@@ -1539,8 +1339,6 @@ async fn every_normal_mode_change_verb_is_reachable_through_dispatch() {
     assert_eq!(normal(&mut state, KeyCode::Char('x')), BufferKey::Consumed);
     assert_eq!(selection_len(&state), 14, "x again extends one more line");
 
-    // `d` deletes the held selection — an effect the App layer performs,
-    // so the buffer reports the range rather than applying it.
     let BufferKey::DeleteRanges { ranges, yank } = normal(&mut state, KeyCode::Char('d')) else {
         panic!("d must report a delete range");
     };
@@ -1559,20 +1357,10 @@ async fn every_normal_mode_change_verb_is_reachable_through_dispatch() {
         numbered_lines(4),
         "the buffer reports the effect; it does not apply it"
     );
-    // Consuming the selection is the **App layer's** half of that handoff:
-    // `apply_helix_verb` leaves the set in place so the undo entry can
-    // record the members the reader actually had, and `submit_edit` drops
-    // them once the edit lands. This test drives the buffer half only, so
-    // it performs that step explicitly rather than leaving a stale
-    // selection for the next `x` to extend.
     consume_selection(&mut state);
 
-    // The grown selection leaves its head on line 2; return to line 1
-    // before proving that `space y` reports the selected line.
     assert_eq!(normal(&mut state, KeyCode::Char('k')), BufferKey::Consumed);
 
-    // `space y` is two events through the same remembered-prefix path a
-    // legacy terminal forces, so it needs the same dispatch proof.
     assert_eq!(normal(&mut state, KeyCode::Char('x')), BufferKey::Consumed);
     assert_eq!(normal(&mut state, KeyCode::Char(' ')), BufferKey::Consumed);
     let BufferKey::YankRanges { ranges, target } = normal(&mut state, KeyCode::Char('y')) else {
@@ -1589,10 +1377,6 @@ async fn every_normal_mode_change_verb_is_reachable_through_dispatch() {
         "space y is the clipboard family and honours no register"
     );
 
-    // `D` deletes to end of line. Both terminal encodings of the capital
-    // letter have to work, so both are dispatched. The cursor has to move
-    // between the two deletes: `D` on the line the first one just emptied
-    // has nothing left to remove, which is a no-op rather than a fault.
     normal(&mut state, KeyCode::Char('0'));
     let before = editor_text(&state);
     assert_eq!(normal(&mut state, KeyCode::Char('D')), BufferKey::Consumed);
@@ -1611,8 +1395,6 @@ async fn every_normal_mode_change_verb_is_reachable_through_dispatch() {
         "D trims line 1"
     );
 
-    // And the capital works spelled with SHIFT, as legacy terminals send
-    // it, on a line that still has content.
     assert_eq!(normal(&mut state, KeyCode::Char('j')), BufferKey::Consumed);
     assert_eq!(
         normal_event(
@@ -1628,7 +1410,6 @@ async fn every_normal_mode_change_verb_is_reachable_through_dispatch() {
     );
 }
 
-/// `u`/`U` through the key path.
 #[tokio::test]
 async fn undo_and_redo_are_reachable_through_dispatch() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(4)).await;
@@ -1642,15 +1423,11 @@ async fn undo_and_redo_are_reachable_through_dispatch() {
     assert_eq!(editor_text(&state), original, "u restores the text");
     assert_eq!(redo_depth(&state), 1, "u leaves something to redo");
 
-    // The whole point: `U` is the redo chord, reached by dispatch through
-    // an arm the mode-independent resync guard does not claim first.
     assert_eq!(normal(&mut state, KeyCode::Char('U')), BufferKey::Consumed);
     assert_eq!(editor_text(&state), trimmed, "U re-applies the undone edit");
     assert_eq!(redo_depth(&state), 0, "U consumed the redo entry");
     assert_eq!(undo_depth(&state), 1, "U is the inverse of u");
 
-    // Terminals disagree on how a capital letter is encoded, so `U` must
-    // work spelled with SHIFT as well.
     normal(&mut state, KeyCode::Char('u'));
     assert_eq!(editor_text(&state), original);
     assert_eq!(
@@ -1667,9 +1444,6 @@ async fn undo_and_redo_are_reachable_through_dispatch() {
     );
 }
 
-/// The lifecycle chords keep exactly one owner each and never collide with
-/// the buffer's own verbs. `Ctrl+r` is resync here in *both* modes; redo
-/// is `U`, which is what Helix actually binds.
 #[tokio::test]
 async fn lifecycle_chords_keep_one_owner_across_both_modes() {
     let (mut state, _daemon) = opened_writer("base").await;
@@ -1688,7 +1462,6 @@ async fn lifecycle_chords_keep_one_owner_across_both_modes() {
         );
     }
 
-    // And the buffer's redo chord is not one of the lifecycle chords.
     assert_eq!(
         normal(&mut state, KeyCode::Char('U')),
         BufferKey::Consumed,
@@ -1696,17 +1469,7 @@ async fn lifecycle_chords_keep_one_owner_across_both_modes() {
     );
 }
 
-/// Every insertion entry reports `EnterInsert` so the App layer can adopt
-/// the mode — except on a read-only buffer, where claiming the keyboard
-/// would strand the user in a mode that cannot be typed into.
-///
-/// The two families differ in what they do with the key, and the
-/// difference is the point. `i`/`a`/`I`/`A` only *move the cursor*, so
-/// they leave the key unclaimed and the status row's "read-only" is the
-/// report. `o`/`O` **write**, so they claim the key and report the
-/// refusal as a notice, exactly as `d`/`D`/`x` do — an unclaimed `o`
-/// would drop the letter into the composer, which reads as the editor
-/// ignoring a verb it owns.
+/// On a read-only buffer, movement entries leave the key unclaimed; open-line verbs claim it and report the refusal.
 #[tokio::test]
 async fn every_insertion_entry_is_reachable_through_dispatch() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(4)).await;
@@ -1753,10 +1516,6 @@ async fn every_insertion_entry_is_reachable_through_dispatch() {
     }
 }
 
-/// `:` and `/` open their modal lines, and an unclaimed letter reaches
-/// the composer. The fallthrough is the property that makes Normal mode
-/// usable rather than merely modal, so it is asserted explicitly: a fix
-/// that over-claims is as wrong as one that under-claims.
 #[tokio::test]
 async fn modal_lines_open_and_unclaimed_keys_reach_the_composer() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(4)).await;
@@ -1793,35 +1552,6 @@ async fn modal_lines_open_and_unclaimed_keys_reach_the_composer() {
         "Esc abandons the search"
     );
 
-    // Nothing below claims these, so they must stay composer keystrokes.
-    //
-    // A key leaves this list when the buffer claims it. `f`, `t`, `F` and
-    // `T` left as the character-finding gestures; `y`, `p` and `~` left
-    // when they became Normal-mode verbs of their own rather than only a
-    // leaf of `space`; `%` left with the rest of the selection-manipulation
-    // surface; and `m` left when the match-mode grammar claimed it. That is
-    // the intended shape of the failure: the list asserts which keys the
-    // buffer has *not* taken, so claiming a key is supposed to require
-    // removing it here rather than quietly widening the buffer.
-    //
-    // `z` left when view mode claimed it: it is the prefix that scrolls the
-    // page without moving the cursor.
-    //
-    // `J` left with the line-shape verbs (`X`, `Alt-x`, `_`, `J`, `Alt-J`,
-    // `>` and `<`), which is the same intended shape: the list is a to-do
-    // list for whoever claims the next key, not a permanent record of what
-    // the buffer must leave alone.
-    //
-    // `c` left with the change pair (`c`, `Alt-c`) and the no-yank delete
-    // (`Alt-d`). On the editor route `c` does not type into the composer;
-    // that is the intended effect of binding it, and `docs/tui.md` says so.
-    //
-    // `s` and `?` left with the regex search verbs: `?` is the reverse
-    // search and `s` selects the regex matches inside the selections. `q`
-    // stays unclaimed deliberately: it is the two-press exit, so binding it
-    // for recording would make leaving the program depend on recording
-    // state. It is asserted here on its own rather than through a
-    // one-element loop, which asserts nothing a single call does not.
     assert_eq!(
         normal(&mut state, KeyCode::Char('q')),
         BufferKey::Unhandled,
@@ -1829,36 +1559,13 @@ async fn modal_lines_open_and_unclaimed_keys_reach_the_composer() {
     );
 }
 
-/// No Normal-mode binding may leak into the Insert path and swallow a
-/// printable character.
-///
-/// The sweep covers the *editor route* rather than the global keymaps.
-/// `builtin_shift_letters_are_composed_text_in_insert_mode` in
-/// `crates/codegg-tui/src/input.rs` guards the global table, which is a different
-/// surface with its own failure mode; a binding added to
-/// `handle_normal_key` is invisible to it. The same defect class already
-/// shipped twice through the *global* table — a capital `F` opened the
-/// project picker and ate the character in the default configuration —
-/// so the editor route deserves its own proof rather than an assumption
-/// that a neighbouring sweep covers it.
-///
-/// Two encodings are checked for every letter, because terminals disagree:
-/// an unshifted `U` and a `Shift+u`. The assertion is the strict one — the
-/// document must have grown by exactly that one character, or the key was
-/// consumed by something other than the document.
-///
-/// Capital letters are deliberately checked in **both** spellings. `R` →
-/// reload is the reason this matters: a terminal that sends `Char('R')`
-/// with `NONE` must still get the letter typed, and a sweep that only
-/// tested `Shift+R` would not notice that guard leaking into the Insert
-/// path.
+/// No Normal-mode binding may leak into Insert and swallow a printable character.
 #[tokio::test]
 async fn printable_characters_reach_the_document_in_insert_mode() {
     let mut inspected = 0usize;
 
     for letter in 'a'..='z' {
         let capital = letter.to_ascii_uppercase();
-        // (char, modifiers, label)
         let cases: [(char, KeyModifiers, &str); 3] = [
             (letter, KeyModifiers::NONE, "lower"),
             (capital, KeyModifiers::NONE, "capital, unshifted"),
@@ -1882,17 +1589,6 @@ async fn printable_characters_reach_the_document_in_insert_mode() {
         }
     }
 
-    // The punctuation the Normal-mode verbs are spelled with. `:` and `/`
-    // are here on purpose: both open a modal line in Normal, and both must
-    // be ordinary text in Insert or a URL could never be typed. `?` is here
-    // for the same reason from the other side — it is a live global binding
-    // (Help) that must not leak into the document while typing.
-    //
-    // `[` and `]` are on it too, and they are the sharpest case on the
-    // list because each is *both* a Normal-mode prefix that arms a mode
-    // and a character people type constantly — markdown links, JSON keys,
-    // index expressions. A prefix arm that leaked into Insert would make
-    // those lines untypable, and nothing else on this list would catch it.
     for ch in [
         '/', ':', ' ', '\n', '\t', '.', ',', '$', '0', '~', '_', '*', '?', '[', ']',
     ] {
@@ -1915,20 +1611,12 @@ async fn printable_characters_reach_the_document_in_insert_mode() {
         inspected += 1;
     }
 
-    // Non-vacuity: a sweep that inspected nothing would pass trivially, so
-    // assert it actually walked the alphabet it claims to cover. The count
-    // is 26 letters * 3 encodings + 15 punctuation — `[` and `]` are in the
-    // punctuation set too, which is also why this number moves
-    // whenever a claim is added rather than when a letter is.
     assert_eq!(
         inspected, 93,
         "the sweep must inspect every letter in every encoding plus the punctuation set"
     );
 }
 
-/// The mode-independent chords are *not* printable text, so they keep
-/// working in Insert. This is the pair of assertions that keeps the sweep
-/// above honest: without them, "Insert swallows everything" would pass it.
 #[tokio::test]
 async fn insert_mode_chords_still_reach_their_owners() {
     let (mut state, _daemon) = opened_writer("base").await;
@@ -1955,8 +1643,6 @@ async fn insert_mode_chords_still_reach_their_owners() {
 async fn insert_mode_types_into_the_buffer_and_esc_only_leaves_insert() {
     let (mut state, _daemon) = opened_writer("").await;
 
-    // `i` is an insertion entry: the document takes the keyboard, and the
-    // buffer reports it so the App layer adopts Insert mode.
     assert_eq!(
         normal(&mut state, KeyCode::Char('i')),
         BufferKey::EnterInsert
@@ -1968,7 +1654,6 @@ async fn insert_mode_types_into_the_buffer_and_esc_only_leaves_insert() {
     }
     assert_eq!(editor_text(&state), "hi");
 
-    // The App handles `Esc` before the buffer, so it cannot close the editor here.
     assert_eq!(insert(&mut state, KeyCode::Esc), BufferKey::Unhandled);
     assert_eq!(
         state.mode(),
@@ -1980,10 +1665,6 @@ async fn insert_mode_types_into_the_buffer_and_esc_only_leaves_insert() {
 #[tokio::test]
 async fn a_letter_the_buffer_does_not_own_falls_through_in_normal_mode() {
     let (mut state, _daemon) = opened_writer("base").await;
-    // `?` was on this list until it was claimed as the reverse search, and
-    // Home/End until Helix Normal claimed them as line motions. `q` takes
-    // their place: macro recording could claim it and deliberately does
-    // not, so the key is still the buffer's to give back.
     for code in [KeyCode::Char('q'), KeyCode::F(5)] {
         assert_eq!(
             normal(&mut state, code),
@@ -2011,7 +1692,6 @@ async fn save_and_resync_are_requested_in_both_modes_and_reload_moved_to_the_col
         );
     }
 
-    // Normal-mode `R` is `replace_with_yanked`; reload remains available through `:e`.
     assert_eq!(
         normal(&mut state, KeyCode::Char('R')),
         BufferKey::Paste {
@@ -2019,13 +1699,9 @@ async fn save_and_resync_are_requested_in_both_modes_and_reload_moved_to_the_col
             register: RegisterName::Unnamed,
         }
     );
-    // In Insert those two keystrokes are the letter `R`, so the text
-    // grows by exactly one — which is the property that makes normal-only
-    // reachability safe, and that keeps `R` out of Insert mode's keyspace.
     assert_eq!(insert(&mut state, KeyCode::Char('R')), BufferKey::Consumed);
     assert_eq!(editor_text(&state), "Rbase");
 
-    // The buffer handler performs no transport work.
     assert!(!state.is_busy());
 }
 
@@ -2033,8 +1709,6 @@ async fn save_and_resync_are_requested_in_both_modes_and_reload_moved_to_the_col
 async fn x_selects_a_line_and_d_deletes_it_in_the_helix_way() {
     let (mut state, _daemon) = opened_writer("one\ntwo\nthree\n").await;
 
-    // Helix: `x` selects the cursor's line, `d` deletes the selection.
-    // vi's `dd` is the same gesture spelled differently.
     assert_eq!(normal(&mut state, KeyCode::Char('x')), BufferKey::Consumed);
     assert_eq!(
         normal(&mut state, KeyCode::Char('d')),
@@ -2047,10 +1721,8 @@ async fn x_selects_a_line_and_d_deletes_it_in_the_helix_way() {
     submit_edit(&mut state, edit);
     assert_eq!(editor_text(&state), "two\nthree\n");
 
-    // A second `x` grows the line selection instead of re-anchoring.
     normal(&mut state, KeyCode::Char('x'));
     normal(&mut state, KeyCode::Char('x'));
-    // Lines 0..=1 of "two\nthree\n" — 0..10, both terminators included.
     assert_eq!(
         normal(&mut state, KeyCode::Char('d')),
         BufferKey::DeleteRanges {
@@ -2077,8 +1749,6 @@ async fn v_selects_by_character_and_movement_grows_it() {
     normal(&mut state, KeyCode::Char('v'));
     normal(&mut state, KeyCode::Char('l'));
     normal(&mut state, KeyCode::Char('l'));
-    // `v` then two `l`s covers three characters — the head is inclusive,
-    // matching `/terminal`.
     assert_eq!(
         normal(&mut state, KeyCode::Char('d')),
         BufferKey::DeleteRanges {
@@ -2102,8 +1772,6 @@ async fn space_y_reports_a_yank_range_as_a_remembered_prefix() {
         "`space y` is two events, so it is prefix state rather than a chord"
     );
 
-    // Any other second key disarms the prefix and is then resolved as an
-    // ordinary normal-mode key.
     normal(&mut state, KeyCode::Char(' '));
     assert_eq!(normal(&mut state, KeyCode::Char('w')), BufferKey::Consumed);
 }
@@ -2129,14 +1797,12 @@ async fn ctrl_d_and_ctrl_u_page_while_bare_d_deletes() {
 async fn a_pending_prefix_swallows_the_next_key_and_resolves_only_known_pairs() {
     let (mut state, _daemon) = opened_writer("one\ntwo\nthree\n").await;
 
-    // `gg` is the one multi-key prefix left; it has no single-key spelling.
     normal(&mut state, KeyCode::Char('g'));
     assert_eq!(pending(&state), "g");
     normal(&mut state, KeyCode::Char('g'));
     assert_eq!(pending(&state), "", "the prefix is consumed");
     assert_eq!(cursor(&state), 0, "`gg` goes to the start of the buffer");
 
-    // An unknown pair is discarded without touching the text.
     normal(&mut state, KeyCode::Char('g'));
     normal(&mut state, KeyCode::Char('z'));
     assert_eq!(pending(&state), "");
@@ -2152,14 +1818,6 @@ async fn the_pending_prefix_is_bounded() {
     assert_eq!(pending(&state), "");
 }
 
-// ── The unified prefix state machine ─────────────────────────────────
-//
-// Everything below drives `editor_buffer_key`, the way a key arrives from
-// the terminal, rather than calling the resolution helpers directly. A
-// direct call would pass even if the prefix could never be armed.
-
-/// Arming `[`/`]` and then pressing a key with no leaf must disarm *and*
-/// resolve that key normally.
 #[tokio::test]
 async fn the_unimpaired_prefixes_disarm_without_swallowing_the_next_key() {
     for (arming, label) in [(KeyCode::Char('['), "`[`"), (KeyCode::Char(']'), "`]`")] {
@@ -2174,8 +1832,6 @@ async fn the_unimpaired_prefixes_disarm_without_swallowing_the_next_key() {
             "{label} shows a pending indicator while armed"
         );
 
-        // `j` is a real normal-mode verb, so resolving it normally is
-        // observable: the cursor must move.
         assert_eq!(pending(&state), display_of(arming), "{label} indicator");
         let before = cursor(&state);
         assert_eq!(
@@ -2189,8 +1845,6 @@ async fn the_unimpaired_prefixes_disarm_without_swallowing_the_next_key() {
         );
         assert_eq!(pending(&state), "", "{label} disarmed");
 
-        // An unbound key is not swallowed either: it has to keep reaching
-        // the composer, which is what `Unhandled` means.
         assert_eq!(
             normal(&mut state, arming),
             BufferKey::Consumed,
@@ -2213,11 +1867,8 @@ fn display_of(arming: KeyCode) -> &'static str {
     }
 }
 
-/// The two migrated gestures keep the *different* unmatched-key policies
-/// they had before, which is the behavior the merge had to preserve.
 #[tokio::test]
 async fn goto_swallows_an_unmatched_key_while_space_retries_it() {
-    // `gg` is a chord: the second key belongs to it either way.
     let (mut state, _daemon) = opened_writer(&numbered_lines(8)).await;
     normal(&mut state, KeyCode::Char('g'));
     assert_eq!(
@@ -2227,11 +1878,6 @@ async fn goto_swallows_an_unmatched_key_while_space_retries_it() {
     );
     assert_eq!(pending(&state), "");
 
-    // `space y` is a modifier: an unmatched key is an ordinary verb.
-    // The example is `space l`, not `space j`: `space j` is a **bound**
-    // leaf — it states that there is no jumplist — so it
-    // resolves instead of retrying, and the policy this test pins is
-    // about the keys that are *not* leaves.
     let (mut state, _daemon) = opened_writer(&numbered_lines(8)).await;
     normal(&mut state, KeyCode::Char(' '));
     let before = cursor(&state);
@@ -2242,8 +1888,6 @@ async fn goto_swallows_an_unmatched_key_while_space_retries_it() {
     );
 }
 
-/// A non-`Char` terminal key resolves differently per prefix, exactly as
-/// the baseline's two inline branches did.
 #[tokio::test]
 async fn a_non_char_terminal_key_follows_the_prefixs_policy() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(8)).await;
@@ -2264,22 +1908,10 @@ async fn a_non_char_terminal_key_follows_the_prefixs_policy() {
     );
 }
 
-/// Prefix resolution must never intercept an open modal line.
-///
-/// `editor_buffer_key` checks `search_active`/`command_active` before it
-/// dispatches on mode at all, so a prefix armed before the line opened
-/// cannot resolve into it: `y` typed into a half-typed `:q` has to be a
-/// command name, not a yank.
-///
-/// The converse is deliberately *not* asserted, because it is not what the
-/// editor does. A prefix that swallows its second key — `g` — consumes `:`
-/// and `/` too, exactly as the baseline's `pending_command` branch did
-/// before those arms were ever reached; retrying prefixes (`space`, `[`,
-/// `]`) let the colon through. The armed prefix is visible in the status
-/// row, so this is predictable rather than silent.
+/// An open modal line outranks prefix resolution: retrying prefixes let `:`/`/`
+/// through, while `g` consumes them.
 #[tokio::test]
 async fn a_modal_line_outranks_the_pending_prefix() {
-    // Armed `g` swallows the colon.
     let (state, _daemon) = opened_writer("hello").await;
     let mut state = state;
     arm(&mut state, EditorPrefix::Goto);
@@ -2289,8 +1921,6 @@ async fn a_modal_line_outranks_the_pending_prefix() {
         "`g :` is the chord consuming the colon, unchanged from the baseline"
     );
 
-    // A retrying prefix lets it through to the command line, and once the
-    // line owns the keyboard the leaf key is text rather than a gesture.
     let (state, _daemon) = opened_writer("hello").await;
     let mut state = state;
     arm(&mut state, EditorPrefix::Space);
@@ -2312,7 +1942,6 @@ async fn a_modal_line_outranks_the_pending_prefix() {
          the `y` to resolve"
     );
 
-    // The same, in the other direction, for the search line.
     let (state, _daemon) = opened_writer("hello").await;
     let mut state = state;
     arm(&mut state, EditorPrefix::Goto);
@@ -2327,8 +1956,6 @@ async fn a_modal_line_outranks_the_pending_prefix() {
     arm(&mut state, EditorPrefix::OpenBracket);
     assert_eq!(normal(&mut state, KeyCode::Char('/')), BufferKey::Consumed);
     assert!(search_open(&state), "`[` retried, so `/` opened the line");
-    // `/` seeds the needle from the word under the cursor, so the typed
-    // `g` extends the seed instead of replacing it.
     let seeded = search_text(&state);
     assert!(
         !seeded.is_empty(),
@@ -2342,8 +1969,6 @@ async fn a_modal_line_outranks_the_pending_prefix() {
     );
 }
 
-/// Insert mode never reaches prefix resolution at all: the characters are
-/// document text, including a prefix's own leaf glyph.
 #[tokio::test]
 async fn insert_mode_never_resolves_the_pending_prefix() {
     let (mut state, _daemon) = opened_writer("base").await;
@@ -2356,7 +1981,6 @@ async fn insert_mode_never_resolves_the_pending_prefix() {
         ),
         BufferKey::Consumed
     );
-    // The cursor opens at offset 0, so an Insert-mode keystroke prepends.
     assert_eq!(
         editor_text(&state),
         "ybase",
@@ -2368,8 +1992,6 @@ async fn insert_mode_never_resolves_the_pending_prefix() {
         "and the prefix is still armed, untouched by Insert-mode input"
     );
 
-    // A `Goto` prefix leaves a typed `g` alone too: `g g` in Insert is two
-    // characters, not a jump to the start of the buffer.
     let (mut state, _daemon) = opened_writer("base").await;
     arm(&mut state, EditorPrefix::Goto);
     editor_buffer_key(
@@ -2428,8 +2050,6 @@ fn search_text(state: &EditorState) -> String {
         .clone()
 }
 
-/// The stale-prefix hazard: a prefix must not survive whatever replaced
-/// the thing it was aimed at.
 #[tokio::test]
 async fn opening_a_document_disarms_the_pending_prefix() {
     let (state, _daemon) = opened_writer("first document\n").await;
@@ -2478,15 +2098,11 @@ async fn moving_focus_to_the_tree_pane_disarms_the_pending_prefix() {
         "focus moved, so the buffer's pending prefix is retired"
     );
 
-    // `set_focus` is the other entry point into the same fact.
     arm_on_app(&mut app, EditorPrefix::Goto);
     crate::commands::file_tree::set_focus(&mut app, true);
     assert_eq!(prefix_on_app(&app), EditorPrefix::Idle);
 }
 
-/// Reconciliation rewrites the text under the user, which retires a prefix
-/// exactly like opening a different document does. Disarming only
-/// `pending_command` here would leave `space` armed across a reload.
 #[tokio::test]
 async fn a_reconciliation_disarms_the_pending_prefix() {
     for reconcile in ["reload", "resync", "close"] {
@@ -2509,9 +2125,6 @@ async fn a_reconciliation_disarms_the_pending_prefix() {
     }
 }
 
-/// The prefix reports an effect; it never reaches the controller or the
-/// filesystem itself, and a read-only buffer behaves exactly as a writable
-/// one does.
 #[tokio::test]
 async fn a_read_only_buffer_arms_and_resolves_prefixes_unchanged() {
     let (state, _daemon) = opened_reader(&numbered_lines(8)).await;
@@ -2522,8 +2135,6 @@ async fn a_read_only_buffer_arms_and_resolves_prefixes_unchanged() {
     normal(&mut state, KeyCode::Char('g'));
     assert_eq!(cursor(&state), 0, "`gg` resolves on a read-only buffer");
 
-    // `space y` with no selection reports `Consumed`, not an effect: the
-    // buffer reports the range and the App layer owns the clipboard.
     assert_eq!(normal(&mut state, KeyCode::Char(' ')), BufferKey::Consumed);
     assert_eq!(normal(&mut state, KeyCode::Char('y')), BufferKey::Consumed);
     assert_eq!(
@@ -2533,22 +2144,9 @@ async fn a_read_only_buffer_arms_and_resolves_prefixes_unchanged() {
     );
 }
 
-/// All four find keys, driven through the real dispatch path, each
-/// crossing a line boundary.
-///
-/// Separate from the reachability table because these are two-key
-/// gestures: arming is the only thing the first key can be asked to do,
-/// and a test that asserted "the cursor moved" would pass just as happily
-/// against a scan confined to the current line — where every target here
-/// is absent and the cursor correctly does not move.
 #[tokio::test]
 async fn every_find_key_arms_and_its_target_resolves_across_lines() {
-    // `alpha\nbeta\ngamma\ndelta\n`. `g` (byte 11) and `b` (byte 6) each
-    // occur exactly once, on a different line from the cursor.
     let text = "alpha\nbeta\ngamma\ndelta\n";
-    // `g` (byte 11) and `b` (byte 6) each occur exactly once, on a
-    // different line from the cursor. Backward scans start from the end
-    // so there is text behind them.
     let cases = [
         (KeyCode::Char('f'), "f", 'g', 0usize, 11usize),
         (KeyCode::Char('F'), "F", 'b', 23, 6),
@@ -2598,20 +2196,10 @@ async fn every_find_key_arms_and_its_target_resolves_across_lines() {
     }
 }
 
-/// The target key is data, not a command: it must reach the scan even
-/// when it is a key the buffer claims for something else.
-///
-/// `t` and `T` land **on** the target. An implementation that stopped
-/// *before* it — the vi and kakoune reading — would fail these two
-/// assertions and nothing else, which is why they are spelled out as
-/// exact byte offsets rather than "moved near the target".
+/// `t`/`T` land on the target byte, not before it.
 #[tokio::test]
 async fn a_find_target_may_be_any_character_the_buffer_claims() {
     let text = "alpha\nbeta\ngamma\n";
-    // `a` at byte 4 and `g` at byte 11 each occur once. The forward case
-    // starts before its target and the backward one after it, so neither
-    // can be satisfied by a scan that only looked at the cursor's own
-    // neighbourhood.
     let cases = [
         (KeyCode::Char('t'), 'a', 0usize, 4usize),
         (KeyCode::Char('T'), 'g', text.len(), 11),
@@ -2635,13 +2223,7 @@ async fn a_find_target_may_be_any_character_the_buffer_claims() {
     }
 }
 
-/// The two modal lines outrank a pending target.
-///
-/// Plan makes `:` and `/` outrank everything including this, which is
-/// stricter than taking the next key literally. It is also the safer
-/// reading: a colon typed after `f` in Helix is a search for a colon, and
-/// a user who mistyped the `f` would then have no way back to the command
-/// line at all.
+/// `:` and `/` outrank a pending find target.
 #[tokio::test]
 async fn a_pending_find_target_yields_the_modal_line_keys() {
     let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -2665,11 +2247,6 @@ async fn a_pending_find_target_yields_the_modal_line_keys() {
 }
 
 /// A key that cannot be a target is handed back, not swallowed.
-///
-/// An armed `f` that ate the following arrow would be an arrow the composer
-/// never sees, on a route where unclaimed keys are supposed to fall through
-/// to it. Retrying the key costs the user nothing; swallowing it silently
-/// loses a keystroke.
 #[tokio::test]
 async fn a_pending_find_target_hands_back_a_key_that_cannot_be_a_target() {
     let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -2689,8 +2266,6 @@ async fn a_pending_find_target_hands_back_a_key_that_cannot_be_a_target() {
     assert_eq!(pending(&state), "", "and the prefix disarms either way");
 }
 
-/// Insert mode never consults the prefix, so a printable typed there is
-/// text rather than a target.
 #[tokio::test]
 async fn insert_mode_never_captures_a_find_target() {
     let (state, _daemon) = opened_writer("alpha\n").await;
@@ -2715,16 +2290,9 @@ async fn insert_mode_never_captures_a_find_target() {
     );
 }
 
-/// `Alt-.` repeats the last find, and any other motion disarms it.
-///
-/// Helix's repeat is backed by a *single* motion slot that every motion
-/// overwrites. Modelling that is what makes `f x`, `j`, `Alt-.` a no-op
-/// instead of a surprise jump back to the `x`; a two-slot design that
-/// remembered finds separately would repeat here and not match the
-/// dialect.
+/// `Alt-.` repeats only the last motion slot; any other motion overwrites it.
 #[tokio::test]
 async fn alt_period_repeats_the_last_find_and_another_motion_disarms_it() {
-    // `x` at bytes 0, 2 and 4.
     let text = "x0x1x2\n";
     let alt_period = KeyEvent::new(KeyCode::Char('.'), KeyModifiers::ALT);
 
@@ -2740,11 +2308,9 @@ async fn alt_period_repeats_the_last_find_and_another_motion_disarms_it() {
         "`Alt-.` repeats `f x` from wherever the cursor now is"
     );
 
-    // A repeat re-records itself, so it can be repeated again.
     assert_eq!(normal_event(&mut state, alt_period), BufferKey::Consumed);
     assert_eq!(cursor(&state), 4, "and there is no third `x` to find");
 
-    // Any other motion overwrites the slot.
     assert_eq!(normal(&mut state, KeyCode::Char('h')), BufferKey::Consumed);
     let after_other_motion = cursor(&state);
     assert_eq!(after_other_motion, 3);
@@ -2760,7 +2326,6 @@ async fn alt_period_repeats_the_last_find_and_another_motion_disarms_it() {
     );
 }
 
-/// With nothing recorded, `Alt-.` claims nothing.
 #[tokio::test]
 async fn alt_period_with_no_record_is_not_claimed() {
     let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -2802,10 +2367,6 @@ fn prefix_on_app(app: &App) -> EditorPrefix {
         .pending_prefix
 }
 
-/// An `App` carrying a real attached document, for the route- and
-/// focus-level disarm proofs. `App::new_for_testing` alone has no
-/// session, and a disarm that only holds with nothing attached would pass
-/// without proving anything.
 async fn app_with_the_editor_attached(state: EditorState) -> App {
     let root = tempfile::tempdir().expect("tempdir");
     let mut app = App::new_for_testing(root.path().display().to_string());
@@ -2813,18 +2374,9 @@ async fn app_with_the_editor_attached(state: EditorState) -> App {
     app
 }
 
-/// The same app, but on the editor route.
-///
-/// `handle_editor_key` refuses every key unless the editor route is
-/// current, so a test that calls it without this reaches none of the
-/// dispatch under test and would pass for the wrong reason.
 async fn app_on_the_editor_route(state: EditorState) -> App {
     let mut app = app_with_the_editor_attached(state).await;
     app.ui_state.routes.navigate_to(crate::route::Route::Editor);
-    // Normal, because every gesture under test is a Normal-mode one and
-    // the App's default is not: `editor_buffer_key` dispatches on
-    // `app.ui_state.input_mode`, so an Insert-mode app would type `k` into
-    // the document instead of resolving the leaf.
     app.ui_state.input_mode = crate::input::InputMode::Normal;
     app
 }
@@ -2844,9 +2396,6 @@ async fn backspace_at_offset_zero_is_a_noop() {
 #[tokio::test]
 async fn a_read_only_attachment_refuses_an_insertion_entry_visibly() {
     let (mut state, _daemon) = opened_reader("base").await;
-    // Returning `Unhandled` lets the App layer explain the refusal. A
-    // silent no-op would leave the user pressing `i` in what still reads
-    // as Normal mode with no way to tell why nothing happened.
     assert_eq!(normal(&mut state, KeyCode::Char('i')), BufferKey::Unhandled);
     assert_ne!(state.mode(), EditorMode::Insert);
 }
@@ -2901,8 +2450,6 @@ async fn a_colon_in_insert_mode_is_document_text() {
         ),
         BufferKey::Consumed
     );
-    // A URL must remain typeable; swallowing the colon would make one
-    // impossible to write into a file.
     assert!(
         !state
             .session
@@ -2924,11 +2471,7 @@ async fn command_mode_captures_every_key_including_the_save_chord() {
         .unwrap()
         .presentation_mut()
         .open_command_line("");
-    // `Ctrl+S` is mode-independent and normally saves. While the command
-    // line is open it must not reach the save path, or a half-typed `:q`
-    // would silently write the file the user is about to close. It is
-    // *swallowed* rather than typed: a literal `s` would name a different
-    // command than the one the user is building.
+    /// `Ctrl+S` must not save while the command line is open, and is swallowed rather than typed.
     let ctrl_s = crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Char('s'),
         crossterm::event::KeyModifiers::CONTROL,
@@ -2973,7 +2516,6 @@ async fn esc_closes_the_command_line_without_running_anything() {
         InputMode::Normal,
         normal_key(crossterm::event::KeyCode::Esc),
     );
-    // Close, never run: `Esc` must be the side-effect-free exit.
     assert!(result != BufferKey::RunCommand(EditorCommandName::WriteQuit, None));
     assert!(
         !state
@@ -3001,8 +2543,6 @@ async fn enter_parses_the_line_into_a_command() {
         normal_key(crossterm::event::KeyCode::Enter),
     );
     assert!(result == BufferKey::RunCommand(EditorCommandName::WriteQuit, None));
-    // The line closes on Enter, so an unknown command cannot leave the
-    // user stuck retyping it.
     assert!(
         !state
             .session
@@ -3091,8 +2631,6 @@ async fn backspace_edits_the_line_and_cannot_underflow() {
         .command_line
         .is_empty());
 }
-/// An `App` whose file tree is populated with `count` flat files, so the
-/// tree verbs have rows to move between.
 fn app_with_a_populated_tree(count: usize) -> (App, tempfile::TempDir) {
     let root = tempfile::tempdir().expect("tempdir");
     for index in 0..count {
@@ -3119,8 +2657,6 @@ fn the_tree_claims_paging_only_with_control() {
     let first = app.file_tree_state.selected.clone();
     assert_eq!(first.as_deref(), Some("file000.txt"));
 
-    // A bare `d` opens the inline new-directory field now; it is not a
-    // page and it does not move the selection. Cancel it before paging.
     assert!(handle_file_tree_key(
         &mut app,
         KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE)
@@ -3162,8 +2698,6 @@ fn the_tree_claims_paging_only_with_control() {
 #[test]
 fn the_tree_only_re_roots_on_a_directory() {
     let (mut app, _root) = app_with_a_populated_tree(3);
-    // A file has no directory to make the root; the key is still claimed
-    // so it cannot leak a character into the document underneath.
     assert!(handle_file_tree_key(
         &mut app,
         KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)
@@ -3174,10 +2708,6 @@ fn the_tree_only_re_roots_on_a_directory() {
     );
 }
 
-// ── Change verbs through the dispatch path ──────────────────────────
-
-/// Park the cursor, so a verb that acts on "the character under the
-/// cursor" acts on a known one.
 fn park(state: &mut EditorState, offset: usize) {
     state
         .session
@@ -3206,8 +2736,6 @@ async fn r_arms_a_capture_and_the_next_key_replaces_one_character() {
 
 #[tokio::test]
 async fn r_then_a_non_character_key_moves_the_cursor_instead_of_eating_it() {
-    // The hazard a capture prefix exists to avoid: `r` then `Left` must
-    // be an arrow, not a swallowed keystroke on its way to the composer.
     let (mut state, _daemon) = opened_writer("abc").await;
     park(&mut state, 1);
     assert_eq!(normal(&mut state, KeyCode::Char('r')), BufferKey::Consumed);
@@ -3243,8 +2771,6 @@ async fn tilde_switches_case_and_drops_the_selection_it_consumed() {
     assert_eq!(editor_text(&state), "ABc");
     assert_eq!(cursor(&state), 0, "left on the character it flipped");
 
-    // With a selection held, `~` flips the whole selection and must not
-    // leave a highlight over text that has changed underneath it.
     let (mut state, _daemon) = opened_writer("ab cd").await;
     park(&mut state, 0);
     assert_eq!(normal(&mut state, KeyCode::Char('x')), BufferKey::Consumed);
@@ -3264,8 +2790,6 @@ async fn tilde_on_a_read_only_attachment_refuses_visibly() {
     assert_eq!(editor_text(&state), "aBc");
     assert!(state.notice.is_some());
 }
-
-// ── The selection set ────────────────────────────────────────────────
 
 #[tokio::test]
 async fn a_read_only_buffer_refuses_selection_growth_but_still_moves() {
@@ -3287,27 +2811,16 @@ async fn a_read_only_buffer_refuses_selection_growth_but_still_moves() {
     assert!(!has_selection(&state), "`x` must not arm either");
     assert!(state.notice.is_some());
 
-    // The narrow half of the rule: navigation is not growth. A reader must
-    // still be able to walk a buffer they cannot write.
     state.clear_notice();
     assert_eq!(normal(&mut state, KeyCode::Char('j')), BufferKey::Consumed);
     assert_eq!(cursor(&state), 4, "`j` still moves on a read-only buffer");
     assert!(state.notice.is_none(), "movement is not a refused edit");
 }
 
-/// An accepted edit tells the highlighter where it landed.
-///
-/// The highlighter's prefix check finds the first row whose content
-/// differs from the scan it holds. Without this seed it starts at line 0
-/// and re-reads every scanned row on every keystroke; with it, the check
-/// starts at the edit. The line is resolved against the **post-edit**
-/// snapshot, because an edit that inserts lines above itself moves every
-/// later line index.
+/// The highlighter seed resolves against the post-edit snapshot.
 #[tokio::test]
 async fn an_accepted_edit_tells_the_highlighter_where_it_landed() {
     let (mut state, _daemon) = opened_writer("one\ntwo\nthree\n").await;
-    // Put the cursor on line 2 (`two`) so the edit is on a row a stale
-    // seed of 0 would not distinguish from the top.
     state
         .session
         .as_mut()
@@ -3324,7 +2837,6 @@ async fn an_accepted_edit_tells_the_highlighter_where_it_landed() {
         "the highlighter must be told the line the edit landed on"
     );
 
-    // Undo is an edit too, and it lands on the same row.
     state.highlight.reset();
     editor_undo(&mut state);
     assert_eq!(
@@ -3337,8 +2849,6 @@ async fn an_accepted_edit_tells_the_highlighter_where_it_landed() {
 #[tokio::test]
 async fn a_multi_selection_edit_is_undone_and_redone_as_one_step() {
     let (mut state, _daemon) = opened_writer("ab cd ef").await;
-    // The gesture creates the set, not a key, so the model is exercised the way
-    // the gesture will drive it: a set handed to the funnel directly.
     let snapshot = snapshot_of(&state);
     hold_two_members(&mut state, &snapshot, 0, 3);
 
@@ -3372,12 +2882,7 @@ async fn a_multi_selection_edit_is_undone_and_redone_as_one_step() {
     );
 }
 
-/// A fresh edit starts a branch and drops the selection set it recorded.
-///
-/// The redo *entry* survives as a sibling, but the set the
-/// reader held is not carried into the new node: it described the text the
-/// reader left, and restoring it on the next `u` would put cursors back on
-/// characters they chose for a different edit.
+/// A fresh edit branches and does not carry the selection set into the new node.
 #[tokio::test]
 async fn an_edit_after_undo_branches_and_drops_the_recorded_set() {
     let (mut state, _daemon) = opened_writer("ab cd").await;
@@ -3405,7 +2910,6 @@ async fn an_edit_after_undo_branches_and_drops_the_recorded_set() {
     );
 }
 
-/// Hold two single-character members at `start` and `other`, primary first.
 fn hold_two_members(
     state: &mut EditorState,
     snapshot: &codegg_document::DocumentSnapshot,
@@ -3446,15 +2950,12 @@ fn selection_count(state: &EditorState) -> usize {
 
 #[tokio::test]
 async fn the_case_setters_are_claimed_and_change_the_document() {
-    // On `B`, so the verb has a case to change: `` ` `` on an already
-    // lower-case character is correctly a no-op.
     let (mut state, _daemon) = opened_writer("aBc").await;
     park(&mut state, 1);
     assert_eq!(normal(&mut state, KeyCode::Char('`')), BufferKey::Consumed);
     assert_eq!(editor_text(&state), "abc", "` sets lower case");
 
     let (mut state, _daemon) = opened_writer("aBc").await;
-    // On `a`: upper-casing the `B` would correctly be a no-op.
     park(&mut state, 0);
     assert_eq!(
         normal_event(
@@ -3469,8 +2970,6 @@ async fn the_case_setters_are_claimed_and_change_the_document() {
 
 #[tokio::test]
 async fn the_clipboard_verbs_are_claimed_and_reported_rather_than_performed() {
-    // The buffer resolves the *target*; the App layer owns the bytes.
-    // An unclaimed `p` would type a `p` into the composer instead.
     let (mut state, _daemon) = opened_writer("abc").await;
     park(&mut state, 0);
     assert_eq!(
@@ -3593,8 +3092,6 @@ async fn a_clipboard_verb_on_a_read_only_attachment_refuses_visibly() {
 async fn bare_y_reports_the_held_selection_for_the_clipboard() {
     let (mut state, _daemon) = opened_writer("alpha beta").await;
     park(&mut state, 0);
-    // `v` selects one character; each `l` adds another, so this holds
-    // three.
     assert_eq!(normal(&mut state, KeyCode::Char('v')), BufferKey::Consumed);
     normal(&mut state, KeyCode::Char('l'));
     normal(&mut state, KeyCode::Char('l'));
@@ -3616,14 +3113,6 @@ async fn bare_y_with_nothing_selected_is_still_claimed() {
     assert_eq!(normal(&mut state, KeyCode::Char('y')), BufferKey::Consumed);
 }
 
-// ── Registers ───────────────────────────────────────────────────────
-//
-// Every test presses keys, because the failure this layer has already
-// produced once is a chord that compiles, reads correctly, and is shadowed
-// before it can run.
-
-/// The selected register, read through the presentation so a test cannot
-/// assert against a second source of truth.
 fn register_on_app(app: &App, register: RegisterName) -> Result<String, RegisterRefusal> {
     app.editor_state
         .session
@@ -3634,9 +3123,7 @@ fn register_on_app(app: &App, register: RegisterName) -> Result<String, Register
         .map(str::to_owned)
 }
 
-/// `"` arms the register prefix, the next key is the **name** (data, not a
-/// command), and the key after that is the verb that consumes the
-/// selection. Two levels in one prefix field, the `m` grammar's shape.
+/// `"` arms a two-level prefix: register name, then the consuming verb.
 #[tokio::test]
 async fn the_register_prefix_captures_a_name_and_the_verb_after_it_consumes_it() {
     let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -3682,10 +3169,7 @@ async fn the_register_prefix_captures_a_name_and_the_verb_after_it_consumes_it()
     );
 }
 
-/// The selection is the prefix's second level, so it cannot outlive the key
-/// after it: `"a` then `j` moves, and the `y` after that yanks into the
-/// **unnamed** register. A sticky `selected_register` field would still be
-/// pointing at `a` — the second grammar the plan rejected.
+/// The selected register applies only to the immediately following verb.
 #[tokio::test]
 async fn a_register_selection_does_not_survive_an_unrelated_key() {
     let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -3728,9 +3212,7 @@ async fn a_register_selection_does_not_survive_an_unrelated_key() {
     );
 }
 
-/// A character outside the register set is **reported and consumed**. The
-/// consumed half is the destructive one: `"D` must not delete to the end of
-/// the line, and `"A` must not enter Insert mode.
+/// An unknown register name is reported and consumed, never executed as a verb.
 #[tokio::test]
 async fn an_invalid_register_name_is_reported_and_never_runs_as_a_verb() {
     let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -3755,11 +3237,7 @@ async fn an_invalid_register_name_is_reported_and_never_runs_as_a_verb() {
     assert_eq!(pending(&state), "", "and the machine is disarmed");
 }
 
-/// A key that cannot be a name is **swallowed**, not retried: the register
-/// set is a closed vocabulary, so a non-character key is not a wrong
-/// register, and running it from a committed `"` would change the surface —
-/// `"` then `Tab` toggling the composer, `"` then `Ctrl+d` paging the
-/// buffer. `Tab` is the sharpest control because bare it is unclaimed.
+/// A non-character key after `"` is swallowed rather than retried.
 #[tokio::test]
 async fn the_register_prefix_swallows_a_key_that_cannot_be_a_name() {
     let (mut state, _daemon) = opened_writer("abc").await;
@@ -3780,10 +3258,6 @@ async fn the_register_prefix_swallows_a_key_that_cannot_be_a_name() {
     }
 }
 
-/// `"ay` then `"ap` round-trips through the store, and `y` still reaches
-/// the system clipboard. The clipboard write is injected — the utility has
-/// no seam, and a test using the real one would steal the developer's
-/// clipboard — the same seam `apply_clipboard_text` takes for its read.
 #[tokio::test]
 async fn a_named_register_round_trips_and_the_yank_still_reaches_the_clipboard() {
     let (state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -3823,8 +3297,6 @@ async fn a_named_register_round_trips_and_the_yank_still_reaches_the_clipboard()
     );
 }
 
-/// The default path, end to end: a bare `y` writes the unnamed register and
-/// a bare `p` reads it, with no `"` anywhere in the gesture.
 #[tokio::test]
 async fn bare_y_then_bare_p_round_trips_through_the_unnamed_register() {
     let (state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -3851,9 +3323,6 @@ async fn bare_y_then_bare_p_round_trips_through_the_unnamed_register() {
     );
 }
 
-/// `d` yanks into the unnamed register and `p` pastes it; `Alt-d` yanks
-/// nothing, so the register keeps what it held. That pair holds both
-/// promises: the delete writes a register, and still never the clipboard.
 #[tokio::test]
 async fn d_then_p_pastes_the_deletion_and_alt_d_leaves_the_register_alone() {
     let (state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -3889,9 +3358,6 @@ async fn d_then_p_pastes_the_deletion_and_alt_d_leaves_the_register_alone() {
     assert_eq!(text_on_app(&app), "alpha\n", "and `p` still pastes it");
 }
 
-/// `space p` after a `d` pastes the **clipboard**, not the deletion. The
-/// `space` family is not register-aware, which is the separation that keeps
-/// cross-application paste predictable.
 #[tokio::test]
 async fn space_p_after_a_delete_still_pastes_the_clipboard() {
     let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -3931,9 +3397,6 @@ async fn space_p_after_a_delete_still_pastes_the_clipboard() {
     );
 }
 
-/// The blackhole writes nothing and refuses a read. `"_d` is the delete
-/// that yanks nowhere, a blackhole yank reaches neither the unnamed
-/// register nor the clipboard, and `"_p` says why it cannot paste.
 #[tokio::test]
 async fn the_blackhole_register_discards_and_its_paste_refuses_with_a_reason() {
     let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -3982,9 +3445,6 @@ async fn the_blackhole_register_discards_and_its_paste_refuses_with_a_reason() {
     );
 }
 
-/// A paste from a register nobody wrote is a stated refusal, not an empty
-/// insert; `"/p` projects the accepted search line and refuses before there
-/// is one.
 #[tokio::test]
 async fn an_unset_register_and_an_unsearched_slash_both_refuse_with_a_reason() {
     let (state, _daemon) = opened_writer("abc").await;
@@ -4031,9 +3491,7 @@ async fn an_unset_register_and_an_unsearched_slash_both_refuse_with_a_reason() {
     );
 }
 
-/// D1's seed: the App layer hands the clipboard's contents to the unnamed
-/// register at open, so `p` pastes what was copied elsewhere while the
-/// buffer itself never reads the clipboard.
+/// The App seeds the unnamed register from the clipboard at open; the buffer never reads it.
 #[tokio::test]
 async fn the_unnamed_register_is_seeded_from_the_clipboard_at_open() {
     let (state, _daemon) = opened_writer("abc").await;
@@ -4048,8 +3506,6 @@ async fn the_unnamed_register_is_seeded_from_the_clipboard_at_open() {
         "opening a document then pressing `p` pastes the clipboard's contents"
     );
 
-    // A clipboard the system refuses seeds nothing rather than emptying a
-    // register that already holds something.
     let (state, _daemon) = opened_writer("abc").await;
     let mut app = app_on_the_editor_route(state).await;
     seed_register_from_clipboard(&mut app, Some("first".to_string()));
@@ -4061,9 +3517,6 @@ async fn the_unnamed_register_is_seeded_from_the_clipboard_at_open() {
     );
 }
 
-/// The prefix reaches the keyboard through the App route, not only through
-/// `editor_buffer_key`: `"`, `a`, `p` at the route level reads register `a`
-/// — empty here — and says so. That is the end-to-end shape of `"ap`.
 #[tokio::test]
 async fn the_register_prefix_reaches_the_app_route() {
     let (state, _daemon) = opened_writer("abc").await;
@@ -4086,9 +3539,7 @@ async fn the_register_prefix_reaches_the_app_route() {
     );
 }
 
-/// A multi-member yank is **one** register entry: the members are
-/// concatenated before the store sees them, so the store never grows a slot
-/// per selection.
+/// A multi-member yank is one register entry.
 #[tokio::test]
 async fn a_multi_member_yank_is_one_register_entry() {
     let (state, _daemon) = opened_writer("abc\ndef\n").await;
@@ -4125,8 +3576,6 @@ async fn a_multi_member_yank_is_one_register_entry() {
 
 #[tokio::test]
 async fn none_of_the_new_verbs_are_captured_in_insert_mode() {
-    // The invariant that has already been broken once in production:
-    // `Shift+W` opened a picker and ate the character.
     for ch in ['p', 'P', 'y', 'r', '~', 'R', '`'] {
         let (mut state, _daemon) = opened_writer("").await;
         assert_eq!(
@@ -4159,25 +3608,15 @@ fn cursor_on_app(app: &App) -> usize {
     cursor(&app.editor_state)
 }
 
-// ── Selection manipulation, through the dispatch path ──────────────
-//
-// Every test here presses a **key**. Calling a helper directly would pass
-// whether or not the chord is reachable, which is the discipline that let
-// the `Ctrl+r` shadow survive three tests that "covered" redo while the
-// key was claimed by an earlier stage.
-
-/// Press `code` with `modifiers`, in Normal mode.
 fn press(state: &mut EditorState, code: KeyCode, modifiers: KeyModifiers) -> BufferKey {
     normal_event(state, KeyEvent::new(code, modifiers))
 }
 
-/// Every held member's byte range, in document order.
 fn held_ranges(state: &EditorState) -> Vec<std::ops::Range<usize>> {
     let presentation = state.session.as_ref().expect("open").presentation();
     editor::selection_ranges(presentation, &snapshot_of(state))
 }
 
-/// The notice the last verb left, if any.
 fn notice_of(state: &EditorState) -> Option<String> {
     state.notice.as_ref().map(|notice| notice.message())
 }
@@ -4209,7 +3648,6 @@ async fn semicolon_collapses_the_set_to_one_cursor_and_reports_when_empty() {
 #[tokio::test]
 async fn alt_semicolon_flips_every_member_and_alt_colon_puts_them_back() {
     let (mut state, _daemon) = opened_writer("abcdef\nghijkl\n").await;
-    // One backwards member and one forwards one, so the two verbs differ.
     let snapshot = snapshot_of(&state);
     let point = |byte: usize| EditorPoint {
         byte,
@@ -4239,8 +3677,6 @@ async fn alt_semicolon_flips_every_member_and_alt_colon_puts_them_back() {
         "the anchor and head swapped"
     );
 
-    // Flipping again restores the backwards direction, which is what
-    // `Alt-:` then exists to fix.
     press(&mut state, KeyCode::Char(';'), KeyModifiers::ALT);
     let member = selection_of(&state).expect("held");
     assert!((member.anchor.byte, member.head.byte) == (5, 1));
@@ -4252,8 +3688,6 @@ async fn alt_semicolon_flips_every_member_and_alt_colon_puts_them_back() {
     let member = selection_of(&state).expect("held");
     assert!((member.anchor.byte, member.head.byte) == (1, 5));
 
-    // A second `Alt-:` has nothing to fix and says so, rather than
-    // pretending to have worked.
     press(&mut state, KeyCode::Char(':'), KeyModifiers::ALT);
     assert!(
         notice_of(&state).is_some_and(|note| note.contains("already forward")),
@@ -4664,22 +4098,15 @@ async fn escape_abandons_a_pending_regex_without_touching_the_set() {
     );
 }
 
-// ── Regex search chords, through the real dispatch path ────────────
-
-/// `/` is a regex, and `n`/`N` walk its matches and wrap — the whole
-/// existing search interaction, re-proved on the new scanner.
 #[tokio::test]
 async fn slash_searches_a_regex_and_n_and_n_cap_it() {
     let (mut state, _daemon) = opened_writer("axb a.b\n").await;
-    // On the space, so the line opens empty rather than seeded from a
-    // word: this test is about the pattern the reader types.
     park(&mut state, 3);
     assert_eq!(normal(&mut state, KeyCode::Char('/')), BufferKey::Consumed);
     assert!(search_open(&state));
     for ch in "a.b".chars() {
         normal(&mut state, KeyCode::Char(ch));
     }
-    // Enter accepts; the matches stay painted for `n`/`N`.
     assert_eq!(normal(&mut state, KeyCode::Enter), BufferKey::Consumed);
     assert!(!search_open(&state));
     assert_eq!(
@@ -4698,14 +4125,10 @@ async fn slash_searches_a_regex_and_n_and_n_cap_it() {
     assert_eq!(cursor(&state), 0, "and `N` walks the other way");
 }
 
-/// `?` reuses the accepted pattern and adopts the **previous** match, so
-/// reversing a search never means retyping it.
 #[tokio::test]
 async fn question_searches_backwards_without_retyping_the_pattern() {
     let (mut state, _daemon) = opened_writer("aa bb aa bb aa\n").await;
     park(&mut state, 0);
-    // `/` seeds the line from the word under the cursor, so the pattern is
-    // never typed in this test at all.
     normal(&mut state, KeyCode::Char('/'));
     assert_eq!(search_text(&state), "aa", "seeded from the cursor's word");
     assert_eq!(normal(&mut state, KeyCode::Enter), BufferKey::Consumed);
@@ -4728,8 +4151,6 @@ async fn question_searches_backwards_without_retyping_the_pattern() {
     );
 }
 
-/// The settled search uses the existing revision-bound idle schedule,
-/// and Enter/Escape consume it rather than leaving a timer behind.
 #[tokio::test]
 async fn editor_search_settles_on_the_idle_schedule_and_escape_cancels_it() {
     let (mut state, _daemon) = opened_writer("alpha beta alpha\n").await;
@@ -4787,8 +4208,6 @@ async fn editor_search_settles_on_the_idle_schedule_and_escape_cancels_it() {
     );
 }
 
-/// `?` with no accepted pattern opens an empty line instead of doing
-/// nothing silently.
 #[tokio::test]
 async fn question_with_no_previous_pattern_opens_an_empty_line() {
     let (mut state, _daemon) = opened_writer("aa bb\n").await;
@@ -4806,14 +4225,9 @@ async fn question_with_no_previous_pattern_opens_an_empty_line() {
     assert_eq!(cursor(&state), 3, "and the cursor is unmoved");
 }
 
-/// `*` searches for the selected **text**, so a selection containing `.`
-/// matches the literal characters and nothing else. The same selection
-/// with `Alt-*` is read as a regex — the difference is the point of
-/// having both chords.
 #[tokio::test]
 async fn star_searches_for_the_literal_selection_and_alt_star_does_not() {
     let (mut state, _daemon) = opened_writer("a.b axb\n").await;
-    // Select `a.b` — the dot is a metacharacter in the pattern.
     hold_range(&mut state, 0, 3);
     park(&mut state, 0);
 
@@ -4834,7 +4248,6 @@ async fn star_searches_for_the_literal_selection_and_alt_star_does_not() {
         "only the literal `a.b` matches"
     );
 
-    // The same selection, read as a regex, matches the wildcard too.
     let (mut state, _daemon) = opened_writer("a.b axb\n").await;
     hold_range(&mut state, 0, 3);
     park(&mut state, 0);
@@ -4856,9 +4269,6 @@ async fn star_searches_for_the_literal_selection_and_alt_star_does_not() {
     );
 }
 
-/// `s` is a selection verb: it needs a pattern, so it opens the `:` line,
-/// and on a read-only attachment it is refused with the notice `v` and
-/// `x` give rather than silently reshaping a set the reader cannot use.
 #[tokio::test]
 async fn s_is_a_selection_verb_and_is_refused_on_a_read_only_document() {
     let (mut state, _daemon) = opened_reader("ab ab\n").await;
@@ -4891,8 +4301,6 @@ async fn s_is_a_selection_verb_and_is_refused_on_a_read_only_document() {
     );
 }
 
-/// `Alt-s` needs no pattern, so it acts on the keystroke and leaves one
-/// member per line — bounded by each line's content.
 #[tokio::test]
 async fn alt_s_splits_the_selection_on_newlines_through_the_key_path() {
     let (mut state, _daemon) = opened_writer("alpha\nbeta\ngamma\n").await;
@@ -4911,14 +4319,9 @@ async fn alt_s_splits_the_selection_on_newlines_through_the_key_path() {
     assert_eq!(editor_text(&state), "alpha\nbeta\ngamma\n", "no byte moved");
 }
 
-/// A pattern that will not compile is a **notice naming the pattern and
-/// the compiler's reason**, not a panic and not a silent empty result —
-/// and the line keeps its text so the reader can fix it.
 #[tokio::test]
 async fn an_invalid_search_pattern_is_reported_and_leaves_the_line_fixable() {
     let (mut state, _daemon) = opened_writer("alpha\n").await;
-    // On the line break, so the line opens empty and the `[` is the
-    // reader's rather than an append to a seeded word.
     park(&mut state, 5);
     normal(&mut state, KeyCode::Char('/'));
     normal(&mut state, KeyCode::Char('['));
@@ -4949,14 +4352,8 @@ async fn an_invalid_search_pattern_is_reported_and_leaves_the_line_fixable() {
     );
 }
 
-/// A search bound that is reached is **named**, not merely reported as
-/// partial: a count that stopped at the entry cap and a scan that stopped
-/// at the byte window are different facts.
 #[tokio::test]
 async fn a_truncated_search_names_the_match_count_bound_in_the_notice() {
-    // More matches than the entry cap, in a document well inside the byte
-    // window, so the notice can only be about the count. `/` seeds the
-    // line from the word under the cursor, so the pattern is never typed.
     let text = "ab ".repeat(crate::editor::MAX_EDITOR_SEARCH_MATCHES + 5);
     let (mut state, _daemon) = opened_writer(&text).await;
     park(&mut state, 0);
@@ -4974,8 +4371,6 @@ async fn a_truncated_search_names_the_match_count_bound_in_the_notice() {
 
 #[tokio::test]
 async fn the_mutating_set_verbs_are_refused_on_a_read_only_document() {
-    // `&` and `Alt-)` write text, so they must report rather than appear
-    // to work — the same gate `v` and `x` already pass through.
     let (mut state, _daemon) = opened_reader("ab\ncd\n").await;
     let snapshot = snapshot_of(&state);
     hold_two_members(&mut state, &snapshot, 0, 3);
@@ -4992,14 +4387,7 @@ async fn the_mutating_set_verbs_are_refused_on_a_read_only_document() {
 
 #[tokio::test]
 async fn the_non_mutating_set_verbs_still_work_on_a_read_only_document() {
-    // A reader on a file they cannot write must still be able to move
-    // around it and select in it. Refusing those would take away
-    // navigation, which is the asymmetry established for `v`/`x`.
     let (mut state, _daemon) = opened_reader("ab\ncd\nef\n").await;
-    // `v` is refused here — that is the inherited rule, and it is why
-    // this test builds its set directly rather than with `v`. A read-only
-    // reader still needs to be able to *have* a set; they just cannot grow
-    // one by selecting.
     park(&mut state, 0);
     assert_eq!(normal(&mut state, KeyCode::Char('v')), BufferKey::Consumed);
     assert_eq!(selection_count(&state), 0, "growing a selection is refused");
@@ -5024,8 +4412,6 @@ async fn the_non_mutating_set_verbs_still_work_on_a_read_only_document() {
 
 #[tokio::test]
 async fn none_of_the_eighteen_new_chords_are_captured_in_insert_mode() {
-    // Every glyph claims, in both the `NONE` and `SHIFT` spellings a
-    // terminal might use, must remain ordinary text.
     let glyphs = [';', ',', '%', 'C', 'S', 'K', '(', ')', '&', '-', '_', ':'];
     for ch in glyphs {
         for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
@@ -5046,13 +4432,6 @@ async fn none_of_the_eighteen_new_chords_are_captured_in_insert_mode() {
 
 #[tokio::test]
 async fn the_eleven_alt_chords_are_inert_in_insert_mode() {
-    // `handle_insert_key`'s catch-all covers `NONE` and `SHIFT` only, so
-    // every `ALT` chord falls outside it. Helix's Insert mode binds no `Alt-`
-    // punctuation, so inert is the faithful answer — and it has to be
-    // asserted, not assumed.
-    //
-    // The name says eleven and the list holds eleven: nine `Alt-` punctuation
-    // chords plus the `Alt-u` and `Alt-U`. The name follows the list.
     for code in [
         KeyCode::Char(';'),
         KeyCode::Char(':'),
@@ -5081,13 +4460,6 @@ async fn the_eleven_alt_chords_are_inert_in_insert_mode() {
     }
 }
 
-// ── Insert-mode control chords ───────────────────────────────────────
-
-/// The editor attached to an `App`, on the editor route, in insert mode.
-///
-/// `handle_editor_key` refuses every key unless the editor route is
-/// current, so a test that calls it without this reaches none of the
-/// dispatch under test and would pass for the wrong reason.
 async fn app_in_insert_mode(state: EditorState) -> App {
     let mut app = app_with_the_editor_attached(state).await;
     app.ui_state.routes.navigate_to(crate::route::Route::Editor);
@@ -5095,7 +4467,6 @@ async fn app_in_insert_mode(state: EditorState) -> App {
     app
 }
 
-/// The editor, opened, in insert mode, with the cursor at `offset`.
 async fn inserting(text: &str, offset: usize) -> App {
     let (mut state, _daemon) = opened_writer(text).await;
     assert_eq!(
@@ -5107,7 +4478,6 @@ async fn inserting(text: &str, offset: usize) -> App {
     app_in_insert_mode(state).await
 }
 
-/// A completion scope, for opening the popup without a live daemon.
 fn a_completion_scope() -> crate::editor_completion::EditorCompletionScope {
     crate::editor_completion::EditorCompletionScope {
         read_scope: crate::editor_lsp::EditorLspScope {
@@ -5244,7 +4614,6 @@ async fn ctrl_j_inserts_a_newline() {
 
 #[tokio::test]
 async fn ctrl_x_completes_in_insert_and_decrements_in_normal_mode() {
-    // Insert mode: the editor claims it for completion, and the mode does not change.
     let (mut state, _daemon) = opened_writer("hello\n").await;
     assert_eq!(
         normal(&mut state, KeyCode::Char('i')),
@@ -5264,7 +4633,6 @@ async fn ctrl_x_completes_in_insert_and_decrements_in_normal_mode() {
         "and it stays in insert mode"
     );
 
-    // Normal mode: Helix Normal claims the chord as the decrement verb.
     let (state, _daemon) = opened_writer("value 41\n").await;
     let mut app = app_on_the_editor_route(state).await;
     assert!(
@@ -5280,8 +4648,6 @@ async fn ctrl_x_completes_in_insert_and_decrements_in_normal_mode() {
 
 #[tokio::test]
 async fn ctrl_s_and_ctrl_r_still_reach_the_lifecycle_chords_in_insert_mode() {
-    // The guard block is mode-independent and outranks the insert table,
-    // so a save or a resync must survive the new chords.
     let (mut state, _daemon) = opened_writer("base\n").await;
     assert_eq!(
         normal(&mut state, KeyCode::Char('i')),
@@ -5532,12 +4898,6 @@ async fn a_reconciliation_discards_an_open_burst() {
     );
 }
 
-/// Supersedes the truncation: the branch is kept, not destroyed.
-///
-/// The burst that follows an undo becomes a **sibling** of the branch the
-/// reader undid past, so the abandoned text is still in the tree while the
-/// burst is open (nothing is recorded until it closes) and `U` follows the
-/// new branch once it commits.
 #[tokio::test]
 async fn an_edit_after_an_undo_branches_instead_of_truncating() {
     let (mut state, _daemon) = opened_writer("").await;
@@ -5575,7 +4935,6 @@ async fn an_edit_after_an_undo_branches_instead_of_truncating() {
         0,
         "`U` stands at the tip of the branch it took"
     );
-    // Back to the fork: `U` follows the new branch, not the abandoned one.
     assert_eq!(normal(&mut state, KeyCode::Char('u')), BufferKey::Consumed);
     assert_eq!(editor_text(&state), "", "at the fork state");
     assert_eq!(normal(&mut state, KeyCode::Char('U')), BufferKey::Consumed);
@@ -5588,8 +4947,6 @@ async fn an_edit_after_an_undo_branches_instead_of_truncating() {
 
 #[tokio::test]
 async fn all_eighteen_chords_are_claimed_in_normal_mode() {
-    // The companion to the guard: this drives the keys, so a chord the
-    // guard can count but nothing can reach still fails here.
     let claimed: Vec<(KeyCode, KeyModifiers)> = vec![
         (KeyCode::Char(';'), KeyModifiers::NONE),
         (KeyCode::Char(';'), KeyModifiers::ALT),
@@ -5613,9 +4970,6 @@ async fn all_eighteen_chords_are_claimed_in_normal_mode() {
         (KeyCode::Char('&'), KeyModifiers::SHIFT),
         (KeyCode::Char('-'), KeyModifiers::ALT),
         (KeyCode::Char('_'), KeyModifiers::ALT),
-        // The two history gestures. `Alt-U`'s *other* terminal
-        // spelling — `Char('u')` with `ALT | SHIFT` — is exercised by
-        // its own test, so adding it here would make this count 25.
         (KeyCode::Char('u'), KeyModifiers::ALT),
         (KeyCode::Char('U'), KeyModifiers::ALT),
     ];
@@ -5639,8 +4993,6 @@ async fn all_eighteen_chords_are_claimed_in_normal_mode() {
 
 #[tokio::test]
 async fn a_heterogeneous_set_does_not_make_any_verb_assume_uniformity() {
-    // Mixed modes, mixed emptiness, different lines — the shape a verb
-    // written for "the selection" silently gets wrong.
     let (mut state, _daemon) = opened_writer("alpha\nbeta\ngamma\n").await;
     let snapshot = snapshot_of(&state);
     let point = |byte: usize| EditorPoint {
@@ -5659,16 +5011,13 @@ async fn a_heterogeneous_set_does_not_make_any_verb_assume_uniformity() {
         .unwrap()
         .presentation_mut()
         .selections = vec![
-        // A whole-line member...
         line_member,
-        // ...a character member on another line...
         Selection {
             anchor: point(11),
             head: point(12),
             mode: crate::helix_selection::SelectionMode::Char,
             growing: false,
         },
-        // ...and a backwards one.
         Selection {
             anchor: point(18),
             head: point(16),
@@ -5678,8 +5027,6 @@ async fn a_heterogeneous_set_does_not_make_any_verb_assume_uniformity() {
     ];
     park(&mut state, 6);
 
-    // Every verb in the set has to survive the mixed set rather than
-    // panicking, silently dropping a member, or assuming one mode.
     for code in [
         KeyCode::Char(','),
         KeyCode::Char(')'),
@@ -5693,8 +5040,6 @@ async fn a_heterogeneous_set_does_not_make_any_verb_assume_uniformity() {
         );
     }
 
-    // `;` emptied the set, so re-establish a mixed one before merging:
-    // the merge is where a mode-uniformity assumption would show up.
     let mixed = |line: usize, mode: crate::helix_selection::SelectionMode| {
         let base = line * 6;
         Selection {
@@ -5720,29 +5065,15 @@ async fn a_heterogeneous_set_does_not_make_any_verb_assume_uniformity() {
         press(&mut state, KeyCode::Char('-'), KeyModifiers::ALT),
         BufferKey::Consumed
     );
-    // Merging a Line member with a Char one must take the Line mode, or
-    // the merged selection would silently stop covering a whole row.
     let merged = selection_of(&state).expect("one merged member");
     assert_eq!(merged.mode, crate::helix_selection::SelectionMode::Line);
 }
 
-// ── Unimpaired navigation, through the dispatch path ───────────────────
-//
-// Four chords, two of them edits. Every test presses keys rather than
-// calling a resolver, because the interesting failures here are all
-// *routing* failures: a leaf that resolves in the model but is shadowed by
-// a bare-key arm, an edit that lands in the motion path, or a motion whose
-// disclosure never reaches the notice.
-
-/// A document with three blank-line-separated paragraphs of known offsets.
-///
-/// Offsets are asserted numerically rather than found with the scanner
-/// under test — a test that computed its own expectation could not fail.
+/// Offsets are fixed by hand, not computed with the code under test.
 fn three_paragraphs() -> String {
     "alpha\n\n  beta\n\ngamma\n".to_string()
 }
 
-/// Press `]p`.
 fn next_paragraph(state: &mut EditorState) -> BufferKey {
     let armed = press(state, KeyCode::Char(']'), KeyModifiers::NONE);
     assert_eq!(armed, BufferKey::Consumed, "`]` arms");
@@ -5750,13 +5081,11 @@ fn next_paragraph(state: &mut EditorState) -> BufferKey {
     press(state, KeyCode::Char('p'), KeyModifiers::NONE)
 }
 
-/// Press `[p`.
 fn prev_paragraph(state: &mut EditorState) -> BufferKey {
     press(state, KeyCode::Char('['), KeyModifiers::NONE);
     press(state, KeyCode::Char('p'), KeyModifiers::NONE)
 }
 
-/// Press `]Space` / `[Space`.
 fn add_newline(state: &mut EditorState, arming: char) -> BufferKey {
     press(state, KeyCode::Char(arming), KeyModifiers::NONE);
     press(state, KeyCode::Char(' '), KeyModifiers::NONE)
@@ -5773,8 +5102,6 @@ async fn unimpaired_close_p_lands_on_each_next_paragraph() {
     assert_eq!(next_paragraph(&mut state), BufferKey::Consumed);
     assert_eq!(cursor(&state), 15, "gamma's first byte");
 
-    // A third press has nowhere to go and says so rather than standing
-    // still in silence.
     assert_eq!(next_paragraph(&mut state), BufferKey::Consumed);
     assert_eq!(cursor(&state), 15, "and moved nothing");
     assert_eq!(
@@ -5787,7 +5114,6 @@ async fn unimpaired_close_p_lands_on_each_next_paragraph() {
 #[tokio::test]
 async fn unimpaired_open_p_lands_on_each_previous_paragraph() {
     let (mut state, _daemon) = opened_writer(&three_paragraphs()).await;
-    // Start in the last paragraph.
     press(&mut state, KeyCode::Char('G'), KeyModifiers::SHIFT);
     let end = cursor(&state);
 
@@ -5812,10 +5138,6 @@ async fn unimpaired_open_p_lands_on_each_previous_paragraph() {
 
 #[tokio::test]
 async fn a_paragraph_motion_never_stands_still() {
-    // The rule that makes `]p` usable for walking a document: from *any*
-    // position it either moves or says it could not. Standing still is the
-    // one outcome a navigation key must never produce silently, because it
-    // is indistinguishable from a dropped keypress.
     let text = three_paragraphs();
     for start in 0..text.len() {
         if !text.is_char_boundary(start) {
@@ -5850,12 +5172,7 @@ async fn a_paragraph_motion_never_stands_still() {
 
 #[tokio::test]
 async fn a_document_with_no_blank_lines_reports_no_next_paragraph() {
-    // Helix's own `move_next_paragraph` degenerates here: with no blank
-    // line anywhere it skips every remaining line and lands on the end of
-    // the buffer (see `test_behaviour_when_moving_to_next_paragraph_single`
-    // in `helix-core/src/movement.rs`). This editor says "there is none"
-    // instead, which is a deliberate difference — an end-of-buffer jump
-    // looks like the key did something and hides that it found nothing.
+    /// With no blank line, `]p` reports none instead of Helix's end-of-buffer jump.
     let (mut state, _daemon) = opened_writer("one\ntwo\nthree\n").await;
     assert_eq!(next_paragraph(&mut state), BufferKey::Consumed);
     assert_eq!(cursor(&state), 0);
@@ -5867,8 +5184,6 @@ async fn a_document_with_no_blank_lines_reports_no_next_paragraph() {
 
 #[tokio::test]
 async fn consecutive_blank_lines_are_one_separator() {
-    // "head\n\n\n\ntail\n": one separator, so `]p` skips the whole run and
-    // lands on `tail` rather than stopping inside it.
     let (mut state, _daemon) = opened_writer("head\n\n\n\ntail\n").await;
     assert_eq!(next_paragraph(&mut state), BufferKey::Consumed);
     assert_eq!(cursor(&state), 8);
@@ -5882,15 +5197,12 @@ async fn a_whitespace_only_line_is_blank() {
         BufferKey::Consumed,
         "a line of spaces and a tab is a separator, not a paragraph"
     );
-    // "head\n \t \ntail\n" — the blank line is 5..=7 and its terminator is
-    // byte 8, so `tail` begins at 9.
     assert_eq!(cursor(&state), 9);
 }
 
 #[tokio::test]
 async fn unimpaired_close_p_from_a_blank_line_still_moves_forward() {
     let (mut state, _daemon) = opened_writer("head\n\n\ntail\n").await;
-    // Put the cursor on the blank line at offset 5.
     state
         .session
         .as_mut()
@@ -5916,9 +5228,7 @@ async fn unimpaired_open_p_from_a_blank_line_lands_above_the_separator() {
 
 #[tokio::test]
 async fn a_huge_indented_line_is_paragraph_content_not_a_separator() {
-    // The bounded scan cannot see past `MAX_RENDER_LINE_BYTES`, so it cannot
-    // prove such a line is blank. Calling it blank would invent a paragraph
-    // boundary that is not in the file; calling it content cannot.
+    /// A line wider than `MAX_RENDER_LINE_BYTES` cannot be proven blank, so it is not a boundary.
     let huge = " ".repeat(crate::editor::MAX_RENDER_LINE_BYTES * 2);
     let text = format!("head\n\n{huge}\n");
     let (mut state, _daemon) = opened_writer(&text).await;
@@ -5937,10 +5247,7 @@ async fn a_huge_indented_line_is_paragraph_content_not_a_separator() {
 
 #[tokio::test]
 async fn a_paragraph_scan_over_its_budget_says_the_answer_is_unknown() {
-    // A file with no blank line at all is the only shape that makes `]p`
-    // walk every line, so it is also the only shape that can exhaust the
-    // budget. The disclosure must say *unknown* — reporting "no next
-    // paragraph" here would be a claim the scan never got to test.
+    /// Exhausting the paragraph scan budget reports unknown, not "no next paragraph".
     let wide = format!("{}\n", "x".repeat(4096));
     let text = wide.repeat(128);
     assert!(
@@ -5992,11 +5299,7 @@ async fn unimpaired_open_space_adds_a_line_above_and_keeps_the_cursor_on_its_byt
 
 #[tokio::test]
 async fn o_and_close_space_stay_different_verbs() {
-    // The whole reason `AddNewlineBelow` is not `OpenLineBelow`: the same
-    // insertion, and the difference is whether the keyboard is taken.
-    //
-    // The *text* each verb produces is asserted by the tests below;
-    // this one owns the half that is about the keyboard.
+    /// `AddNewlineBelow` and `OpenLineBelow` insert the same text; only `AddNewlineBelow` enters Insert.
     let (mut state, _daemon) = opened_writer("one\ntwo\n").await;
     assert_eq!(
         normal(&mut state, KeyCode::Char('o')),
@@ -6019,15 +5322,6 @@ async fn o_and_close_space_stay_different_verbs() {
     assert_eq!(editor_text(&state), "one\n\ntwo\n");
 }
 
-// ── The open-line verbs ──────────────────────────────────────────
-
-/// `o` opens a line **below** the cursor's line and hands over the
-/// keyboard.
-///
-/// The assertion that matters is the *text*: entering Insert mode without
-/// opening a line would pass every test of `resolve_edit` while the key path
-/// did nothing. So this is driven through `editor_buffer_key` and reads the
-/// controller's own snapshot, not a helper's return value.
 #[tokio::test]
 async fn o_opens_a_line_below_the_cursor_and_takes_the_keyboard() {
     let (mut state, _daemon) = opened_writer("one\ntwo\n").await;
@@ -6049,8 +5343,6 @@ async fn o_opens_a_line_below_the_cursor_and_takes_the_keyboard() {
     assert_eq!(state.mode(), EditorMode::Insert);
 }
 
-/// The two verbs are one implementation with two arguments, so the test
-/// that only covers one of them covers half the contract.
 #[tokio::test]
 async fn capital_o_opens_a_line_above_the_cursor_and_takes_the_keyboard() {
     let (mut state, _daemon) = opened_writer("one\ntwo\n").await;
@@ -6071,7 +5363,6 @@ async fn capital_o_opens_a_line_above_the_cursor_and_takes_the_keyboard() {
     assert_eq!(state.mode(), EditorMode::Insert);
 }
 
-/// A read-only attachment refuses `o`, and says so.
 #[tokio::test]
 async fn o_on_a_read_only_attachment_is_refused_visibly() {
     let (mut state, _daemon) = opened_reader("one\ntwo\n").await;
@@ -6093,20 +5384,7 @@ async fn o_on_a_read_only_attachment_is_refused_visibly() {
     );
 }
 
-/// The line `o` opens is **one** undo step, and the typing that follows
-/// it is another.
-///
-/// The insert session is a *typing* run: the model is that everything
-/// typed in one go in `INS` is one entry, and the `o` is not typed — it is
-/// an edit made in `NOR` that then hands the keyboard over. So `u` takes
-/// back the word, and a second `u` takes back the line `o` opened.
-///
-/// The geometry is why the two cannot be one entry. The open-line edit
-/// inserts its newline at the **end** of the opened line while the cursor
-/// sits at the **start** of it, so the typing goes in before the newline.
-/// A run is one contiguous insertion by construction, and these two are
-/// not: folding them together would make the merged entry describe a
-/// text the reader never had.
+/// The line opened by `o` and the typing that follows are separate undo entries.
 #[tokio::test]
 async fn the_opened_line_and_the_typing_that_follows_are_two_undo_steps() {
     let (mut state, _daemon) = opened_writer("one\ntwo\n").await;
@@ -6134,12 +5412,6 @@ async fn the_opened_line_and_the_typing_that_follows_are_two_undo_steps() {
     );
 }
 
-/// The last line of a buffer with no terminator still opens a line.
-///
-/// This is the shape the "split the terminator" rule cannot split: there
-/// is no terminator to split, so the open-line edit appends a full blank
-/// line instead. The verb must still open a line and take the keyboard; the
-/// shape of the document is the split-terminator rule's business.
 #[tokio::test]
 async fn o_on_a_last_line_without_a_terminator_still_opens_a_line() {
     let (mut state, _daemon) = opened_writer("one").await;
@@ -6161,9 +5433,6 @@ async fn o_on_a_last_line_without_a_terminator_still_opens_a_line() {
 
 #[tokio::test]
 async fn a_newline_below_the_last_line_appends_rather_than_refusing() {
-    // Helix's `add_newline_impl` computes `end + 1`, which on the last line
-    // is one past this editor's last line — and that resolves to the end of
-    // the buffer, which is the right place to append.
     let (mut state, _daemon) = opened_writer("only").await;
     assert_eq!(add_newline(&mut state, ']'), BufferKey::Consumed);
     assert_eq!(editor_text(&state), "only\n");
@@ -6195,9 +5464,6 @@ async fn the_newline_keys_are_refused_on_a_read_only_buffer() {
 
 #[tokio::test]
 async fn the_paragraph_keys_still_work_on_a_read_only_buffer() {
-    // A reader must be able to walk around a buffer they cannot write, so
-    // only the two edits are gated. Pinning this is what stops a future
-    // "just route all of `[`/`]` through the edit gate" from shipping.
     let daemon = FakeDaemon::new(&three_paragraphs(), false);
     let mut state = open_state(&daemon, false).await;
     assert_eq!(next_paragraph(&mut state), BufferKey::Consumed);
@@ -6208,8 +5474,6 @@ async fn the_paragraph_keys_still_work_on_a_read_only_buffer() {
 
 #[tokio::test]
 async fn a_bracket_then_space_is_a_newline_and_not_a_second_armed_prefix() {
-    // The precedence rule: `Space` arms a prefix of its own, so if the leaf
-    // lookup did not run first, `]Space` would leave a pending `space`.
     for (arming, expected) in [('[', "\nonly\nrest\n"), (']', "only\n\nrest\n")] {
         let (mut state, _daemon) = opened_writer("only\nrest\n").await;
         assert_eq!(add_newline(&mut state, arming), BufferKey::Consumed);
@@ -6224,7 +5488,6 @@ async fn a_bracket_then_space_is_a_newline_and_not_a_second_armed_prefix() {
 
 #[tokio::test]
 async fn an_unbound_bracket_leaf_still_reaches_the_composer() {
-    // Adding leaves must not have narrowed the escape hatch pinned.
     for arming in ['[', ']'] {
         let (mut state, _daemon) = opened_writer("hello").await;
         press(&mut state, KeyCode::Char(arming), KeyModifiers::NONE);
@@ -6237,21 +5500,8 @@ async fn an_unbound_bracket_leaf_still_reaches_the_composer() {
     }
 }
 
-/// The four deferred slices, asserted **unbound** rather than merely
-/// absent.
-///
-/// A missing binding is invisible; an assertion about it is a tripwire. If
-/// `]d` (the diagnostics navigation) or `]G` (change navigation) is ever
-/// bound, this test fails and the reviewer has to say whether the new
-/// binding is actually reachable instead of silently deferring it.
 #[tokio::test]
 async fn the_deferred_diagnostic_and_change_quartets_are_asserted_unbound() {
-    // `]D`/`[D` and `]G`/`[G` stay unbound: no cross-file diagnostic-step
-    // route or change data source exists; the workspace panel is `space D`.
-    //
-    // `d` is not in this list: `]d`/`[d` are claimed for diagnostic
-    // stepping and owned here; the rest of this test still guards the three
-    // that stayed deferred.
     for glyph in ['D', 'g', 'G'] {
         for leaves in [editor::OPEN_BRACKET_LEAVES, editor::CLOSE_BRACKET_LEAVES] {
             assert!(
@@ -6261,13 +5511,6 @@ async fn the_deferred_diagnostic_and_change_quartets_are_asserted_unbound() {
         }
     }
 
-    // And at the dispatch: the key disarms and then resolves **normally**,
-    // which is the plan's wording. `g` arms goto. It is neither a change
-    // jump nor a diagnostic, and it leaves the bracket armed as `g` — the
-    // assertion is that the bracket did *not* swallow it. `D` and `G` are
-    // deliberately absent from this half: their own bare meanings
-    // legitimately change the buffer and the cursor, so "nothing happened"
-    // is not a claim those two can make.
     for arming in ['[', ']'] {
         let (mut state, _daemon) = opened_writer("hello").await;
         press(&mut state, KeyCode::Char(arming), KeyModifiers::NONE);
@@ -6295,9 +5538,6 @@ async fn the_deferred_diagnostic_and_change_quartets_are_asserted_unbound() {
     }
 }
 
-/// `Space` on its own is still space mode. Half of the precedence rule:
-/// `]Space` is a newline *because* `]Space` resolves first, not because
-/// space mode stopped working.
 #[tokio::test]
 async fn space_alone_still_arms_space_mode() {
     let (mut state, _daemon) = opened_writer("one\ntwo\n").await;
@@ -6308,21 +5548,14 @@ async fn space_alone_still_arms_space_mode() {
 
 #[tokio::test]
 async fn alt_dot_repeats_the_paragraph_motion_and_an_edit_is_not_one() {
-    // Helix's keymap calls `Alt-.` "repeat last motion (`f`, `t`, `m`, `[`
-    // or `]`)" — so `]p` has to be repeatable, and `]Space` must not be,
-    // or the repeat would silently insert a second newline.
     let (mut state, _daemon) = opened_writer(&three_paragraphs()).await;
     assert_eq!(next_paragraph(&mut state), BufferKey::Consumed);
     assert_eq!(cursor(&state), 9, "beta");
 
-    // An edit between the motion and the repeat does not disarm it. The
-    // cursor is on beta's line, so `]Space` inserts below *that* line and
-    // leaves the cursor on it.
     assert_eq!(add_newline(&mut state, ']'), BufferKey::Consumed);
     assert_eq!(editor_text(&state), "alpha\n\n  beta\n\n\ngamma\n");
     assert_eq!(cursor(&state), 9, "and did not move");
 
-    // ...and the repeat is the *motion*, so exactly one newline exists.
     assert_eq!(
         press(&mut state, KeyCode::Char('.'), KeyModifiers::ALT),
         BufferKey::Consumed
@@ -6344,7 +5577,6 @@ async fn the_repeat_slot_is_one_slot_every_motion_overwrites() {
     let (mut state, _daemon) = opened_writer(&three_paragraphs()).await;
     assert_eq!(next_paragraph(&mut state), BufferKey::Consumed);
     assert_eq!(cursor(&state), 9);
-    // `j` is an ordinary motion and must disarm the repeat.
     press(&mut state, KeyCode::Char('j'), KeyModifiers::NONE);
     assert_eq!(
         press(&mut state, KeyCode::Char('.'), KeyModifiers::ALT),
@@ -6369,8 +5601,6 @@ async fn a_motion_after_a_paragraph_motion_clears_its_disclosure() {
 
 #[tokio::test]
 async fn a_reconciliation_forgets_the_unimpaired_repeat() {
-    // Same reason `last_find` is cleared: the paragraph the cursor was
-    // pointed at does not survive a rewrite of the document.
     let (mut state, _daemon) = opened_writer(&three_paragraphs()).await;
     assert_eq!(next_paragraph(&mut state), BufferKey::Consumed);
     editor::clear_history(state.session.as_mut().unwrap().presentation_mut());
@@ -6383,12 +5613,8 @@ async fn a_reconciliation_forgets_the_unimpaired_repeat() {
 
 #[tokio::test]
 async fn a_find_and_a_paragraph_motion_do_not_both_hold_the_repeat_slot() {
-    // Whichever ran last is the only repeatable motion. Asserting both
-    // orders pins the mutual exclusion from both sides, so adding a fourth
-    // slot later has to decide which of these two assertions it breaks.
     let (mut state, _daemon) = opened_writer("alpha\n\nxalpha\n").await;
 
-    // Paragraph first, then a find.
     assert_eq!(next_paragraph(&mut state), BufferKey::Consumed);
     assert_eq!(cursor(&state), 7);
     press(&mut state, KeyCode::Char('f'), KeyModifiers::NONE);
@@ -6404,7 +5630,6 @@ async fn a_find_and_a_paragraph_motion_do_not_both_hold_the_repeat_slot() {
         "so `Alt-.` repeated the find forward from 8, not `]p` backward"
     );
 
-    // Find first, then a paragraph motion.
     let (mut state, _daemon) = opened_writer("alpha\n\nxalpha\n").await;
     press(&mut state, KeyCode::Char('f'), KeyModifiers::NONE);
     press(&mut state, KeyCode::Char('a'), KeyModifiers::NONE);
@@ -6418,10 +5643,6 @@ async fn a_find_and_a_paragraph_motion_do_not_both_hold_the_repeat_slot() {
 
 #[tokio::test]
 async fn the_bracket_keys_stay_document_text_in_insert_mode() {
-    // Both encodings, because terminals disagree: a `[` arrives as
-    // `Char('[')` with NONE or with SHIFT depending on the terminal, and a
-    // sweep that only checked one would pass against a binding that
-    // claimed the other.
     for (glyph, modifiers, label) in [
         ('[', KeyModifiers::NONE, "lower, unshifted"),
         ('[', KeyModifiers::SHIFT, "lower, shifted"),
@@ -6443,13 +5664,6 @@ async fn the_bracket_keys_stay_document_text_in_insert_mode() {
     }
 }
 
-// ── W4: the Helix LSP leaves ───────────────────────────────────────────
-
-/// The effect a prefix leaf parks on the editor's own state.
-///
-/// Read back through the public field rather than by running the request:
-/// `editor_buffer_key` has no core client, and a test that needed one would be
-/// testing the daemon transport instead of the dispatch.
 fn parked(state: &EditorState) -> Option<EditorPendingEffect> {
     state.pending_effect
 }
@@ -6463,7 +5677,6 @@ fn prefix_on_state(state: &EditorState) -> EditorPrefix {
         .pending_prefix
 }
 
-/// Dispatch `prefix` then `glyph` through the real buffer path.
 fn leaf(state: &mut EditorState, prefix: EditorPrefix, glyph: char) -> BufferKey {
     arm(state, prefix);
     normal(state, KeyCode::Char(glyph))
@@ -6471,12 +5684,6 @@ fn leaf(state: &mut EditorState, prefix: EditorPrefix, glyph: char) -> BufferKey
 
 #[tokio::test]
 async fn every_helix_lsp_leaf_asks_for_its_own_operation() {
-    // Each row is asserted against the operation the key is *for*, so a copy
-    // and paste error between two rows is a failure rather than a surprise.
-    //
-    // `space f` is not a row: it was a *duplicate* of `space s`, and the file
-    // browser reclaimed it. It is not an LSP read at all, so the row is gone
-    // rather than retyped — the browser's own test asserts the reclaim.
     for (glyph, expected) in [
         ('k', EditorPendingEffect::Read(LspReadOperation::Hover)),
         (
@@ -6531,8 +5738,6 @@ async fn every_helix_lsp_leaf_asks_for_its_own_operation() {
 
 #[tokio::test]
 async fn a_goto_lsp_leaf_disarms_its_prefix_like_every_other_goto_leaf() {
-    // A goto leaf must disarm its prefix: an armed machine would swallow the
-    // next key the user presses.
     let (mut state, _daemon) = opened_writer("hello").await;
     leaf(&mut state, EditorPrefix::Goto, 'd');
     assert_eq!(prefix_on_state(&state), EditorPrefix::Idle);
@@ -6540,10 +5745,6 @@ async fn a_goto_lsp_leaf_disarms_its_prefix_like_every_other_goto_leaf() {
 
 #[tokio::test]
 async fn a_capital_leaf_resolves_on_both_terminal_conventions() {
-    // Terminals disagree about how a capital arrives. `PrefixLeaf::glyph`'s
-    // doc always claimed the dispatch reconciled both spellings; the lookup
-    // gated on NONE alone, so `space S` would have been live on one terminal
-    // and dead on the other.
     for (event, label) in [
         (
             KeyEvent::new(KeyCode::Char('S'), KeyModifiers::NONE),
@@ -6573,8 +5774,6 @@ async fn a_capital_leaf_resolves_on_both_terminal_conventions() {
 
 #[tokio::test]
 async fn a_lower_case_leaf_is_not_satisfied_by_its_capital() {
-    // The mirror of the test above: `space s` and `space S` are different
-    // requests, and folding them would make one of them unreachable.
     let (mut state, _daemon) = opened_writer("hello").await;
     arm(&mut state, EditorPrefix::Space);
     editor_buffer_key(
@@ -6614,8 +5813,6 @@ async fn a_modified_key_never_resolves_a_leaf() {
 
 #[tokio::test]
 async fn insert_mode_never_parks_an_lsp_effect() {
-    // Insert gives the document the keyboard. A leaf that fired there would
-    // turn two characters into a request and swallow them.
     let (mut state, _daemon) = opened_writer("hello").await;
     for glyph in ['k', 's', 'S', 'h', 'f', 'd'] {
         arm(&mut state, EditorPrefix::Space);
@@ -6766,9 +5963,6 @@ async fn gy_opens_the_returned_type_definition_location_through_document_open() 
 
 #[tokio::test]
 async fn a_prefixed_key_is_reached_only_after_its_arming_key() {
-    // The other half of the App route: the bare key must still be the
-    // editor's own verb when nothing is armed, or a route test could pass
-    // because the prefix machinery ran on the first key.
     let (state, _daemon) = opened_writer("hello").await;
     let mut app = app_on_the_editor_route(state).await;
 
@@ -6795,12 +5989,6 @@ async fn the_app_drains_a_parked_leaf_on_the_same_keypress() {
         None,
         "the effect must be drained, never left armed for a later keypress"
     );
-    // The proof that the leaf reached `start_editor_lsp_read` rather than
-    // being swallowed is that the read *ran and refused*: with no
-    // workspace-bound session there is no LSP scope, so the first thing
-    // `start_editor_lsp_read` checks fails and it says so. Asserting the
-    // daemon-unavailable branch instead would have needed a bound scope
-    // and a present client, and would have proved less about the leaf.
     let reported = app
         .messages_state
         .toasts
@@ -6817,7 +6005,6 @@ async fn the_app_drains_a_parked_leaf_on_the_same_keypress() {
 
 #[tokio::test]
 async fn a_leaf_that_parked_nothing_leaves_no_read_error() {
-    // The drain must not fire for gestures that were never LSP requests.
     let (state, _daemon) = opened_writer("hello").await;
     let mut app = app_on_the_editor_route(state).await;
     app.core_client = None;
@@ -6830,7 +6017,6 @@ async fn a_leaf_that_parked_nothing_leaves_no_read_error() {
     );
 }
 
-/// One diagnostic on a given line, for the stepping tests.
 fn test_diagnostic(line: u32, message: &str) -> LspDiagnosticDto {
     LspDiagnosticDto {
         range: LspRangeDto {
@@ -6851,11 +6037,6 @@ fn test_diagnostic(line: u32, message: &str) -> LspDiagnosticDto {
 
 #[tokio::test]
 async fn the_two_bracket_diagnostic_leaves_step_to_different_entries() {
-    // `]` is forward and `[` is backward throughout this layer, so the leaf
-    // itself carries no direction the prefix has not already said. From the
-    // same starting entry the two must land on different diagnostics —
-    // a swapped direction would pass a test that only checks each leaf moves
-    // at all.
     let mut indices = Vec::new();
     for arming in [KeyCode::Char(']'), KeyCode::Char('[')] {
         let (mut state, _daemon) = opened_writer("one\ntwo\nthree\n").await;
@@ -6866,8 +6047,6 @@ async fn the_two_bracket_diagnostic_leaves_step_to_different_entries() {
         ];
         state.lsp.selected_index = 0;
         let mut app = app_on_the_editor_route(state).await;
-        // Pressed through the real key path, because `[`/`]` arm a prefix
-        // and `arm_on_app` would skip the very dispatch under test.
         assert!(
             handle_editor_key(&mut app, key(arming)),
             "the bracket arms a prefix"
@@ -6892,9 +6071,6 @@ async fn stepping_past_the_end_wraps_rather_than_stopping() {
     state.lsp.selected_index = 0;
     let mut app = app_on_the_editor_route(state).await;
 
-    // Backward from index 0 is the underflow case. `0usize - 1` panics in
-    // debug and silently becomes usize::MAX in release, so the wrap is done
-    // with explicit arithmetic before it reaches the index.
     step_editor_diagnostic(&mut app, EditorDiagnosticStep::Backward);
     assert_eq!(
         app.editor_state.lsp.selected_index, 0,
@@ -6919,14 +6095,6 @@ async fn stepping_with_no_diagnostics_says_so_instead_of_doing_nothing() {
     );
 }
 
-// ── The history cursor ───────────────────────────────────────────────
-
-/// Replace the character under the cursor with `ch`.
-///
-/// In Normal mode, so the edit lands as **its own** history entry rather
-/// than joining a typing burst: the cursor's position in the history is what
-/// is under test, and a test that cannot count its entries cannot assert on
-/// the position.
 fn replace_under_cursor(state: &mut EditorState, ch: char) {
     let after = snapshot_of(state);
     let edit = editor::replace_char(
@@ -6938,8 +6106,6 @@ fn replace_under_cursor(state: &mut EditorState, ch: char) {
     submit_edit(state, edit);
 }
 
-/// Driven through the **real dispatch path**: a helper called directly
-/// proves the helper works, not that the chord reaches it.
 #[tokio::test]
 async fn alt_u_moves_the_history_cursor_back_and_the_document_follows() {
     let (mut state, _daemon) = opened_writer("ab cd\n").await;
@@ -6967,12 +6133,6 @@ async fn alt_u_moves_the_history_cursor_back_and_the_document_follows() {
     assert_eq!(redo_depth(&state), 0);
 }
 
-/// `Alt-U` has two terminal spellings, and both have to work.
-///
-/// A terminal that reports the shifted glyph sends `(ALT, Char('U'))`;
-/// one that reports the modifier sends `(ALT | SHIFT, Char('u'))`. A
-/// chord live on one machine and dead on the next is the failure
-/// mode, so the plan requires both to be driven.
 #[tokio::test]
 async fn alt_u_accepts_both_terminal_spellings_of_the_capital() {
     for (code, modifiers) in [
@@ -6983,7 +6143,6 @@ async fn alt_u_accepts_both_terminal_spellings_of_the_capital() {
         park(&mut state, 0);
         replace_under_cursor(&mut state, 'X');
         replace_under_cursor(&mut state, 'Y');
-        // Back one entry, so there is something later to move to.
         press(&mut state, KeyCode::Char('u'), KeyModifiers::ALT);
         assert_eq!(editor_text(&state), "Xb cd\n");
         assert_eq!(undo_depth(&state), 1);
@@ -7007,14 +6166,11 @@ async fn alt_u_at_the_oldest_entry_reports_and_does_not_move() {
     let (mut state, _daemon) = opened_writer("ab cd\n").await;
     park(&mut state, 0);
     replace_under_cursor(&mut state, 'X');
-    // The first `Alt-u` undoes the only entry, and the cursor is now at
-    // the beginning of the history.
     assert_eq!(
         press(&mut state, KeyCode::Char('u'), KeyModifiers::ALT),
         BufferKey::Consumed
     );
     assert_eq!(undo_depth(&state), 0);
-    // At the oldest entry there is nothing earlier to move to.
     assert_eq!(
         press(&mut state, KeyCode::Char('u'), KeyModifiers::ALT),
         BufferKey::Consumed
@@ -7032,7 +6188,6 @@ async fn alt_u_at_the_tip_reports_and_does_not_move() {
     let (mut state, _daemon) = opened_writer("ab cd\n").await;
     park(&mut state, 0);
     replace_under_cursor(&mut state, 'X');
-    // At the tip there is nothing later to move to.
     assert_eq!(
         press(&mut state, KeyCode::Char('U'), KeyModifiers::ALT),
         BufferKey::Consumed
@@ -7045,8 +6200,6 @@ async fn alt_u_at_the_tip_reports_and_does_not_move() {
     );
 }
 
-/// Type `text` as one insert burst, the way a reader would: `i`, the keys,
-/// then the `Esc` that closes the burst.
 fn type_burst(state: &mut EditorState, text: &str) {
     assert_eq!(
         normal(state, KeyCode::Char('i')),
@@ -7059,12 +6212,6 @@ fn type_burst(state: &mut EditorState, text: &str) {
     leave_insert_mode(state);
 }
 
-/// After an undo, an edit is a **sibling**, and a keystroke reaches the
-/// branch it did not take.
-///
-/// `Alt-u` walks creation order, so from the new branch it lands on the
-/// node made before it — the abandoned branch's text — and `Alt-U` comes
-/// back across the fork.
 #[tokio::test]
 async fn alt_u_crosses_the_fork_to_the_branch_the_edit_abandoned() {
     let (mut state, _daemon) = opened_writer("").await;
@@ -7073,8 +6220,6 @@ async fn alt_u_crosses_the_fork_to_the_branch_the_edit_abandoned() {
     type_burst(&mut state, "c");
     assert_eq!(editor_text(&state), "abc");
 
-    // Undo to the middle of the chain, then edit: the edit branches and
-    // the abandoned text is not truncated.
     assert_eq!(normal(&mut state, KeyCode::Char('u')), BufferKey::Consumed);
     assert_eq!(editor_text(&state), "ab");
     type_burst(&mut state, "d");
@@ -7101,10 +6246,6 @@ async fn alt_u_crosses_the_fork_to_the_branch_the_edit_abandoned() {
     );
 }
 
-/// `u` is the **branch** walk: from a branch node it goes to its parent,
-/// never to the node creation order would name.
-///
-/// Same sequence as the test above, where creation order answers `"abc"`.
 #[tokio::test]
 async fn u_walks_the_branch_and_never_crosses_the_fork() {
     let (mut state, _daemon) = opened_writer("").await;
@@ -7123,8 +6264,6 @@ async fn u_walks_the_branch_and_never_crosses_the_fork() {
     );
 }
 
-/// The axes name their own boundaries. One sentence for both is how a
-/// reader learns that two movements are one.
 #[test]
 fn the_two_axes_name_different_boundaries() {
     assert_ne!(
@@ -7144,20 +6283,9 @@ fn the_two_axes_name_different_boundaries() {
     );
 }
 
-/// The recorded divergence: the **creation-order** gestures report their
-/// boundary and the branch gestures do not.
-///
-/// `Alt-u`/`Alt-U` are the explicit history gestures — a reader who has
-/// asked "what came before this?" should not be left guessing whether the
-/// key was dropped — while `u`/`U` have always been silent, and a reader
-/// who has undone everything already knows where they are. The two axes
-/// also answer different questions, so their boundary sentences differ;
-/// this CodeGG convention is recorded in `docs/tui.md`.
+/// Creation-order history gestures report their boundary; branch gestures stay silent.
 #[tokio::test]
 async fn u_and_u_stay_silent_at_their_boundaries() {
-    // `u` at the beginning of the history. The first `u` undoes the only
-    // entry and leaves the cursor at the beginning; the second is at the
-    // boundary.
     let (mut state, _daemon) = opened_writer("ab cd\n").await;
     park(&mut state, 0);
     replace_under_cursor(&mut state, 'X');
@@ -7177,9 +6305,6 @@ async fn u_and_u_stay_silent_at_their_boundaries() {
         "`u` at the beginning of the history says nothing, as it always has"
     );
 
-    // `U` at the tip. This is a different state — the cursor at the
-    // newest change — so it gets its own document; in the state above,
-    // `U` would *redo* the undone entry rather than sit at a boundary.
     let (mut state, _daemon) = opened_writer("ab cd\n").await;
     park(&mut state, 0);
     replace_under_cursor(&mut state, 'X');
@@ -7195,11 +6320,6 @@ async fn u_and_u_stay_silent_at_their_boundaries() {
     );
 }
 
-/// `Alt-u` and `Alt-U` are Normal-mode gestures.
-///
-/// Insert mode's catch-all covers `NONE` and `SHIFT` only, so an `Alt`
-/// chord falls outside it and reaches the composer. Helix binds no
-/// `Alt-u` in Insert mode, so inert is the faithful answer.
 #[tokio::test]
 async fn alt_u_and_alt_u_are_inert_in_insert_mode() {
     for (code, modifiers) in [
@@ -7224,19 +6344,10 @@ async fn alt_u_and_alt_u_are_inert_in_insert_mode() {
     }
 }
 
-/// The one behaviour the cursor model must not get wrong.
-///
-/// A refused apply leaves the cursor exactly where it was. The old
-/// two-stack model expressed the same guarantee as "the entry goes back
-/// on the stack"; with a cursor there is no transfer to undo, so the
-/// guarantee is that the cursor does not move.
+/// A refused apply leaves the cursor exactly where it was.
 #[tokio::test]
 async fn a_refused_undo_leaves_the_history_cursor_where_it_was() {
     let (mut state, _daemon) = opened_reader("hello").await;
-    // A read-only attachment refuses every apply, so the undo is refused
-    // too. The entry is planted directly: a read-only attachment can
-    // never make an edit, so there is no way to earn one the ordinary
-    // way.
     {
         let presentation = state.session.as_mut().expect("open").presentation_mut();
         editor::push_undo(
@@ -7265,10 +6376,6 @@ async fn a_refused_undo_leaves_the_history_cursor_where_it_was() {
     );
 }
 
-// ── Match mode and text objects ───────────────────────────────────────
-
-/// Hold one member over `start..end`, the way a verb that grew a
-/// selection would.
 fn hold_range(state: &mut EditorState, start: usize, end: usize) {
     let snapshot = snapshot_of(state);
     let point = |byte: usize| EditorPoint {
@@ -7286,7 +6393,6 @@ fn hold_range(state: &mut EditorState, start: usize, end: usize) {
     presentation.primary_index = 0;
 }
 
-/// Press the keys of a gesture, in order.
 fn press_all(state: &mut EditorState, keys: &[KeyCode]) {
     for key in keys {
         assert_eq!(
@@ -7413,11 +6519,6 @@ async fn m_a_w_takes_the_trailing_space_and_m_i_w_does_not() {
 
 #[tokio::test]
 async fn m_i_w_reads_a_capital_sent_as_a_shifted_lowercase() {
-    // Terminals disagree about how a capital is encoded: some send
-    // `Char('W')` with no modifier, others send `Char('w')` plus `SHIFT`.
-    // The WORD object is the one that has a capital in it, so the
-    // disagreement has to be reconciled or `W` would name the *word*
-    // object on half the terminals.
     let (mut state, _daemon) = opened_writer("a.b cd").await;
     park(&mut state, 0);
     assert_eq!(normal(&mut state, KeyCode::Char('m')), BufferKey::Consumed);
@@ -7431,8 +6532,6 @@ async fn m_i_w_reads_a_capital_sent_as_a_shifted_lowercase() {
 
 #[tokio::test]
 async fn the_two_spellings_of_the_capital_name_the_same_object() {
-    // The other half of the same question: the two spellings must agree
-    // with each other, and disagree with the lowercase.
     let (mut state, _daemon) = opened_writer("a.b cd").await;
     park(&mut state, 0);
     press_all(
@@ -7562,13 +6661,6 @@ async fn m_a_is_refused_on_a_read_only_attachment() {
         notice_of(&state)
     );
 }
-
-// ── Line-shape verbs, through the dispatch path ───────────────────
-//
-// One test per chord, each pressing the **key** rather than calling the
-// resolver. A helper-level test passes whether or not the arm is
-// reachable, which is exactly how the `Ctrl+r` shadow survived: the key
-// was claimed by an earlier stage.
 
 #[tokio::test]
 async fn capital_x_widens_the_held_selection_through_the_dispatch_path() {
@@ -7708,8 +6800,6 @@ async fn every_shape_verb_that_grows_or_writes_is_refused_when_read_only() {
 #[tokio::test]
 async fn alt_x_narrows_a_selection_on_a_read_only_attachment() {
     let (mut state, _daemon) = opened_reader("  ab  \n").await;
-    // `x` itself is refused on a read-only attachment, so the line
-    // selection is put in place the way a permitted verb would leave it.
     let member = Selection {
         anchor: EditorPoint { byte: 0, line: 0 },
         head: EditorPoint { byte: 0, line: 0 },
@@ -7801,12 +6891,7 @@ async fn an_indent_past_the_transaction_limit_is_refused_and_changes_nothing() {
     assert_eq!(undo_depth(&state), 0, "and no history entry was pushed");
 }
 
-// ── Change verbs ───────────────────────────────────────────────────
-//
-// `c` has two halves and the order between them is the correctness
-// hazard, so every case here drives the real dispatch: the delete is
-// resolved, submitted, and only an accepted submission moves the route into
-// Insert.
+/// `c` submits the delete first and enters Insert only when the edit is accepted.
 
 #[tokio::test]
 async fn c_deletes_then_enters_insert_and_the_typing_run_is_a_second_step() {
@@ -7859,9 +6944,6 @@ async fn c_deletes_then_enters_insert_and_the_typing_run_is_a_second_step() {
 
 #[tokio::test]
 async fn c_with_nothing_selected_is_claimed_rather_than_typed() {
-    // The fallthrough hazard in its most visible form: an unclaimed bare
-    // `c` reaches the composer and types a `c` into whatever box is
-    // focused.
     let (state, _daemon) = opened_writer("ab\n").await;
     let mut app = app_on_the_editor_route(state).await;
 
@@ -7904,19 +6986,8 @@ async fn alt_c_changes_and_alt_d_deletes_through_dispatch() {
     );
 }
 
-/// The no-yank promise, as a property of the dispatch boundary.
-///
-/// The system clipboard is written from one place — `publish_yank` — and
-/// that place is reachable only when a reported [`YankTarget`] asks for it.
-/// "The delete family does not touch the clipboard" is therefore the same
-/// claim as "no delete chord reports the clipboard target", and `y` is the
-/// positive control: it reports the target that *does* reach the clipboard,
-/// so a dispatch that stopped reporting targets cannot pass this test by
-/// asserting nothing.
-///
-/// `d` and `c` write the unnamed register — which discharges D1 — and the
-/// `Alt` pair writes nowhere. What does not differ is the property this test
-/// exists for: neither pair reaches the clipboard.
+/// Delete chords never report the clipboard target; `y` is the positive control.
+/// `d`/`c` write the unnamed register, while the Alt pair writes nowhere.
 #[tokio::test]
 async fn the_delete_family_never_reports_a_clipboard_write() {
     let (mut state, _daemon) = opened_writer("ab\ncd\n").await;
@@ -7999,9 +7070,6 @@ async fn c_on_a_read_only_attachment_reports_and_stays_in_normal() {
 
 #[tokio::test]
 async fn a_change_past_the_transaction_limit_is_refused_and_does_not_enter_insert() {
-    // Resolved, then refused: this is the ordering proof. The verb produced
-    // a range set, the set was too large to submit, and Insert was not
-    // entered because the document did not take the change.
     let text: String = (0..=codegg_protocol::document::MAX_DOCUMENT_EDITS * 2)
         .map(|i| if i % 2 == 0 { 'a' } else { 'b' })
         .collect();
@@ -8047,9 +7115,7 @@ async fn a_change_past_the_transaction_limit_is_refused_and_does_not_enter_inser
 
 #[tokio::test]
 async fn a_multi_member_change_is_one_undo_step() {
-    // A set of cursors is one gesture, so it is one entry: splitting it
-    // would make `u` take back one member at a time and leave the reader
-    // in a document no single delete produced.
+    /// A set of cursors is one action and one history entry.
     let (mut state, _daemon) = opened_writer("ab\ncd\n").await;
     let snapshot = snapshot_of(&state);
     hold_two_members(&mut state, &snapshot, 0, 3);
@@ -8065,9 +7131,6 @@ async fn a_multi_member_change_is_one_undo_step() {
     assert_eq!(app.ui_state.input_mode, crate::input::InputMode::Insert);
 }
 
-// ── The space-mode family ─────────────────────────────────────────
-
-/// The reason a statement leaf rendered, if any.
 fn notice_on_app(app: &App) -> Option<String> {
     app.editor_state
         .notice
@@ -8075,11 +7138,6 @@ fn notice_on_app(app: &App) -> Option<String> {
         .map(|notice| notice.message())
 }
 
-/// Press `space` then `glyph` through the App-level dispatch.
-///
-/// Two presses, because that is the gesture: the space prefix is armed by
-/// the first and the leaf is resolved by the second. Driving the pair
-/// through one helper call would hide a leaf the keyboard cannot reach.
 fn press_space(app: &mut App, glyph: char) {
     assert!(
         handle_editor_key(app, KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE)),
@@ -8088,12 +7146,6 @@ fn press_space(app: &mut App, glyph: char) {
     handle_editor_key(app, KeyEvent::new(KeyCode::Char(glyph), KeyModifiers::NONE));
 }
 
-/// The space menu's nested gesture, pressed one key at a time.
-///
-/// Three presses, because that is the gesture: `space` opens the space
-/// menu, `q` opens the menu inside it, and `a` runs the command. A
-/// helper that pressed the three together would hide a level the
-/// keyboard cannot reach.
 #[tokio::test]
 async fn space_q_a_runs_the_inline_generation_command() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -8124,11 +7176,6 @@ async fn space_q_a_runs_the_inline_generation_command() {
     );
 }
 
-/// A configured menu binds a key the shipped defaults do not.
-///
-/// Driven through `App::on_key`, because the shared overlay is the visible
-/// authority now: each level of the configured menu must render its own
-/// entries and running the leaf must close it.
 #[tokio::test]
 async fn a_configured_menu_binds_a_command_the_defaults_do_not() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -8178,12 +7225,6 @@ async fn a_configured_menu_binds_a_command_the_defaults_do_not() {
     );
 }
 
-/// The editor's shared space menu closes on the same key that opened it,
-/// and `Esc` closes it before any other Escape handling.
-
-/// A configured direct Normal-mode chord runs its action through the shared
-/// funnels, not a private write path: `x` bound to `move_right` moves the
-/// cursor by one character.
 #[tokio::test]
 async fn a_configured_direct_normal_chord_moves_the_cursor() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -8206,9 +7247,6 @@ async fn a_configured_direct_normal_chord_moves_the_cursor() {
     assert_eq!(editor_text(&app.editor_state), "hello");
 }
 
-/// A configured sequence rooted at a non-space key arms the single pending
-/// prefix and runs only its bound second key; an unmatched second key is
-/// handed back to ordinary resolution.
 #[tokio::test]
 async fn a_configured_normal_sequence_runs_and_hands_back_an_unmatched_key() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -8407,10 +7445,6 @@ async fn the_editor_space_menu_toggles_closed_on_space_and_esc() {
     assert_eq!(app.ui_state.input_mode, InputMode::Normal);
 }
 
-/// Bind the active tab to a canonical project/workspace with `root`.
-///
-/// The listing is daemon-owned, so the browser needs the canonical ids to
-/// ask for one; the root itself is only fencing state.
 fn bind_workspace(app: &mut App, root: &std::path::Path) {
     let Some(tab) = app.project_tabs.active_mut() else {
         panic!("the test app has one tab");
@@ -8420,7 +7454,6 @@ fn bind_workspace(app: &mut App, root: &std::path::Path) {
     tab.workspace_id = Some("workspace-m010".to_string());
 }
 
-/// root it is browsing.
 #[tokio::test]
 async fn space_f_opens_the_file_browser_and_it_names_the_root_it_is_browsing() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -8452,9 +7485,6 @@ async fn space_f_opens_the_file_browser_and_it_names_the_root_it_is_browsing() {
     );
 }
 
-/// The browser opens **only** when there is something to browse. An empty
-/// browser is a key that appears to do nothing, so the refusal comes
-/// first and says why.
 #[tokio::test]
 async fn space_f_says_so_when_there_is_no_workspace_root_and_opens_nothing() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -8475,9 +7505,6 @@ async fn space_f_says_so_when_there_is_no_workspace_root_and_opens_nothing() {
     );
 }
 
-/// A root without a canonical project/workspace binding cannot be
-/// listed: the daemon resolves the listing from that binding, and the
-/// TUI never walks its own filesystem.
 #[tokio::test]
 async fn space_f_says_so_when_the_tab_has_no_canonical_binding() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -8499,8 +7526,6 @@ async fn space_f_says_so_when_the_tab_has_no_canonical_binding() {
     );
 }
 
-/// The reclaim: `space s` is still the document-symbol read, and the two
-/// are no longer the same gesture.
 #[tokio::test]
 async fn space_s_is_still_the_document_symbol_read_and_space_f_is_not_the_same_gesture() {
     let (mut state, _daemon) = opened_writer("hello").await;
@@ -8546,8 +7571,6 @@ async fn the_space_clipboard_family_names_the_verb_each_chord_runs() {
     }
 }
 
-/// `space Y` is the *main* selection: the distinguished member alone,
-/// where `space y` takes every member.
 #[tokio::test]
 async fn space_y_yanks_only_the_primary_member_of_a_multi_member_selection() {
     let (mut state, _daemon) = opened_writer("alpha beta gamma").await;
@@ -8564,7 +7587,6 @@ async fn space_y_yanks_only_the_primary_member_of_a_multi_member_selection() {
     };
     {
         let presentation = state.session.as_mut().unwrap().presentation_mut();
-        // "alpha" at 0..5 and "gamma" at 11..16, with the second primary.
         presentation.selections = vec![member(0, 4), member(11, 15)];
         presentation.primary_index = 1;
     }
@@ -8584,8 +7606,6 @@ async fn space_y_yanks_only_the_primary_member_of_a_multi_member_selection() {
     );
 }
 
-/// `space Y` on an empty selection says so, and does not write an empty
-/// string to the clipboard — the same answer `space y` gives.
 #[tokio::test]
 async fn space_y_on_an_empty_selection_says_nothing_to_yank() {
     let (state, _daemon) = opened_writer("abc").await;
@@ -8606,17 +7626,7 @@ async fn space_y_on_an_empty_selection_says_nothing_to_yank() {
     );
 }
 
-/// The three leaves with no substrate each state their reason.
-///
-/// The expected strings are the **whole** reason, not a fragment, so the
-/// test and `docs/tui.md` cannot drift apart: the docs carry the same
-/// sentences, and a reader who is told "no workspace root" in the status
-/// line is told the same thing the documentation says.
-///
-/// `space c` / `space C` are not here: they are working toggles, so their
-/// reason is a per-file refusal rather than a missing feature. `space j` is
-/// not here either — it opens the jumplist picker, and a capability that
-/// works cannot keep an apology.
+/// These refusal strings are the exact sentences documented in `docs/tui.md`.
 #[tokio::test]
 async fn every_substrate_less_space_leaf_states_its_reason() {
     for (glyph, expected) in [
@@ -8641,9 +7651,6 @@ async fn every_substrate_less_space_leaf_states_its_reason() {
     }
 }
 
-// ── The jumplist (`space j`) ────────────────────────────────────────
-
-/// The recorded positions, oldest first.
 fn jumplist_bytes(app: &App) -> Vec<usize> {
     app.editor_state
         .session
@@ -8667,8 +7674,6 @@ fn jumplist_picker_is_open(app: &App) -> bool {
         .picker_open()
 }
 
-/// `space j` opens the picker over the recorded positions and `Enter`
-/// returns the cursor to the one selected — through the real dispatch.
 #[tokio::test]
 async fn space_j_opens_the_jumplist_and_enter_returns_to_the_selected_position() {
     let (state, _daemon) = opened_writer("one\ntwo\nthree\n").await;
@@ -8688,7 +7693,6 @@ async fn space_j_opens_the_jumplist_and_enter_returns_to_the_selected_position()
         "`space j` must open the picker, not say the capability is absent"
     );
 
-    // `j` walks to the older row; `Enter` jumps to where that jump began.
     assert!(handle_editor_key(&mut app, key(KeyCode::Char('j'))));
     assert!(handle_editor_key(&mut app, key(KeyCode::Enter)));
     assert_eq!(
@@ -8702,7 +7706,6 @@ async fn space_j_opens_the_jumplist_and_enter_returns_to_the_selected_position()
     );
 }
 
-/// An empty list is not an empty box: the key says what fills it.
 #[tokio::test]
 async fn space_j_with_nothing_recorded_states_why_and_opens_nothing() {
     let (state, _daemon) = opened_writer("one\ntwo\n").await;
@@ -8722,8 +7725,6 @@ async fn space_j_with_nothing_recorded_states_why_and_opens_nothing() {
     );
 }
 
-/// A motion that walks the buffer records nothing; each named jump
-/// records the position it started from, exactly once.
 #[tokio::test]
 async fn a_motion_records_nothing_and_each_named_jump_records_where_it_started() {
     let (state, _daemon) = opened_writer("one\ntwo\nthree\n").await;
@@ -8736,13 +7737,11 @@ async fn a_motion_records_nothing_and_each_named_jump_records_where_it_started()
         "`j` walks the buffer, so it is not a jump"
     );
 
-    // `gg` from byte 4 lands at the top and records byte 4.
     assert!(handle_editor_key(&mut app, key(KeyCode::Char('g'))));
     assert!(handle_editor_key(&mut app, key(KeyCode::Char('g'))));
     assert_eq!(cursor(&app.editor_state), 0);
     assert_eq!(jumplist_bytes(&app), vec![4], "`gg` recorded its start");
 
-    // `gg` again at the top is a jump to where the reader stands: no row.
     assert!(handle_editor_key(&mut app, key(KeyCode::Char('g'))));
     assert!(handle_editor_key(&mut app, key(KeyCode::Char('g'))));
     assert_eq!(
@@ -8751,7 +7750,6 @@ async fn a_motion_records_nothing_and_each_named_jump_records_where_it_started()
         "a no-op jump records nothing"
     );
 
-    // `G` from the top records the top.
     assert!(handle_editor_key(&mut app, key(KeyCode::Char('G'))));
     assert_eq!(
         jumplist_bytes(&app),
@@ -8766,8 +7764,6 @@ async fn a_motion_records_nothing_and_each_named_jump_records_where_it_started()
     );
 }
 
-/// The two jumps that are not motions — a diagnostic step and a search
-/// adoption — record where they started as well.
 #[tokio::test]
 async fn a_diagnostic_step_and_a_search_adoption_record_where_they_started() {
     let (state, _daemon) = opened_writer("one\ntwo\nthree\n").await;
@@ -8799,8 +7795,6 @@ async fn a_diagnostic_step_and_a_search_adoption_record_where_they_started() {
     );
 }
 
-/// The highlight stops at both ends of the list instead of wrapping or
-/// panicking, so `Enter` always acts on a row the reader walked to.
 #[tokio::test]
 async fn the_jumplist_highlight_stops_at_both_ends() {
     let (state, _daemon) = opened_writer("one\ntwo\nthree\n").await;
@@ -8840,9 +7834,6 @@ async fn the_jumplist_highlight_stops_at_both_ends() {
     );
 }
 
-/// A position the document no longer contains is **refused**: the cursor
-/// does not move, and the reason is on screen. Clamping would land the
-/// reader somewhere plausible and wrong.
 #[tokio::test]
 async fn an_entry_the_shorter_document_no_longer_contains_is_refused() {
     let (state, _daemon) = opened_writer("one\ntwo\nthree\n").await;
@@ -8851,13 +7842,7 @@ async fn an_entry_the_shorter_document_no_longer_contains_is_refused() {
     run_editor_command(&mut app, EditorCommandName::GotoLine, Some("2".to_string()));
     assert_eq!(jumplist_bytes(&app), vec![0, 8], "byte 8 is the stale one");
 
-    // The document shrinks under the entry: everything from line 2 on goes.
-    //
-    // The set really is one range — a delete covers a contiguous span —
-    // and `single_range_in_vec_init` exists to catch the *other* case,
-    // where someone writes `vec![a..b]` meaning a vector of the integers
-    // `a..b`. The element type here is `Range<usize>` by construction, so
-    // the lint is answering a question this line never asked.
+    // One contiguous `Range<usize>`, not an integer range turned into a vec.
     #[allow(clippy::single_range_in_vec_init)]
     let ranges = vec![4..14];
     assert!(submit_range_delete(
@@ -8883,8 +7868,6 @@ async fn an_entry_the_shorter_document_no_longer_contains_is_refused() {
     );
 }
 
-/// The store goes with the presentation on every transition the contract
-/// names: opening a document, reload, resync, and close.
 #[tokio::test]
 async fn the_jumplist_does_not_survive_open_reload_resync_or_close() {
     let (mut state, _daemon) = opened_writer("base").await;
@@ -8933,7 +7916,6 @@ async fn the_jumplist_does_not_survive_open_reload_resync_or_close() {
     }
 }
 
-/// The jumplist as `EditorState` holds it, for the transition test above.
 fn jumplist_bytes_in(state: &EditorState) -> Vec<usize> {
     state
         .session
@@ -8950,8 +7932,6 @@ fn jumplist_bytes_in(state: &EditorState) -> Vec<usize> {
         .unwrap_or_default()
 }
 
-/// Hold a character selection covering `first`..=`last`, so a gesture that
-/// acts on a range reaches the range.
 fn select_range(app: &mut App, first: usize, last: usize) {
     let snapshot = snapshot_of(&app.editor_state);
     let start = editor::line_start(&snapshot, first).expect("the first line exists");
@@ -8976,8 +7956,6 @@ fn select_range(app: &mut App, first: usize, last: usize) {
     presentation.cursor_byte = start;
 }
 
-/// `space c` comments the cursor's line after its indentation, and the
-/// second press takes exactly that back.
 #[tokio::test]
 async fn space_c_toggles_a_line_comment_and_the_second_press_restores_it() {
     let (state, _daemon) = opened_writer("    let value = 1;\n").await;
@@ -8997,8 +7975,6 @@ async fn space_c_toggles_a_line_comment_and_the_second_press_restores_it() {
     );
 }
 
-/// A three-line toggle is **one** history entry, and one `u` takes all of
-/// it back.
 #[tokio::test]
 async fn space_c_comments_a_range_as_one_undo_step() {
     let (state, _daemon) = opened_writer("one\ntwo\nthree\n").await;
@@ -9021,8 +7997,6 @@ async fn space_c_comments_a_range_as_one_undo_step() {
     );
 }
 
-/// `space C` wraps the range in the grammar's block pair, and the same
-/// gesture removes exactly that pair.
 #[tokio::test]
 async fn space_capital_c_wraps_the_range_in_the_block_pair() {
     let (state, _daemon) = opened_writer("one\ntwo\n").await;
@@ -9041,12 +8015,6 @@ async fn space_capital_c_wraps_the_range_in_the_block_pair() {
     );
 }
 
-/// A buffer whose grammar declares no comment token is refused, the
-/// refusal names the extension, and the document is byte-identical.
-///
-/// Two shapes, because they fail for different reasons and the reader
-/// gets the same answer: `.txt` has a grammar and no comment token,
-/// `.zzz` has no grammar at all.
 #[tokio::test]
 async fn a_buffer_with_no_comment_token_is_refused_and_names_the_extension() {
     for (path, extension) in [("notes.txt", ".txt"), ("scratch.zzz", ".zzz")] {
@@ -9073,7 +8041,6 @@ async fn a_buffer_with_no_comment_token_is_refused_and_names_the_extension() {
     }
 }
 
-/// The toggle is refused on a read-only attachment like every other write.
 #[tokio::test]
 async fn space_c_on_a_read_only_attachment_is_refused_visibly() {
     let (state, _daemon) = opened_reader("one\ntwo\n").await;
@@ -9095,8 +8062,6 @@ async fn space_c_on_a_read_only_attachment_is_refused_visibly() {
     assert_eq!(undo_depth(&app.editor_state), 0, "and records no history");
 }
 
-/// `space ?` opens the editor's **command palette** — and not the
-/// global help dialog. Bare `?` still opens the help.
 #[tokio::test]
 async fn space_question_mark_opens_the_editor_command_palette() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -9114,7 +8079,6 @@ async fn space_question_mark_opens_the_editor_command_palette() {
         "and it is not the `:` command line"
     );
 
-    // `Esc` closes it.
     app.editor_state
         .session
         .as_mut()
@@ -9131,8 +8095,6 @@ async fn space_question_mark_opens_the_editor_command_palette() {
         .is_none());
 }
 
-/// The palette owns every key while it is open: a printable that
-/// reached the document behind the filter bar would insert text.
 #[tokio::test]
 async fn a_printable_key_filters_the_palette_and_types_nothing() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -9156,8 +8118,6 @@ async fn a_printable_key_filters_the_palette_and_types_nothing() {
     assert_eq!(editor_text(&app.editor_state), "hello", "and typed nothing");
 }
 
-/// Insert mode types the space and the glyph. The space prefix is armed
-/// only from Normal mode, so a space key in Insert mode is text.
 #[tokio::test]
 async fn space_and_a_leaf_glyph_type_both_characters_in_insert_mode() {
     let (state, _daemon) = opened_writer("").await;
@@ -9181,9 +8141,6 @@ async fn space_and_a_leaf_glyph_type_both_characters_in_insert_mode() {
     );
 }
 
-/// Insert mode types **every** leaf glyph. The space prefix is armed only
-/// from Normal mode, so a space key in Insert mode is text — and so is
-/// every glyph the space menu would otherwise consume.
 #[tokio::test]
 async fn every_space_leaf_glyph_types_text_in_insert_mode() {
     for glyph in [
@@ -9212,9 +8169,6 @@ async fn every_space_leaf_glyph_types_text_in_insert_mode() {
     }
 }
 
-/// The space gesture is editor-local, so the global binding table — even one
-/// built for the VIM global keymap — cannot change what `space f` does in the
-/// Helix editor profile.
 #[tokio::test]
 async fn the_space_gesture_is_the_same_under_the_default_and_vim_global_keymaps() {
     for vim_bindings in [false, true] {
@@ -9236,20 +8190,6 @@ async fn the_space_gesture_is_the_same_under_the_default_and_vim_global_keymaps(
     }
 }
 
-// ── The LSP preview leaves ─────────────────────────────────────────
-//
-// A preview is a **read**: it shows what would change. It also
-// carries the material the apply path consumes, so a complete preview
-// opens the change review on it. Every test here drives the real dispatch
-// path, and the request-level assertions read the request the daemon was
-// handed — the panel shows what the server *answered*, not what was
-// *asked*.
-
-/// A core client that records the LSP read requests it is handed.
-///
-/// The request is the only place the proposed name can be observed: the
-/// panel shows the server's answer, and a panel assertion alone would
-/// not prove that the name ever left the editor.
 struct RecordingLspClient {
     reads: tokio::sync::mpsc::UnboundedSender<LspReadRequestDto>,
 }
@@ -9279,13 +8219,6 @@ impl codegg::core::CoreClient for RecordingLspClient {
     }
 }
 
-/// An app whose tab is bound to the session's **own** project and
-/// workspace, so the editor's LSP scope resolves.
-///
-/// The tab and the attachment have to agree: `current_lsp_scope` compares
-/// the tab's identities with the attachment's and reports a mismatch as
-/// "LSP is unavailable" rather than as a broken request. Without this,
-/// every test below would pass for the wrong reason.
 async fn app_with_a_lsp_scope(
     state: EditorState,
 ) -> (App, tokio::sync::mpsc::UnboundedReceiver<LspReadRequestDto>) {
@@ -9295,8 +8228,6 @@ async fn app_with_a_lsp_scope(
         Some("workspace-1".to_string()),
         Some("session-1".to_string()),
     );
-    // The read is issued from a spawned task, and a task with no command
-    // sender is never spawned at all.
     let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::channel(8);
     app.tui_cmd_tx = Some(cmd_tx);
     let (reads_tx, reads_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -9374,7 +8305,6 @@ async fn space_capital_d_uses_the_existing_project_diagnostics_subscription() {
     }
 }
 
-/// Closing the workspace diagnostics panel keeps the editor route and `:goto`.
 #[tokio::test]
 async fn closing_the_workspace_diagnostics_panel_keeps_the_editor_route() {
     let text = (1..=30).map(|n| format!("line {n}\n")).collect::<String>();
@@ -9592,7 +8522,6 @@ async fn structural_selection_is_async_and_discards_a_moved_cursor_response() {
     );
 }
 
-/// Wait for the read the daemon was handed.
 async fn next_read(
     reads: &mut tokio::sync::mpsc::UnboundedReceiver<LspReadRequestDto>,
 ) -> LspReadRequestDto {
@@ -9602,11 +8531,6 @@ async fn next_read(
         .expect("the channel must stay open")
 }
 
-/// Assert that **no** read reaches the daemon.
-///
-/// The read is issued from a spawned task, so "no request" cannot be
-/// proved by looking once — the task may simply not have run yet. A
-/// short wait is the honest way to say it.
 async fn assert_no_read(reads: &mut tokio::sync::mpsc::UnboundedReceiver<LspReadRequestDto>) {
     let received = tokio::time::timeout(std::time::Duration::from_millis(250), reads.recv()).await;
     assert!(
@@ -9616,7 +8540,6 @@ async fn assert_no_read(reads: &mut tokio::sync::mpsc::UnboundedReceiver<LspRead
     );
 }
 
-/// The messages the editor reported, newest last.
 fn reported(app: &App) -> Vec<String> {
     app.messages_state
         .toasts
@@ -9656,14 +8579,11 @@ async fn the_format_preview_is_requested_and_changes_nothing() {
     );
 }
 
-/// `space r` collects a name, and the request carries it.
 #[tokio::test]
 async fn the_rename_preview_carries_the_typed_name_on_the_request() {
     let (state, _daemon) = opened_writer("hello").await;
     let (mut app, mut reads) = app_with_a_lsp_scope(state).await;
 
-    // `space r` arms the prompt; it does not ask the server anything yet,
-    // because it does not know the name yet.
     arm_on_app(&mut app, EditorPrefix::Space);
     handle_editor_key(&mut app, key(KeyCode::Char('r')));
     {
@@ -9695,7 +8615,6 @@ async fn the_rename_preview_carries_the_typed_name_on_the_request() {
     );
 }
 
-/// An empty name is refused **before** a request is spent on it.
 #[tokio::test]
 async fn an_empty_new_name_issues_no_request_and_says_why() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -9721,8 +8640,6 @@ async fn an_empty_new_name_issues_no_request_and_says_why() {
     );
 }
 
-/// A name over the protocol's bound is refused locally, with the bound
-/// named.
 #[tokio::test]
 async fn a_new_name_over_the_bound_issues_no_request_and_names_the_bound() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -9750,7 +8667,6 @@ async fn a_new_name_over_the_bound_issues_no_request_and_names_the_bound() {
     );
 }
 
-/// Cancelling the prompt changes nothing and asks nothing.
 #[tokio::test]
 async fn cancelling_the_rename_prompt_issues_no_request() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -9770,10 +8686,6 @@ async fn cancelling_the_rename_prompt_issues_no_request() {
     assert!(!presentation.command_active, "and the prompt is closed");
 }
 
-/// `space a` asks the server what code actions it would offer.
-///
-/// The leaf is a read: it asks the server for code actions, so the test
-/// asserts the request the leaf sends rather than a static reason string.
 #[tokio::test]
 async fn space_a_asks_for_the_code_actions_rather_than_stating_a_reason() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -9794,8 +8706,6 @@ async fn space_a_asks_for_the_code_actions_rather_than_stating_a_reason() {
     );
 }
 
-/// `space r` and `space R` are different leaves, and the capital is
-/// reachable in both of the terminal's spellings.
 #[tokio::test]
 async fn the_lower_r_and_upper_r_leaves_are_different_and_both_spellings_reach_them() {
     let (mut state, _daemon) = opened_writer("hello").await;
@@ -9820,8 +8730,6 @@ async fn the_lower_r_and_upper_r_leaves_are_different_and_both_spellings_reach_t
         "`space R` is the clipboard replace"
     );
 
-    // The capital, spelled the way a terminal that reports `Char('r')`
-    // plus `SHIFT` spells it.
     let (mut state, _daemon) = opened_writer("hello").await;
     arm(&mut state, EditorPrefix::Space);
     assert_eq!(
@@ -9839,13 +8747,11 @@ async fn the_lower_r_and_upper_r_leaves_are_different_and_both_spellings_reach_t
     );
 }
 
-/// would change.
 #[tokio::test]
 async fn the_rename_preview_reaches_the_panel_with_the_files_it_would_change() {
     let (state, _daemon) = opened_writer("hello").await;
     let (mut app, _reads) = app_with_a_lsp_scope(state).await;
 
-    // The read the daemon was asked for.
     arm_on_app(&mut app, EditorPrefix::Space);
     handle_editor_key(&mut app, key(KeyCode::Char('r')));
     for ch in "renamed".chars() {
@@ -9903,8 +8809,6 @@ async fn the_rename_preview_reaches_the_panel_with_the_files_it_would_change() {
     }
 }
 
-/// The bridge's editor half: a preview that carries a candidate opens the
-/// review on it.
 #[tokio::test]
 async fn a_preview_with_a_candidate_opens_the_review_on_it() {
     use codegg_protocol::lsp::{LspFormatPreviewDto, LspPreviewCandidateDto, LspPreviewPatchDto};
@@ -9969,9 +8873,6 @@ async fn a_preview_with_a_candidate_opens_the_review_on_it() {
     );
 }
 
-/// A truncated preview, or one with nothing to change, carries no
-/// candidate — and a review that offered to apply it would be offering an
-/// apply the daemon would refuse.
 #[tokio::test]
 async fn a_preview_without_a_candidate_opens_no_review() {
     use codegg_protocol::lsp::LspFormatPreviewDto;
@@ -10018,12 +8919,7 @@ async fn a_preview_without_a_candidate_opens_no_review() {
     );
 }
 
-/// candidate.
-///
-/// A code action is a *choice*, so the review does not open by itself:
-/// the panel is the picker, and `Enter` acts on the selected action. The
-/// candidate reviewed is the candidate applied — the same bridge the preview
-/// uses, reached through the picker.
+/// A selected code action opens change review on its own candidate.
 #[tokio::test]
 async fn a_selected_code_action_opens_the_review_on_its_own_candidate() {
     use codegg_protocol::lsp::{LspCodeActionDto, LspPreviewCandidateDto, LspPreviewPatchDto};
@@ -10079,7 +8975,6 @@ async fn a_selected_code_action_opens_the_review_on_its_own_candidate() {
         "a code action is a choice: the review must not open before one is picked"
     );
 
-    // `Enter` in the panel acts on the selected action.
     assert!(handle_editor_key(&mut app, key(KeyCode::Enter)));
     assert!(
         app.change_review_state.is_open(),
@@ -10096,7 +8991,6 @@ async fn a_selected_code_action_opens_the_review_on_its_own_candidate() {
     );
 }
 
-/// The semantic-token refresh is ambient: it never closes an open LSP panel.
 #[tokio::test]
 async fn a_semantic_refresh_never_closes_an_open_lsp_panel() {
     use codegg_protocol::lsp::LspCodeActionDto;
@@ -10139,7 +9033,6 @@ async fn a_semantic_refresh_never_closes_an_open_lsp_panel() {
     );
     let held = app.editor_state.lsp.read_result.clone();
 
-    // A refresh due while the panel is open waits instead of closing it.
     request_editor_semantic_tokens(&mut app);
     assert_no_read(&mut reads).await;
     assert_eq!(
@@ -10152,7 +9045,6 @@ async fn a_semantic_refresh_never_closes_an_open_lsp_panel() {
         "and must not drop the answer the popup is showing"
     );
 
-    // Tokens arriving after a panel opens leave that panel open.
     app.editor_state.lsp.close_panel();
     request_editor_semantic_tokens(&mut app);
     let request = next_read(&mut reads).await;
@@ -10181,10 +9073,7 @@ async fn a_semantic_refresh_never_closes_an_open_lsp_panel() {
     );
 }
 
-/// The surface never runs commands, and the LSP specification applies an
-/// action's edit *and then* its command — so an action that carries a
-/// command is never applied here. The reader is told that in the place
-/// they pressed the key, in the same words the panel used.
+/// Actions carrying a command are not applied, because the surface never runs commands.
 #[tokio::test]
 async fn a_command_only_code_action_cannot_be_applied_and_says_why() {
     use codegg_protocol::lsp::{LspCodeActionDto, LspCodeActionUnavailable};
@@ -10252,7 +9141,6 @@ async fn a_command_only_code_action_cannot_be_applied_and_says_why() {
     );
 }
 
-/// Build a review over a candidate that touches the open document.
 async fn review_over_a_candidate(state: EditorState) -> App {
     use codegg_protocol::lsp::{LspPreviewCandidateDto, LspPreviewPatchDto};
 
@@ -10301,7 +9189,6 @@ async fn a_successful_apply_reloads_the_file_it_wrote() {
     );
 }
 
-/// A refused apply changes nothing on disk, so it reloads nothing.
 #[tokio::test]
 async fn a_refused_apply_reloads_nothing() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -10324,13 +9211,7 @@ async fn a_refused_apply_reloads_nothing() {
     );
 }
 
-/// An apply over a buffer with unsaved edits must not discard them.
-///
-/// A reload throws the local draft away. The daemon's dirty-document check
-/// is not the editor's — the editor is a replica — so the daemon can
-/// believe a document is clean while the buffer holds edits it has not
-/// pushed yet. Discarding those to make the screen tidier would lose
-/// work.
+/// An apply must not discard unsaved local edits by reloading.
 #[tokio::test]
 async fn an_apply_over_an_unsaved_buffer_keeps_the_draft() {
     let (mut state, _daemon) = opened_writer("hello").await;
@@ -10361,8 +9242,6 @@ async fn an_apply_over_an_unsaved_buffer_keeps_the_draft() {
     );
 }
 
-// ── Counts ───────────────────────────────────────────────────────────
-
 fn count(state: &EditorState) -> Option<usize> {
     state
         .session
@@ -10372,7 +9251,6 @@ fn count(state: &EditorState) -> Option<usize> {
         .pending_count
 }
 
-/// Press `digits`, then read the field rather than the dispatch's return.
 fn type_count(state: &mut EditorState, digits: &str) -> Option<usize> {
     for digit in digits.chars() {
         assert_eq!(
@@ -10384,7 +9262,6 @@ fn type_count(state: &mut EditorState, digits: &str) -> Option<usize> {
     count(state)
 }
 
-/// `1`-`9` no longer reach the composer; `0` alone is still `LineStart`.
 #[tokio::test]
 async fn the_digits_begin_a_count_instead_of_reaching_the_composer() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(20)).await;
@@ -10398,9 +9275,6 @@ async fn the_digits_begin_a_count_instead_of_reaching_the_composer() {
     assert_eq!(count(&state), Some(1234), "the digits accumulated in order");
     assert_eq!(editor_text(&state), numbered_lines(20), "and wrote nothing");
 
-    // `0` with nothing pending is `LineStart`, the one binding a careless
-    // digit arm would steal. Line 2 starts at byte 7, so from byte 9 it
-    // lands on 7 and begins no count.
     let (mut state, _daemon) = opened_writer(&numbered_lines(20)).await;
     normal(&mut state, KeyCode::Char('l'));
     normal(&mut state, KeyCode::Char('l'));
@@ -10413,7 +9287,6 @@ async fn the_digits_begin_a_count_instead_of_reaching_the_composer() {
     assert_eq!(count(&state), None, "and a leading `0` begins no count");
 }
 
-/// `0` after `1` extends the count to ten, and the motion after reads it.
 #[tokio::test]
 async fn a_zero_after_a_digit_extends_the_count_to_ten() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(20)).await;
@@ -10423,7 +9296,6 @@ async fn a_zero_after_a_digit_extends_the_count_to_ten() {
     assert_eq!(count(&state), None, "and the motion took the count");
 }
 
-/// The character and vertical motions, each counted.
 #[tokio::test]
 async fn a_count_repeats_the_character_and_vertical_motions() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(20)).await;
@@ -10437,7 +9309,6 @@ async fn a_count_repeats_the_character_and_vertical_motions() {
     assert_eq!(cursor(&state), 35, "`5j` walks five lines");
 }
 
-/// The word and long-word motions are counted, and still disagree.
 #[tokio::test]
 async fn a_count_repeats_the_word_and_long_word_motions() {
     let (mut state, _daemon) = opened_writer("foo.bar baz\nqux\n").await;
@@ -10451,7 +9322,6 @@ async fn a_count_repeats_the_word_and_long_word_motions() {
     assert_eq!(cursor(&state), 12, "`2W` steps over two WORDS");
 }
 
-/// A paragraph motion is a motion, so `2]p` is the second boundary.
 #[tokio::test]
 async fn a_count_repeats_the_paragraph_motion() {
     let (mut state, _daemon) = opened_writer("alpha\n\nbeta\n\ngamma\n").await;
@@ -10461,7 +9331,6 @@ async fn a_count_repeats_the_paragraph_motion() {
     assert_eq!(cursor(&state), 13, "`2]p` reaches the second paragraph");
 }
 
-/// A page key's count is a single multiplier: three half pages.
 #[tokio::test]
 async fn a_count_multiplies_a_half_page() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(60)).await;
@@ -10471,7 +9340,6 @@ async fn a_count_multiplies_a_half_page() {
     assert_eq!(cursor(&state), 210, "three half pages is thirty lines");
 }
 
-/// `<n>G` and `<n>gg` address a line, and the goto leaves share it.
 #[tokio::test]
 async fn a_count_addresses_a_line_through_the_goto_motions() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(60)).await;
@@ -10494,7 +9362,6 @@ async fn a_count_addresses_a_line_through_the_goto_motions() {
     assert_eq!(cursor(&state), 21, "and `3gj` is three lines down");
 }
 
-/// The count survives arming a prefix and is consumed exactly once.
 #[tokio::test]
 async fn a_count_survives_a_prefix_and_is_consumed_exactly_once() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(60)).await;
@@ -10518,14 +9385,9 @@ async fn a_count_survives_a_prefix_and_is_consumed_exactly_once() {
     );
 }
 
-/// A count larger than the document clamps at the last line and reports
-/// nothing: the resolver stops when it stops moving, so `9999j` costs one
-/// walk rather than 9999.
+/// A count past the document clamps silently; the resolver stops when the cursor stops moving.
 #[tokio::test]
 async fn a_count_past_the_document_clamps_at_the_boundary() {
-    // The boundary is read from the uncounted binding rather than written
-    // as a byte count: `G` is the document's last line, and the clamp has
-    // to land on it.
     let (mut reference, _daemon) = opened_writer(&numbered_lines(5)).await;
     normal(&mut reference, KeyCode::Char('G'));
     let last_line = cursor(&reference);
@@ -10542,7 +9404,6 @@ async fn a_count_past_the_document_clamps_at_the_boundary() {
     );
 }
 
-/// A count above `MAX_COUNT` saturates and **says so**.
 #[tokio::test]
 async fn a_count_past_the_bound_saturates_and_discloses_it() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(20)).await;
@@ -10560,7 +9421,6 @@ async fn a_count_past_the_bound_saturates_and_discloses_it() {
     );
 }
 
-/// A count is cleared by `Esc` before the next motion ever sees it.
 #[tokio::test]
 async fn escape_clears_a_pending_count_before_the_next_motion() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(20)).await;
@@ -10652,8 +9512,6 @@ async fn normal_motion_after_select_escape_starts_at_the_head() {
     );
 }
 
-/// A gesture that does not consume the count takes it down, as does a
-/// prefix that disarms without resolving.
 #[tokio::test]
 async fn a_gesture_that_does_not_consume_the_count_clears_it() {
     let (mut state, _daemon) = opened_writer(&numbered_lines(20)).await;
@@ -10676,7 +9534,6 @@ async fn a_gesture_that_does_not_consume_the_count_clears_it() {
     assert_eq!(cursor(&state), 7, "the next `j` moves one line");
 }
 
-/// A count on a capture is out of scope, so `3f x` finds once.
 #[tokio::test]
 async fn a_capture_discards_a_count_instead_of_repeating_the_find() {
     let (mut state, _daemon) = opened_writer("axbxcxd\n").await;
@@ -10687,9 +9544,6 @@ async fn a_capture_discards_a_count_instead_of_repeating_the_find() {
     assert_eq!(count(&state), None);
 }
 
-// ── `.` and the keystroke recorder ──────────────────────────────────
-
-/// Type `keys` through the route, letting the real dispatch record them.
 fn type_keys(app: &mut App, keys: &[KeyCode]) {
     for code in keys {
         assert!(
@@ -10699,7 +9553,6 @@ fn type_keys(app: &mut App, keys: &[KeyCode]) {
     }
 }
 
-/// The recorded gesture, as the characters it holds.
 fn recorded_chars(app: &App) -> Vec<char> {
     app.editor_state
         .session
@@ -10717,9 +9570,6 @@ fn recorded_chars(app: &App) -> Vec<char> {
         .collect()
 }
 
-/// `.` replays the last insert *at the cursor*, and a second `.` inserts
-/// again. The gesture is the entry key plus the text, which is what makes
-/// the repeat land where the reader is now rather than where they were.
 #[tokio::test]
 async fn dot_repeats_the_last_insert_and_twice_inserts_twice() {
     let (state, _daemon) = opened_writer("one\ntwo\n").await;
@@ -10763,8 +9613,6 @@ async fn dot_repeats_the_last_insert_and_twice_inserts_twice() {
     );
 }
 
-/// With nothing recorded `.` is claimed and silent: it must not reach the
-/// composer as a period, and it must not invent a notice either.
 #[tokio::test]
 async fn dot_with_nothing_recorded_is_claimed_and_reports_nothing() {
     let (state, _daemon) = opened_writer("alpha\n").await;
@@ -10783,9 +9631,7 @@ async fn dot_with_nothing_recorded_is_claimed_and_reports_nothing() {
     assert_eq!(notice_of(&app.editor_state), None, "and reports nothing");
 }
 
-/// A gesture that deleted replays the deletion: the log holds the
-/// keystrokes, so their effect is reproduced rather than a text diff
-/// reapplied at the wrong offsets.
+/// Repeat replays keystrokes rather than a text diff at stale offsets.
 #[tokio::test]
 async fn dot_replays_a_backspace_inside_the_gesture() {
     let (state, _daemon) = opened_writer("\n").await;
@@ -10812,8 +9658,6 @@ async fn dot_replays_a_backspace_inside_the_gesture() {
     );
 }
 
-/// `o` is part of the gesture, so `.` opens a line too instead of only
-/// typing the text onto the line it is already on.
 #[tokio::test]
 async fn dot_replays_the_line_that_o_opened() {
     let (state, _daemon) = opened_writer("one\ntwo\n").await;
@@ -10842,15 +9686,11 @@ async fn dot_replays_the_line_that_o_opened() {
     );
 }
 
-/// The interrupt check runs **between** keys: the keys before an `Esc` are
-/// applied, the ones after it are not, and the editor is left in Normal.
 #[tokio::test]
 async fn an_esc_in_the_log_stops_the_replay_between_keys() {
     let (state, _daemon) = opened_writer("\n").await;
     let mut app = app_on_the_editor_route(state).await;
     {
-        // Written by hand: the capture path never records the trailing
-        // `Esc`, so an `Esc` in the log can only be an interrupt.
         let recorder = &mut app
             .editor_state
             .session
@@ -10888,9 +9728,6 @@ async fn an_esc_in_the_log_stops_the_replay_between_keys() {
     );
 }
 
-/// A replay cannot nest, so a log that contains `.` terminates instead of
-/// recursing: the inner request is refused with a notice and writes
-/// nothing.
 #[tokio::test]
 async fn a_log_containing_dot_is_refused_inside_the_replay_rather_than_recursing() {
     let (state, _daemon) = opened_writer("\n").await;
@@ -10930,9 +9767,7 @@ async fn a_log_containing_dot_is_refused_inside_the_replay_rather_than_recursing
     );
 }
 
-/// The security property: the repeat is edits through the same funnel, so
-/// a gesture recorded while the document was writable is **refused** once
-/// it is not — not replayed into it.
+/// Repeat runs through the edit funnel, so a read-only attachment refuses a recorded gesture.
 #[tokio::test]
 async fn a_gesture_recorded_on_a_writable_document_is_refused_on_a_read_only_one() {
     let (state, _daemon) = opened_writer("\n").await;
@@ -10957,7 +9792,6 @@ async fn a_gesture_recorded_on_a_writable_document_is_refused_on_a_read_only_one
         .expect("the gesture was recorded on the writable document")
         .to_vec();
 
-    // The same gesture, on an attachment that never held the writer lease.
     let (reader, _reader_daemon) = opened_reader("\n").await;
     let mut read_only = app_on_the_editor_route(reader).await;
     let before = editor_text(&read_only.editor_state);
@@ -10994,8 +9828,7 @@ async fn a_gesture_recorded_on_a_writable_document_is_refused_on_a_read_only_one
     );
 }
 
-/// Replay does not record: a replay that captured itself would grow the log
-/// on every press, and with a macro chord it could start a recording.
+/// Replay does not record, so repeated replay cannot grow the log or start a macro.
 #[tokio::test]
 async fn a_replay_neither_records_itself_nor_opens_a_capture() {
     let (state, _daemon) = opened_writer("\n").await;
@@ -11031,9 +9864,7 @@ async fn a_replay_neither_records_itself_nor_opens_a_capture() {
     assert!(!recorder.is_replaying(), "the replay flag is released");
 }
 
-/// The recorder is document-local: it is cleared by the one transition
-/// that clears the registers, so `.` cannot repeat a gesture made against
-/// a buffer the reader is no longer looking at.
+/// The recorder is document-local and cleared with the registers.
 #[tokio::test]
 async fn a_recorded_gesture_is_cleared_by_the_transition_that_clears_the_registers() {
     let (state, _daemon) = opened_writer("\n").await;
@@ -11048,7 +9879,6 @@ async fn a_recorded_gesture_is_cleared_by_the_transition_that_clears_the_registe
             .presentation_mut()
             .write_register(RegisterName::Named('a'), "alpha");
         assert!(session.presentation().recorder.last_insert().is_some());
-        // The reconciliation path: one clearing point for both stores.
         editor::clear_history(session.presentation_mut());
         assert!(session.presentation().registers.is_empty());
         assert!(
@@ -11065,15 +9895,11 @@ async fn a_recorded_gesture_is_cleared_by_the_transition_that_clears_the_registe
     );
 }
 
-/// The cap is enforced through the real capture path, disclosed once, and
-/// the gesture it overflowed is not repeatable.
 #[tokio::test]
 async fn a_gesture_past_the_cap_is_disclosed_and_not_repeatable() {
     let (state, _daemon) = opened_writer("\n").await;
     let mut app = app_on_the_editor_route(state).await;
 
-    // The entry key is the first of the bound, so `MAX - 1` characters
-    // fill it exactly.
     type_keys(&mut app, &[KeyCode::Char('i')]);
     for _ in 0..(editor::MAX_RECORDED_KEYS - 1) {
         type_keys(&mut app, &[KeyCode::Char('x')]);
@@ -11092,9 +9918,6 @@ async fn a_gesture_past_the_cap_is_disclosed_and_not_repeatable() {
         "crossing the bound is disclosed at the keystroke that crossed it"
     );
     type_keys(&mut app, &[KeyCode::Esc]);
-    // `y` still typed into the buffer — the recorder refused it, the
-    // document did not — so the position to compare against is the one
-    // left by the whole gesture.
     let before_repeat = cursor(&app.editor_state);
     assert_eq!(before_repeat, at_cap + 1);
 
@@ -11118,8 +9941,7 @@ async fn a_gesture_past_the_cap_is_disclosed_and_not_repeatable() {
     );
 }
 
-/// The semantic-token read asks for a bounded window from the
-/// viewport top, not a full-file dump the token cap then cuts.
+/// Semantic-token reads request a bounded window from the viewport top.
 #[test]
 fn a_semantic_token_request_covers_a_bounded_viewport_window() {
     let range = semantic_token_range_for_viewport(120);
@@ -11132,19 +9954,14 @@ fn a_semantic_token_request_covers_a_bounded_viewport_window() {
         )
     };
 
-    // Never an empty range, even at the very top.
     let top = semantic_token_range_for_viewport(0);
     assert_eq!(top.start_line, 0);
     assert!(top.end_line > top.start_line);
 
-    // A viewport past u32 saturates instead of wrapping to start == end.
     let saturated = semantic_token_range_for_viewport(usize::MAX);
     assert!(saturated.end_line > saturated.start_line);
 }
 
-/// A completed agent-config delete re-reads the registry into the surface;
-/// the live receipt caught the row still saying `disabled` with its file
-/// gone.
 #[test]
 fn a_completed_agent_delete_refreshes_the_agents_rows() {
     let root = std::env::temp_dir().join(format!("codegg-agent-reload-{}", std::process::id()));
@@ -11154,9 +9971,6 @@ fn a_completed_agent_delete_refreshes_the_agents_rows() {
         .expect("the agent file is writable");
 
     let mut app = App::new_for_testing(root.to_string_lossy().into_owned());
-    // The box is the only surface now, so it is what the reload must reach.
-    // Mounted empty first, so a roster that appears proves the reload ran
-    // rather than that the rows were there all along.
     app.open_dialog(crate::app::Dialog::Agents);
     app.focus_manager
         .with_dialog_mut::<crate::components::dialogs::agents::AgentsDialog, ()>(
@@ -11187,7 +10001,6 @@ fn a_completed_agent_delete_refreshes_the_agents_rows() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// A document.v1 daemon whose create writes a real file and whose delete removes it.
 struct FakeDocumentClient {
     root: std::path::PathBuf,
     requests: AsyncMutex<Vec<CoreRequest>>,
@@ -11618,16 +10431,12 @@ async fn panel_toggle_keys_do_not_steal_the_editor_route_bindings() {
 mod editor_vim {
     use super::*;
 
-    // ── VIM profile grammar ──────────────────────────────────────────
-
-    /// An attached writer opened with the VIM profile active.
     async fn vim_writer(text: &str) -> (EditorState, Arc<FakeDaemon>) {
         let (mut state, daemon) = opened_writer(text).await;
         state.vim_mode = true;
         (state, daemon)
     }
 
-    /// Dispatch one key through the VIM profile in Normal or Visual grammar.
     fn vim_key(state: &mut EditorState, code: KeyCode) -> BufferKey {
         state.vim_mode = true;
         normal(state, code)
@@ -11645,8 +10454,6 @@ mod editor_vim {
         result
     }
 
-    /// App opened on the editor route with the VIM profile switched on through
-    /// the production switch, so both profile flags and the bindings agree.
     async fn app_vim(text: &str, offset: usize) -> App {
         let (mut state, _daemon) = opened_writer(text).await;
         park(&mut state, offset);
@@ -13644,9 +12451,6 @@ async fn insert_mode_home_end_and_page_keys_move_the_cursor() {
     );
 }
 
-// ── Commit-message document tests ─────────────────────────────────────
-
-/// A Changes projection with one row, staged or unstaged.
 fn commit_changes(staged: bool) -> codegg::protocol::git::GitChangesDto {
     codegg::protocol::git::GitChangesDto {
         branch: Some("main".to_string()),
@@ -13674,7 +12478,6 @@ fn commit_changes(staged: bool) -> codegg::protocol::git::GitChangesDto {
     }
 }
 
-/// Put a generated commit message into the panel's pending candidate slot.
 fn arm_pending_commit_message(app: &mut App, text: &str) {
     let now = std::time::Instant::now();
     let key = ("project-1".to_string(), "workspace-1".to_string());
@@ -13976,9 +12779,6 @@ async fn commit_sends_the_commit_document_text_not_a_pending_candidate() {
     assert_eq!(request.workspace_id, "workspace-1");
 }
 
-// ── DBG002: F9 breakpoint toggle ──────────────────────────────────────────
-
-/// A core client that records debug requests and rejects unexpected ones.
 struct RecordingDebugClient {
     requests: AsyncMutex<Vec<CoreRequest>>,
 }
@@ -14093,8 +12893,6 @@ async fn f9_toggles_breakpoints_on_the_cursor_line_through_the_daemon() {
     let fake = RecordingDebugClient::new();
     let mut app = editor_app_with_debug(&root, state, &fake);
 
-    // First F9: the cache is unloaded, so the editor reads the file's stored
-    // breakpoints before issuing the toggle.
     assert!(handle_editor_key(&mut app, key(KeyCode::F(9))));
     apply_next_debug_loaded(&mut app).await;
     apply_next_debug_loaded(&mut app).await;
@@ -14130,7 +12928,6 @@ async fn f9_toggles_breakpoints_on_the_cursor_line_through_the_daemon() {
         "the completion populates the daemon breakpoint cache"
     );
 
-    // With the cache loaded, F9 sends the control directly for line 2.
     assert!(handle_editor_key(&mut app, key(KeyCode::Char('j'))));
     assert!(handle_editor_key(&mut app, key(KeyCode::F(9))));
     apply_next_debug_loaded(&mut app).await;
@@ -14148,7 +12945,6 @@ async fn f9_toggles_breakpoints_on_the_cursor_line_through_the_daemon() {
         other => panic!("expected a SetBreakpoints control, got {other:?}"),
     }
 
-    // Back on line 1, F9 toggles it off and preserves line 2.
     assert!(handle_editor_key(&mut app, key(KeyCode::Char('k'))));
     assert!(handle_editor_key(&mut app, key(KeyCode::F(9))));
     apply_next_debug_loaded(&mut app).await;

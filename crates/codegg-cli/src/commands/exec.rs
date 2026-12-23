@@ -70,8 +70,7 @@ pub(crate) async fn run_single_shot(prompt: &str, cli: &Cli) -> Result<(), AppEr
         .cloned()
         .ok_or_else(|| AppError::Other(anyhow::anyhow!("Agent not found: {}", target_agent)))?;
 
-    // Phase 3: Apply safety envelope to prevent custom files from escalating
-    // permissions beyond session/config/hard policy bounds.
+    // Apply the safety envelope so custom files cannot exceed session, config, or hard-policy bounds.
     let session_rules = codegg::permission::PermissionRuleset::default();
     // Operator-written levels only. The built-in `default_ruleset()` Ask list
     // is a fallback for an unclaimed tool, not a decision the operator made,

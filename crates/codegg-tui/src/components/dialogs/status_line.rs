@@ -141,7 +141,7 @@ impl StatusLineDialog {
     }
 
     /// The highlight, clamped to the filtered list: narrowing the filter must
-    /// not leave the cursor on a row that is no longer listed.
+    /// not leave the cursor on a row absent from the filtered list.
     fn current_highlight(&self) -> usize {
         let len = self.shown().len();
         if len == 0 {

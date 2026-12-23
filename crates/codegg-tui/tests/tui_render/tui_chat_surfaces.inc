@@ -222,9 +222,7 @@ fn focus_chat(app: &mut codegg_tui::app::App) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_panel_opens_on_the_newest_message() {
-    // Regression: the panel started its cursor at index 0, so a channel with
-    // history looked empty — only the oldest messages were on screen and the
-    // newest, the ones the user came to read, were nowhere.
+    // The panel opens at the newest message when the channel already has history.
     let mut app = test_app();
     focus_chat(&mut app);
     to_normal(&mut app);

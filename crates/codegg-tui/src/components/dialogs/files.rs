@@ -714,9 +714,7 @@ impl Component for FilesDialog {
         let section = Section::verbatim(&title, theme).focused(true);
         let inner = section.draw(area, frame.buffer_mut());
 
-        // The listing gets the whole box. The hotkey line that used to sit
-        // at the bottom of the box duplicated the keymap the composer status
-        // line already carries above the input.
+        // The listing uses the whole box; the composer status line carries the keymap.
         self.visible_height = inner.height as usize;
         self.scroll.clamp(index, total, self.visible_height);
         self.render_rows(frame, inner, theme);
@@ -993,8 +991,7 @@ mod tests {
         );
     }
 
-    /// The paging verbs stay live while the filter is being typed: the
-    /// filter's insert mode used to swallow a chord the hint advertises.
+    /// Paging verbs stay live while the filter is being typed.
     #[test]
     fn paging_stays_live_while_the_filter_is_typed() {
         let root = temp();
@@ -1296,10 +1293,8 @@ mod tests {
         }
     }
 
-    /// The acceptance signal for the reported defect: a listing scoped with `l`
-    /// is walked with depth restarting at the subtree, so its top level arrives
-    /// at the depth the workspace root's own top level arrives at. Assert on
-    /// the rendered buffer, not on `depth`.
+    /// Scoped listings restart depth at their subtree, so their top level matches the workspace root's top-level depth.
+    /// Assert on rendered output, not only on `depth`.
     #[test]
     fn a_scoped_listing_draws_its_rows_one_level_in() {
         let root = temp();
@@ -1578,9 +1573,8 @@ mod tests {
         assert_eq!(fixture.dialog.visible_row_count(), 1, "only beta survives");
     }
 
-    /// A structure that replaced the listing drops the box's rows on the same
-    /// revision that replaced the view: the box never draws a path the
-    /// authority no longer holds.
+    /// Replacing the listing drops the box's rows on the same revision as the
+    /// view, so the box never draws a path absent from current authority.
     #[test]
     fn adopting_a_new_structure_drops_the_previous_rows() {
         let root = temp();

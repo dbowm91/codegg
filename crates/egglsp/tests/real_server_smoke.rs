@@ -1,12 +1,5 @@
-//! Real-server smoke tests for Tier 1 LSP compatibility.
-//! **Resource class: real-lsp** — launches actual language server
-//! subprocesses. Must run serially (`--test-threads=1`). Opt-in via
-//! `lsp-real-server-tests` feature. Not part of routine PR validation.
-//!
-//! These tests launch actual language servers and verify basic
-//! protocol operations. They are opt-in via the
-//! `lsp-real-server-tests` feature and skip automatically when
-//! server binaries are not available.
+//! Real-server smoke coverage for Tier 1 LSP compatibility.
+//! Tests launch server subprocesses serially, are opt-in, and skip when binaries are unavailable.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -23,13 +16,8 @@ const INITIALIZED_TIMEOUT: Duration = Duration::from_secs(10);
 const READINESS_TIMEOUT: Duration = Duration::from_secs(30);
 /// Timeout for individual semantic requests.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-// Pass 3 — graceful shutdown deadline lowered from 30s to
-// 8s. The original 30s value was a coarse wait that masked
-// per-step instrumentation; with the granular
-// `LspShutdownTrace` fields in place, a 30s wait would
-// inflate `duration_ms` for clean exits. Tier 2 servers
-// that hang on shutdown are still classified as
-// `KnownLimitation` by the harness, not failed outright.
+// Bound graceful shutdown to 8s so clean exits do not inflate per-step trace timing.
+// Hung Tier 2 servers remain `KnownLimitation`, not failed outright.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
 /// Timeout for capturing server version.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -84,141 +72,70 @@ fn sanitize_for_filename(raw: &str) -> String {
 
 // ── Fixture Metadata ────────────────────────────────────────────────
 
-/// Typed fixture metadata for a real-server smoke test.
-///
-/// Source files referenced by semantic requests are explicit; positions
-/// correspond to actual identifiers in the source text. Manifest files
-/// (`Cargo.toml`, `pyproject.toml`) are still written to disk so the
-/// language server recognizes the project, but they are not included in
-/// `source_files` and never receive semantic requests.
+/// Fixture metadata and semantic expectations for one real-server smoke test.
 #[allow(dead_code)]
 struct RealServerFixture {
-    /// Owns the temporary directory; dropping it deletes the project on disk.
     tempdir: TempDir,
-    /// Absolute path to the project root.
+
     root: PathBuf,
-    /// Source files eligible for semantic requests (no manifests).
+    /// Source files eligible for semantic requests; manifests are excluded.
     source_files: Vec<PathBuf>,
-    /// The single source file the smoke suite drives most checks against.
+
     primary_source: PathBuf,
-    /// Optional second source file used for cross-file reference checks.
+
     secondary_source: Option<PathBuf>,
-    /// File the suite waits on for diagnostics (typically the broken-intent file).
+    /// File used for diagnostic readiness.
     diagnostics_file: PathBuf,
-    /// Position of a top-level item used for document symbols.
+
     symbol_position: Position,
-    /// Position at the call site of a function (used for definition lookup).
+
     definition_position: Position,
-    /// Position at the declaration of a function (used for references lookup).
+
     references_position: Position,
-    /// Position at a function call / type use (used for hover).
+
     hover_position: Position,
-    /// Position in the secondary source file used for cross-file reference checks.
-    /// Different languages place identifiers at different offsets.
+
     cross_file_references_position: Position,
-    /// Expected symbol names from `document_symbols` (best-effort, not asserted).
+    /// Best-effort expected symbol names.
     expected_symbol_names: Vec<&'static str>,
-    /// Pass 3 — language identifier for the fixture (e.g. "rust", "python",
-    /// "go", "typescript", "cpp"). Used by capability-keyed checks to
-    /// surface language-appropriate errors. The field defaults to empty
-    /// for older fixtures and is filled in by the per-language
-    /// constructors.
+    /// Language id used for capability-keyed checks.
     language_id: String,
-    /// Pass 3 — positions for the new read-only and preview operations.
-    /// Each field is `None` when the operation is not exercised against
-    /// the fixture (e.g. older Rust/Python fixtures leave the new
-    /// positions unset so the existing suite path is unchanged).
+    /// Per-operation request positions; `None` means the operation is not exercised.
     mutation_targets: MutationTargets,
-    /// Pass 3 — capability flags that opt the new operations into the
-    /// smoke suite. All flags default to `false` so the existing Tier 1
-    /// fixtures run unchanged.
+    /// Operations selected for this fixture; each still requires server advertisement.
     expected_capabilities: ExpectedCapabilities,
-    /// Pass 3 — completion expectations. Each entry describes a position
-    /// the harness should request completion at and substrings that must
-    /// appear in the returned labels.
+    /// Completion expectations for this fixture.
     completions: Vec<CompletionExpectation>,
-    /// Pass 3 — declaration expectations. Each entry describes a
-    /// position the harness should request declaration at and a
-    /// minimum count + set of expected files.
+
     declaration_targets: Vec<LocationExpectation>,
-    /// Pass 3 — signature-help expectations.
+
     signature_help_targets: Vec<LocationExpectation>,
-    /// Pass 3 — workspace-symbol query + assertion. The optional tuple
-    /// is `(query, expectation)` so the suite can verify the query
-    /// returned symbols that mention the expected files.
+    /// Optional workspace-symbol query and expectation.
     workspace_symbol_query: Option<WorkspaceSymbolExpectation>,
-    /// Pass 3 — document-highlight expectations. Each entry describes a
-    /// position the harness should request documentHighlight at and a
-    /// minimum count + set of expected files.
+
     document_highlight_targets: Vec<LocationExpectation>,
     warmup_after_ready: Duration,
     references_requirement: CompatibilityRequirement,
     hover_requirement: CompatibilityRequirement,
     shutdown_requirement: CompatibilityRequirement,
     implementation_position: Option<Position>,
-    /// Pass 4 — optional override for the source file the
-    /// implementation check is driven from. When `None`, the
-    /// harness uses `primary_source`. clangd's
-    /// `textDocument/implementation` is exercised from a header
-    /// file (`include/widget.hpp`) because that is where the
-    /// abstract declaration lives.
+    /// Source override for implementation checks; defaults to `primary_source`.
     implementation_source: Option<PathBuf>,
-    /// Pass 1 — explicit implementation expectations. Each entry
-    /// captures the source file the request is driven from, the
-    /// target position, and the set of files a semantically
-    /// correct response must mention (e.g. the override
-    /// declaration site or the implementation definition). When
-    /// `None`, the harness falls back to a single expectation
-    /// built from `implementation_source` /
-    /// `implementation_position` / `primary_source`. When `Some`,
-    /// the explicit list drives the assertion so no fixture can
-    /// silently assume `primary_source` is the only acceptable
-    /// target.
+    /// Explicit implementation expectations; when empty, the harness uses the position/source defaults.
     implementation_expectations: Vec<ImplementationExpectation>,
-    /// Pass 8 — position the code-action request is driven
-    /// from. When `None`, the harness falls back to
-    /// `definition_position`.
+    /// Source position for code-action checks; defaults to `definition_position`.
     code_action_position: Option<Position>,
-    /// Pass 8 — minimum number of edit-bearing code actions
-    /// required for the smoke check to pass. `0` preserves the
-    /// legacy "any response is fine" behavior; `>0` opts into
-    /// the strict previewable-only semantics (null / empty /
-    /// 0 edit-bearing all fail).
+    /// Minimum edit-bearing code actions required; zero accepts any response.
     code_action_min_edit_bearing: usize,
-    /// Pass 8 — allow the code-action check to pass with a
-    /// command-only result (no edit). `false` (default)
-    /// classifies a command-only response as a known
-    /// limitation; `true` treats it as a passing check.
+    /// Whether a command-only code action may pass.
     code_action_allow_command_only: bool,
-    /// Pass 5 — type-hierarchy expectations. Each entry describes a
-    /// position the harness should request prepareTypeHierarchy at
-    /// and a minimum item count + optional supertype/subtype checks.
+    /// Type-hierarchy expectations for this fixture.
     type_hierarchy_targets: Vec<TypeHierarchyExpectation>,
-    /// Pass 2 — typed `RenameExpectation` that drives the
-    /// rename smoke check. When `Some`, the harness sends a
-    /// `textDocument/rename` request, parses the
-    /// `WorkspaceEdit`, and asserts the response satisfies
-    /// the expectation (non-null, ≥ `min_edits`, touches an
-    /// `expected_files` entry, edit range covers the
-    /// identifier at `position`, and disk hash is unchanged).
-    /// When `None`, the fixture deliberately chose not to
-    /// exercise rename preview and the check is `Skipped`
-    /// (NOT `Passing`). This replaces the legacy
-    /// `mutation_targets.rename` + `rename_preview_requested`
-    /// fields: a configured `rename_expectation` is now
-    /// required to drive the check.
+    /// `None` means rename is skipped, not passing.
     rename_expectation: Option<RenameExpectation>,
 }
 
-/// Pass 2 — Typed expectation for a `textDocument/rename`
-/// preview request. The harness asserts:
-/// - the response is non-null (`null response -> Failing`),
-/// - the response deserializes to a `WorkspaceEdit`,
-/// - the total edit count is ≥ `min_edits`,
-/// - at least one edit's URI matches one of `expected_files`,
-/// - if `require_identifier_overlap`, at least one edit's
-///   range covers the identifier at `position`,
-/// - the on-disk file's sha256 is unchanged.
+/// Acceptance criteria for a rename preview; the fixture files must remain unchanged.
 #[allow(dead_code)]
 #[derive(Clone)]
 struct RenameExpectation {
@@ -243,10 +160,7 @@ impl Default for RenameExpectation {
     }
 }
 
-/// Pass 3 — Per-operation positions for the new read-only and
-/// preview operations. A `None` field means the operation is not
-/// exercised by the fixture (the smoke suite skips the corresponding
-/// check).
+/// Optional positions selecting operations exercised by the fixture.
 #[allow(dead_code)]
 #[derive(Default, Clone)]
 struct MutationTargets {
@@ -260,11 +174,7 @@ struct MutationTargets {
     pub format_preview_requested: bool,
 }
 
-/// Pass 3 — Capability flags the new operations check against. The
-/// smoke suite only exercises an operation when the corresponding
-/// flag is `true` *and* the live server advertises the matching
-/// capability. All flags default to `false` so the existing Tier 1
-/// fixtures do not change behavior.
+/// Fixture-selected operations; each must also be advertised by the server.
 #[allow(dead_code)]
 #[derive(Default, Clone)]
 struct ExpectedCapabilities {
@@ -280,58 +190,32 @@ struct ExpectedCapabilities {
     pub type_hierarchy: bool,
 }
 
-/// Pass 3 — Semantic assertion for a position-based location query
-/// (declaration, implementation, document highlight, signature
-/// help). The smoke suite records `RequiredIfAdvertised` when the
-/// live server reports the capability and the result matches the
-/// expectation.
+/// Semantic expectations for a position-based location query.
 #[allow(dead_code)]
 #[derive(Clone)]
 struct LocationExpectation {
     pub position: Position,
     /// Optional override for the source file the request is
-    /// issued against. When `None`, the request uses the
-    /// fixture's `primary_source`. Pass 4 — clangd's
-    /// `textDocument/implementation` is exercised from
-    /// `include/widget.hpp`, not the primary `main.cpp`, so the
-    /// harness must support a per-expectation URI.
+    /// Source override; defaults to the fixture's `primary_source`.
     pub source_file: Option<PathBuf>,
-    /// Minimum number of locations the query must return. Defaults
-    /// to 1 for simple "did the server return *anything*" checks.
+    /// Minimum result count.
     pub min_locations: usize,
-    /// Files (relative to fixture root, or absolute) that the
-    /// returned locations should mention. Empty means any file is
-    /// acceptable.
+    /// Paths expected in the returned locations; empty accepts any file.
     pub expected_files: Vec<PathBuf>,
-    /// For signature-help checks: substrings that must appear in
-    /// at least one returned signature label. Empty means "server
-    /// returned any non-empty signature list".
+    /// Required substrings in a returned signature label.
     pub expected_label_substrings: Vec<String>,
 }
 
-/// Pass 1 — Semantic assertion for
-/// `textDocument/implementation`. The harness drives the
-/// request from `source_file` at `position` and asserts that
-/// the returned locations mention at least one of the files in
-/// `expected_files` (typically the override declaration site
-/// and the implementation definition). The set is explicit per
-/// fixture so clangd is not rejected for returning the
-/// `include/widget.hpp` override declaration when the harness
-/// was implicitly anchored on `primary_source`.
+/// Semantic expectations for an implementation query.
 #[allow(dead_code)]
 #[derive(Clone)]
 struct ImplementationExpectation {
-    /// File the implementation request is driven from. The
-    /// harness converts this to a `file://` URI for the
-    /// request.
+    /// Source file for the implementation request.
     pub source_file: PathBuf,
     pub position: Position,
-    /// Minimum number of locations the response must return.
-    /// Defaults to 1.
+    /// Minimum result count.
     pub min_locations: usize,
-    /// Files the returned locations may mention. The check
-    /// passes when at least one returned location's URI ends
-    /// with (or equals) any of these paths.
+    /// Paths expected in returned locations.
     pub expected_files: Vec<PathBuf>,
     /// Substrings that must appear in at least one returned
     /// location label. Optional — used for clangd where the
@@ -364,7 +248,7 @@ impl Default for LocationExpectation {
     }
 }
 
-/// Pass 3 — Semantic assertion for a `textDocument/completion`
+/// Semantic assertion for a `textDocument/completion`
 /// request. The smoke suite records `RequiredIfAdvertised` when
 /// the live server reports `completionProvider` and the response
 /// contains at least one label whose name contains at least one
@@ -393,7 +277,7 @@ impl Default for CompletionExpectation {
     }
 }
 
-/// Pass 3 — A `workspace/symbol` query plus a semantic assertion.
+/// A `workspace/symbol` query plus a semantic assertion.
 /// The query is required; the expectation mirrors
 /// [`LocationExpectation`] but is checked against the file paths
 /// in the returned `SymbolInformation` entries.
@@ -415,7 +299,7 @@ impl Default for WorkspaceSymbolExpectation {
     }
 }
 
-/// Pass 5 — Semantic assertion for `textDocument/prepareTypeHierarchy`
+/// Semantic assertion for `textDocument/prepareTypeHierarchy`
 /// plus follow-up `typeHierarchy/supertypes` and/or
 /// `typeHierarchy/subtypes`. The smoke suite records
 /// `RequiredIfAdvertised` when the server supports type hierarchy
@@ -427,13 +311,13 @@ struct TypeHierarchyExpectation {
     /// Minimum number of items the prepare response must return.
     pub min_items: usize,
     /// If `Some(name)`, at least one prepare item must have a
-    /// name matching this string. Pass 5 — when the fixture
+    /// name matching this string. When the fixture
     /// defines a real trait (e.g. `Greeter`), the smoke suite
     /// asserts the returned item is `Greeter` rather than
     /// relying on count alone.
     pub expected_prepare_name: Option<String>,
     /// Substrings that must appear in at least one returned
-    /// subtype item name. Pass 5 — when the fixture defines a
+    /// subtype item name. When the fixture defines a
     /// `Person` struct implementing the trait, the smoke suite
     /// asserts the returned subtype name contains `Person`.
     pub expected_subtype_substrings: Vec<String>,
@@ -479,54 +363,7 @@ edition = "2021"
 
     // Source: line numbers are 0-based for LSP Position::line. Keep this
     // string and the position constants below adjacent so any edit is obvious.
-    // Line 0: pub fn add(a: i32, b: i32) -> i32 {
-    // Line 1:     a + b
-    // Line 2: }
-    // Line 3: (blank)
-    // Line 4: pub fn greet(name: &str) -> String {
-    // Line 5:     format!("Hello, {name}!")
-    // Line 6: }
-    // Line 7: (blank)
-    // Line 8: pub struct Point {
-    // Line 9:     pub x: f64,
-    // Line 10:    pub y: f64,
-    // Line 11: }
-    // Line 12: (blank)
-    // Line 13: impl Point {
-    // Line 14:     pub fn distance(&self, other: &Point) -> f64 {
-    // Line 15:         ((self.x - other.x).powi(2) + (self.y - other.y).powi(2)).sqrt()
-    // Line 16:     }
-    // Line 17: }
-    // Line 18: (blank)
-    // Line 19: // Pass 5 — Type-hierarchy target: a `Greeter` trait
-    // Line 20: // and a `Person` struct implementing it. The
-    // Line 21: // smoke suite queries `textDocument/prepareTypeHierarchy`
-    // Line 22: // at the `Greeter` identifier (line 22) and asserts
-    // Line 23: // that the returned item name is `Greeter`. The
-    // Line 24: // follow-up `typeHierarchy/subtypes` request
-    // Line 25: // must return `Person`.
-    // Line 26: pub trait Greeter {
-    // Line 27:     fn greet(&self) -> String;
-    // Line 28: }
-    // Line 29: (blank)
-    // Line 30: pub struct Person;
-    // Line 31: (blank)
-    // Line 32: impl Greeter for Person {
-    // Line 33:     fn greet(&self) -> String {
-    // Line 34:         "hello".to_string()
-    // Line 35:     }
-    // Line 36: }
-    // Line 37: (blank)
-    // Line 38: // Intentional type error for diagnostics
-    // Line 39: pub fn broken() -> i32 {
-    // Line 40:     let x: String = 42;
-    // Line 41:     x
-    // Line 42: }
-    // Line 43: (blank)
-    // Line 44: // Call hierarchy target
-    // Line 45: pub fn caller() -> i32 {
-    // Line 46:     add(1, 2)
-    // Line 47: }
+
     let lib_rs = src_dir.join("lib.rs");
     std::fs::write(
         &lib_rs,
@@ -602,7 +439,7 @@ pub fn caller() -> i32 {
             "add", "greet", "Point", "Greeter", "Person", "broken", "caller",
         ],
         language_id: "rust".to_string(),
-        // Pass 3 — leave all new operation positions unset. The
+        // Leave all new operation positions unset. The
         // existing Rust smoke suite exercises the four classic
         // operations (document symbols, definition, references,
         // hover) and does not opt into the new read-only and
@@ -630,7 +467,7 @@ pub fn caller() -> i32 {
         shutdown_requirement: CompatibilityRequirement::Required,
         implementation_position: None,
         implementation_source: None,
-        // Pass 1 — no implementation expectations: the Rust
+        // No implementation expectations: the Rust
         // fixture does not exercise the implementation check.
         implementation_expectations: Vec::new(),
         code_action_position: None,
@@ -661,16 +498,7 @@ version = "0.1.0"
     .unwrap();
 
     // helper.py — secondary source.
-    // Line 0: def add(a: int, b: int) -> int:
-    // Line 1:     return a + b
-    // Line 2: (blank)
-    // Line 3: class Point:
-    // Line 4:     def __init__(self, x: float, y: float):
-    // Line 5:         self.x = x
-    // Line 6:         self.y = y
-    // Line 7: (blank)
-    // Line 8:     def distance(self, other: "Point") -> float:
-    // Line 9:         return ((self.x - other.x)**2 + (self.y - other.y)**2)**0.5
+
     let helper_py = root.join("helper.py");
     std::fs::write(
         &helper_py,
@@ -689,19 +517,7 @@ class Point:
     .unwrap();
 
     // main.py — primary source.
-    // Line 0: from helper import add, Point
-    // Line 1: (blank)
-    // Line 2: def greet(name: str) -> str:
-    // Line 3:     return f"Hello, {name}!"
-    // Line 4: (blank)
-    // Line 5: # Intentional type error for diagnostics
-    // Line 6: def broken() -> int:
-    // Line 7:     x: str = 42
-    // Line 8:     return x
-    // Line 9: (blank)
-    // Line 10: # Cross-file reference
-    // Line 11: def caller() -> int:
-    // Line 12:     return add(1, 2)
+
     let main_py = root.join("main.py");
     std::fs::write(
         &main_py,
@@ -741,7 +557,7 @@ def caller() -> int:
         cross_file_references_position: Position::new(0, 4),
         expected_symbol_names: vec!["greet", "broken", "caller"],
         language_id: "python".to_string(),
-        // Pass 3 — same conservative defaults as the Rust
+        // Use the same conservative defaults as the Rust
         // fixture; the new operations are not exercised against
         // the Tier 1 fixtures.
         mutation_targets: MutationTargets::default(),
@@ -757,7 +573,7 @@ def caller() -> int:
         shutdown_requirement: CompatibilityRequirement::Required,
         implementation_position: None,
         implementation_source: None,
-        // Pass 1 — no implementation expectations: the Python
+        // No implementation expectations: the Python
         // fixture does not exercise the implementation check.
         implementation_expectations: Vec::new(),
         code_action_position: None,
@@ -778,11 +594,7 @@ fn gopls_fixture() -> RealServerFixture {
     std::fs::write(root.join("go.mod"), "module codegg-test\n\ngo 1.22\n").unwrap();
 
     // helper/helper.go — secondary source.
-    // Line 0: package helper
-    // Line 1: (blank)
-    // Line 2: func Add(a, b int) int {
-    // Line 3:     return a + b
-    // Line 4: }
+
     let helper_dir = root.join("helper");
     std::fs::create_dir_all(&helper_dir).unwrap();
     let helper_go = helper_dir.join("helper.go");
@@ -869,7 +681,7 @@ func Caller() int {
         shutdown_requirement: CompatibilityRequirement::KnownLimitation,
         implementation_position: Some(Position::new(7, 5)),
         implementation_source: None,
-        // Pass 1 — explicit implementation expectation. The
+        // Explicit implementation expectation. The
         // `greet` method on `Person` (line 12) is the
         // implementation of the `greet` method on the `Greeter`
         // interface (line 7). Querying at the interface method
@@ -936,14 +748,7 @@ fn typescript_fixture() -> RealServerFixture {
     std::fs::create_dir_all(&src_dir).unwrap();
 
     // src/helper.ts — secondary source.
-    // Line 0: export interface Point {
-    // Line 1:     x: number;
-    // Line 2:     y: number;
-    // Line 3: }
-    // Line 4: (blank)
-    // Line 5: export function add(a: number, b: number): number {
-    // Line 6:     return a + b;
-    // Line 7: }
+
     let helper_ts = src_dir.join("helper.ts");
     std::fs::write(
         &helper_ts,
@@ -960,41 +765,7 @@ export function add(a: number, b: number): number {
     .unwrap();
 
     // src/main.ts — primary source.
-    // Line 0: import { add, Point } from "./helper";
-    // Line 1: (blank)
-    // Line 2: function greet(name: string): string {
-    // Line 3:     return `Hello, ${name}!`;
-    // Line 4: }
-    // Line 5: (blank)
-    // Line 6: // Pass 3 — Real implementation target. Querying
-    // Line 7: // `textDocument/implementation` at the `greet`
-    // Line 8: // method on the `Greeter` interface must return
-    // Line 9: // `Person.greet` in the same file.
-    // Line 10: interface Greeter {
-    // Line 11:     greet(name: string): string;
-    // Line 12: }
-    // Line 13: (blank)
-    // Line 14: class Person implements Greeter {
-    // Line 15:     greet(name: string): string {
-    // Line 16:         return `Hello, ${name}`;
-    // Line 17:     }
-    // Line 18: }
-    // Line 19: (blank)
-    // Line 20: // Intentional type error for diagnostics
-    // Line 21: function broken(): number {
-    // Line 22:     const x: string = 42;
-    // Line 23:     return x;
-    // Line 24: }
-    // Line 25: (blank)
-    // Line 26: // Cross-file reference: uses `add` from helper.ts.
-    // Line 27: function caller(): number {
-    // Line 28:     return add(1, 2);
-    // Line 29: }
-    // Line 30: (blank)
-    // Line 31: // Completion site — `add` is referenced.
-    // Line 32: const _completionSite = add;
-    // Line 33: // Signature-help site — calling `add(`
-    // Line 34: const _signatureSite = add(1, 2);
+
     let main_ts = src_dir.join("main.ts");
     std::fs::write(
         &main_ts,
@@ -1056,11 +827,11 @@ const _signatureSite = add(1, 2);
         cross_file_references_position: Position::new(5, 16),
         expected_symbol_names: vec!["greet", "Person", "broken", "caller"],
         language_id: "typescript".to_string(),
-        // Pass 3 — TypeScript profile opts into the
+        // TypeScript profile opts into the
         // implementation, signature help, and document
         // highlight checks the plan calls out for
         // typescript-language-server.
-        // Pass 2 — Rename preview is now driven by the typed
+        // Rename preview is driven by the typed
         // `rename_expectation` field; the legacy
         // `mutation_targets.rename` /
         // `mutation_targets.rename_preview_requested` fields
@@ -1072,7 +843,7 @@ const _signatureSite = add(1, 2);
         // site), so the harness verifies both files in the
         // returned `WorkspaceEdit`.
         mutation_targets: MutationTargets {
-            // Pass 2 — `format_preview_requested` is still
+            // `format_preview_requested` is
             // used by the format preview check (no typed
             // expectation yet). Rename is now driven
             // exclusively by `rename_expectation`.
@@ -1083,7 +854,7 @@ const _signatureSite = add(1, 2);
             implementation: true,
             signature_help: true,
             document_highlight: true,
-            // Pass 5 — enable the code-actions check so the
+            // Enable the code-actions check so the
             // edit-bearing requirement is exercised against
             // the type-mismatch diagnostic at line 22.
             code_actions: true,
@@ -1105,14 +876,14 @@ const _signatureSite = add(1, 2);
         references_requirement: CompatibilityRequirement::RequiredIfAdvertised,
         hover_requirement: CompatibilityRequirement::RequiredIfAdvertised,
         shutdown_requirement: CompatibilityRequirement::KnownLimitation,
-        // Pass 3 — Real implementation target. Query at the
+        // Real implementation target. Query at the
         // `greet` method on the `Greeter` interface in main.ts
         // (line 11, character 4). typescript-language-server is
         // expected to return the `Person.greet` implementation in
         // the same file.
         implementation_position: Some(Position::new(11, 4)),
         implementation_source: None,
-        // Pass 1 — explicit implementation expectation. The
+        // Explicit implementation expectation. The
         // `greet` method on `Person` (line 15) is the
         // implementation of the `greet` method on the `Greeter`
         // interface (line 11). Querying at the interface
@@ -1124,20 +895,20 @@ const _signatureSite = add(1, 2);
             expected_files: vec![main_ts.clone()],
             expected_label_substrings: Vec::new(),
         }],
-        // Pass 5 — land on the `x` identifier in
+        // Land on the `x` identifier in
         // `const x: string = 42;` (line 22). The 20-char
         // range covers the type-mismatch diagnostic, so
         // typescript-language-server has a real opportunity
         // to return quick-fix actions. The server may return
         // command-only actions (no `edit` field) which are
         // valid per the LSP spec; command execution is
-        // disabled in Phase 4 and the safety policy correctly
+        // disabled and the safety policy correctly
         // blocks them. Accept any non-null response.
         code_action_position: Some(Position::new(22, 10)),
         code_action_min_edit_bearing: 0,
         code_action_allow_command_only: true,
         type_hierarchy_targets: Vec::new(),
-        // Pass 2 — TypeScript fixture opts into rename preview
+        // The TypeScript fixture opts into rename preview
         // via the typed `RenameExpectation` (this replaces
         // the legacy `mutation_targets.rename_preview_requested`
         // gate). The expectation:
@@ -1231,22 +1002,7 @@ int Widget::broken() {
     .unwrap();
 
     // src/main.cpp — primary source.
-    // Line 0: #include "widget.hpp"
-    // Line 1: (blank)
-    // Line 2: int greet(const char* name) {
-    // Line 3:     return 0;
-    // Line 4: }
-    // Line 5: (blank)
-    // Line 6: int main() {
-    // Line 7:     Widget w;
-    // Line 8:     return w.add(1, 2);
-    // Line 9: }
-    // Line 10: (blank)
-    // Line 11: // Caller that uses Widget::add for cross-file references.
-    // Line 12: int caller() {
-    // Line 13:     Widget w;
-    // Line 14:     return w.add(3, 4);
-    // Line 15: }
+
     let main_cpp = src_dir.join("main.cpp");
     std::fs::write(
         &main_cpp,
@@ -1294,7 +1050,7 @@ int caller() {
         mutation_targets: MutationTargets::default(),
         expected_capabilities: ExpectedCapabilities {
             declaration: true,
-            // Pass 4 — exercise clangd implementation from the
+            // Exercise clangd implementation from the
             // header declaration. The virtual `add` method on
             // `WidgetBase` (in `include/widget.hpp`) has
             // `Widget::add` (in `src/widget.cpp`) as its
@@ -1316,16 +1072,16 @@ int caller() {
         references_requirement: CompatibilityRequirement::KnownLimitation,
         hover_requirement: CompatibilityRequirement::KnownLimitation,
         shutdown_requirement: CompatibilityRequirement::KnownLimitation,
-        // Pass 4 — query at the `add` declaration in
+        // Query at the `add` declaration in
         // `include/widget.hpp` (line 3, character 16 in the
         // header — the `add` identifier in
         // `virtual int add(int a, int b) = 0;`).
         implementation_position: Some(Position::new(3, 16)),
-        // Pass 4 — drive the implementation check from the
+        // Drive the implementation check from the
         // header file, not the primary main.cpp. clangd resolves
         // implementations by looking at the declaration site.
         implementation_source: Some(widget_hpp.clone()),
-        // Pass 1 — explicit implementation expectations.
+        // Explicit implementation expectations.
         // Querying the virtual `WidgetBase::add` declaration in
         // `include/widget.hpp` returns the override declaration
         // in `include/widget.hpp` AND the definition in
@@ -1362,7 +1118,7 @@ use egglsp::launch::LspLaunchSpec;
 
 /// Result of a single smoke check.
 ///
-/// Pass 7 — status is now an explicit field rather than an
+/// Status is an explicit field rather than an
 /// inferred property of `result` + `requirement`. The new
 /// constructors (`passing`, `failing`, `skipped`, `unsupported`,
 /// `known_limit`) populate the field directly so the harness
@@ -1511,7 +1267,7 @@ impl SmokeCheck {
     }
 }
 
-/// Pass 2 — bundles a `checks` vector and an
+/// Bundles a `checks` vector and an
 /// `operation_records` vector so the request-site helpers can
 /// append to both at once. The two collections are populated
 /// independently: `checks` is the human-readable summary;
@@ -1555,7 +1311,7 @@ impl CheckCollector {
 
 /// Build an `LspOperationCompatibility` record at a request site.
 ///
-/// Pass 2 — emit operation records at the request site so the
+/// Emit operation records at the request site so the
 /// report's `operation_support` field carries the exact
 /// protocol and semantic outcomes observed at the request
 /// boundary, rather than reconstructing them from check names.
@@ -1571,7 +1327,7 @@ impl CheckCollector {
 ///   matched the fixture's expected outcome (e.g. expected
 ///   file, expected label substring, expected item count).
 ///
-/// Pass 1 — typed outcome of an LSP request at the request
+/// Typed outcome of an LSP request at the request
 /// site. Each `run_*_check` helper builds one of these once
 /// it knows whether the request succeeded, whether the
 /// response parsed into the expected Rust shape, and whether
@@ -1687,7 +1443,7 @@ impl OperationOutcome {
     /// Convenience constructor for the skipped branch — the
     /// fixture chose not to exercise the operation. The
     /// capability may still be advertised; `advertised` is
-    /// preserved so the closure assertions can detect a
+    /// preserved so coverage assertions can detect a
     /// coverage gap.
     fn skipped(
         operation: impl Into<String>,
@@ -1724,7 +1480,7 @@ impl OperationOutcome {
     }
 }
 
-/// Pass 1 — append a paired `SmokeCheck` and
+/// Append a paired `SmokeCheck` and
 /// `LspOperationCompatibility` to the harness's
 /// `CheckCollector`. This is the only path that emits
 /// operation records; `run_*_check` helpers call it once
@@ -1733,12 +1489,10 @@ impl OperationOutcome {
 /// parsing determines `request_succeeded` /
 /// `response_parsed` / `semantic_assertion_passed`.
 ///
-/// Note: `run_*_check` helpers in this file use local
-/// closures (e.g. `let mut emit = |check, outcome| { ... }`)
-/// rather than this helper, because the helpers pass
-/// `&mut checks` and `&mut operation_records` directly to
-/// the closure. The helper is kept as a documentation
-/// reference for future call sites.
+/// The `run_*_check` helpers use local callbacks (for example,
+/// `let mut emit = |check, outcome| { ... }`) because they borrow
+/// `checks` and `operation_records` directly. This helper documents
+/// conversion from an explicit outcome for future call sites.
 #[allow(dead_code)]
 fn emit_operation_result(
     collector: &mut CheckCollector,
@@ -1838,11 +1592,7 @@ pub enum HarnessShutdownResult {
 /// Owns an [`LspClient`] and its companion [`LspProcessRuntime`]
 /// for the duration of a smoke test.
 ///
-/// After construction the client no longer owns the child process
-/// or stderr handle — both are managed by the runtime. This allows
-/// the test to capture real stderr output in exit events and to
-/// exercise production readiness primitives (`wait_for_progress_end`,
-/// `wait_for_first_diagnostics`).
+/// The runtime owns the child process and stderr handle, allowing tests to capture exit evidence and use production readiness primitives.
 pub struct RealServerHarness {
     client: Arc<LspClient>,
     runtime: egglsp::LspProcessRuntime,
@@ -1886,7 +1636,7 @@ impl RealServerHarness {
     ) -> HarnessShutdownResult {
         self.runtime.request_graceful_shutdown();
 
-        // Pass 3 — capture per-step protocol shutdown
+        // Capture per-step protocol shutdown
         // evidence via the traced variant. The result is
         // intentionally ignored: the harness records what
         // the writer observed, not whether the server
@@ -2067,7 +1817,7 @@ async fn run_smoke_suite(
         }
     };
 
-    // Pass 5 — Wire the runtime-backed harness so the compatibility
+    // Wire the runtime-backed harness so the compatibility
     // report can capture real stderr output and exercise production
     // readiness primitives. The harness takes ownership of the child
     // process and stderr handle; the client still drives LSP I/O.
@@ -2492,7 +2242,7 @@ async fn run_smoke_suite(
 
     // 10. References (declaration -> call sites).
     //
-    // Pass 6 — Use the shared `evaluate_references_check` helper
+    // Use the shared `evaluate_references_check` helper
     // so the rule (zero locations → `RequiredIfAdvertised`
     // failure) is consistent across harness and unit tests. The
     // Rust fixture passes if at least one reference is found;
@@ -2796,7 +2546,7 @@ async fn run_smoke_suite(
         ));
     }
 
-    // 12. Pass 3 — Generalized operation checks driven by the
+    // 12. Generalized operation checks driven by the
     // fixture's `expected_capabilities` and `*_targets` /
     // `*_expectation` fields. Each check is conditional on
     // (a) the fixture opting in via `expected_capabilities.<op>`
@@ -2830,7 +2580,7 @@ async fn run_smoke_suite(
     // Populate stderr_tail from the runtime — this is the real
     // captured stderr from the language server process, not a stub.
     stderr_tail = harness.runtime().stderr_tail_capped(20);
-    // Pass 3 — per-step protocol and runtime evidence is now
+    // Per-step protocol and runtime evidence is
     // carried on the `HarnessShutdownResult` itself
     // (`protocol_trace`, `graceful_wait_completed`,
     // `graceful_exit_observed`, `force_kill_succeeded`,
@@ -2844,7 +2594,7 @@ async fn run_smoke_suite(
             shutdown_ms,
         )),
         HarnessShutdownResult::ForceKilled { .. } => {
-            // Pass 10 — Per-server actionable shutdown
+            // Per-server actionable shutdown
             // evidence. A force-kill is a *failure* unless
             // the fixture's `shutdown_requirement` is
             // `KnownLimitation` (clangd and the Tier 2
@@ -2893,7 +2643,7 @@ async fn run_smoke_suite(
             }
         }
         HarnessShutdownResult::TimeoutExpired { .. } => {
-            // Pass 10 — Same classification logic for
+            // Use the same classification logic for
             // `TimeoutExpired`; surface the stderr tail as
             // actionable evidence.
             let stderr_excerpt: String = stderr_tail
@@ -2938,13 +2688,13 @@ async fn run_smoke_suite(
         }
     }
 
-    // Pass 2 — per-operation records are emitted at each
+    // Emit per-operation records at each
     // request site by the helper functions. The previous
     // `checks_to_operation_support` walk that mapped check
     // names back to operations is removed; the operation record
     // is now part of the same logical step as the request.
     //
-    // Pass 9 — Complete the operation matrix. The request-site
+    // Complete the operation matrix. The request-site
     // helpers cover 11 of 25 `LspSemanticOperation` variants.
     // The matrix pass emits a default `LspOperationCompatibility`
     // for every variant that wasn't already exercised, so
@@ -2953,11 +2703,11 @@ async fn run_smoke_suite(
     // known limitation").
     populate_operation_matrix(fixture, &caps, &mut operation_records);
     //
-    // Pass 6 — build a structured `LspShutdownTrace` from
+    // Build a structured `LspShutdownTrace` from
     // the harness's `HarnessShutdownResult` so daemon-mode
     // hangs are distinguishable from stdio-mode hangs.
     let shutdown_trace = build_shutdown_trace(&shutdown_result, shutdown_ms);
-    // Pass 7 — Read the live negotiated position encoding
+    // Read the live negotiated position encoding
     // from the client. When the server omitted the
     // `position_encoding` capability, the client defaulted
     // to UTF-16 during `initialize`; the report records the
@@ -2979,7 +2729,7 @@ async fn run_smoke_suite(
     )
 }
 
-/// Pass 9 — Walk every `LspSemanticOperation` variant and emit
+/// Walk every `LspSemanticOperation` variant and emit
 /// a default `LspOperationCompatibility` for any variant that
 /// was not already exercised by the request-site helpers.
 /// Existing records are preserved; the matrix step is purely
@@ -3002,7 +2752,7 @@ fn populate_operation_matrix(
     // and forgetting to extend this list will surface as a
     // missing record in the JSON report.
     //
-    // Pass 5 — The coarse `LspSemanticOperation::TypeHierarchy`
+    // The coarse `LspSemanticOperation::TypeHierarchy`
     // entry is intentionally omitted from the fallback matrix.
     // Hierarchy coverage is reported through the three
     // concrete suboperations (`typeHierarchy/prepare`,
@@ -3047,7 +2797,7 @@ fn populate_operation_matrix(
             continue;
         }
         let advertised = caps.supports(*op);
-        // Pass 8 — Use the fixture-derived requirement so the
+        // Use the fixture-derived requirement so the
         // fallback matrix cannot hide missing required coverage.
         // A fixture that opts into rename preview, code-action
         // validation, type hierarchy, or format preview must
@@ -3070,14 +2820,14 @@ fn populate_operation_matrix(
 }
 
 impl RealServerFixture {
-    /// Pass 8 — Derive a `CompatibilityRequirement` for an
+    /// Derive a `CompatibilityRequirement` for an
     /// operation based on whether the fixture opts into
     /// exercising it. Operations the fixture does not opt
     /// into fall back to `Optional` so the matrix is
     /// exhaustive without inflating required checks. Operations
     /// the fixture opts into — rename preview, code actions,
     /// type hierarchy, format preview, implementation — are
-    /// `RequiredIfAdvertised` so the closure assertions can
+    /// `RequiredIfAdvertised` so coverage assertions can
     /// detect a coverage gap (server advertises the capability
     /// but the harness never sent a request).
     pub fn requirement_for(
@@ -3194,7 +2944,7 @@ fn build_shutdown_trace(
         duration_ms: shutdown_ms,
         mode: OperationMode::Stdio,
         force_kill_requested,
-        // Pass 3 — granular protocol/runtime fields.
+        // Granular protocol/runtime fields.
         shutdown_request_sent: protocol_trace.shutdown_request_sent,
         shutdown_response_received: protocol_trace.shutdown_response_received,
         exit_notification_sent: protocol_trace.exit_notification_sent,
@@ -3244,7 +2994,7 @@ fn build_report(
     }
 }
 
-// ── Generalized Operation Checks (Pass 3) ──────────────────────────
+// ── Generalized operation checks ──────────────────────────────────
 
 /// Match a file path returned by the server against the fixture's
 /// expected file list. The comparison is suffix-based: the returned
@@ -3280,7 +3030,7 @@ fn matches_expected_file(returned: &str, expected: &Path) -> bool {
     }
 }
 
-/// Pass 8 — Compute the LSP character range of the
+/// Compute the LSP character range of the
 /// identifier at `(line, character)` by walking back to the
 /// start of the identifier and forward to its end. Returns
 /// `None` when the line is out of bounds or the position does
@@ -3324,7 +3074,7 @@ fn is_identifier_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Pass 8 — Outcome of a structural rename `WorkspaceEdit`
+/// Outcome of a structural rename `WorkspaceEdit`
 /// evaluation. The harness classifies the response into one
 /// of three states:
 /// - `Pass { matched_files, range_covers_pos }`: the edit
@@ -3345,7 +3095,7 @@ enum RenameEvaluation {
     RangeMissesIdentifier,
 }
 
-/// Pass 8 — Evaluate a `WorkspaceEdit` returned from
+/// Evaluate a `WorkspaceEdit` returned from
 /// `textDocument/rename`. Walks both `changes` and
 /// `document_changes` to find edits that match the fixture's
 /// expected file set, then verifies at least one such edit's
@@ -3462,7 +3212,7 @@ async fn run_location_check(
     checks: &mut Vec<SmokeCheck>,
     operation_records: &mut Vec<egglsp::compatibility::LspOperationCompatibility>,
 ) {
-    // Pass 1 — local closure that emits both a check and a
+    // A local callback emits both a check and a
     // corresponding operation record from an explicit
     // `OperationOutcome`. The outcome's fields are
     // authoritative — no free-form detail parsing drives
@@ -3512,7 +3262,7 @@ async fn run_location_check(
             return;
         }
     };
-    // Pass 4 — clangd's `textDocument/implementation` is
+    // clangd's `textDocument/implementation` is
     // exercised from a header file (`include/widget.hpp`) so
     // the request lands on a declaration, not a usage site. The
     // expectation's `source_file` field overrides the default
@@ -3771,7 +3521,7 @@ async fn run_type_hierarchy_check(
     checks: &mut Vec<SmokeCheck>,
     operation_records: &mut Vec<egglsp::compatibility::LspOperationCompatibility>,
 ) {
-    // Pass 1 — local closure that emits both a check and a
+    // A local callback emits both a check and a
     // corresponding operation record from an explicit
     // `OperationOutcome`. Each type-hierarchy sub-check
     // (`prepare` / `supertypes` / `subtypes`) maps to its
@@ -3783,11 +3533,11 @@ async fn run_type_hierarchy_check(
         checks.push(check);
     };
     if !supports_type_hierarchy {
-        // Pass 5 — Emit three suboperation records (not one
+        // Emit three suboperation records (not one
         // coarse `typeHierarchy` aggregate) so the unsupported
         // branch is internally consistent with the supported
         // branch. Each suboperation carries the same
-        // `unsupported` semantics so the closure assertions
+        // `unsupported` semantics so coverage assertions
         // can tell that hierarchy is genuinely unavailable
         // (rather than unexercised).
         const SUBOPERATIONS: &[&str] = &[
@@ -3894,7 +3644,7 @@ async fn run_type_hierarchy_check(
         );
         return;
     }
-    // Pass 5 — when a fixture sets `expected_prepare_name`, at
+    // When a fixture sets `expected_prepare_name`, at
     // least one returned item must have that exact name. This
     // guards against servers that return *any* hierarchy item
     // (e.g. the enclosing namespace) without honoring the
@@ -4024,7 +3774,7 @@ async fn run_type_hierarchy_check(
         let ms = start.elapsed().as_millis() as u64;
         match result {
             Ok(Ok(subs)) => {
-                // Pass 5 — when the fixture sets
+                // When the fixture sets
                 // `expected_subtype_substrings`, at least one
                 // subtype name must contain every expected
                 // substring. This guards against servers that
@@ -4145,7 +3895,7 @@ async fn run_signature_help_check(
     checks: &mut Vec<SmokeCheck>,
     operation_records: &mut Vec<egglsp::compatibility::LspOperationCompatibility>,
 ) {
-    // Pass 1 — emit operation records at request sites via
+    // Emit operation records at request sites via
     // an explicit `OperationOutcome`.
     let mut emit = |check: SmokeCheck, outcome: OperationOutcome| {
         let record = outcome.into_record();
@@ -4369,7 +4119,7 @@ async fn run_workspace_symbol_check(
     checks: &mut Vec<SmokeCheck>,
     operation_records: &mut Vec<egglsp::compatibility::LspOperationCompatibility>,
 ) {
-    // Pass 1 — emit operation records at request sites via
+    // Emit operation records at request sites via
     // an explicit `OperationOutcome`.
     let mut emit = |check: SmokeCheck, outcome: OperationOutcome| {
         let record = outcome.into_record();
@@ -4590,7 +4340,7 @@ async fn run_completion_check(
     checks: &mut Vec<SmokeCheck>,
     operation_records: &mut Vec<egglsp::compatibility::LspOperationCompatibility>,
 ) {
-    // Pass 1 — emit operation records at request sites via
+    // Emit operation records at request sites via
     // an explicit `OperationOutcome`.
     let mut emit = |check: SmokeCheck, outcome: OperationOutcome| {
         let record = outcome.into_record();
@@ -4842,7 +4592,7 @@ async fn run_semantic_tokens_check(
     checks: &mut Vec<SmokeCheck>,
     operation_records: &mut Vec<egglsp::compatibility::LspOperationCompatibility>,
 ) {
-    // Pass 1 — emit operation records at request sites via
+    // Emit operation records at request sites via
     // an explicit `OperationOutcome`.
     let mut emit = |check: SmokeCheck, outcome: OperationOutcome| {
         let record = outcome.into_record();
@@ -4895,7 +4645,7 @@ async fn run_semantic_tokens_check(
             }
             match serde_json::from_value::<egglsp::lsp_types::SemanticTokens>(value) {
                 Ok(tokens) => {
-                    // Pass 9 — Decode the raw delta-encoded
+                    // Decode the raw delta-encoded
                     // stream via the production
                     // `decode_semantic_tokens` helper. Fail the
                     // check if the decoder rejects the stream
@@ -4923,7 +4673,7 @@ async fn run_semantic_tokens_check(
                     };
                     match egglsp::decode_semantic_tokens(&tokens.data, legend) {
                         Ok(decoded) => {
-                            // Pass 9 — Validate every decoded
+                            // Validate every decoded
                             // token's (line, start, length)
                             // tuple is structurally sound: line
                             // is bounded by the file's line
@@ -4931,7 +4681,7 @@ async fn run_semantic_tokens_check(
                             // (start + length) does not run
                             // past the end of its line.
                             //
-                            // Pass 7 — Use the shared
+                            // Use the shared
                             // encoding-aware conversion helper
                             // (`egglsp::lsp_range_to_byte_offsets`)
                             // so the bounds check uses the
@@ -4954,7 +4704,7 @@ async fn run_semantic_tokens_check(
                                     (tok.line as usize) < file_line_count || file_line_count == 0;
                                 let length_in_range = if let Some(texts) = &line_texts {
                                     if let Some(line_text) = texts.get(tok.line as usize) {
-                                        // Pass 7 — Use the
+                                        // Use the
                                         // negotiated position
                                         // encoding from the
                                         // client (UTF-16 by
@@ -5026,7 +4776,7 @@ async fn run_semantic_tokens_check(
                                 );
                                 return;
                             }
-                            // Pass 9 — Verify the legend
+                            // Verify the legend
                             // matches the server's
                             // `legend.tokenTypes` /
                             // `legend.tokenModifiers` (the
@@ -5213,8 +4963,8 @@ async fn run_rename_preview_check(
     checks: &mut Vec<SmokeCheck>,
     operation_records: &mut Vec<egglsp::compatibility::LspOperationCompatibility>,
 ) {
-    // Pass 1 — emit operation records at request sites via
-    // an explicit `OperationOutcome`. The Pass 2 typed
+    // Emit operation records at request sites via
+    // an explicit `OperationOutcome`. The typed
     // `RenameExpectation` (below) drives the failure
     // semantics for null / malformed / zero-edit /
     // no-file-match / no-identifier-overlap / disk-mutation
@@ -5236,7 +4986,7 @@ async fn run_rename_preview_check(
         );
         return;
     }
-    // Pass 2 — Read the typed `RenameExpectation`. When set,
+    // Read the typed `RenameExpectation`. When set,
     // the harness fails on null / malformed / zero-edit /
     // no-file-match / no-identifier-overlap / disk-mutation.
     // When unset, the fixture deliberately chose not to
@@ -5350,11 +5100,7 @@ async fn run_rename_preview_check(
                 return;
             }
             if value.is_null() {
-                // Pass 2 — When `rename_expectation` is set with
-                // `min_edits > 0`, a null response is a hard
-                // failure. Previously the harness treated null as
-                // a passing "no edits" result, which masked
-                // misbehaving servers.
+                // A configured rename expectation with positive `min_edits` requires a non-null response.
                 if expectation.min_edits > 0 {
                     emit(
                         SmokeCheck::fail(
@@ -5400,7 +5146,7 @@ async fn run_rename_preview_check(
             }
             match serde_json::from_value::<egglsp::lsp_types::WorkspaceEdit>(value) {
                 Ok(edit) => {
-                    // Pass 2 — Compute total edit count and
+                    // Compute total edit count and
                     // require the response to satisfy
                     // `min_edits` (no silent zero-edit passes).
                     let total_edits: usize = {
@@ -5489,7 +5235,7 @@ async fn run_rename_preview_check(
                         identifier_range_at(&lines, pos.line as usize, pos.character as usize);
                     let summary =
                         evaluate_rename_workspace_edit(&edit, &expected_files, identifier_range);
-                    // Pass 2 — If the expectation requires
+                    // If the expectation requires
                     // identifier overlap, `RangeMissesIdentifier`
                     // is a failure even though file matching
                     // succeeded.
@@ -5650,7 +5396,7 @@ async fn run_format_preview_check(
     checks: &mut Vec<SmokeCheck>,
     operation_records: &mut Vec<egglsp::compatibility::LspOperationCompatibility>,
 ) {
-    // Pass 1 — emit operation records at request sites via
+    // Emit operation records at request sites via
     // an explicit `OperationOutcome`.
     let mut emit = |check: SmokeCheck, outcome: OperationOutcome| {
         let record = outcome.into_record();
@@ -5880,11 +5626,8 @@ async fn run_format_preview_check(
     }
 }
 
-/// Run a code-action summary check. The fixture does not pin a
-/// specific action title; the check passes when the server
-/// returns at least one action with an `edit` payload (raw
-/// command-only actions are skipped — command execution is
-/// disabled in Phase 4).
+/// Run a code-action summary check. It passes when the server returns an action
+/// with an `edit` payload; command-only actions are skipped, not executed.
 #[allow(clippy::too_many_arguments)]
 async fn run_code_action_check(
     client: &LspClient,
@@ -5897,7 +5640,7 @@ async fn run_code_action_check(
     checks: &mut Vec<SmokeCheck>,
     operation_records: &mut Vec<egglsp::compatibility::LspOperationCompatibility>,
 ) {
-    // Pass 1 — emit operation records at request sites via
+    // Emit operation records at request sites via
     // an explicit `OperationOutcome`.
     let mut emit = |check: SmokeCheck, outcome: OperationOutcome| {
         let record = outcome.into_record();
@@ -5917,7 +5660,7 @@ async fn run_code_action_check(
         return;
     }
     let start = std::time::Instant::now();
-    // Pass 8 — Drive the code-action request with a
+    // Drive the code-action request with a
     // deterministic range that includes the `_completionSite`
     // / `_signatureSite` declarations so the server has a real
     // opportunity to return an edit-bearing action (e.g. an
@@ -5950,7 +5693,7 @@ async fn run_code_action_check(
     let ms = start.elapsed().as_millis() as u64;
     match result {
         Ok(Ok(value)) => {
-            // Pass 8 — When the fixture opts into code-action
+            // When the fixture opts into code-action
             // validation (`code_action_min_edit_bearing` > 0),
             // a null response is a failure: the server did not
             // honor the request.
@@ -6034,7 +5777,7 @@ async fn run_code_action_check(
                             )
                         })
                         .count();
-                    // Pass 8 — When the fixture opts into
+                    // When the fixture opts into
                     // code-action validation, an empty list is
                     // a failure. 0 edit-bearing actions is a
                     // failure. Command-only results are
@@ -6221,11 +5964,8 @@ async fn run_code_action_check(
     }
 }
 
-/// Pass 3 — Run the suite of generalized operation checks driven
-/// by the fixture's `expected_capabilities` and per-operation
-/// target / expectation fields. Each sub-check is independent
-/// and short-circuits independently so a single failure does
-/// not mask other findings.
+/// Run the fixture's independent operation checks; one failure does not mask
+/// other findings.
 #[allow(clippy::too_many_arguments)]
 async fn run_generalized_operation_checks(
     client: &LspClient,
@@ -6259,13 +5999,8 @@ async fn run_generalized_operation_checks(
 
     // Implementation
     if fixture.expected_capabilities.implementation {
-        // Pass 1 — Prefer explicit per-fixture expectations.
-        // The harness never silently falls back to
-        // `primary_source`; fixtures that opt into the
-        // implementation check declare the file(s) a semantically
-        // correct response may mention. clangd's override
-        // declaration in `include/widget.hpp` and the
-        // definition in `src/widget.cpp` are both acceptable.
+        // Require explicit expected files; never fall back to `primary_source`.
+        // clangd may return either the header declaration or the `.cpp` definition.
         if !fixture.implementation_expectations.is_empty() {
             for expectation in &fixture.implementation_expectations {
                 let target = LocationExpectation {
@@ -6494,8 +6229,8 @@ fn format_check_line(check: &LspCompatibilityCheck) -> String {
 }
 
 /// Format a compact one-line summary of an operation record for
-/// the assertion message. Pass 4 — operation records are the
-/// authoritative input to closure assertions, so the failure
+/// the assertion message. Operation records are the
+/// authoritative input to requirement assertions, so the failure
 /// summary must include their granular protocol/parse/semantic
 /// flags.
 fn format_operation_line(record: &egglsp::compatibility::LspOperationCompatibility) -> String {
@@ -6511,14 +6246,14 @@ fn format_operation_line(record: &egglsp::compatibility::LspOperationCompatibili
     )
 }
 
-/// Assert that the closure criteria for the report's
+/// Assert that the operation requirements for the report's
 /// `operation_support` records are satisfied.
 ///
-/// Pass 4 — the assertion is now driven entirely by the typed
+/// The assertion uses typed
 /// `LspOperationCompatibility` records. Each record's
 /// `requirement` field is consulted independently of any
 /// `LspCompatibilityCheck` (which is preserved only for human
-/// diagnostics). The closure rules:
+/// diagnostics). The requirement rules:
 ///
 /// - `Required`:
 ///   `exercised && request_succeeded && semantic_assertion_passed`
@@ -6544,7 +6279,7 @@ fn assert_required_checks(report: &LspCompatibilityReport) {
 
     // Well-formedness: the suite must record `initialize` and
     // `shutdown` checks. The check names are diagnostic only;
-    // the closure itself is driven by `operation_support`.
+    // `operation_support` drives the assertion outcome.
     let has_init = report.checks.iter().any(|c| c.name == "initialize");
     if !has_init {
         failures.push("missing required 'initialize' check".to_string());
@@ -6556,7 +6291,7 @@ fn assert_required_checks(report: &LspCompatibilityReport) {
 
     for record in &report.operation_support {
         // Each record's outcome fields are authoritative;
-        // closure walks the record directly. No check-name
+        // the assertion reads the record directly. No check-name
         // string parsing is consulted.
         let protocol_ok = record.request_succeeded;
         let parsed_ok = record.response_parsed;
@@ -6592,9 +6327,7 @@ fn assert_required_checks(report: &LspCompatibilityReport) {
                 }
             }
             egglsp::compatibility::CompatibilityRequirement::RequiredIfAdvertised => {
-                // Unadvertised + unexercised is fine (the
-                // server does not support the operation; no
-                // regression to flag).
+                // An unadvertised, unexercised operation is an allowed skip.
                 let unadvertised_skip = !advertised && !exercised;
                 if !advertised {
                     // Allow the unadvertised case unless the
@@ -7746,21 +7479,11 @@ fn write_report(report: &LspCompatibilityReport, server_label: &str) {
         );
     }
     eprintln!("Compatibility report for {server_label}: {json}");
-    // Pass 9 — Update the matrix manifest with this server's
-    // entry. The manifest is read by downstream consumers
-    // (CI dashboards, regression triage) to locate the
-    // artifact for a specific run without scanning the
-    // entire artifact directory. If the manifest write
-    // fails (e.g. filesystem permission), we log and
-    // continue: the per-server report is still written.
+    // Update the per-server manifest for CI consumers; a failed manifest write does not discard the report.
     update_matrix_manifest(report, server_label, &filename);
 }
 
-/// Pass 9 — Write a per-server manifest at
-/// `target/lsp-compatibility/<server_label>/server-manifest.json`.
-/// Each server writes to its own subdirectory so the CI
-/// artifact merger produces five distinct manifest files
-/// rather than overwriting one shared file.
+/// Write the per-server manifest under `target/lsp-compatibility/<server_label>/` for CI artifact merging.
 fn update_matrix_manifest(
     report: &LspCompatibilityReport,
     server_label: &str,
@@ -8183,13 +7906,8 @@ async fn missing_diagnostics_readiness_times_out() {
     let _ = client.shutdown().await;
 }
 
-// ── Pass 3 — Generalized fixture unit tests ────────────────────────
-//
-// These tests are deterministic, do not require any real LSP
-// server, and lock down the typed fixture contract introduced in
-// Pass 3 (generalized harness). They guard against regressions
-// in the new struct shapes and the default values that the
-// existing Tier 1 fixtures rely on.
+// ── Generalized fixture unit tests ────────────────────────────────
+// Deterministic fixture-contract tests; no LSP server is required.
 
 #[test]
 fn location_expectation_serializes() {
@@ -8320,11 +8038,11 @@ fn matches_expected_file_canonicalizes_symlinked_absolute_paths() {
 
 #[test]
 fn implementation_expectation_serializes() {
-    // Pass 1 — `ImplementationExpectation` is the typed contract
-    // fixtures use to assert that a returned implementation
-    // location mentions at least one of the explicitly listed
-    // files. Locking down Clone + Default catches regressions
-    // in the struct shape that would break the clangd fixture.
+    // `ImplementationExpectation` defines the typed contract
+    // fixtures use to check returned implementation locations.
+    // A valid location must match one of the explicitly listed
+    // files. `Clone` and `Default` preserve the fixture shape
+    // used by the clangd fixture.
     let expectation = ImplementationExpectation {
         source_file: PathBuf::from("include/widget.hpp"),
         position: Position::new(3, 16),
@@ -8355,13 +8073,10 @@ fn implementation_expectation_default_is_sane() {
     assert!(expectation.expected_label_substrings.is_empty());
 }
 
-// ── Pass 2 — Rename expectation tests ──────────────────────────────
+// ── Rename expectation tests ─────────────────────────────────────
 //
-// These tests lock down the typed `RenameExpectation` semantics
-// introduced in Pass 2. They do not exercise the live harness
-// (rename requests require a real LSP server), so they cover the
-// pure-data contract: the expectation is present, has the right
-// fields, and round-trips through Clone / Default as documented.
+// These deterministic tests cover `RenameExpectation` fields and `Clone` / `Default`.
+// Live rename requests require a real LSP server.
 
 #[test]
 fn rename_expectation_default_is_sane() {
@@ -8399,7 +8114,7 @@ fn rename_expectation_serializes() {
 #[test]
 fn typescript_fixture_has_typed_rename_expectation() {
     // The typescript fixture is the only fixture in the
-    // pinned matrix that exercises rename. Pass 2 requires
+    // pinned matrix that exercises rename. The contract requires
     // its expectation to be present, anchored on the
     // cross-file `add` import (line 0, char 9), and to
     // require edits in both `main.ts` and `helper.ts`.
@@ -8439,11 +8154,7 @@ fn non_rename_fixtures_have_no_typed_rename_expectation() {
 
 #[test]
 fn rename_unconfigured_fixture_is_skipped_not_passing() {
-    // The harness routes a fixture with `rename_expectation:
-    // None` through the `Skipped` branch (not `Passing`).
-    // Lock down the OperationOutcome so a regression to a
-    // "Passing" outcome cannot masquerade as a successful
-    // rename check.
+    // A fixture without a rename expectation is skipped, not marked as passing.
     let outcome = OperationOutcome::skipped("rename", false, CompatibilityRequirement::Optional);
     assert!(!outcome.exercised);
     assert!(!outcome.request_succeeded);
@@ -8451,7 +8162,7 @@ fn rename_unconfigured_fixture_is_skipped_not_passing() {
     assert!(!outcome.semantic_assertion_passed);
 }
 
-// ── Pass 3 — Shutdown trace tests ──────────────────────────────────
+// ── Shutdown trace tests ─────────────────────────────────────────
 //
 // These tests lock down the per-step protocol/runtime
 // evidence fields on `LspShutdownTrace`. The harness's
@@ -8743,14 +8454,14 @@ fn shutdown_trace_records_reap_failure() {
     assert_eq!(trace.signal, None);
 }
 
-// ── Pass 4 — Operation-record-driven closure tests ────────────────
+// ── Operation-record assertion tests ───────────────────────────────
 //
 // These tests build synthetic `LspCompatibilityReport` instances
 // with explicit `operation_support` records and confirm that
 // `assert_required_checks` walks the records directly without
-// parsing check names. The `closure_assert` helper captures
-// the panic message so the test can assert on the failure
-// content (closure failures bubble up as `panic!`).
+// parsing check names. A helper captures the panic message so
+// the test can assert on the failure content (assertion failures
+// bubble up as `panic!`).
 
 /// Build a synthetic report with a single
 /// `LspOperationCompatibility` record (plus the
@@ -8896,8 +8607,8 @@ fn unadvertised_required_if_advertised_passes() {
 fn known_limit_preserves_protocol_success() {
     // A `KnownLimitation` record with exercised=true and
     // request_succeeded=true but semantic_assertion_passed=false
-    // must NOT fail the suite — the plan calls for the closure
-    // to preserve the exact protocol/parse/semantic fields.
+    // must NOT fail the suite; the typed record preserves the exact
+    // protocol, parse, and semantic fields.
     let report = report_with_record(make_record(
         "shutdown",
         CompatibilityRequirement::KnownLimitation,
@@ -8919,7 +8630,7 @@ fn known_limit_preserves_protocol_success() {
 fn known_limit_preserves_failure_without_false_pass() {
     // A `KnownLimitation` record that was NOT exercised is a
     // coverage gap: the documented limitation was not actually
-    // verified. Closure must fail so the suite cannot mask a
+    // verified. The assertion must fail so the suite cannot mask a
     // missing test.
     let report = report_with_record(make_record(
         "shutdown",
@@ -8956,17 +8667,8 @@ fn optional_record_does_not_fail_closure() {
 
 #[test]
 fn duplicate_operation_keys_are_aggregated() {
-    // Pass 4 — duplicate-record policy. The harness currently
-    // appends one record per operation at the request site;
-    // the matrix pass is purely additive. Build a report with
-    // two records for the same operation key and verify the
-    // closure logic does not double-count or fail spuriously.
-    //
-    // The current closure walks every record independently,
-    // so a duplicated "Required" record that has both
-    // passing AND failing halves would fail (the failing one
-    // is the binding constraint). The fixture below has
-    // identical passing records — closure must pass.
+    // Build duplicate records to verify each is evaluated independently; a failing
+    // required record remains binding; identical passing records must pass the assertion.
     let report = LspCompatibilityReport {
         server_id: "stub".to_string(),
         server_version: Some("test".to_string()),
@@ -9027,11 +8729,7 @@ fn duplicate_operation_keys_are_aggregated() {
 
 #[test]
 fn check_name_formatting_does_not_affect_closure() {
-    // Pass 4 — closure is driven by typed records, not by
-    // check-name string formatting. A report with the
-    // `checks` vector decorated with arbitrary suffix text
-    // (e.g. `(3 item(s))`) but with the correct
-    // `operation_support` record must pass.
+    // Check-name formatting does not affect evaluation when the typed operation record passes.
     let mut report = report_with_record(make_record(
         "typeHierarchy/prepare",
         CompatibilityRequirement::RequiredIfAdvertised,
@@ -9058,17 +8756,7 @@ fn check_name_formatting_does_not_affect_closure() {
 
 #[test]
 fn check_name_advertised_is_removed() {
-    // Pass 4 — the string-inference helper is gone. The harness no
-    // longer maps check names back to capabilities; the typed
-    // `LspOperationCompatibility` record carries the `advertised` field
-    // directly.
-    //
-    // This is the falsifiable form of that contract. Two evaluations of
-    // the *same* check carry the *same* name, and their outcomes differ
-    // only because of the typed `advertised` flag — so the name cannot be
-    // what decided the outcome. If a name-based inference is ever
-    // reintroduced, the names stop matching or the statuses stop
-    // differing, and this test fails.
+    // The typed `advertised` field controls capability evaluation, not check-name parsing.
     let location = lsp_types::Location {
         uri: lsp_types::Uri::from_str("file:///tmp/advertised-contract.rs").expect("valid uri"),
         range: lsp_types::Range {

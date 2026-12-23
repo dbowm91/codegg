@@ -435,11 +435,7 @@ impl ChatDialog {
         }
     }
 
-    /// The verb row for the frame's bottom edge.
-    ///
-    /// It used to be a body row under the composer. The row is chrome, not
-    /// content — the frame paints it on the border now, and the composer keeps
-    /// the rows it used to share with it.
+    /// The frame carries the verb row on its bottom edge, outside the composer.
     fn hint(&self, budget: usize) -> String {
         match self.mode {
             ChatMode::Normal => {
@@ -452,13 +448,7 @@ impl ChatDialog {
         }
     }
 
-    /// Inverse-video mode badge.
-    ///
-    /// This dialog used to render *zero* composer rows in Normal mode, so a
-    /// user typing into what looked like an empty input box saw nothing
-    /// happen and no indication that the key they needed was `i`. The badge
-    /// is drawn in both modes for the same reason the panel's is: the mode
-    /// must be observable before the user types, not after.
+    /// Show the composer mode before input so Normal mode remains discoverable.
     fn mode_badge(&self, theme: &Arc<Theme>) -> Span<'static> {
         let (label, colour) = match self.mode {
             ChatMode::Compose | ChatMode::Edit => ("INS", theme.primary),
@@ -477,14 +467,9 @@ impl ChatDialog {
     fn composer_line(&self, theme: &Arc<Theme>) -> Line<'static> {
         let badge = self.mode_badge(theme);
         let label = self.seed().label();
-        // The placeholder is a *fallback*, not the buffer. It used to be
-        // assigned into `text` and then dropped on the floor: the empty case
-        // rendered a bare caret and the non-empty case rendered only the
-        // slice after the caret. That is why typing appeared to do nothing —
-        // every character before the cursor was never drawn.
+        // The placeholder is display-only; buffer text is split around the caret.
         let placeholder_text = match self.mode {
-            // Spelling out the mode's entry key is what turns "typing did
-            // nothing" into a discoverable interaction.
+            // Name the entry key so Normal mode is discoverable.
             ChatMode::Normal => "press i to type",
             ChatMode::Edit => "unchanged",
             _ => "message…",
@@ -1028,8 +1013,7 @@ mod tests {
         let lines = d.body_lines(20, 40, &theme);
         let rendered: Vec<&Line> = lines.iter().collect();
         assert!(!rendered.is_empty());
-        // The regression guard: the selected row used to be painted
-        // `fg(theme.selection)`, a background colour used as a foreground.
+        // Selected rows use the readable foreground over the selection background.
         let selected_style = lines
             .iter()
             .flat_map(|line| line.spans.iter())

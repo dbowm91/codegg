@@ -34,11 +34,9 @@ pub struct HelpPanel {
     dialog: HelpDialog,
     /// The vim setting the current rows were built for.
     ///
-    /// Re-derived on every activate and render so a config reload changes
-    /// what the panel lists, instead of leaving it describing a mode that is
-    /// no longer on. A mismatch rebuilds the row set; the query is dropped
-    /// with it, which is the honest trade — a stale filter over a rebuilt
-    /// list would silently describe a different set than the rows shown.
+    /// Re-derived on every activate and render so a config reload updates the
+    /// listed mode. A mismatch rebuilds the row set and drops the query, which
+    /// prevents a filter from describing a different set than the displayed rows.
     vim_mode: bool,
 }
 

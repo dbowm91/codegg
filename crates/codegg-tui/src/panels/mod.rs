@@ -1,45 +1,24 @@
 //! Pluggable side-panel host.
 //!
-//! This module introduces the pieces that make the region a *host*:
+//! A region is a host when it owns:
+//! * [`SidePanelId`] — the closed set of panels a host can show; adding one is
+//!   an enum variant plus a [`SidePanel`] impl, with no per-panel render `if`.
+//! * [`PanelSlot`] — one dockable edge per [`PanelPlacement`], remembering what
+//!   it showed before its current occupant.
+//! * [`SidePanelHost`] — each panel's docked edge, the edge keyboard gestures
+//!   act on, and focus. The manager box (`Shift+S`) chooses which panel loads.
 //!
-//! * [`SidePanelId`] — the closed set of panels a host can show. Adding a
-//!   panel is one enum variant plus one [`SidePanel`] impl; there is no
-//!   per-panel `if` left in the render path.
-//! * [`PanelSlot`] — one dockable edge of the frame. There is a slot per
-//!   [`PanelPlacement`], so more than one edge can be showing a panel at
-//!   once, and each remembers what it was showing before its current
-//!   occupant arrived.
-//! * [`SidePanelHost`] — which edge each panel is docked to, which edge the
-//!   keyboard gestures act on, and whether that edge holds focus. Which
-//!   panel is loaded is chosen by the manager box (`Shift+S`), which is a
-//!   *dialog* rather than an overlay drawn inside the column — a box can
-//!   show what it is about to change, which a 30-column overlay never could.
-//!
-//! Panel *state* is keyed by [`SidePanelId`], not by edge: one `ChatPanel`,
-//! one `SessionPanel`. A slot only records which edge is showing which id.
-//! That is what lets [`SidePanelHost::dock`] move a panel between edges
-//! without losing its cursor, filter or scroll offset — and why a panel is
+//! Panel state is keyed by [`SidePanelId`], not by edge, so [`SidePanelHost::dock`]
+//! moves a panel without losing cursor, filter or scroll offset, and a panel is
 //! never loaded on two edges at once.
 //!
 //! ## Key ownership
 //!
-//! A focused panel owns *navigation*: arrows, `j`/`k`, paging, channel
-//! switching and the panel's own verbs. It consumes every one of those, so a
-//! stray `j` can never be read as a keystroke somewhere else.
-//!
-//! A focused panel does **not** own text. The chat panel is a viewer — it
-//! renders messages and has no composer of its own — so a printable key and
-//! `Enter` return [`PanelKey::PassThrough`] and land in the bottom composer.
-//! That is safe now in a way it was not when this module was written: the
-//! composer is the only input surface and it renders an explicit
-//! `[BUILD]`/`[CHAT]` target badge, so what happens to the key is decided by
-//! a value the user can see before they type, not by which widget happened to
-//! be focused. The old rule ("a leak would submit an agent turn") is now a
-//! rule about *displayed state* instead of a rule about swallowing keys.
-//!
-//! `PassThrough` is only legal for a panel that holds no draft of its own. A
-//! panel with a text buffer must consume everything, or falling text would be
-//! edited in one buffer while rendered in another.
+//! A focused panel owns navigation and consumes it. It does not own text: the
+//! chat panel is a viewer, so printable keys and `Enter` return
+//! [`PanelKey::PassThrough`] to the composer, whose visible `[BUILD]`/`[CHAT]`
+//! badge shows the destination. `PassThrough` is only legal for a panel with no
+//! draft; a panel with a text buffer must consume every key.
 
 pub mod chat;
 pub mod chrome;
@@ -64,20 +43,11 @@ use crate::input::{InputAction, InputMode};
 use crate::theme::Theme;
 
 /// Paint `widget` into `buf` at `area`, bridging `Component::render`'s
-/// `&mut Frame` to the host's `&mut Buffer`.
+/// `&mut Frame` to the host's `&mut Buffer` via an in-memory backend.
 ///
-/// ratatui's `Frame` has no public constructor, so the widget is rendered into
-/// an in-memory backend sized to the column and the result is copied out.
-///
-/// ## The host owns the chrome
-///
-/// The edge painted here is the panel's identity: the name, and the `●` that
-/// marks which panel has the keyboard. It comes from [`chrome::PanelChrome`],
-/// so a hosted panel indicates focus exactly as a bespoke one does — the title
-/// string a caller passes no longer carries the focus decision. A widget that
-/// then painted its own border over the same rect did not layer, it
-/// overwrote — the title and the focus dot included. Hence
-/// [`Component::render_in_panel`].
+/// The host owns the chrome: edge, title and focus dot come from
+/// [`chrome::PanelChrome`], and [`Component::render_in_panel`] keeps a widget
+/// from painting over them.
 pub fn render_hosted(
     widget: &mut dyn crate::components::component::Component,
     buf: &mut Buffer,
@@ -92,28 +62,21 @@ pub fn render_hosted(
     if area.width == 0 || area.height == 0 {
         return;
     }
-    // Rebuilt each frame: a cached terminal would let ratatui's diffing keep
-    // cells a shrunken widget no longer paints. `TestBackend` cannot fail.
+    // Rebuild each frame so diffing cannot keep cells a shrunken widget stopped painting.
     let Some(mut terminal) = Terminal::new(TestBackend::new(area.width, area.height)).ok() else {
         return;
     };
-    // Backdrop first: modal widgets paint text, not backgrounds — as modals
-    // they relied on the dimmed overlay behind them. Untouched scratch cells
-    // would otherwise copy out as terminal-default (transparent) cells over
-    // the cleared column, which reads as missing styling.
+    // Fill the backdrop first: modal widgets paint text only and need non-transparent scratch cells.
     for cell in terminal.current_buffer_mut().content.iter_mut() {
         cell.set_bg(theme.background);
     }
     let _ = terminal.draw(|frame| {
         chrome::PanelChrome::new(label, focused, theme).draw(frame.area(), frame.buffer_mut());
-        // The widget keeps the whole column, not the inset area: its own
-        // `render_in_panel` is what positions the body inside the host's
-        // edge, and handing it the inset would inset it twice.
+        // The widget gets the whole column; render_in_panel positions the body inside the host edge.
         widget.render_in_panel(frame, frame.area(), theme);
     });
 
-    // Copy the origin-based scratch into `buf` at `area`: intersecting with
-    // `buf.area` painted the panel over the top-left corner.
+    // Copy the origin-based scratch into buf at area, never intersecting with buf.area.
     let scratch = terminal.backend().buffer();
     for y in 0..area.height {
         for x in 0..area.width {
@@ -129,23 +92,15 @@ pub fn render_hosted(
     }
 }
 
-/// Composer badge for the main agent buffer, shown when no panel owns the
-/// keyboard.
-///
-/// A side panel is a *destination* the user can move into and out of; the main
-/// transcript is one too, and it is the one they are in most of the time. It
-/// gets a name for the same reason the panels do — the composer's badge has to
-/// name every surface it can target, or it names none of them.
+/// Composer badge for the main agent buffer when no panel owns the keyboard.
+/// The badge names every surface the composer can target.
 pub const MAIN_BUFFER_TITLE: &str = "LLM";
 
 /// A direction the user can move in.
 ///
-/// The four directions are **one gesture family with two meanings**, resolved
-/// in a single place ([`crate::commands::panels::move_directionally`]):
-/// a dockable box is open, so the direction moves that box into the panel;
-/// otherwise the direction selects a pane. A box and its panel therefore
-/// cannot disagree about what `L` means, which is the whole point of having
-/// one seam instead of a per-surface rule.
+/// The four directions are one gesture family with two meanings, resolved in
+/// [`crate::commands::panels::move_directionally`]: move an open box into the
+/// panel, or select a pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelDirection {
     Left,
@@ -155,11 +110,8 @@ pub enum PanelDirection {
 }
 
 impl PanelDirection {
-    /// The vim letter that spells this gesture, e.g. `H` for left.
-    ///
-    /// Used in the messages that *explain* a direction — a refusal that names
-    /// "left" when every other key in the UI names `Shift+H` teaches the user
-    /// one vocabulary and then switches to another mid-error.
+    /// The vim letter that spells this gesture, e.g. `H` for left, used in
+    /// messages so refusal wording matches key hints.
     pub fn gesture(self) -> &'static str {
         match self {
             Self::Left => "H",
@@ -169,12 +121,8 @@ impl PanelDirection {
         }
     }
 
-    /// How this direction is spelled in a key hint: `Shift+→/Shift+L`.
-    ///
-    /// Both accepted forms, because the arrow is the one every terminal
-    /// reports with the modifier set, while the letter is what a vim hand
-    /// reaches for. The letter is taken from [`gesture`](Self::gesture) so this
-    /// cannot drift from the dispatcher that parses it.
+    /// How this direction is spelled in a key hint (`Shift+→/Shift+L`),
+    /// deriving the letter from [`gesture`](Self::gesture).
     pub fn gesture_key(self) -> String {
         let arrow = match self {
             Self::Left => "←",
@@ -185,7 +133,7 @@ impl PanelDirection {
         format!("Shift+{arrow}/Shift+{}", self.gesture())
     }
 
-    /// Prose for the same explanations ("no panel on the left yet").
+    /// Prose for explanations ("no panel on the left yet").
     pub fn label(self) -> &'static str {
         match self {
             Self::Left => "left",
@@ -207,27 +155,16 @@ pub enum PanelClass {
 
 /// Which edge of the frame the panel host is painted into.
 ///
-/// Groundwork for more than one panel. The directionals already address panes
-/// *by direction* — `Shift+H` means "the pane on my left" — so what was
-/// missing was a way to say **which** pane the one existing host is currently
-/// living in. Without that, every gesture silently assumed "right".
-///
-/// `Right` is the default and reproduces the layout that shipped first, so a
-/// user who configures nothing sees no change at all.
-///
-/// The three placements are the ones the frame can honestly host today: a
-/// left column, a right column, and a full-width row beneath the main input
-/// box.
+/// The three edges the frame can host: a left column, a right column (the
+/// default), and a full-width row beneath the main input box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PanelPlacement {
-    /// The shipped default: a column beside the main buffer, on the right.
+    /// Default: a column beside the main buffer on the right.
     #[default]
     Right,
-    /// A column on the other side, so `Shift+H` is the gesture that enters
-    /// the panel and `Shift+L` returns to the buffer.
+    /// Left column; `Shift+H` enters and `Shift+L` returns.
     Left,
-    /// A full-width row under the main input box, so `Shift+J` enters it and
-    /// `Shift+K` returns to the buffer.
+    /// Full-width row under the input; `Shift+J` enters and `Shift+K` returns.
     Bottom,
 }
 
@@ -244,8 +181,7 @@ impl PanelPlacement {
         }
     }
 
-    /// The persisted spelling. Same rule as [`SidePanelId::config_key`]: user
-    /// data, so it is written down rather than derived from a label.
+    /// Persisted spelling; user data, written down rather than derived from a label.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Right => "right",
@@ -254,12 +190,8 @@ impl PanelPlacement {
         }
     }
 
-    /// Read a persisted placement, tolerating the word users reach for.
-    ///
-    /// Returns `None` for an unknown value so the caller falls back to the
-    /// default rather than starting with no panel at all — a hand-edited
-    /// typo in a preference is not worth refusing to boot over, matching how
-    /// a bad panel hotkey drops one slot.
+    /// Read a persisted placement, tolerating the word users reach for;
+    /// unknown values return `None` so callers fall back to the default.
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "right" => Some(Self::Right),
@@ -270,10 +202,6 @@ impl PanelPlacement {
     }
 
     /// Position in [`Self::ALL`], which is also the slot-table index.
-    ///
-    /// Derived rather than hand-written so a variant added to `ALL` without
-    /// an index arm fails to compile instead of silently aliasing another
-    /// slot's state.
     pub fn index(self) -> usize {
         match self {
             Self::Right => 0,
@@ -293,16 +221,10 @@ impl PanelPlacement {
         Self::ALL[(index + 1) % Self::ALL.len()]
     }
 
-    /// The edge a directional gesture names, or `None` when it names none.
+    /// The edge a directional gesture names, or `None`.
     ///
-    /// The gesture is literal — `Shift+H` means the left column — rather than
-    /// being reinterpreted through some selected edge's axis. That is the same
-    /// rule every surface uses, so a box, the manager and the main buffer
-    /// cannot disagree about what `H` means.
-    ///
-    /// `Up` names no edge. There is no top, and inventing one would let
-    /// `Shift+K` silently mean "stay here" in one surface and "go somewhere
-    /// else" in another.
+    /// Gestures are literal (`Shift+H` is the left column), so every surface
+    /// agrees; `Up` names no edge because there is no top.
     pub fn named_by(direction: PanelDirection) -> Option<Self> {
         match direction {
             PanelDirection::Left => Some(Self::Left),
@@ -321,10 +243,8 @@ impl PanelPlacement {
         }
     }
 
-    /// The gesture that moves the keyboard **back** to the main buffer.
-    ///
-    /// Exactly [`toward`](Self::toward) inverted, so the pair can never
-    /// disagree about which key is the way out of a pane.
+    /// The gesture that moves the keyboard back to the main buffer, exactly
+    /// inverting [`toward`](Self::toward).
     pub fn away(self) -> PanelDirection {
         match self {
             Self::Right => PanelDirection::Left,
@@ -333,49 +253,31 @@ impl PanelPlacement {
         }
     }
 
-    /// How far `direction` walks the loaded panel types, or `None` when the
-    /// direction runs *along* the placement axis.
-    ///
-    /// This is the whole reason placement and direction cannot be two
-    /// independent lists: in a right-hand column `↑`/`↓` walk the panel list
-    /// because `←`/`→` already have a job, and under a bottom row that swaps
-    /// over. Deriving the answer from the placement keeps each direction doing
-    /// the one thing that still changes something.
+    /// How far `direction` walks the loaded panel types, or `None` along the
+    /// placement axis; in a right column ↑/↓ walk panels, and a bottom row swaps.
     pub fn cycle_step(self, direction: PanelDirection) -> Option<i8> {
         match (self, direction) {
             (Self::Right | Self::Left, PanelDirection::Up) => Some(-1),
             (Self::Right | Self::Left, PanelDirection::Down) => Some(1),
             (Self::Bottom, PanelDirection::Left) => Some(-1),
             (Self::Bottom, PanelDirection::Right) => Some(1),
-            // Along the axis: the gesture means "enter the panel" or "return
-            // to the buffer", and `move_directionally` has already answered it.
+            // Along the axis: move_directionally has already answered this.
             _ => None,
         }
     }
 
-    /// Whether the panel is a column beside the buffer rather than a row
-    /// beneath it. The render path needs this to know which axis to split.
+    /// Whether the panel is a column beside the buffer rather than a row beneath it.
     pub fn is_column(self) -> bool {
         !matches!(self, Self::Bottom)
     }
 }
 
-/// Resolve a `Shift`-qualified directional gesture: `←/→/↑/↓`, or the vim
-/// `H`/`J`/`K`/`L` twins.
+/// Resolve a `Shift`-qualified directional gesture: arrows or vim H/J/K/L.
 ///
-/// One matcher, shared by every surface. A modal short-circuits key routing
-/// before the binding map is consulted, so a box has to recognise the gesture
-/// in its own key handler; the main buffer reaches the same actions *through*
-/// that handler's `InputAction`. Sharing the matcher is what makes the box and
-/// its panel one surface instead of two implementations that happen to agree
-/// today.
-///
-/// Returns `None` for everything else, deliberately including bare arrows and
-/// bare lowercase letters: those are within-surface navigation verbs and must
-/// keep meaning that.
+/// Shared by every surface. Returns `None` for everything else, including bare
+/// arrows and lowercase letters, which are within-surface vim verbs.
 pub fn direction_of(key: KeyEvent) -> Option<PanelDirection> {
-    // A chord is a different gesture. `Ctrl+L` selects a model; letting it
-    // also move a pane would make one keystroke do two unrelated things.
+    // A chord is a different gesture; Ctrl+L selects a model.
     if key
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
@@ -389,9 +291,7 @@ pub fn direction_of(key: KeyEvent) -> Option<PanelDirection> {
         KeyCode::Right if shifted => Some(PanelDirection::Right),
         KeyCode::Up if shifted => Some(PanelDirection::Up),
         KeyCode::Down if shifted => Some(PanelDirection::Down),
-        // Uppercase only: a terminal may report `Shift+L` as `Char('L')`
-        // with or without SHIFT, but `Char('l')` is a bare `l` — a
-        // within-surface vim verb, never the directional gesture.
+        // Uppercase only: Char('l') is a within-surface vim verb, never a directional gesture.
         KeyCode::Char('H') => Some(PanelDirection::Left),
         KeyCode::Char('J') => Some(PanelDirection::Down),
         KeyCode::Char('K') => Some(PanelDirection::Up),
@@ -400,24 +300,10 @@ pub fn direction_of(key: KeyEvent) -> Option<PanelDirection> {
     }
 }
 
-/// Two disjoint mutable borrows into a slot table, by placement.
+/// Two disjoint mutable borrows into a slot table, sorted by placement.
 ///
-/// Written out rather than open-coded at each call site because getting the
-/// index order backwards silently addresses the wrong slot — the move would
-/// still typecheck and still swap *something*, which is exactly the kind of
-/// bug that reads as "the gesture is just weird". Ordering the two first and
-/// splitting only once removes the case where the branches disagree.
-/// Two slots borrowed at once, named by their place in the slot table.
-///
-/// The fields are named rather than positional because the helper sorts its
-/// arguments, so a tuple's meaning depends on the two indices rather than on
-/// the call. One caller destructured the tuple as `(from, to)` and was right
-/// only while the destination's index was the higher of the two: a move to an
-/// edge **earlier** in the table (`Left`→`Right`, `Bottom`→`Right`,
-/// `Bottom`→`Left`) read the destination as the origin, moved the
-/// destination's panel into the origin, and then selected an edge that never
-/// received the panel. Naming the fields makes that unreadable rather than
-/// wrong.
+/// Fields are named because the helper sorts by index, so positional order
+/// would silently address the wrong slot when moving to an earlier edge.
 struct SlotPair<'a> {
     /// The slot at the lower table index.
     low: &'a mut PanelSlot,
@@ -439,27 +325,19 @@ fn two_slots_mut(slots: &mut [PanelSlot], a: PanelPlacement, b: PanelPlacement) 
     }
 }
 
-/// One swappable side panel.
-/// Adding a panel is an enum variant in [`SidePanelId`], an entry in
-/// [`SidePanelId::ALL`], and one impl of this trait. Nothing else in the
-/// render or key path needs to know it exists.
+/// One swappable side panel. Adding one requires an enum variant, an
+/// [`SidePanelId::ALL`] entry, and this impl.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SidePanelId {
-    /// Session projection: goal, plan, todos, file changes, tool programs,
-    /// agent runs, convergences. Delegates to [`SidebarWidget`], which owns
-    /// its own logical-row focus model.
+    /// Session projection; delegates to [`SidebarWidget`].
     Session,
-    /// Project chat: browse, compose, edit, reply, redact, mark-read, page,
-    /// and switch channels without leaving the side column.
+    /// Project chat: browse, compose, edit, reply, redact, mark-read and switch channels.
     Chat,
-    /// The interactive terminal, driven from the side column with the same
-    /// Viewing/Focused split the box uses.
+    /// Interactive terminal with the same Viewing/Focused split as the box.
     Terminal,
-    /// The project catalog, so a project can be switched without
-    /// leaving the session or opening the whole Workspace view.
+    /// Project catalog for switching projects without leaving the session.
     Workspace,
-    /// The keybinding reference. Hosts the same [`HelpDialog`] the box does,
-    /// so a filter typed here behaves identically to one typed there.
+    /// Keybinding reference hosting the same [`HelpDialog`] as the box.
     Help,
     /// `/tree` — workspace file tree.
     Tree,
@@ -526,19 +404,11 @@ pub enum SidePanelId {
 }
 
 impl SidePanelId {
-    /// Every registered panel, in manager order.
+    /// Every registered panel, in manager order; load-bearing for
+    /// [`index`](Self::index) and the manager dialog.
     ///
-    /// Order is *load-bearing* in two places and neither may drift:
-    /// [`index`](Self::index) is derived from this list (so `↑`/`↓` walking
-    /// and the manager's cursor agree), and `PanelManagerDialog` renders this
-    /// list directly — there is no second registry to keep in sync.
-    ///
-    /// The bespoke panels lead, then every box that can dock into the
-    /// column. Bespoke means "owns its own implementation" — see
-    /// [`is_bespoke`](Self::is_bespoke), which is what `SidePanelHost` filters
-    /// on. **A panel appears here only if selecting it does something**:
-    /// either the box that fills it exists, or selecting it states the reason
-    /// it cannot act.
+    /// Bespoke panels lead, then hosted box panels. A panel appears only if
+    /// selecting it does something.
     pub const ALL: &'static [SidePanelId] = &[
         SidePanelId::Session,
         SidePanelId::Chat,
@@ -620,12 +490,8 @@ impl SidePanelId {
         }
     }
 
-    /// The composer's destination badge for this panel, e.g. `[CHAT]`.
-    ///
-    /// Distinct from [`label`](Self::label): that one is prose for the title
-    /// bar, this one is the uppercase token the bottom input uses to answer
-    /// "what does Enter send this to?". Every panel needs one — a destination
-    /// the user cannot name is a destination they cannot trust.
+    /// The composer's destination badge for this panel, e.g. `[CHAT]`;
+    /// distinct from the prose [`label`](Self::label).
     pub fn title(self) -> &'static str {
         match self {
             SidePanelId::Session => "SESSIONS",
@@ -667,17 +533,10 @@ impl SidePanelId {
         }
     }
 
-    /// The stable config spelling of a panel, used for persisted `Ctrl+digit`
-    /// hotkey bindings.
+    /// Stable config spelling for persisted `Ctrl+digit` bindings; user data,
+    /// not derived from [`label`](Self::label).
     ///
-    /// These strings are user-visible: they are written into the user's
-    /// global config and read back on a later run, so they are **not**
-    /// derived from [`label`](Self::label) — rewording a title must not
-    /// orphan an existing binding.
-    ///
-    /// `Session` keeps its original `sessions` spelling, and the `/sessions`
-    /// box panel therefore takes `session_switcher` rather than colliding
-    /// with it.
+    /// `Session` keeps `sessions`; the `/sessions` panel uses `session_switcher`.
     pub fn config_key(self) -> &'static str {
         match self {
             SidePanelId::Session => "sessions",
@@ -722,10 +581,8 @@ impl SidePanelId {
     /// Inverse of [`Self::config_key`]; an unknown name resolves to `None`.
     pub fn from_config_key(key: &str) -> Option<Self> {
         let needle = key.trim().to_ascii_lowercase();
-        // `sessions` has always meant the session projection and still does;
-        // the `/sessions` box panel takes `session_switcher` instead. The
-        // singular is accepted here because a hand-edited config reaches for
-        // it, and it names the same surface.
+        // `sessions` names the session projection and `session_switcher` the /sessions panel;
+        // accept `session` for hand-edited configs.
         if needle == "session" || needle == "sessions" {
             return Some(Self::Session);
         }
@@ -779,22 +636,11 @@ impl SidePanelId {
         }
     }
 
-    /// Whether this panel owns a live projection or a controller and so has
-    /// its own `SidePanel` implementation, rather than being a box adopted at
-    /// runtime.
+    /// Whether this panel owns its own live projection or controller and has a
+    /// `SidePanel` impl rather than being hosted.
     ///
-    /// **One predicate, two consumers.** [`SidePanelHost::new`] filters this
-    /// out of the hosted list, and the bespoke-or-hosted test reads the same
-    /// function. When those were two separate `matches!` literals they drifted
-    /// the moment a fifth bespoke panel was added: `Agents` kept its own
-    /// `AgentsPanel` *and* got a hosted placeholder, so
-    /// `hosted_panel_has_content` answered `Some(false)` for it and
-    /// `materialize_hosted_panel` treated it as an unloaded box — calling
-    /// `open_panel_box`, which calls `select_panel`, which calls
-    /// `materialize_hosted_panel`. `/agents` recursed until the stack died.
-    ///
-    /// Adding a bespoke panel means adding it here and nothing else; the
-    /// hosted list and the test both follow.
+    /// One predicate for both the hosted list and tests; adding a bespoke panel
+    /// only requires adding it here.
     pub fn is_bespoke(self) -> bool {
         matches!(
             self,
@@ -802,13 +648,8 @@ impl SidePanelId {
         )
     }
 
-    /// Position in [`SidePanelId::ALL`].
-    ///
-    /// Derived by searching [`Self::ALL`] rather than hand-numbered. A
-    /// hand-numbered match is a 32-arm match that silently disagrees with the
-    /// list the moment a panel is inserted, and the disagreement is invisible:
-    /// the manager cursor and the `↑`/`↓` walk would each be *self-consistent*
-    /// and would simply select different panels.
+    /// Position in [`SidePanelId::ALL`], derived by search so the manager
+    /// cursor and ↑/↓ walk cannot disagree with the list.
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|id| *id == self).unwrap_or(0)
     }
@@ -867,85 +708,53 @@ impl SidePanelId {
 
 /// What selecting a panel from the manager actually did.
 ///
-/// This used to be an inference. `materialize_hosted_panel` called the arm,
-/// then re-read `App::dock_target()` and guessed from the answer which of
-/// three things had happened — and a fourth, the panel that had silently done
-/// nothing, looked exactly like the first. The guess about which boxes were
-/// mid-load lived in `matches!(id, Research | TaskView)` at the call site, so a
-/// new panel arm could not state its own answer and had to be added to a list
-/// somewhere else entirely.
-///
-/// Each arm of `open_panel_box` now returns one of these instead. That is the
-/// whole point: **a panel that cannot be filled says so here**, next to the
-/// work that could not do it, rather than leaving a caller to infer it.
+/// Each arm of `open_panel_box` returns one of these so a panel that cannot be
+/// filled says so rather than leaving callers to infer it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelFill {
-    /// A box whose content is already resolved is mounted, and it belongs to
-    /// the panel that was asked for. Adopt it.
+    /// A resolved box is mounted and belongs to the requested panel.
     Filled,
-    /// A load started and **nothing is mounted yet**. Select the panel and
-    /// show a progress state; the box arrives through its own completion path,
-    /// which is where it has always docked.
+    /// A load started and nothing is mounted yet; the box arrives through its completion path.
     Loading,
     /// A box is mounted but its data has not arrived. Leave it live.
     StillLoading,
-    /// A box was mounted, but it belongs to `other` rather than to the panel
-    /// that was asked for. The box keeps the keyboard and names its own panel.
+    /// A box mounted for `other`; it keeps the keyboard and names its own panel.
     OpenedAs(SidePanelId),
-    /// The panel cannot act without something the manager cannot supply.
-    ///
-    /// The reason is a *why*, never a command to run: naming a `/` command
-    /// here is what told the user to leave a panel that was already in place.
-    /// The toast still says what to do — it is transient, and by the time the
-    /// user looks at the column again it is gone.
+    /// The panel cannot act without something the manager cannot supply; the
+    /// reason is a why, never a command to run.
     Cannot(&'static str),
-    /// The panel owns its own live projection, so there was nothing to fill
-    /// and no box to adopt.
-    ///
-    /// Unreachable from the manager, which returns before calling the arm for
-    /// a panel that is not hosted. It exists because "nothing to do" and
-    /// "could not act" are different answers and [`Cannot`] would have claimed
-    /// the second.
+    /// The panel owns its own live projection, so there was nothing to fill;
+    /// unreachable from the manager and distinct from [`Cannot`].
     Bespoke,
 }
 
 /// Result of routing one key to the active panel.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PanelKey {
-    /// The panel consumed the key and wants this intent applied by
-    /// `App::process_msg`, which routes it into an existing command seam.
+    /// The panel consumed the key and wants this intent applied by `App::process_msg`.
     Intent(TuiMsg),
     /// The panel consumed the key; it changed presentation only.
     Consumed,
-    /// The panel does not own this key — it belongs to the composer.
-    ///
-    /// Only legal for a panel that holds no draft. See "Key ownership" in the
-    /// module docs for why this is now safe where it was not before.
+    /// The key belongs to the composer; legal only for a panel with no draft.
+    /// See "Key ownership" in the module docs.
     PassThrough,
 }
 
-/// Read-only view of the frontend state a panel may render from, plus the
-/// writable handles a panel legitimately needs (the session sidebar it
-/// delegates to, and the chat state whose draft mirrors the composer).
+/// Read-only frontend state plus the writable handles a panel legitimately
+/// needs (sidebar and chat draft state).
 ///
-/// Deliberately narrow: there is no `CoreClient` here, and no path or
-/// locator the panel could turn into ambient project authority.
+/// Deliberately narrow: no `CoreClient` or path/locator that grants ambient
+/// project authority.
 pub struct PanelCtx<'a> {
     pub theme: Arc<Theme>,
     /// Display-only clock for composing-lease expiry. No I/O.
     pub now_ms: i64,
     /// Session projection; the Session panel delegates its focus model here.
     pub session: &'a mut SidebarWidget,
-    /// Shared chat projection — the same one `/chat` reads, never a second
-    /// cache.
+    /// Shared chat projection — the same one `/chat` reads.
     pub chat: &'a mut ChatState,
-    /// The interactive terminal controller — the same views, focus flags and
-    /// VT state the `/terminal` box drives.
-    ///
-    /// Granted for the same reason `chat` is: a panel must be able to render
-    /// the surface it hosts, and a second copy of the parser would disagree
-    /// with the box about what is on screen. It holds no client and no
-    /// locator, so it grants no authority — only presentation state.
+    /// Interactive terminal controller shared with `/terminal`. Presentation
+    /// state only: no client or locator, so no authority.
     pub terminal: &'a mut crate::interactive_terminal::InteractiveTerminalController,
     /// Global vim setting, so a panel that lists mode-gated keys (Help)
     /// describes the mode actually in force.
@@ -953,67 +762,32 @@ pub struct PanelCtx<'a> {
     /// The active keymap resolver, so the Help panel reflects the user's
     /// configured bindings rather than only the shipped static table.
     pub keymap: Option<&'a crate::editor_keymap::EditorKeymap>,
-    /// Project the chat panel is bound to, if any. Resolved by the command
-    /// layer from the active tab or the Workspace selection; a panel never
-    /// picks a project itself.
+    /// Project the chat panel is bound to, resolved by the command layer; a
+    /// panel never picks one itself.
     pub chat_project: Option<&'a str>,
     /// Region the host was given this frame, for viewport-sized paging.
     pub area: Rect,
     /// Whether the host currently holds keyboard focus.
     pub focused: bool,
-    /// The main composer's real input mode.
-    ///
-    /// The key resolver is invoked for panel keys in the panel's own mode,
-    /// not the app's, so without this the host cannot tell a `Shift+H` meant
-    /// as "type a capital H while composing" from one meant as "move focus".
-    /// `DirectionLeft`/`DirectionRight`/… are Normal-mode gestures by
-    /// contract, and this is what enforces that even while a panel is focused.
+    /// The composer's real input mode, so panel key resolution can tell a
+    /// typed `Shift+H` from a directional gesture.
     pub input_mode: crate::input::InputMode,
-    /// Whether the terminal caret's blink is in its visible phase this frame.
-    ///
-    /// Granted from the one frame clock
-    /// ([`spinner::cursor_blink_visible_now`](crate::components::spinner::cursor_blink_visible_now))
-    /// rather than read inside the panel, for the same reason `now_ms` is:
-    /// the host owns time, the panel owns presentation. It also makes the
-    /// phase *pinnable* — a test can render both phases of the blink without
-    /// racing the clock, where a panel that called the seam itself could only
-    /// be asserted by sampling it.
-    ///
-    /// Presentation only, like everything else in this context: reporting a
-    /// phase may not move the keyboard.
+    /// Whether the terminal caret blink is visible this frame, granted from the
+    /// shared frame clock and pinnable in tests. Presentation only.
     pub caret_blink_on: bool,
 }
 
-/// A swappable side panel. See [`SidePanelId`] for the extension procedure.
-/// Read-only context for [`SidePanel::composer_hints`].
-///
-/// Deliberately narrower than [`PanelCtx`]: a hint is display-only, and
-/// taking the full panel context would force the caller to hand out
-/// `&mut` borrows of the sidebar and chat state just to read a string. The
-/// narrow shape also makes the seam cheap enough to call during render.
+/// Read-only context for [`SidePanel::composer_hints`], narrower than
+/// [`PanelCtx`] so reading a hint needs no mutable borrows.
 #[derive(Debug, Clone, Copy)]
 pub struct PanelHints<'a> {
-    /// Whether the panel currently owns the keyboard.
-    ///
-    /// Real focus state, not a hardcoded `true`. A panel that will describe
-    /// verbs which are *not* currently live has to be able to tell that, and
-    /// hardcoding the flag made every panel's unfocused branch dead code.
+    /// Whether the panel currently owns the keyboard; real focus state, not hardcoded.
     pub focused: bool,
-    /// Which edge this panel is docked to.
-    ///
-    /// The gesture that hands the keyboard to a panel depends on it —
-    /// `Shift+→` for a right column, `Shift+←` for a left one, `Shift+↓` for
-    /// the bottom row — so a hint naming "press this to go in" cannot be
-    /// written without it. Passing the placement rather than a finished string
-    /// keeps the wording in the panel and the meaning in the geometry.
+    /// Which edge this panel is docked to, so hints can name the enter gesture.
     pub placement: PanelPlacement,
     /// Daemon project id the chat panel is bound to, if any.
     pub chat_project: Option<&'a str>,
-    /// The app's current mode.
-    ///
-    /// A panel whose Insert means something other than "type into the composer"
-    /// has to say so on the hint line, or the user is reading a mode they are
-    /// not actually in.
+    /// The app's current mode, so a panel whose Insert differs can say so.
     pub input_mode: InputMode,
 }
 
@@ -1029,6 +803,7 @@ impl<'a> PanelHints<'a> {
     }
 }
 
+/// One swappable side panel. See [`SidePanelId`] for the extension procedure.
 pub trait SidePanel {
     fn id(&self) -> SidePanelId;
 
@@ -1045,69 +820,35 @@ pub trait SidePanel {
         ctx: &mut PanelCtx<'_>,
     ) -> PanelKey;
 
-    /// Whether this panel claims the host's directional gesture
-    /// (`Shift`+arrows, `H`/`J`/`K`/`L`).
+    /// Whether this panel claims the host's directional gesture before the host
+    /// moves focus.
     ///
-    /// The host answers the directions before consulting the panel, because
-    /// they are the only way out of a focused panel. That is right for a
-    /// *viewer* and wrong for a surface with the keyboard: the Terminal panel
-    /// in INS mode is a live PTY, and the app's `InputMode` is still `Normal`
-    /// there, so a `Normal`-mode gate alone let an uppercase `H`/`J`/`K`/`L`
-    /// be read as "move the panel" instead of a character the user typed. In a
-    /// shell those are ordinary letters, so a command containing one lost the
-    /// character and the column moved out from under the user.
-    ///
-    /// Takes `ctx` for the same reason [`Self::owns_exit_key`] does: the answer
-    /// depends on controller state the panel does not own.
+    /// Viewers let the host move, but a live surface such as the Terminal in
+    /// INS mode must keep uppercase H/J/K/L as typed characters.
     fn claims_panel_directions(&self, _ctx: &PanelCtx<'_>) -> bool {
         true
     }
 
-    /// Whether the panel claims the host's exit key (`Shift+Q`) before the
-    /// host drops focus.
-    ///
-    /// A panel with an input mode uses the key to leave that mode — keeping
-    /// its buffer — instead. The host drops focus only once the panel
-    /// declines.
-    ///
-    /// Takes `ctx` because the claim can depend on state the panel does not
-    /// own: the Terminal panel claims the key only while its PTY view is
-    /// focused, which lives on the controller rather than on the panel.
+    /// Whether the panel claims `Shift+Q` before the host drops focus, for
+    /// example to leave an input mode; the host drops focus only if declined.
     fn owns_exit_key(&self, _key: KeyEvent, _ctx: &PanelCtx<'_>) -> bool {
         false
     }
 
-    /// Whether this panel wants the keyboard in **Insert** mode.
-    ///
-    /// A panel that fronts something other than itself — a live PTY — needs
-    /// the opposite: Insert must reach the process, or a user who docked the
-    /// terminal with `Shift+L` and typed got their keystrokes into a composer
-    /// they could not see. Opting in here is what makes "INS types into the
-    /// terminal" true on both surfaces.
-    ///
-    /// Only the *focused* panel is ever asked, so this cannot be used to take
-    /// keys from an unrelated surface.
+    /// Whether this panel wants the keyboard in Insert mode so typing reaches a
+    /// live process rather than the composer. Asked only of the focused panel.
     fn claims_insert_keys(&self, _ctx: &PanelCtx<'_>) -> bool {
         false
     }
 
-    /// Whether this panel inserts a bare space as text right now.
-    ///
-    /// A panel with an open filter or input field keeps its space character;
-    /// every other focused panel lets `space` toggle the contextual space menu.
+    /// Whether the panel inserts a bare space as text right now; otherwise space
+    /// toggles the contextual menu.
     fn claims_space_text(&self, _ctx: &PanelCtx<'_>) -> bool {
         false
     }
 
-    /// The keys that apply to *this* panel, rendered on the shared hint line
-    /// directly above the composer while it holds the keyboard.
-    ///
-    /// This is the generalisation seam. A panel declares the verbs it owns
-    /// and the user reads them next to the input they modify, instead of
-    /// every surface growing its own footer — and adding the next panel is
-    /// still one enum variant, one `SidePanelId::ALL` entry, and one impl.
-    /// `None` means "no hints"; the default keeps an existing panel's
-    /// behavior unchanged.
+    /// Keys applying to this panel, rendered on the shared hint line above the
+    /// composer. `None` means no hints.
     fn composer_hints(&self, _hints: &PanelHints<'_>) -> Option<String> {
         None
     }
@@ -1121,21 +862,14 @@ pub trait SidePanel {
 
 /// Where the main composer delivers its text on Enter.
 ///
-/// The composer is the single input surface for both destinations, so the
-/// only thing standing between "I meant this for the agent" and "I sent my
-/// prompt to the team chat" is whether the user can see which one is armed.
-/// This is a *derived* value rather than stored state: the panel host
-/// already knows which panel is active and whether it holds the keyboard,
-/// and a second copy of that fact could drift out of sync with the badge
-/// that is supposed to be reporting it.
+/// Derived from the active panel and focus state, not stored, so the badge
+/// cannot drift.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InputTarget {
-    /// The agent session. The default, and what the composer targets
-    /// whenever no panel owns the keyboard.
+    /// The agent session; default when no panel owns the keyboard.
     #[default]
     Build,
-    /// The project chat. Armed only while the Chat panel itself holds
-    /// focus, so moving focus away re-arms Build automatically.
+    /// Project chat; armed only while the Chat panel holds focus.
     Chat,
 }
 
@@ -1149,58 +883,33 @@ impl InputTarget {
     }
 }
 
-/// Number of dockable edges — one slot per [`PanelPlacement`].
-///
-/// A named constant rather than `PanelPlacement::ALL.len()` so the slot table
-/// is a fixed-size array that cannot be resized by a variant added for a
-/// different reason, and so a mismatch between the table and the enum is a
-/// compile error at the type level instead of a panic at runtime.
+/// Number of dockable edges, one slot per [`PanelPlacement`]; a fixed array size
+/// keeps enum/table mismatches compile-time.
 pub const PANEL_SLOT_COUNT: usize = 3;
 
-/// How many panels a side remembers before dropping the oldest.
-/// Bounded because this is a *convenience* memory, not an undo stack: the
-/// only thing it is ever asked for is "what was here before the thing that
-/// just left", so one entry deep already answers every real case. Two spare
-/// entries cover a user bouncing a panel between two edges. The cap is what
-/// stops a long session of docking from growing the host without limit.
+/// How many panels an edge remembers before dropping the oldest; a convenience
+/// memory, not an undo stack.
 pub const PANEL_HISTORY_DEPTH: usize = 3;
 
-/// What an edge was showing, at a moment in the past.
-///
-/// Visibility is part of the remembered state, not an afterthought. An edge
-/// the user had already collapsed with `Ctrl+B` must come back *collapsed*
-/// when its panel is moved away — restoring it expanded would pop a column
-/// back onto the frame the user had deliberately closed.
+/// What an edge was showing at a moment in the past, including whether it was
+/// collapsed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SlotState {
     panel: SidePanelId,
     visible: bool,
 }
 
-/// One dockable edge of the frame: what it shows now, and what it showed
-/// before.
+/// One dockable edge of the frame: what it shows now and what it showed before.
 ///
-/// The history is what makes swapping sides feel like moving a panel rather
-/// than deleting one. When a panel leaves an edge — because the user pushed it
-/// to the other side — that edge restores the state it was showing, so the
-/// thing they displaced comes back instead of the column going blank. An edge
-/// whose history is empty restores to *collapsed*, which is the honest
-/// answer: nothing was there before, so there is nothing to bring back.
-///
-/// Deliberately a value type with no back-reference to the host. Restoring a
-/// panel cannot run a load or touch a client — it puts an already-constructed
-/// panel back on screen — so this stays plain data and the whole swap stays
+/// When a panel leaves, the edge restores its prior state or collapses if
+/// nothing was there. Plain data with no host back-reference, so swaps are
 /// testable without an `App`.
 #[derive(Debug, Clone)]
 pub struct PanelSlot {
     /// The panel this edge is showing.
     panel: SidePanelId,
-    /// Whether the edge is collapsed (`Ctrl+B`).
-    ///
-    /// Per-slot rather than one global flag because the whole point of
-    /// swapping is that the two edges end up in *different* states: the panel
-    /// that moved is up, and the edge it left is collapsed again. A shared flag
-    /// would collapse both or neither.
+    /// Whether the edge is collapsed (`Ctrl+B`), per-slot because swapped edges
+    /// can be in different states.
     visible: bool,
     /// What this edge showed before its current panel, most recent last.
     history: VecDeque<SlotState>,
@@ -1228,12 +937,8 @@ impl PanelSlot {
         self.visible = visible;
     }
 
-    /// Put `panel` on this edge, remembering what it displaced.
-    ///
-    /// Selecting the panel already showing is a no-op rather than a
-    /// self-push: re-selecting the current panel would fill the history with
-    /// the panel it is supposed to be restoring, so the next swap would bring
-    /// back what never left.
+    /// Put `panel` on this edge, remembering what it displaced; selecting the
+    /// current panel is a no-op.
     pub fn occupy(&mut self, panel: SidePanelId) {
         if self.panel == panel {
             return;
@@ -1246,8 +951,7 @@ impl PanelSlot {
             visible: self.visible,
         });
         self.panel = panel;
-        // Occupying always reveals: a panel cannot be selected into a
-        // collapsed edge, or `Enter` in the manager would look like a no-op.
+        // Occupying always reveals so Enter in the manager is never a visible no-op.
         self.visible = true;
     }
 
@@ -1258,16 +962,11 @@ impl PanelSlot {
         self.history.clear();
     }
 
-    /// Move whatever is here to `target`, leaving this edge restored.
+    /// Move whatever is here to `target`, leaving this edge restored, and
+    /// return the panel that left.
     ///
-    /// Returns the panel that left, so the caller can hand it to the other
-    /// edge. This is the swap primitive: the panel is *moved*, never copied,
-    /// so it cannot end up loaded in two places at once.
-    ///
-    /// The vacated edge puts back the state it was in — panel *and*
-    /// collapsed-ness — or collapses when it never had one, which is the case
-    /// a user reaches by docking into a column they had previously emptied
-    /// with `Ctrl+B`.
+    /// The vacated edge restores its prior panel and collapsed state, or
+    /// collapses if it never had one.
     pub fn release_to(&mut self, target: &mut PanelSlot) -> SidePanelId {
         let leaving = self.panel;
         match self.history.pop_back() {
@@ -1276,8 +975,7 @@ impl PanelSlot {
                 self.visible = previous.visible;
             }
             None => {
-                // Nothing was here before, so "restoring" means going back to
-                // the collapsed state this edge was in before the first dock.
+                // Nothing was here before: restore to collapsed.
                 self.visible = false;
             }
         }
@@ -1307,23 +1005,15 @@ struct FocusViewSnapshot {
 
 /// Which panel the side column shows, and whether it holds focus.
 pub struct SidePanelHost {
-    /// One slot per placement, indexed by [`PanelPlacement::index`].
-    ///
-    /// The panel *state* below (session, chat, terminal, …) is still shared
-    /// and keyed by [`SidePanelId`]; the slots only record which edge is
-    /// showing which panel. That split is what lets a panel move between
-    /// edges — the state travels with the id rather than living in the edge.
+    /// One slot per placement, indexed by [`PanelPlacement::index`]; panel state
+    /// travels with [`SidePanelId`].
     slots: [PanelSlot; PANEL_SLOT_COUNT],
     /// Which edge the keyboard-facing API (`active`, `placement`, `Ctrl+B`)
     /// speaks for.
     selected: PanelPlacement,
     focused: bool,
-    /// Whether yazi-style resize mode is armed (`Ctrl+N`).
-    ///
-    /// Host state rather than `App` state because the *subject* of a resize is
-    /// "whatever surface has the keyboard", and only the host knows that: a
-    /// panel takes the keyboard through [`Self::focus`], the main buffer takes
-    /// it through [`Self::blur`], and the two mean opposite resizes.
+    /// Whether yazi-style resize mode is armed (`Ctrl+N`); host state because
+    /// the subject is whichever surface has the keyboard.
     resizing: bool,
     /// Left edge before `[` temporarily replaced it with Repos.
     left_override: Option<PanelSlot>,
@@ -1335,13 +1025,7 @@ pub struct SidePanelHost {
     chat: chat::ChatPanel,
     terminal: terminal::TerminalPanel,
     help: help::HelpPanel,
-    /// Every box-derived panel, in [`SidePanelId::ALL`] order from index 4 on.
-    ///
-    /// A `Vec` rather than 28 named fields: these panels share one
-    /// implementation ([`hosted::HostPanel`]), so a field per panel would be
-    /// 28 declarations that all say the same thing. Ordering is not relied on
-    /// — lookup is by [`SidePanelId`] — but keeping it parallel to `ALL`
-    /// makes a debugger dump of the host readable in registry order.
+    /// Every hosted box-derived panel, looked up by [`SidePanelId`].
     hosted: Vec<hosted::HostPanel>,
 }
 
@@ -1428,19 +1112,11 @@ impl SidePanelHost {
         }
     }
 
-    /// A host whose selected edge is `placement`.
-    ///
-    /// The startup path uses this rather than `new()` plus `select_placement`
-    /// because the placement is restored from config while the `App` struct
-    /// literal is still being built — there is no moment where a half-built
-    /// host could paint the wrong edge.
+    /// A host whose selected edge is `placement`, used while restoring config
+    /// during `App` construction.
     pub fn with_placement(placement: PanelPlacement) -> Self {
         let mut host = Self::new();
-        // Point the frame and the gestures at the *same* edge. Repointing
-        // only `selected` left the shipped edge visible: the column on screen
-        // kept drawing Right while every selection occupied the collapsed
-        // configured edge, so the first panel a user opened appeared in a
-        // second column beside the session panel instead of replacing it.
+        // Point the frame and gestures at the same edge so the default Right edge is not also visible.
         host.set_visible_at(PanelPlacement::default(), false);
         host.set_visible_at(placement, true);
         host.select_placement(placement);
@@ -1493,11 +1169,8 @@ impl SidePanelHost {
         self.right_override.is_some()
     }
 
-    /// Show Repos on the left edge, or restore the left edge's prior state.
-    ///
-    /// During focus view the first press restores the hidden layout and shows
-    /// Repos, keeping an existing override active; a second press restores the
-    /// pre-override left state.
+    /// Show Repos on the left edge, or restore the prior state; during focus
+    /// view the first press restores the hidden layout first.
     pub fn toggle_left_repos(&mut self) {
         let left = PanelPlacement::Left;
         if self.focus_view.is_some() {
@@ -1611,17 +1284,12 @@ impl SidePanelHost {
         self.selected
     }
 
-    /// Point the gestures at `placement`.
-    ///
-    /// Deliberately does not move the keyboard or change what is loaded:
-    /// choosing which edge you are driving is not a request to enter it, and
-    /// is emphatically not a request to re-select the panel it holds.
+    /// Point the gestures at `placement` without moving the keyboard or changing
+    /// what is loaded.
     pub fn select_placement(&mut self, placement: PanelPlacement) {
         self.exit_focus_view();
         self.selected = placement;
-        // Focus is a property of the panel you are *in*, so pointing the
-        // gestures elsewhere hands it back rather than leaving a highlight on
-        // an edge the user has walked away from.
+        // Focus belongs to the panel you are in, so pointing gestures elsewhere hands it back.
         self.focused = false;
     }
 
@@ -1633,12 +1301,10 @@ impl SidePanelHost {
         next
     }
 
-    /// Show `id` on `placement`, and remember what that edge was showing.
+    /// Show `id` on `placement`, remembering what that edge was showing.
     ///
-    /// This is a *swap* when the panel currently lives somewhere else: it is
-    /// moved rather than copied, so the edge it leaves restores its own
-    /// previous panel (or collapses, if it never had one) instead of going
-    /// blank. See [`PanelSlot::release_to`].
+    /// A swap moves the panel so the edge it leaves restores its prior panel or
+    /// collapses (see [`PanelSlot::release_to`]).
     pub fn dock(&mut self, id: SidePanelId, placement: PanelPlacement) {
         self.settle_temporary_layout();
         // Where the panel is coming from, if anywhere.
@@ -1654,11 +1320,7 @@ impl SidePanelHost {
                 self.selected = placement;
                 return;
             }
-            // Borrow both slots at once, so the move is a single operation
-            // rather than two steps a reader could interleave wrongly. The
-            // pair is named by table position, so which borrow is the origin
-            // is decided here and not by the order the helper happened to
-            // receive or return.
+            // Borrow both slots once, named by table position so origin/destination cannot swap.
             let pair = two_slots_mut(&mut self.slots, origin, placement);
             let (from_slot, to_slot) = if origin.index() < placement.index() {
                 (pair.low, pair.high)
@@ -1685,11 +1347,7 @@ impl SidePanelHost {
         self.hosted.iter().find(|panel| panel.id() == id)
     }
 
-    /// Whether a hosted panel currently has a real box adopted into it, as
-    /// opposed to the placeholder it shows when nothing has been docked.
-    ///
-    /// `None` for the bespoke panels, which are not hosted (`is_bespoke`). Exposed so a
-    /// test can observe adoption without reaching through a private field.
+    /// Whether a hosted panel has adopted a real box, or `None` for bespoke panels.
     pub fn hosted_panel_has_content(&self, id: SidePanelId) -> Option<bool> {
         self.hosted
             .iter()
@@ -1697,12 +1355,8 @@ impl SidePanelHost {
             .map(hosted::HostPanel::has_content)
     }
 
-    /// Whether `id`'s placeholder is still reporting a load in flight.
-    ///
-    /// A completion path reads this to decide whether the panel is *waiting*
-    /// for the answer it is delivering. A panel that was never asked, or that
-    /// already holds a box, must not have its state rewritten by an unrelated
-    /// answer.
+    /// Whether `id`'s placeholder is still reporting an in-flight load, so
+    /// unrelated completions do not rewrite it.
     pub fn panel_is_loading(&self, id: SidePanelId) -> bool {
         matches!(
             self.placeholder_state(id),
@@ -1719,35 +1373,26 @@ impl SidePanelHost {
             .and_then(hosted::HostPanel::placeholder_state)
     }
 
-    /// Record what happened when the command layer last tried to fill `id`.
-    ///
-    /// The placeholder is how a panel admits that it did nothing, so the layer
-    /// that just tried has to be the one saying what it did. A no-op for the
-    /// bespoke panels, which are not hosted and never show a placeholder.
+    /// Record what the command layer's last fill attempt did; a no-op for
+    /// bespoke panels.
     pub fn set_placeholder_state(&mut self, id: SidePanelId, state: hosted::PlaceholderState) {
         if let Some(panel) = self.hosted_mut(id) {
             panel.set_placeholder_state(state);
         }
     }
 
-    /// Drop the adopted box of a hosted panel, leaving its placeholder.
-    ///
-    /// Used when leaving a read-only diff surface: the next selection must
-    /// not resurrect the previous diff before its own read lands.
+    /// Drop a hosted panel's adopted box, leaving its placeholder so a stale
+    /// diff cannot resurrect.
     pub fn clear_hosted_panel(&mut self, id: SidePanelId) {
         if let Some(panel) = self.hosted_mut(id) {
             panel.reset();
         }
     }
 
-    /// Hand a just-unmounted box to the panel that can hold it.
+    /// Hand a just-unmounted box to the panel that can hold it, preserving
+    /// filter, cursor, scroll offset and selection.
     ///
-    /// This is what makes docking a *move* rather than a copy: the component
-    /// [`FocusManager::pop`] returned is the very one the box was painting, so
-    /// the panel starts with the same filter, cursor, scroll offset and
-    /// selection. Returns `false` for a panel that is not hosted (the
-    /// bespoke ones), which is a programming error rather than a runtime
-    /// condition — those panels have their own dock paths.
+    /// Returns `false` for a non-hosted panel, which is a programming error.
     pub fn adopt(
         &mut self,
         id: SidePanelId,
@@ -1762,10 +1407,7 @@ impl SidePanelHost {
         }
     }
 
-    /// Mutate the component a hosted panel owns, when it is of type `T`.
-    ///
-    /// The seam the frame pass needs to reach a **docked** box: a docked box
-    /// is owned by this host, not by the focus manager.
+    /// Mutate a hosted panel's adopted box when it is of type `T`.
     pub fn with_hosted_mut<T: Component + 'static, R>(
         &mut self,
         id: SidePanelId,
@@ -1778,11 +1420,8 @@ impl SidePanelHost {
         self.focused && !self.panel_is_empty()
     }
 
-    /// Where the composer sends while this host owns the state.
-    ///
-    /// Only the Chat panel redirects delivery; every other panel leaves the
-    /// composer aimed at the agent session, so focusing Session cannot
-    /// silently retarget a half-typed prompt.
+    /// Where the composer sends while this host owns the state; only Chat
+    /// redirects delivery, so other panels cannot retarget a half-typed prompt.
     pub fn input_target(&self) -> InputTarget {
         if self.is_focused() && self.active() == SidePanelId::Chat {
             InputTarget::Chat
@@ -1791,15 +1430,11 @@ impl SidePanelHost {
         }
     }
 
-    /// Badge title for whatever currently owns the composer.
+    /// Badge title for whatever currently owns the composer, derived from focus
+    /// so it cannot drift.
     ///
-    /// Derived from the same focus state as [`input_target`](Self::input_target)
-    /// rather than stored, so the badge cannot drift from the surface it is
-    /// reporting. Note this is *narrower* than the delivery target: selecting
-    /// the Session panel still delivers to the agent, but the badge reads
-    /// `[SESSIONS]` because that is the panel the keyboard is now in — the
-    /// user needs to know which panel they are driving, and both facts are
-    /// true at once.
+    /// Narrower than the delivery target: selecting Session still delivers to
+    /// the agent while the badge reads `[SESSIONS]`.
     pub fn destination_title(&self) -> &'static str {
         if self.is_focused() {
             self.active().title()
@@ -1808,21 +1443,13 @@ impl SidePanelHost {
         }
     }
 
-    /// Selected-message index of the chat panel.
-    ///
-    /// Exposed so a caller can describe chat position (and so the parity
-    /// tests can observe the cursor without reaching through a private
-    /// panel field). Meaningless while the chat panel is not the active one.
+    /// Selected-message index of the chat panel; meaningless while chat is not active.
     pub fn chat_cursor(&self) -> usize {
         self.chat.cursor()
     }
 
-    /// The contextual space-menu hints for the active panel.
-    ///
-    /// The composer is aimed at the agent session whenever no panel has
-    /// focus, so a panel whose verbs are only live *with* the keyboard has
-    /// nothing to say then — `None` is the correct answer for the session,
-    /// chat, help, agents and terminal surfaces.
+    /// Contextual space-menu hints for the active panel; `None` when the panel
+    /// has no focused verbs.
     pub fn composer_hints(
         &self,
         chat_project: Option<&str>,
@@ -1834,21 +1461,9 @@ impl SidePanelHost {
             chat_project,
             input_mode,
         };
-        // Read-only dispatch: a hint must not require an exclusive borrow of
-        // the panel, or the menu provider could not ask for it during render.
-        //
-        // Asked whether or not this panel is focused, on purpose, and the two
-        // answers differ by *kind* rather than by accident:
-        //
-        // - A **hosted** panel is a box the user adopted. Its verbs are
-        //   undiscoverable any other way — the `/files` keymap exists only in
-        //   this line — so an unfocused hosted panel advertises itself and the
-        //   gesture that enters it. Those verbs are inert without the keyboard,
-        //   and the line says so (`"/shift+→ in"` leads, `back` does not
-        //   appear).
-        // - A **bespoke** panel holds a live projection the user can already
-        //   see and whose chrome names it, so an unfocused one declines and
-        //   its hints are absent entirely.
+        // Read-only dispatch so hints need no exclusive panel borrow during render.
+        // Hosted panels advertise verbs while unfocused (leading with the enter gesture);
+        // bespoke panels decline until focused.
         let panel = match self.active() {
             SidePanelId::Session => self.session.composer_hints(&hints),
             SidePanelId::Chat => self.chat.composer_hints(&hints),
@@ -1860,11 +1475,7 @@ impl SidePanelHost {
                 .find(|panel| panel.id() == other)
                 .and_then(|panel| panel.composer_hints(&hints)),
         };
-        // The panel's **exit** is `Shift+Q`, and the panel's own verbs never
-        // mention it: they say what the panel *does*, not how the user leaves
-        // it. `Esc` used to be that answer and it no longer is — it is the
-        // mode switch — so a reader who presses it to get out stays put, and a
-        // row that does not say otherwise is a trap.
+        // The exit is Shift+Q, not Esc (the mode switch); hints lead with it.
         let terminal_reading =
             self.active() == SidePanelId::Terminal && input_mode == InputMode::Insert;
         if !self.is_focused() || terminal_reading {
@@ -1877,46 +1488,35 @@ impl SidePanelHost {
         })
     }
 
-    /// Chat panel's composer buffer, so a keystroke can mirror it into the
-    /// shared per-project draft.
+    /// Chat panel's composer buffer, mirroring keystrokes into the shared project draft.
     pub fn chat_panel_mut(&mut self) -> &mut chat::ChatPanel {
         &mut self.chat
     }
 
-    /// Drop the chat panel's per-view state.
-    ///
-    /// Called when the chat projection is cleared (revocation, project
-    /// switch) so the composer buffer cannot survive the data it was
-    /// composed against.
+    /// Drop the chat panel's per-view state when the projection is cleared, so
+    /// the draft cannot survive the data it was composed against.
     pub fn reset_chat_panel(&mut self) {
         self.chat = chat::ChatPanel::default();
     }
 
     /// The terminal panel, so the command layer can point it at a handle and
-    /// learn when that handle goes away. Panels stay free of app access; this
-    /// is the same narrow grant the chat panel already has.
+    /// learn when it goes away.
     pub fn terminal_panel_mut(&mut self) -> &mut terminal::TerminalPanel {
         &mut self.terminal
     }
 
-    /// The help panel, so parity tests can read the filter and mode the panel
-    /// is showing without having to drive a render.
+    /// The help panel, so parity tests can read its filter and mode without a render.
     pub fn help_panel(&self) -> &help::HelpPanel {
         &self.help
     }
 
-    /// The handle the terminal panel is showing, if any. Used to resolve
-    /// "whichever terminal the user is looking at" for a command that takes
-    /// an optional handle.
+    /// The handle the terminal panel is showing, if any.
     pub fn terminal_handle(&self) -> Option<&str> {
         self.terminal.handle()
     }
 
-    /// The terminal handle shown by the panel docked at `placement`.
-    ///
-    /// Placement-scoped rather than global because a mouse event names the
-    /// column it landed in. The Session panel is not a terminal and answers
-    /// `None`, which is what keeps a wheel over it on its own scroll path.
+    /// The terminal handle shown by the panel at `placement`; a non-terminal
+    /// panel returns `None`.
     pub fn terminal_handle_at(&self, placement: PanelPlacement) -> Option<&str> {
         if self.panel_at(placement) != SidePanelId::Terminal {
             return None;
@@ -1924,20 +1524,13 @@ impl SidePanelHost {
         self.terminal.handle()
     }
 
-    /// Adopt `handle` in the terminal panel. Called after a terminal is
-    /// created or attached so docking `/terminal` shows something.
+    /// Adopt `handle` in the terminal panel so docking `/terminal` shows something.
     pub fn show_terminal(&mut self, handle: Option<&str>) {
         self.terminal.show(handle);
     }
 
-    /// The terminal the panel is *currently showing*, if that panel is docked
-    /// and visible on screen.
-    ///
-    /// Visibility is part of the answer on purpose. A terminal adopted by a
-    /// panel that is collapsed, swapped out for another panel, or moved off
-    /// the edge is not on anyone's screen, so nothing it produces is worth a
-    /// read; treating "adopted" as "mounted" is how a background terminal ends
-    /// up polling forever for nobody.
+    /// The terminal currently shown on screen, or `None` when its panel is
+    /// collapsed, swapped out or moved off the edge; adopted is not mounted.
     pub fn visible_terminal_handle(&self) -> Option<String> {
         if !self.terminal.is_empty() && self.panel_is_terminal_visible() {
             return self.terminal.handle().map(str::to_string);
@@ -1956,31 +1549,18 @@ impl SidePanelHost {
         self.terminal.forget(handle);
     }
 
-    /// True when the active panel has nothing to show. Focus is refused
-    /// rather than stranding keys in a panel that cannot act on them.
+    /// True when the active panel has nothing to show; focus is refused rather than stranding keys.
     fn panel_is_empty(&self) -> bool {
         match self.active() {
             SidePanelId::Session => false,
             SidePanelId::Chat => self.chat.is_unbound(),
-            // The terminal panel is always actionable: `i` takes the keyboard
-            // of a terminal that exists, or starts a shell when there is
-            // none, so refusing focus would only strand the keyboard on the
-            // one surface that can fix it. The rule matches that argument:
-            // an empty terminal is focusable, and the `i` it then receives is
-            // what fills it.
+            // Terminal is always actionable: `i` moves into an existing terminal or starts one.
             SidePanelId::Terminal => false,
-            // Help always has rows, so it can always take focus.
+            // Help always has rows.
             SidePanelId::Help => false,
-            // The agents panel is never "empty": even with no agents loaded
-            // it can create one, and `n` is the action that fills it. The
-            // Terminal precedent applies — a surface that can act must be
-            // reachable, or the key that would fix it never arrives.
+            // Agents can create one with `n`, so it is never empty.
             SidePanelId::Agents => false,
-            // A hosted panel with nothing adopted into it is empty, and
-            // refusing focus is what leaves the keyboard in the composer —
-            // where the user can immediately type the `/` command that fills
-            // it. Taking focus instead would hand every key to a widget that
-            // has no verbs, which is the dead end the rule exists to avoid.
+            // A hosted panel with no box is empty, keeping the keyboard in the composer where `/` fills it.
             other => self
                 .hosted
                 .iter()
@@ -1994,12 +1574,7 @@ impl SidePanelHost {
         self.panel_by_id_mut(id)
     }
 
-    /// Read-only twin of [`Self::panel`].
-    ///
-    /// Queries that only *ask* a panel something must not need exclusive
-    /// access to it: `claims_insert_keys` is consulted on the hot key path
-    /// while a `PanelCtx` holds the other borrows, and taking `&mut` here would
-    /// force every such query to be sequenced around unrelated state.
+    /// Read-only twin of [`Self::panel`], so hot key-path queries need no exclusive borrow.
     fn panel_ref(&self) -> &dyn SidePanel {
         self.panel_by_id(self.active())
     }
@@ -2017,10 +1592,7 @@ impl SidePanelHost {
         }
     }
 
-    /// Panel *state* is keyed by [`SidePanelId`] rather than by edge, which is
-    /// what lets a panel move between edges without losing its cursor, filter
-    /// or scroll offset: the state travels with the id, and the slot only
-    /// records which edge is showing which id.
+    /// Panel state is keyed by [`SidePanelId`], so state travels with a panel across edges.
     fn panel_by_id_mut(&mut self, id: SidePanelId) -> &mut dyn SidePanel {
         match id {
             SidePanelId::Session => &mut self.session,
@@ -2034,9 +1606,8 @@ impl SidePanelHost {
         }
     }
 
-    /// Switch to `id`. The previous panel is deactivated and the new one
-    /// activated; focus follows only if it already had it, so selecting a
-    /// panel from an unfocused state does not silently capture the composer.
+    /// Switch to `id`; focus follows only if it already had it, so selection
+    /// does not silently capture the composer.
     pub fn select(&mut self, id: SidePanelId, ctx: &mut PanelCtx<'_>) {
         self.exit_focus_view();
         if id == self.active() {
@@ -2054,27 +1625,17 @@ impl SidePanelHost {
             }
             return;
         }
-        // Goes through the slot so the panel this edge was showing is
-        // remembered: selecting a different panel here is the same act as
-        // docking one, and the panel that was displaced must come back if
-        // this edge is later vacated by a swap.
+        // Go through the slot so the displaced panel is remembered for a later swap.
         self.slot_mut(self.selected).occupy(id);
-        // Activate *before* asking whether the panel is empty. A panel that
-        // adopts its content on activation — the Terminal panel adopts the
-        // controller's active handle — would otherwise be judged empty for
-        // exactly one frame, refuse focus, and the first `/terminal` dock
-        // would land unfocused.
+        // Activate before checking emptiness: Terminal adopts its handle on activation.
         self.panel().on_activate(ctx);
-        // A panel that still cannot act (chat with no bound project, no
-        // terminal yet) must not appear to hold focus.
+        // A panel that still cannot act must not appear to hold focus.
         if self.panel_is_empty() {
             self.focused = false;
         }
     }
 
-    /// Step `delta` panels, wrapping. Selecting from an unfocused host
-    /// leaves it unfocused; `Shift+S` or a focus action drives focus
-    /// explicitly.
+    /// Step `delta` panels, wrapping, without changing unfocused state.
     pub fn step(&mut self, delta: i8, ctx: &mut PanelCtx<'_>) {
         let len = SidePanelId::ALL.len();
         if len == 0 {
@@ -2087,8 +1648,7 @@ impl SidePanelHost {
         self.focused = was_focused && !self.panel_is_empty();
     }
 
-    /// Take keyboard focus. Returns `false` when the active panel cannot
-    /// act, leaving focus with the composer.
+    /// Take keyboard focus; returns `false` when the active panel cannot act.
     pub fn focus(&mut self) -> bool {
         self.exit_focus_view();
         if self.panel_is_empty() {
@@ -2099,14 +1659,8 @@ impl SidePanelHost {
         true
     }
 
-    /// Point the gestures at `placement` *and* take the keyboard, which is
-    /// what a click on that column means.
-    ///
-    /// One step rather than `select_placement` followed by `focus`, because
-    /// `select_placement` deliberately hands focus back — doing that and then
-    /// re-taking it here is the same operation written twice, and the two can
-    /// drift. Refuses when the placement holds no panel, so a click in a gap
-    /// between columns leaves the keyboard where it was.
+    /// Point gestures at `placement` and take the keyboard, matching a click on
+    /// that column. Refuses when the placement holds no panel.
     pub fn focus_at(&mut self, placement: PanelPlacement) -> bool {
         self.exit_focus_view();
         if !self.is_visible_at(placement) {
@@ -2140,12 +1694,7 @@ impl SidePanelHost {
         self.resizing
     }
 
-    /// Which surface a resize key acts on.
-    ///
-    /// The focused panel when the keyboard is in one, otherwise the main
-    /// buffer — which is the whole reason the mode lives here: a chat column
-    /// and the transcript beside it share a border, and `h` has to mean the
-    /// opposite thing on each side of it.
+    /// Which surface a resize key acts on: the focused panel, else the main buffer.
     pub fn resize_subject(&self) -> crate::panel_resize::ResizeSubject {
         use crate::panel_resize::ResizeSubject;
         if self.focused && self.is_visible_at(self.selected) {
@@ -2156,9 +1705,6 @@ impl SidePanelHost {
     }
 
     /// Every edge currently showing a panel, in [`PanelPlacement::ALL`] order.
-    ///
-    /// The same list the render path derives, read from one place so a resize
-    /// can never reason about a border that is not actually on screen.
     pub fn occupied_placements(&self) -> Vec<PanelPlacement> {
         PanelPlacement::ALL
             .iter()
@@ -2167,19 +1713,13 @@ impl SidePanelHost {
             .collect()
     }
 
-    /// Whether the focused panel takes the keyboard in Insert mode.
-    ///
-    /// See [`SidePanel::claims_insert_keys`]. The answer is *scoped to Insert*,
-    /// so the host keeps its ordinary Normal-mode contract for every panel that
-    /// has not opted in.
+    /// Whether the focused panel takes Insert-mode keys; scoped to Insert so
+    /// Normal keeps its contract.
     pub fn claims_insert_keys(&self, ctx: &mut PanelCtx<'_>) -> bool {
         self.focused && self.panel_ref().claims_insert_keys(ctx)
     }
 
     /// Whether the focused panel inserts a bare space as text right now.
-    ///
-    /// See [`SidePanel::claims_space_text`]. Only a focused panel is asked,
-    /// so a background panel cannot claim a key it does not own.
     pub fn claims_space_text(&self, ctx: &mut PanelCtx<'_>) -> bool {
         self.focused && self.panel_ref().claims_space_text(ctx)
     }
@@ -2194,23 +1734,12 @@ impl SidePanelHost {
         if self.panel_is_empty() {
             return None;
         }
-        // `Ctrl+B` hides the column this panel lives in, so it is the only
-        // key that must work *from* inside a focused panel. Answering it here
-        // is what stops the toggle from working exactly once: the first
-        // press focuses a panel, and because a focused panel consumes every
-        // key, the second press was swallowed by the panel that press had
-        // just focused — leaving the column stuck open and the keyboard
-        // stranded. The intent is routed through `App::process_msg` so the
-        // toggle has exactly one implementation.
+        // Ctrl+B is answered by the host even inside a focused panel so the toggle always works;
+        // routed through `App::process_msg` for one implementation.
         if action == Some(InputAction::ToggleSidebar) {
             return Some(PanelKey::Intent(TuiMsg::ToggleSidebar));
         }
-        // The directions are answered here, before the panel, for the same
-        // reason: they are the only way out of a focused panel, and a panel
-        // that swallowed them would trap the keyboard. Answered as
-        // `MoveDirection` rather than as a resolved focus change so the
-        // contextual dispatcher still sees the whole picture — including the
-        // fact that no box is open, which is what makes this a pane move.
+        // Directions are answered before the panel because they are the only way out of a focused panel.
         if ctx.input_mode == crate::input::InputMode::Normal
             && self.panel().claims_panel_directions(ctx)
         {
@@ -2228,18 +1757,10 @@ impl SidePanelHost {
         if !self.focused {
             return None;
         }
-        // `Shift+Q` is the panel exit and is handled by the host so it does
-        // not have to be special-cased per panel. The panel gets first
-        // refusal: a panel that owns the key itself answers it.
+        // Shift+Q is the panel exit; the panel gets first refusal.
         if is_exit_key(key) && ctx.input_mode == crate::input::InputMode::Normal {
             if self.panel().owns_exit_key(key, ctx) {
-                // The panel answered the key itself, so its intent has to
-                // reach the caller. Discarding it here and returning a bare
-                // `Consumed` meant a panel could claim the key and emit
-                // `TerminalPanelBlur` into nothing: focus stayed on the PTY,
-                // the host looked like it had handled the key, and there was no
-                // exit left. Returning the panel's own answer keeps the
-                // first-refusal contract and the effect.
+                // Return the panel's own answer so an intent (e.g. TerminalPanelBlur) is not discarded.
                 return Some(self.panel().handle_key(key, action, ctx));
             }
             self.blur();
@@ -2253,13 +1774,8 @@ impl SidePanelHost {
         self.panel().render(ctx, buf, area);
     }
 
-    /// Paint the panel docked to `placement`.
-    ///
-    /// Takes the edge explicitly rather than reading the selected one, so the
-    /// render path can paint every occupied column in one pass without
-    /// re-pointing the app's idea of "the" panel as a side effect. Focus is
-    /// answered per-edge for the same reason: the focused edge is the selected
-    /// one *and* still up.
+    /// Paint the panel docked to `placement`; takes the edge explicitly so every
+    /// occupied column renders in one pass, with focus answered per-edge.
     pub fn render_at(
         &mut self,
         placement: PanelPlacement,
@@ -2277,14 +1793,8 @@ impl SidePanelHost {
     }
 }
 
-/// Whether a key is the host-level exit that returns focus to the composer.
-///
-/// `Shift+Q`, and nothing else. `Esc` is the **mode** switch — Insert to
-/// Normal, and back out of a filter — so it must not take the keyboard away
-/// from a panel the user is working in: a panel that owns a text field needs
-/// `Esc` to leave that field, and a panel that owns a live PTY needs `Esc` to
-/// reach the terminal. `q` is the program's quit key, and a quit key that
-/// also meant "leave this panel" was two meanings for one press.
+/// Whether a key is the host-level exit (`Shift+Q`) that returns focus to the
+/// composer; `Esc` is the mode switch and `q` is program quit.
 fn is_exit_key(key: KeyEvent) -> bool {
     if !key.modifiers.contains(KeyModifiers::SHIFT) {
         return false;
@@ -2312,9 +1822,7 @@ mod tests {
         assert_eq!(SidePanelId::from_index(len + 3), SidePanelId::ALL[3 % len]);
     }
 
-    // The directional matcher itself is exercised end-to-end in
-    // `crates/codegg-tui/tests/tui_render/tui_panel_docking.inc`; what matters *here* is that the registry
-    // stays internally consistent.
+    // Directional matching is covered in tui_panel_docking; here only registry consistency matters.
     #[test]
     fn the_registry_is_internally_consistent() {
         assert!(
@@ -2327,8 +1835,6 @@ mod tests {
             assert!(!panel.hint().is_empty());
         }
     }
-
-    // ------------------------------------------------------------ placements
 
     /// Every direction must mean exactly one thing under every placement.
     #[test]
@@ -2354,9 +1860,7 @@ mod tests {
         }
     }
 
-    /// `away` is the way *out*. If it ever stopped being the exact inverse of
-    /// `toward`, a panel would have no gesture that returns to the composer
-    /// and the keyboard would be stranded in it.
+    /// `away` must exactly invert `toward`, or focus is stranded in the panel.
     #[test]
     fn away_is_the_exact_inverse_of_toward() {
         let inverse = |d: PanelDirection| match d {
@@ -2370,8 +1874,7 @@ mod tests {
         }
     }
 
-    /// The column placements keep `↑`/`↓` walking the panel list — the
-    /// behavior that shipped — and only the bottom row swaps the axis.
+    /// Column placements walk panels with ↑/↓; only the bottom row swaps the axis.
     #[test]
     fn the_panel_list_cycles_perpendicular_to_the_placement_axis() {
         assert_eq!(
@@ -2394,15 +1897,8 @@ mod tests {
         );
     }
 
-    /// A persisted spelling is user data: it is written to disk and read back
-    /// next run, so every placement needs a round trip. A variant that forgot
-    /// one would silently reset to the default layout on the next launch.
-    /// A configured placement is the edge the frame shows.
-    ///
-    /// The host used to keep the shipped edge visible while pointing
-    /// `selected` at the configured one, so the column on screen and the
-    /// column every selection occupied were different edges. Opening a panel
-    /// then produced a second column rather than replacing the visible one.
+    /// A configured placement is the edge the frame shows, and persisted
+    /// spellings round-trip so a launch cannot silently reset the layout.
     #[test]
     fn a_configured_placement_is_the_edge_the_frame_shows() {
         let host = SidePanelHost::with_placement(PanelPlacement::Left);
@@ -2421,18 +1917,15 @@ mod tests {
             assert_eq!(PanelPlacement::parse(placement.as_str()), Some(placement));
             assert!(!placement.label().is_empty());
         }
-        // Tolerant of what a user would actually type and of stray casing.
         assert_eq!(
             PanelPlacement::parse("  Bottom "),
             Some(PanelPlacement::Bottom)
         );
         assert_eq!(PanelPlacement::parse("DOWN"), Some(PanelPlacement::Bottom));
-        // A typo drops the preference rather than refusing to boot.
         assert_eq!(PanelPlacement::parse("sideways"), None);
     }
 
-    /// Cycling must cover every placement and return home, or `p` would
-    /// strand the user on a layout they cannot leave.
+    /// Cycling covers every placement and returns home.
     #[test]
     fn cycling_visits_every_placement_and_wraps() {
         let mut seen = vec![PanelPlacement::Right];
@@ -2446,8 +1939,7 @@ mod tests {
         assert_eq!(current.next(), PanelPlacement::Right);
     }
 
-    /// The default is the layout that shipped first, so a user with no stored
-    /// preference sees no change at all.
+    /// The default layout is the right-hand column.
     #[test]
     fn the_default_placement_is_the_shipped_right_column() {
         assert_eq!(PanelPlacement::default(), PanelPlacement::Right);
@@ -2471,15 +1963,11 @@ mod tests {
         assert_eq!(host.placement(), PanelPlacement::Left);
     }
 
-    // ------------------------------------------------------------ the swap
-
-    /// The whole point of the slot history: pushing a panel to another edge
-    /// must not cost the edge it left whatever it was showing.
+    /// Pushing a panel to another edge restores what the edge it left was showing.
     #[test]
     fn a_moved_panel_restores_what_the_edge_it_left_was_showing() {
         let mut host = SidePanelHost::new();
         host.dock(SidePanelId::Chat, PanelPlacement::Right);
-        // `Session` was on the right before `Chat` displaced it.
         host.dock(SidePanelId::Chat, PanelPlacement::Left);
 
         assert_eq!(
@@ -2498,17 +1986,8 @@ mod tests {
         );
     }
 
-    /// The direction the slot table gets wrong when its borrows are named by
-    /// argument order rather than by position: a move to an edge **earlier**
-    /// in the table.
-    ///
-    /// [`PanelPlacement::index`] orders `Right` 0, `Left` 1, `Bottom` 2, and
-    /// [`two_slots_mut`] returns its pair sorted by that index. Reading the
-    /// pair as `(from, to)` therefore moves the *destination* into the
-    /// origin, so the panel the gesture named disappears and the edge the
-    /// host then selects never received it. Every existing swap test moves to
-    /// a later edge (`Right`→`Left`, `Right`→`Bottom`, `Left`→`Bottom`),
-    /// which is the direction that happened to read correctly.
+    /// Moving to an edge earlier in the table must still move the named panel
+    /// to the destination.
     #[test]
     fn a_move_to_an_earlier_edge_moves_the_panel_the_gesture_named() {
         let mut host = SidePanelHost::new();
@@ -2525,7 +2004,6 @@ mod tests {
             "and Bottom must restore the panel it was showing before"
         );
 
-        // The same index direction from the other edge: Left is 1, Right is 0.
         host.dock(SidePanelId::Chat, PanelPlacement::Left);
         host.dock(SidePanelId::Chat, PanelPlacement::Right);
         assert_eq!(
@@ -2545,9 +2023,7 @@ mod tests {
         );
     }
 
-    /// The user's own scenario: an edge that was collapsed before the panel
-    /// arrived has nothing to restore, so it goes back to collapsed rather
-    /// than to an arbitrary default panel.
+    /// An edge collapsed before the panel arrived restores to collapsed.
     #[test]
     fn an_edge_that_was_collapsed_restores_to_collapsed() {
         let mut host = SidePanelHost::new();
@@ -2568,9 +2044,7 @@ mod tests {
         );
     }
 
-    /// A panel is *moved*, never copied. Two edges showing the same panel id
-    /// would mean one widget state rendered twice, which is how a chat panel
-    /// ends up drawing the same selection into two columns.
+    /// A panel is moved, never copied; no two edges show the same id.
     #[test]
     fn a_panel_is_never_loaded_on_two_edges_at_once() {
         let mut host = SidePanelHost::new();
@@ -2584,9 +2058,7 @@ mod tests {
         assert_eq!(showing, vec![PanelPlacement::Bottom]);
     }
 
-    /// Re-docking a panel to the edge it is already on must not push itself
-    /// onto that edge's history: the next swap would then "restore" a panel
-    /// that never left.
+    /// Re-docking to the current edge does not push onto history.
     #[test]
     fn re_docking_to_the_same_edge_does_not_corrupt_its_history() {
         let mut host = SidePanelHost::new();
@@ -2600,8 +2072,7 @@ mod tests {
         );
     }
 
-    /// The history is a convenience memory, not an undo stack, so it must
-    /// not grow without bound in a long session.
+    /// The history cap bounds the convenience memory over a long session.
     #[test]
     fn the_history_is_bounded() {
         let mut slot = PanelSlot::new(SidePanelId::Session, true);
@@ -2621,9 +2092,7 @@ mod tests {
         );
     }
 
-    /// Collapsing is per-edge. It has to be: the entire swap experience is
-    /// that the edge a panel left and the edge it arrived at can be in
-    /// different states at the same time.
+    /// Collapsing is per-edge, so swapped edges can be in different states.
     #[test]
     fn collapsing_one_edge_leaves_the_other_alone() {
         let mut host = SidePanelHost::new();
@@ -2638,8 +2107,7 @@ mod tests {
         assert!(host.any_visible());
     }
 
-    /// A fresh frame is still the single right-hand column that shipped,
-    /// even though the host now carries slots for three edges.
+    /// A fresh frame shows only the single right-hand column.
     #[test]
     fn a_fresh_host_shows_only_the_right_column() {
         let host = SidePanelHost::new();
@@ -2651,15 +2119,8 @@ mod tests {
         assert_eq!(shown, vec![PanelPlacement::Right]);
     }
 
-    /// Every panel must be nameable on disk and describable in the manager.
-    ///
-    /// `config_key` is what a persisted `Ctrl+digit` binding is stored under, and
-    /// `label`/`hint` are what the manager row reads. A variant that forgets
-    /// them is reachable but cannot be bound or identified.
-    ///
-    /// It does not any more: a panel describes its *state*, and the only
-    /// consumer of a per-panel command string was the copy that told the user
-    /// to go and run it.
+    /// Every panel has a config key, label and hint for persistence and the
+    /// manager; a panel describes its state, not a command.
     #[test]
     fn every_panel_names_its_config_spelling_and_itself() {
         for panel in SidePanelId::ALL.iter().copied() {
@@ -2682,8 +2143,7 @@ mod tests {
         }
     }
 
-    /// Persisted hotkey spellings are user data: two panels sharing one
-    /// means a binding silently retargets on reload.
+    /// Persisted hotkey spellings must be unique, or a binding retargets on reload.
     #[test]
     fn config_keys_are_unique() {
         let mut seen = std::collections::HashSet::new();
@@ -2772,14 +2232,12 @@ mod tests {
         }
     }
 
-    /// The hosted bridge paints into the column, not the screen corner, and
-    /// fills the theme backdrop behind widgets that paint text only.
+    /// The hosted bridge paints into the column, not the screen corner, and fills the backdrop.
     #[test]
     fn render_hosted_paints_at_the_column_with_a_backdrop() {
         use crate::components::component::{Component, DialogType};
 
-        /// A widget that paints nothing: as a modal it relied on the dimmed
-        /// overlay behind it, so every interior cell must come from the bridge.
+        /// A widget that paints nothing, so every cell must come from the bridge.
         struct Blank;
         impl Component for Blank {
             fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
@@ -2807,9 +2265,7 @@ mod tests {
         let area = Rect::new(70, 5, 30, 20);
         render_hosted(&mut widget, &mut buf, area, &theme, "Panel", false);
 
-        // Nothing outside the column is touched. The old copy loop
-        // intersected the scratch with the screen buffer, which painted the
-        // panel over the top-left corner of the main view.
+        // Nothing outside the column is touched.
         for y in 0..30 {
             for x in 0..100 {
                 if x >= 70 && (5..25).contains(&y) {
@@ -2819,16 +2275,13 @@ mod tests {
                 assert_eq!(cell.symbol(), "X", "stray paint at ({x}, {y})");
             }
         }
-        // The border lands at the column's top-left, not the screen's.
         assert_eq!(buf.cell((70, 5)).expect("in bounds").symbol(), "┌");
-        // Untouched interior cells carry the theme backdrop, not the
-        // terminal default showing through as transparency.
+        // Untouched interior cells carry the theme backdrop, not terminal-default transparency.
         let interior = buf.cell((75, 10)).expect("in bounds");
         assert_eq!(interior.bg, theme.background);
     }
 
-    /// Titles are the composer's destination badge. Two panels sharing one
-    /// makes `[X]` ambiguous about which surface has the keyboard.
+    /// Titles are the composer destination badge and must be unique per panel.
     #[test]
     fn composer_badges_are_unique() {
         let mut seen = std::collections::HashSet::new();
@@ -2841,10 +2294,7 @@ mod tests {
         }
     }
 
-    /// The hosted adapter is the implementation for every box-derived panel,
-    /// so the host must have constructed one for each of them. A panel in
-    /// `ALL` with no backing `HostPanel` would make `panel()` panic the first
-    /// time it is selected.
+    /// Every hosted panel in `ALL` has a backing `HostPanel`, or `panel()` panics.
     #[test]
     fn every_box_derived_panel_has_a_hosted_instance() {
         let host = SidePanelHost::new();
@@ -2858,14 +2308,8 @@ mod tests {
         }
     }
 
-    /// The invariant `materialize_hosted_panel` actually branches on.
-    ///
-    /// It proceeds only for `Some(false)` — a hosted panel with no box adopted
-    /// yet — and its first move is to `open_panel_box`, which comes straight
-    /// back through `select_panel`. So a bespoke panel answering `Some(false)`
-    /// is an infinite recursion, not a slow path. The bespoke-or-hosted test
-    /// above cannot see this: it compared against the same stale literal that
-    /// built the list, so it agreed with the bug.
+    /// A bespoke panel must never answer `Some(false)` from
+    /// `hosted_panel_has_content`, or `materialize_hosted_panel` recurses forever.
     #[test]
     fn a_bespoke_panel_never_reads_as_an_unloaded_hosted_panel() {
         let host = SidePanelHost::new();
@@ -2883,11 +2327,7 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------- panel keymaps
-
-    /// A widget that says nothing about its keys, so the host's generic
-    /// fallback is what shows. Stands in for the boxes that have not yet
-    /// answered [`Component::keymap_hint`].
+    /// A widget with no keymap hint, so the host's generic fallback shows.
     struct Keyless;
     impl crate::components::component::Component for Keyless {
         fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
@@ -2905,11 +2345,7 @@ mod tests {
         }
     }
 
-    /// A host showing `id` on the given edge, with `widget` adopted into it.
-    ///
-    /// Focus is left off: the requirement is that a docked panel advertises
-    /// its keys *before* the user goes in, and every assertion here depends on
-    /// the host reporting focus honestly rather than assuming it.
+    /// A host showing `id` on `placement` with `widget` adopted and focus off.
     fn host_showing(id: SidePanelId, placement: PanelPlacement) -> SidePanelHost {
         let mut host = SidePanelHost::new();
         host.selected = placement;
@@ -2936,13 +2372,8 @@ mod tests {
         Box::new(dialog)
     }
 
-    /// The reported defect, as an assertion: a `/files` box docked in a side
-    /// panel showed no keymap anywhere until the user had already guessed the
-    /// keys correctly. The line must appear the moment the box is docked,
-    /// keyboard or no keyboard.
-    ///
-    /// The verbs come from the widget's own hint, not from a list written here:
-    /// such a list was a second copy of the vocabulary, and it drifted.
+    /// A docked `/files` box shows the widget's own key hints immediately,
+    /// focused or not.
     #[test]
     fn a_docked_files_panel_advertises_its_own_keymap_without_the_keyboard() {
         let mut host = host_showing(SidePanelId::Files, PanelPlacement::Right);
@@ -2968,9 +2399,7 @@ mod tests {
         }
     }
 
-    /// The verbs are not live until the panel has the keyboard, so an unfocused
-    /// line leads with the gesture that makes them live — and that gesture is
-    /// different on every edge.
+    /// An unfocused line leads with the edge-specific gesture that makes its verbs live.
     #[test]
     fn an_unfocused_panel_names_the_placement_correct_entry_gesture() {
         let expected = [
@@ -3012,9 +2441,7 @@ mod tests {
         );
     }
 
-    /// Every other hosted panel's line is byte-identical to what shipped. The
-    /// generic fallback still exists for widgets that have no keymap of their
-    /// own, and this is the line it produces.
+    /// Generic fallback line for widgets with no keymap of their own.
     #[test]
     fn every_other_hosted_panel_keeps_its_original_hint_line() {
         for id in SidePanelId::ALL
@@ -3025,8 +2452,7 @@ mod tests {
             let mut host = host_showing(id, PanelPlacement::Right);
             assert!(host.adopt(id, Box::new(Keyless)));
             assert!(host.focus());
-            // The host's own exit leads the line: `Shift+Q` is the panel exit,
-            // and a panel's own verbs never say so.
+            // The host's own exit leads the line: Shift+Q is the panel exit.
             let expected = format!(
                 "⇧Q leave · {} · j/k scroll · i act · Shift+← back",
                 id.title()
@@ -3039,10 +2465,8 @@ mod tests {
         }
     }
 
-    /// A panel with nothing in it has no verbs, and cannot be given the keyboard
-    /// to discover them with — so it says nothing in either state. The
-    /// placeholder itself names the command; the space menu is not a second
-    /// place to have to keep that in sync.
+    /// A panel with nothing in it has no verbs and says nothing in either state;
+    /// the placeholder itself names the command.
     #[test]
     fn an_unloaded_panel_is_quiet_and_refuses_the_keyboard() {
         let mut host = host_showing(SidePanelId::Files, PanelPlacement::Right);
@@ -3063,9 +2487,7 @@ mod tests {
         assert_eq!(host.composer_hints(None, InputMode::Normal), None);
     }
 
-    /// The columns nobody docked stay quiet. A pre-docked session column is on
-    /// screen from the first frame of every session; making it announce itself
-    /// would put a key line on screen that no one asked for, permanently.
+    /// Undocked columns stay quiet; a pre-docked session column does not announce itself.
     #[test]
     fn a_column_the_user_never_entered_does_not_announce_itself() {
         let host = SidePanelHost::new();
@@ -3077,10 +2499,8 @@ mod tests {
         );
     }
 
-    /// The host's border and title are the panel's identity, including the
-    /// focus dot that distinguishes a focused panel from an unfocused one. A
-    /// widget that repaints its own chrome over them destroys the only signal
-    /// the column had — which is why `render_in_panel` exists.
+    /// The host's border and title carry the focus dot; `render_in_panel` keeps
+    /// a widget from repainting that identity.
     #[test]
     fn a_hosted_widget_does_not_paint_over_the_hosts_title() {
         use crate::components::dialogs::files::FilesDialog;
@@ -3100,9 +2520,7 @@ mod tests {
         );
     }
 
-    /// The host's own block is the default contract: a widget that paints no
-    /// chrome keeps working when adopted, which is why `render_in_panel`
-    /// defaults to `render` rather than being required.
+    /// `render_in_panel` defaults to `render`, so a chrome-less widget still works.
     #[test]
     fn a_widget_that_draws_no_chrome_renders_unchanged_in_the_column() {
         let theme = Arc::new(Theme::default());
@@ -3121,8 +2539,6 @@ mod tests {
             .collect();
         assert!(row.contains("Keyless"), "got {row:?}");
     }
-
-    // ----------------------------------------- temporary panel layers
 
     fn three_edge_host() -> SidePanelHost {
         let mut host = SidePanelHost::new();

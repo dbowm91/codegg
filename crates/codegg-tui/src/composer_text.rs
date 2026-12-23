@@ -1,44 +1,14 @@
-//! The composer's text model.
+//! Composer-local text, selection and bounded undo state.
 //!
-//! The composer is a **frontend-local string**: it is typed into, it is
-//! rendered, and it is delivered to the daemon only on submit. It is not a
-//! document, it has no revision, and nothing outside the frontend can read
-//! it while it is being written.
-//!
-//! That is why it had no model. [`crate::components::prompt::PromptWidget`]
-//! held a `String` and a `usize` and did the arithmetic itself, which was
-//! enough to type a prompt and not enough for anything else. The Helix verbs
-//! need three things the widget did not have:
-//!
-//! - a **point type** that satisfies the shared selection contract, so the
-//!   composer's `v` and `x` are the same rules as the editor's and the
-//!   terminal panel's rather than a third implementation;
-//! - a **selection state**, held by the shared state machine rather than by
-//!   the widget;
-//! - a **bounded undo history**, so `u` and `U` can mean something.
-//!
-//! ## What is deliberately not here
-//!
-//! Key handling and rendering remain in their respective input and widget
-//! layers, so this model does not become a second owner for a key.
+//! Text stays in the frontend until submit; input handling and rendering stay
+//! in their respective layers.
 
 use std::cmp::Ordering;
 
 use crate::helix_selection::{Selection, SelectionMode, SelectionPoint, SelectionState};
 use crate::text_geometry::{self, TextSource};
 
-/// A position in the composer's buffer.
-///
-/// The editor's counterpart is `EditorPoint`, and the terminal's is a
-/// viewport cell. This is the composer's own: a byte offset paired with the
-/// line it sits on, because [`SelectionPoint`] separates the line from the
-/// point so whole-line selection can answer "which lines does this span"
-/// without knowing how wide a line is.
-///
-/// The composer is a **peer** of the editor, not a subordinate of it, so it
-/// does not borrow the editor's point type. The shape is the same because the
-/// shared selection contract wants the same shape, not because one surface
-/// owns the other.
+/// Composer position ordered by line, then UTF-8 byte offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComposerPoint {
     /// UTF-8 byte offset into the composer's text.
@@ -252,10 +222,7 @@ pub struct ComposerText {
     undo: UndoHistory,
     /// Byte offsets of the text's line breaks, in order.
     ///
-    /// The index is what makes "which line is this byte on" a lookup rather
-    /// than a scan: the answer used to be counted from byte zero on every
-    /// caret change, so a buffer of *n* bytes cost *n* work per keystroke
-    /// for a question the index answers in a comparison.
+    /// Supports line lookup from a byte offset without scanning the text.
     newlines: Vec<usize>,
     desired_column: Option<usize>,
     /// Bumped by every change to the text.
@@ -1458,10 +1425,6 @@ mod tests {
 
     #[test]
     fn an_oversized_edit_stays_undoable() {
-        // The byte bound used to evict the **oldest** entry, and on an
-        // oversized paste the oldest entry *was* the paste — it was evicted
-        // the moment it was made, so the history was empty and the user's
-        // last action could not be undone at all.
         let mut history = UndoHistory::new(usize::MAX, 16);
         history.push(Edit {
             start: 0,
@@ -1516,8 +1479,7 @@ mod tests {
         buffer.insert("!");
         assert!(!buffer.is_selected(), "the edit kept the selection");
 
-        // Re-arm, undo, and the selection is gone again: the undo changed the
-        // buffer's length, so the offsets it named no longer mean anything.
+        // Undo invalidates selection offsets against the changed text.
         buffer.toggle_select_chars();
         assert!(buffer.is_selected());
         assert!(buffer.undo());

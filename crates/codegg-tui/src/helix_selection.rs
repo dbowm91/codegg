@@ -1,57 +1,22 @@
-//! The Helix selection **state machine**, with no opinion about coordinates.
+//! Shared Helix selection state machine; surfaces provide their own point type
+//! and selection effects.
 //!
-//! One rule set, shared by every surface that speaks Helix selection. The
-//! rules are deliberately separate from what a *point* is, because the two
-//! surfaces that need them do not agree on what a point is: the terminal
-//! addresses viewport cells (`(row, col)`) while the editor addresses byte
-//! offsets into a `DocumentSnapshot`. Re-deriving "what does `x` do when the
-//! cursor is three lines below the anchor" twice is how two surfaces end up
-//! disagreeing, and the terminal/panel split already taught that lesson once.
-//!
-//! The rules, in one place:
-//!
-//! - `v` arms **character** selection at the cursor; pressing `v` again
-//!   deactivates. `v` is a *mode*, so movement extends the selection.
-//! - `x` arms **line** selection over the cursor's whole line, and pressing
-//!   `x` again extends by exactly one more line. `x` is an *action*, not a
-//!   mode: movement must not silently extend a line selection, because then
-//!   `x` could never re-anchor on a line the reader scrolled to.
-//! - A bare movement extends the head **only** while in character mode. In
-//!   line mode it relocates the cursor and disarms further `x` growth.
-//! - `x` after `v` and `v` after `x` both re-anchor at the cursor, which is
-//!   what makes `x`-then-`v` mean "take this line, then refine it by moving".
-//!
-//! Every rule above is stated over a **set**. Helix resolves a verb against
-//! every selection it is holding, so `v`, `x`, and motion all apply to all of
-//! them, and the members are kept in document order around one distinguished
-//! **primary**. The accessors that predate the set stayed primary-scoped on
-//! purpose — see [`SelectionState`], which explains why that keeps the two
-//! surfaces on one implementation instead of two.
-//!
-//! What a selection *does* — copying, deleting, drawing — is not here. Those
-//! are effects, and each surface supplies its own.
+//! `v` arms inclusive character selection and movement extends it. `x` selects
+//! whole lines and repeated `x` grows them until deliberate movement. Verbs act
+//! on the ordered selection set around one primary member.
 
 use std::mem;
 
-/// Order `selections` by [`Selection::bounds`] and clamp `primary` into range.
-///
-/// Shared by [`SelectionState`]'s own mutations and by a surface restoring a
-/// set from storage or from an undo entry, so "members are in document order
-/// and `primary` names one of them" is established in exactly one place. A
-/// surface that sorted its own way would be free to disagree with the rules.
+/// Sort selections by bounds and clamp the primary index into range.
 pub fn normalize_set<P: SelectionPoint>(
     mut selections: Vec<Selection<P>>,
     primary: usize,
 ) -> (Vec<Selection<P>>, usize) {
     let tracked = selections.get(primary).copied();
     if selections.len() > 1 {
-        // `sort_by_key` is not stable and may call the key more than once per
-        // element; `bounds()` is a field read, so that is free here.
         selections.sort_by_key(|selection| selection.bounds().0);
     }
-    // Clamping happens *after* the search so a member that was the primary and
-    // still exists is found wherever it landed, rather than being clamped to
-    // whatever index it happens to occupy now.
+    // Preserve the primary member across sorting, then clamp if it was removed.
     let primary = tracked
         .and_then(|was_primary| {
             selections
@@ -109,8 +74,8 @@ pub struct Selection<P: SelectionPoint> {
     ///
     /// Armed from the moment line selection starts and cleared by any
     /// deliberate cursor movement. Comparing the cursor against the anchor
-    /// cannot make the same distinction: after one growth the cursor is
-    /// legitimately no longer on the anchor.
+    /// cannot make the same distinction because growth moves the cursor away
+    /// from the anchor.
     pub growing: bool,
 }
 
@@ -247,8 +212,8 @@ impl<P: SelectionPoint> SelectionState<P> {
     /// Restore a whole set, with `primary` naming the distinguished member.
     ///
     /// `primary` is clamped into range rather than trusted: a caller restoring
-    /// a set it recorded against older text may name a member that no longer
-    /// exists, and an out-of-range index would turn every primary-scoped
+    /// a set recorded for earlier text may name a member outside the current
+    /// set, and an out-of-range index would turn every primary-scoped
     /// accessor into a silent `None`.
     pub fn restore_set(cursor: P, selections: Vec<Selection<P>>, primary: usize) -> Self {
         let mut state = Self {
@@ -551,11 +516,8 @@ impl<P: SelectionPoint> SelectionState<P> {
 
     // ── Set algebra ──────────────────────────────────────────────────────────
     //
-    // Every operation below answers a verb over the *whole* set and reports
-    // whether the set actually changed. That return value is load-bearing: it
-    // is what lets the caller tell "this did nothing" from "this worked", so a
-    // no-op is reported once instead of submitted as an edit that undoes
-    // nothing. The `case_range` rule, applied to the set.
+    // Set operations report whether they changed anything so callers can avoid
+    // submitting no-op edits.
 
     /// The head of member `index`.
     ///

@@ -1,29 +1,8 @@
-//! Per-entry icons for the workspace navigators (the Ctrl+T tree pane and
-//! the `/files` box).
+//! Shared entry icons and indentation for the workspace tree and `/files` box.
 //!
-//! One table, two callers. The tree pane and the `/files` box used to draw
-//! their own `▾ `/`▸ `/`  ` markers inline, so a change to one was not a
-//! change to the other and a file type was distinguishable only by its
-//! extension being visible. This module is the single answer to "what glyph
-//! and what colour does this row get", for both surfaces — and, since the
-//! indentation that says *which directory a row belongs to* was a third thing
-//! each renderer computed on its own, to "how deep is this row drawn" too.
-//!
-//! ## Font support
-//!
-//! A terminal without a patched font renders those code points as tofu, so
-//! [`FileIconStyle::Plain`] exists and is a complete, readable fallback — the
-//! exact markers that shipped before. Select it with `CODEGG_FILE_ICONS=plain`
-//! (also `ascii`, `none`, or `0`). It is an environment switch rather than a
-//! config key on purpose: this is a terminal-capability question, not a user
-//! preference the config schema should carry, and a wrong-shaped key in a
-//! layered config discards more than it selects.
-//!
-//! The tree guide ([`indent_prefix`]) is deliberately **not** part of this
-//! switch. It is box-drawing, which every terminal has, because "which
-//! directory does this row belong to" cannot depend on a font the user may not
-//! have — so plain and Nerd render the same hierarchy, only the icons differ.
-//!
+//! `FileIconStyle::Plain` provides a readable fallback when a terminal lacks
+//! patched-font glyphs. Select it with `CODEGG_FILE_ICONS=plain` (also `ascii`,
+//! `none`, or `0`). Box-drawing indentation remains font-independent.
 //! ## No I/O, no state
 //!
 //! Every function here is pure over `(kind, name, expanded, theme)`. The
@@ -757,12 +736,7 @@ mod tests {
         );
 
         assert!(state.set_root_prefix("src"));
-        // The indent is **relative to the scope**. A subtree walk restarts the
-        // depth count at the subtree, so a scoped listing's top level carries
-        // the same number the workspace root's top level carries — and adding
-        // the scope's own depth back on top of it is what used to make a
-        // scoped listing render identically to the root, and what flattened
-        // every deep scope to the same cap.
+        // Subtree indentation starts at its own root; do not add the scope depth back.
         let scoped = vec![row("src/lib.rs", "lib.rs", 1)];
         assert_eq!(
             state.indent_for(&scoped, 0).depth,

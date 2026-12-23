@@ -571,7 +571,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Phase 8: remove / clear / mark_applied / refresh_staleness / cap tests
+    // Registry lifecycle and capacity tests
     // -----------------------------------------------------------------------
 
     #[test]

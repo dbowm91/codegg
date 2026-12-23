@@ -1,11 +1,8 @@
 //! The model-facing job status is a projection, not a terminality
 //! predicate.
 //!
-//! The status a model reads for a job used to be "running" for every state in
-//! which the job had not started yet — `Scheduled`, `Queued`, `Running` and
-//! `Blocked` alike — so a caller asking "why has my job not started?" was
-//! told "running" whichever of the four it was in. Each of the four now has
-//! its own value, and the values a consumer already parses are preserved.
+//! `Scheduled`, `Queued`, `Running`, and `Blocked` each have a distinct
+//! model-facing value, preserving the status vocabulary consumers parse.
 
 use codegg::scheduler::job_notifications::job_status_projection;
 use codegg_core::jobs::JobState;

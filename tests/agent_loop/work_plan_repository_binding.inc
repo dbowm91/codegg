@@ -1,5 +1,5 @@
 //! Eggplan qualification: repository Plan binding, cross-store
-//! reconciliation, terminal evidence writeback, and guarded closure.
+//! reconciliation, terminal evidence writeback, and guarded completion.
 //!
 //! The tests here own the *repository* side (they initialize `.eggplan` the
 //! way a real Eggplan user would) and then drive CodeGG through the single
@@ -932,7 +932,7 @@ async fn closed_plan_without_valid_closure_is_never_complete() {
     assert_ne!(mirror.status, WorkPlanStatus::Completed);
 }
 
-// ── Evidence and closure ────────────────────────────────────────────────
+// ── Evidence and finalization ───────────────────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn terminal_evidence_writeback_is_idempotent_and_authoritative() {
@@ -1171,7 +1171,7 @@ async fn dirty_stable_execution_binds_evidence_and_guarded_closes() {
         binding.eggplan_repository_id
     );
 
-    // Dirty item completion and guarded closure succeed while the same dirty
+    // Dirty item completion and guarded finalization succeed while the same
     // state stays stable.
     service
         .update_bound_item(
@@ -1380,7 +1380,7 @@ async fn guarded_closure_precedes_mirror_completion() {
         .await
         .expect("guarded closure");
 
-    // Eggplan closure happened first and produced a valid record.
+    // Eggplan finalization runs first and produces a valid record.
     let closed = f.store.get(&plan.id).expect("get");
     assert_eq!(closed.status, PlanStatus::Closed);
     assert!(f
@@ -1634,7 +1634,7 @@ async fn work_order_intent_change_before_occurrence_blocks_materialization() {
     );
 }
 
-// ── Engine selection regression ─────────────────────────────────────────
+// ── Engine selection contract ───────────────────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn unbound_plans_keep_the_m002_git_engine() {
@@ -1941,8 +1941,8 @@ async fn insert_test_job_with_disposition(
     (job.job_id.to_string(), digest)
 }
 
-/// A distinct but well-formed object id, used to represent a subject that
-/// moved between capture and seal.
+/// A distinct, well-formed object id representing a subject that moved
+/// between capture and seal.
 fn alternate_oid(oid: &str) -> String {
     let flipped = if oid.ends_with('0') { '1' } else { '0' };
     format!("{}{flipped}", &oid[..oid.len() - 1])

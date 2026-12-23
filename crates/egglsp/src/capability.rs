@@ -6,7 +6,7 @@
 //! whether a specific operation is supported and to obtain a structured
 //! [`LspUnavailable`] reason when it is not.
 //!
-//! # Phase 4 changes
+//! Capability normalization
 //!
 //! The snapshot now exposes a broader set of normalized booleans
 //! (declaration, implementation, document highlight, signature help,
@@ -118,7 +118,7 @@ impl EnumCapability for lsp_types::CallHierarchyServerCapability {
 pub struct LspCapabilitySnapshot {
     pub language_id: Option<String>,
     pub server_name: Option<String>,
-    // Phase 4: split diagnostics into advertised push/pull.
+    // Diagnostic support distinguishes advertised push and pull.
     // `supports_push_diagnostics` is always false at init — it is NOT
     // derived from text_document_sync. It is kept as a legacy escape
     // hatch and defaults to false.
@@ -157,10 +157,7 @@ pub struct LspCapabilitySnapshot {
     pub supports_document_links: bool,
     pub supports_execute_command: bool,
     pub supports_call_hierarchy: bool,
-    // Phase 4: type hierarchy is no longer inferred from call hierarchy.
-    // `lsp-types` 0.97 only models type hierarchy as a CLIENT capability,
-    // so the server-side advertised state defaults to `false` unless a
-    // profile override flips it on (see `observed_capabilities`).
+    // `lsp-types` models type hierarchy only as a client capability; server support defaults false unless a profile override enables it.
     pub supports_type_hierarchy: bool,
     pub supports_semantic_tokens: bool,
     /// Option-level details preserved where a bool is insufficient.
@@ -189,7 +186,7 @@ pub struct LspCapabilityDetails {
     /// Whether the server advertises the semantic-token range option.
     #[serde(default)]
     pub supports_semantic_tokens_range: bool,
-    /// Pass 7 — Position encoding the server advertised during
+    /// Position encoding the server advertised during
     /// `initialize`. `None` when the server omitted the
     /// `position_encoding` capability; the harness then
     /// defaults to UTF-16 (the LSP spec default). Reviewers
@@ -338,9 +335,9 @@ pub enum CapabilityDecision {
 /// Profile-level override for capabilities that cannot be discovered
 /// from `ServerCapabilities` alone.
 ///
-/// Phase 4 introduces this so the tier-2 profiles (gopls, typescript-
+/// Profiles (gopls, typescript-
 /// language-server, clangd) can declare observed type-hierarchy
-/// support without relying on the (removed) call-hierarchy heuristic.
+/// without inferring it from call-hierarchy support.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedCapabilitiesOverride {
     /// If `Some`, override `supports_type_hierarchy`.
@@ -632,7 +629,7 @@ fn extract_details(caps: &ServerCapabilities) -> LspCapabilityDetails {
         }
     });
 
-    // Pass 7 — Capture the negotiated position encoding from
+    // Capture the negotiated position encoding from
     // `ServerCapabilities.position_encoding`. The LSP spec
     // defaults to UTF-16 when the server omits the field;
     // `None` here means "no explicit negotiation observed"
@@ -803,7 +800,7 @@ mod tests {
         assert!(s.unavailable(LspSemanticOperation::Definition).is_none());
     }
 
-    // ── Phase 4 normalization tests ─────────────────────────────────
+    // ── Capability normalization tests ─────────────────────────────
 
     #[test]
     fn type_hierarchy_not_inferred_from_call_hierarchy() {
@@ -1003,7 +1000,7 @@ mod tests {
         assert!(snap2.supports_diagnostics);
     }
 
-    // ── Pass 3: Separated advertised vs. observed diagnostics ──────
+    // ── Advertised vs. observed diagnostics ───────────────────────
 
     #[test]
     fn text_sync_alone_does_not_imply_push_diagnostics() {
@@ -1189,7 +1186,7 @@ mod tests {
         assert!(snap.supports_execute_command);
     }
 
-    // ── Pass 1: Boolean provider normalization tests ────────────────
+    // ── Boolean provider normalization tests ───────────────────────
 
     #[test]
     fn one_of_bool_false_is_unsupported() {
@@ -1392,8 +1389,7 @@ mod tests {
 
     #[test]
     fn rename_false_explicitly_unsupported() {
-        // Regression: rename_provider = Some(OneOf::Left(false)) must be
-        // treated as unsupported, not as "present so supported".
+        // A false `OneOf` value means unsupported even though the option is present.
         let mut caps = ServerCapabilities::default();
         caps.rename_provider = Some(lsp_types::OneOf::Left(false));
         let snap = LspCapabilitySnapshot::from_capabilities(&caps, Some("s"), Some("rust"));
@@ -1448,7 +1444,7 @@ mod tests {
         );
     }
 
-    // ── Pass 4: CapabilityDecision tests ───────────────────────────
+    // ── CapabilityDecision tests ─────────────────────────────────
 
     #[test]
     fn capability_decision_supported_when_true() {

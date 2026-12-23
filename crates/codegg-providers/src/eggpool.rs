@@ -231,7 +231,7 @@ pub struct EggpoolProbeSummary {
 }
 
 // ---------------------------------------------------------------------------
-// The discovery overlay (ADR-0050, milestone 005).
+// The discovery overlay (ADR-0050).
 //
 // A provider may publish a thinking-capability contract alongside a model in
 // its catalog response. The contract is **untrusted input**: it may only
@@ -2235,7 +2235,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // The discovery overlay (ADR-0050, milestone 005).
+    // The discovery overlay (ADR-0050).
     // ------------------------------------------------------------------
 
     /// A flat `thinking` capability — the shape the pinned upstream exposes

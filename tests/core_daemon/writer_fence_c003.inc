@@ -95,9 +95,8 @@ impl Drop for TempDir {
 // Containment at the final native effect
 // ---------------------------------------------------------------------------
 
-/// A write outside the run's own checkout is refused, and nothing lands on
-/// disk. This is the hole the `git` tool's model-supplied `workdir` used to
-/// open: a writer could reach a checkout the run does not own.
+/// Writes outside the run's checkout are refused before any effect; the
+/// `git` tool cannot select another checkout through model-supplied `workdir`.
 #[tokio::test]
 async fn a_write_outside_the_run_checkout_is_refused_before_any_effect() {
     let checkout = TempDir::new("checkout");

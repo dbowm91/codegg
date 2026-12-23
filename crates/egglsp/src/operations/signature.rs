@@ -98,7 +98,7 @@ pub(crate) fn format_documentation_clamped(doc: &Documentation) -> String {
 /// offset exceeds the string's length in UTF-16 code units or
 /// doesn't land on a char boundary.
 ///
-/// Pass 7 — delegate to the shared `position` module helper so
+/// delegate to the shared `position` module helper so
 /// signature-label parameter offsets and semantic-token bounds
 /// validation share a single, encoding-aware implementation.
 pub(crate) fn lsp_units_to_byte_offset(text: &str, units: u32) -> Option<usize> {

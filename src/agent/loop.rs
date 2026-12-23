@@ -1,17 +1,4 @@
-//! Agent Loop - orchestrates conversation between LLM and tools.
-//!
-//! The agent loop manages the core execution cycle:
-//! 1. Send messages to provider (LLM)
-//! 2. Receive tool calls from provider
-//! 3. Execute tools via ToolRegistry
-//! 4. Handle permissions via PermissionChecker
-//! 5. Return results to provider
-//!
-//! Key components:
-//! - `AgentLoop` - main orchestration struct
-//! - `AgentLoopState` - tracks turn count, tokens, plan mode
-//! - `ExecutionLimits` - bounds on turns, tokens, timeouts
-//! - `ContextTracker` - monitors token usage for compaction
+//! Coordinates provider exchanges, tool execution, permission checks, and turn lifecycle.
 
 use crate::agent::coordinator::{AgentLoopServices, TurnLifecycle, TurnPhase};
 use crate::agent::processor::EventProcessor;
@@ -73,19 +60,10 @@ fn cancellation_token_from_turn_receiver(
     cancellation
 }
 
-/// The most tool outcomes one run retains.
-///
-/// A memory bound, not a transcript bound: the durable store applies its own
-/// per-row and per-run bounds at write.
+/// Per-run tool outcome retention bound; durable transcript storage has separate limits.
 pub const MAX_RETAINED_TOOL_OUTCOMES: usize = 32;
 
-/// The most bytes of one tool output the loop retains.
-///
-/// The retained bytes are an **excerpt**: the head and the tail, with the
-/// truncation marker between them. The tail matters because a tool's
-/// conclusion is at its end — the validation marker a scheduler job appends
-/// is the last line — so a head-only cut would discard exactly the line a
-/// caller reads the output for.
+/// Retain head and tail around a truncation marker so tool conclusions survive the output cap.
 pub const MAX_RETAINED_TOOL_OUTPUT_BYTES: usize = 8 * 1024;
 
 /// The head share of a retained tool output.
@@ -94,19 +72,11 @@ const RETAINED_TOOL_OUTPUT_HEAD_BYTES: usize = 6 * 1024;
 /// The tail share of a retained tool output.
 const RETAINED_TOOL_OUTPUT_TAIL_BYTES: usize = 2 * 1024;
 
-/// The marker between the head and the tail of a retained output the loop's
-/// own cap cut.
-///
-/// It sits **between** the head and the tail so a later, tighter row bound
-/// cannot cut it off.
+/// Marker between retained output head and tail; later row bounds must not remove it.
 pub const RETAINED_TOOL_OUTPUT_TRUNCATION_MARKER: &str =
     "\n[tool-output-truncated: loop retention bound reached]\n";
 
-/// One tool outcome a run executed, retained so a caller can observe what the
-/// model was actually shown.
-///
-/// The output is the path-redacted tool output the loop published and the
-/// model received. `output_truncated` says the loop's own cap cut it.
+/// Path-redacted tool output delivered to the model, with whether this loop truncated it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutedToolOutcome {
     pub tool_call_id: String,
@@ -148,14 +118,7 @@ pub(super) fn bound_retained_tool_output(output: &str) -> (String, bool) {
 
 pub struct AgentLoopState {
     pub current_agent: String,
-    /// Per-turn extended-thinking selection.
-    ///
-    /// The daemon owns the effective selection: an explicit per-turn
-    /// override wins, otherwise the persisted principal preference applies,
-    /// otherwise the agent / model-profile default stands. `None` means
-    /// "no explicit selection", which leaves the agent / model-profile
-    /// default untouched. Applied after `apply_model_profile_defaults` so
-    /// an explicit choice always wins.
+    /// Effective thinking selection: per-turn override, persisted principal preference, then agent/model default.
     pub reasoning_override: Option<crate::protocol::core::ReasoningOverride>,
     pub turn_count: usize,
     pub total_tokens: usize,
@@ -167,27 +130,13 @@ pub struct AgentLoopState {
     pub unaccounted_tool_calls: usize,
     pub unaccounted_input_tokens: i64,
     pub unaccounted_output_tokens: i64,
-    /// Number of provider responses observed in the current run that
-    /// delivered a `Finish` event (and therefore a usage report).
-    ///
-    /// This is the run-scoped usage accumulator's "did we ever hear from
-    /// the provider" counter. It is deliberately independent of the
-    /// goal-accounting deltas above: those are consumed and reset by
-    /// `account_goal_for_turn` on the success path, so they cannot answer
-    /// "how much did this failed turn actually spend".
+    /// Responses with usage in this run; independent of success-path goal deltas.
     pub run_provider_responses: usize,
-    /// Aggregate provider-reported input tokens over every provider response
-    /// in the current run.
+    /// Aggregate input tokens for this run.
     pub run_input_tokens: usize,
-    /// Aggregate provider-reported output tokens over every provider response
-    /// in the current run.
+    /// Aggregate output tokens for this run.
     pub run_output_tokens: usize,
-    /// Aggregate provider-reported cached tokens over every provider response
-    /// in the current run.
-    ///
-    /// `None` means no response in the run reported cached tokens at all;
-    /// `Some(0)` means a response reported them as zero. The two must stay
-    /// distinguishable, so this is not a plain counter.
+    /// Aggregate cached tokens; `None` distinguishes no report from an explicit zero.
     pub run_cached_tokens: Option<usize>,
     /// Aggregate provider-reported reasoning tokens over every provider
     /// response in the current run.
@@ -196,13 +145,7 @@ pub struct AgentLoopState {
     pub run_reasoning_tokens: Option<usize>,
     pub run_provider_allowance_micros: Option<u64>,
     pub peer_fenced_response_aborted: bool,
-    /// The tool outcomes this run executed, in execution order.
-    ///
-    /// The retention is bounded — see [`MAX_RETAINED_TOOL_OUTCOMES`] and
-    /// [`MAX_RETAINED_TOOL_OUTPUT_BYTES`] — so a run that executes many
-    /// tools, or one tool with a huge output, cannot grow the loop's
-    /// footprint without limit. It is reset at the start of every run, so it
-    /// describes the run that just happened and nothing before it.
+    /// Ordered per-run tool outcomes with bounded output and explicit truncation.
     pub executed_tool_outcomes: ExecutedToolOutcomes,
 }
 
@@ -213,11 +156,7 @@ pub struct ExecutionLimits {
     pub timeout: Option<Duration>,
 }
 
-/// Provider usage accumulated over every provider response in one run.
-///
-/// Taken from [`AgentLoopState`]'s run-scoped counters. Independent of goal
-/// accounting: goal accounting consumes and resets its deltas on the
-/// success path, so it cannot answer "how much did this failed turn spend".
+/// Aggregate provider usage for one run, independent of success-path goal accounting.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RunUsageSnapshot {
     /// Provider responses that delivered a usage report.
@@ -237,70 +176,36 @@ pub struct AgentLoop {
     pub(super) state: AgentLoopState,
     pub(super) limits: ExecutionLimits,
     pub(super) media_budget: crate::agent::media::MediaBudget,
-    /// The reason this run stopped when that reason is not the provider's own
-    /// finish reason.
-    ///
-    /// `check_limits` used to log and drop its reason at the loop `break`, so
-    /// a spent turn budget was published as whatever the previous provider
-    /// response said — including `completed`. The publication owners
-    /// (`publish_agent_finished`, `turn_usage`) read this instead of inventing
-    /// a second stop vocabulary. `None` means the provider finish is still the
-    /// authority.
+    /// Stop reason used when provider output is not authoritative.
     pub(super) retained_stop_reason: Option<String>,
     pub(super) steering: Arc<AtomicBool>,
     pub(super) follow_up_tx: mpsc::Sender<String>,
     pub(super) follow_up_rx: mpsc::Receiver<String>,
     pub(super) question_tx: Option<tokio::sync::oneshot::Sender<String>>,
     pub(super) question_rx: Option<tokio::sync::oneshot::Receiver<String>>,
-    /// One pending `question` tool call per entry: the registry question id,
-    /// the model's tool-call id, and the receiver that carries only that
-    /// question's answer.
-    ///
-    /// The single `question_rx` slot above cannot hold a batch: a second
-    /// question replaced the first receiver (dropping it) and the consume path
-    /// then copied one answer into every pending result.
+    /// One receiver per question call; a shared slot would drop earlier answers in a batch.
     pub(super) pending_questions: Vec<(String, String, tokio::sync::oneshot::Receiver<String>)>,
     pub(super) plugin_service: Option<Arc<crate::plugin::service::PluginService>>,
     pub(super) session_id: String,
     pub(super) usage_session_id: String,
-    /// Exact daemon-owned turn identity for this loop, when available.
-    /// Durable child loops retain the originating turn for provenance while
-    /// their run ID remains the invocation owner scope.
+    /// Daemon-owned originating turn for child provenance; run ID remains the invocation scope.
     pub(super) turn_id: Option<String>,
-    /// The section digests of the prompt this loop dispatches, when its
-    /// caller compiled one. The request ledger records these instead of
-    /// rebuilding the prompt at the dispatch seam. `None` means the loop was
-    /// built without a compiled-prompt identity.
+    /// Compiled prompt section digests for the request ledger, when available.
     pub(super) prompt_section_digests: Option<std::collections::BTreeMap<String, String>>,
-    /// The actor this loop's writes run on behalf of,
-    /// when the loop has no turn of its own.
-    ///
-    /// A delegated child has no daemon-owned turn: the actor that admitted
-    /// the dispatching turn is the actor the child acts for. The dispatch
-    /// site carries that already-admitted attribution in, so the child's
-    /// write is attributed to it rather than refused as anonymous.
+    /// Delegated child writes use the dispatching turn's already-admitted actor.
     pub(super) inherited_execution_audit:
         Option<codegg_core::audit_instrumentation::TrustedExecutionAuditContext>,
     pub(super) workspace_id: Option<codegg_core::workspace::WorkspaceId>,
     pub(super) workspace_locks: Option<Arc<codegg_core::workspace_services::WorkspaceLockTable>>,
-    /// Retains the workspace service bundle so eviction cannot replace the
-    /// lock table while this loop is still executing.
+    /// Retains the workspace bundle to keep its lock table stable during execution.
     pub(super) workspace_service_lease:
         Option<codegg_core::workspace_services::WorkspaceServicesLease>,
-    /// The workspace path policy this loop's tool calls are authorized under.
-    ///
-    /// A parent turn takes this from its workspace services lease. A
-    /// delegated child loop has no lease of its own, so it installs the
-    /// policy for the root the executor bound it to. Without it every tool
-    /// call fails closed with "verified tool authority is missing workspace
-    /// path policy".
+    /// Delegated loops use the executor-bound root policy; without it the broker denies tool calls.
     pub(super) workspace_path_policy:
         Option<Arc<codegg_core::workspace_services::WorkspacePathPolicy>>,
     pub(super) checkpoint_batch_seq: u64,
     pub(super) recent_findings: Vec<crate::security::finding::SecurityFinding>,
-    /// Equivalent-denial backstop counts keyed by
-    /// `reviewer::denial_key_for`. Bounds repeated reviewer denials of the
-    /// same normalized action so Automatic cannot loop unboundedly.
+    /// Bounded retries per normalized reviewer-denied action.
     pub(super) reviewer_denial_counts: HashMap<String, usize>,
     pub(super) advisor_turn_state: Arc<std::sync::Mutex<crate::advisor::AdvisorTurnState>>,
     pub(super) advisor_resolution:
@@ -322,8 +227,7 @@ pub struct AgentLoop {
     pub(super) max_tool_calls: Option<usize>,
     pub(super) goal_wall_clock: std::sync::Mutex<crate::goal::runtime::GoalWallClock>,
     pub(super) cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
-    /// Cancellation token passed into brokered tools so an ACP turn cancel
-    /// reaches an in-flight managed process or foreground scheduler wait.
+    /// Propagates ACP cancellation to brokered processes and scheduler waits.
     pub(super) tool_cancellation: tokio_util::sync::CancellationToken,
     pub(super) steer_rx: Option<mpsc::Receiver<String>>,
     pub(super) pending_steer: Option<String>,
@@ -334,16 +238,13 @@ pub struct AgentLoop {
     /// Push hints only; idle runs are never woken by peer observations.
     pub(super) peer_observation_rx:
         Option<tokio::sync::broadcast::Receiver<crate::bus::events::AppEvent>>,
-    /// Originating parent session used by durable group bus events. A child
-    /// loop's private transcript session ID is intentionally different.
+    /// Parent session for durable group events; child transcripts use a private session ID.
     pub(super) peer_observation_session_id: Option<String>,
     pub(super) peer_group_members: HashMap<String, Vec<String>>,
     pub(super) peer_claim_targets: HashMap<String, Vec<String>>,
     pub(super) peer_observation_seen: std::collections::HashSet<String>,
     pub(super) peer_observation_gap: bool,
-    /// Host-owned habit observation state. Only allowlisted structural action
-    /// metadata reaches this collector; raw calls/results remain in the
-    /// ordinary model execution path and are never persisted here.
+    /// Stores allowlisted structural action metadata only, never raw calls or results.
     pub(super) habit_project_namespace: String,
     pub(super) habit_actions: Vec<codegg_core::memory::habit::WorkflowAction>,
     pub(super) habit_had_failure: bool,
@@ -561,11 +462,7 @@ impl AgentLoop {
                 context_tracker,
                 progress_recovery: RecoveryController::default(),
                 mcp_service: mcp_service.clone(),
-                // Explicit search/MCP runtime context: owned
-                // immutable config snapshot plus the daemon-owned shared
-                // MCP handle. Derived from the same inputs, so loop-level
-                // capability gates agree with the tool registry's
-                // per-tool contexts without global lookups.
+                // Loop gates and tool contexts share the same immutable config and daemon MCP handle.
                 search_runtime: crate::search_backend::SearchRuntimeContext::from_config(
                     &config.search.clone().unwrap_or_default(),
                 )
@@ -872,13 +769,7 @@ impl AgentLoop {
         &self.state
     }
 
-    /// The tool outcomes the current run executed, in execution order.
-    ///
-    /// The retention is bounded and says so: `truncated` reports that more
-    /// outcomes were executed than were retained, and each entry's
-    /// `output_truncated` reports that the loop's own cap cut that output.
-    /// Nothing here is derived from the provider's event stream — these are
-    /// the outcomes this loop actually executed.
+    /// Ordered tool outcomes actually executed this run, with outcome and retention truncation flags.
     pub fn executed_tool_outcomes(&self) -> &ExecutedToolOutcomes {
         &self.state.executed_tool_outcomes
     }
@@ -912,13 +803,7 @@ impl AgentLoop {
         });
     }
 
-    /// The provider usage accumulated over the current run.
-    ///
-    /// This is the AGGREGATE over every provider response the run saw, not
-    /// the usage of the last response: a turn that made two metered
-    /// provider calls and then failed spent both. The success path still
-    /// reports the LAST response's usage (unchanged v1 semantics); the
-    /// failure path reports this aggregate, and the difference is deliberate.
+    /// Aggregate usage across the run; success still reports the last response, failure the aggregate.
     pub fn run_usage(&self) -> RunUsageSnapshot {
         RunUsageSnapshot {
             provider_responses: self.state.run_provider_responses,
@@ -988,13 +873,7 @@ impl AgentLoop {
         Arc::clone(&self.steering)
     }
 
-    /// Returns a sender for queueing follow-up prompts.
-    ///
-    /// Follow-up contract:
-    /// - Follow-ups queued BEFORE `run()` starts are processed by that `run()` call
-    /// - Follow-ups that arrive AFTER `run()` has already returned are NOT consumed
-    ///   (they require another `run()` call or alternative event-driven handling)
-    /// - The channel is bounded; callers should handle a full queue.
+    /// Bounded follow-ups queued before `run()` are consumed there; later prompts need another run.
     pub fn follow_up_sender(&self) -> mpsc::Sender<String> {
         self.follow_up_tx.clone()
     }
@@ -1037,12 +916,7 @@ impl AgentLoop {
         self.incoming_prefix_identities = identities;
     }
 
-    /// Install the dispatching turn's trusted execution-audit context.
-    ///
-    /// A delegated child runs under the authority of
-    /// the turn that dispatched it, so the child needs that turn's actor.
-    /// The context is the daemon's own record of the actor, carried in by
-    /// the dispatch site; it is never synthesized here.
+    /// Install the dispatching turn's trusted actor context; never synthesize attribution here.
     pub fn set_inherited_execution_audit(
         &mut self,
         context: Option<codegg_core::audit_instrumentation::TrustedExecutionAuditContext>,
@@ -1058,9 +932,7 @@ impl AgentLoop {
         self.services.provider_registry = registry;
     }
 
-    /// Install the daemon-owned workspace service lease used by checkpointed
-    /// mutations. The lease must outlive the loop so all sessions contend on
-    /// the same per-workspace lock table.
+    /// Install the lease that shares the per-workspace mutation lock table across sessions.
     pub fn set_workspace_services_lease(
         &mut self,
         lease: codegg_core::workspace_services::WorkspaceServicesLease,
@@ -1070,15 +942,7 @@ impl AgentLoop {
         self.workspace_service_lease = Some(lease);
     }
 
-    /// Install the workspace path policy this loop's tool calls are
-    /// authorized under.
-    ///
-    /// A delegated child loop holds no workspace services lease of its own,
-    /// so it installs the policy for the root its executor bound it to. The
-    /// policy must be present: the broker refuses a call whose execution
-    /// context carries no path policy, and that refusal denies the child
-    /// every tool — including the ones that write into its own scratch
-    /// space.
+    /// Install the executor-bound root policy required by the broker for delegated tool calls.
     pub fn set_workspace_path_policy(
         &mut self,
         policy: Arc<codegg_core::workspace_services::WorkspacePathPolicy>,
@@ -1086,8 +950,7 @@ impl AgentLoop {
         self.workspace_path_policy = Some(policy);
     }
 
-    /// Install a shared workspace lock table for a child loop whose owning
-    /// runtime already retains the corresponding workspace service lease.
+    /// Install the lock table retained by the child loop's owning runtime.
     pub fn set_workspace_locks(
         &mut self,
         locks: Arc<codegg_core::workspace_services::WorkspaceLockTable>,
@@ -1111,11 +974,7 @@ impl AgentLoop {
         self.submission = Some(submission);
     }
 
-    /// Bind this turn to a concrete durable provider connection so the
-    /// terminal inference outcome can feed connection credential
-    /// qualification. Set by the daemon from the session's selected
-    /// connection *and revision*; `None` means the turn is not bound to a
-    /// durable connection and no credential inference happens.
+    /// Bind the selected durable connection and revision for credential qualification; `None` disables inference.
     pub fn set_credential_observer(
         &mut self,
         observer: crate::agent::provider_qualification::SharedProviderCredentialObserver,
@@ -1131,13 +990,7 @@ impl AgentLoop {
         self.services.compaction_requested = requested;
     }
 
-    /// Bind this turn to a durable delegated run's recorded conversation.
-    ///
-    /// The capture is installed only for a durable delegated run; a turn
-    /// without one holds no capture and records nothing. The loop reports the
-    /// semantic checkpoints it reaches — the model's assistant message, an
-    /// accepted tool call, an executed tool's result — and the sink decides
-    /// where they land. The loop never writes a transcript itself.
+    /// Capture semantic checkpoints for durable delegated runs; the sink owns transcript storage.
     pub fn set_transcript_capture(
         &mut self,
         capture: Option<Arc<dyn crate::agent::transcript_capture::AgentRunTranscriptCapture>>,
@@ -1145,11 +998,7 @@ impl AgentLoop {
         self.services.transcript_capture = capture;
     }
 
-    /// Record the model's assistant message for one turn.
-    ///
-    /// The text is the model-visible assistant content of the turn, taken at
-    /// the provider-response boundary: never a partial delta, and never the
-    /// provider's private reasoning.
+    /// Record model-visible assistant content at the response boundary, excluding partial deltas and private reasoning.
     async fn capture_assistant_message(&self, text: &str) {
         let Some(capture) = self.services.transcript_capture.clone() else {
             return;
@@ -1166,11 +1015,7 @@ impl AgentLoop {
             .await;
     }
 
-    /// Record the tool calls the loop accepted from the provider.
-    ///
-    /// The calls are recorded when the loop accepts them — before any tool
-    /// runs — so a reader sees a call that is still pending. The sink keeps
-    /// one logical call to one row.
+    /// Record accepted tool calls before execution so pending calls remain visible.
     async fn capture_accepted_tool_calls(&self, tool_calls: &[crate::provider::ToolCall]) {
         let Some(capture) = self.services.transcript_capture.clone() else {
             return;
@@ -1188,12 +1033,7 @@ impl AgentLoop {
         }
     }
 
-    /// Record an executed tool's result.
-    ///
-    /// Called at the point the loop delivered the result to the model, so a
-    /// recorded result is one the model actually received. The output is the
-    /// redacted, bounded text the model saw, and `success` is the tool's
-    /// actual outcome — a failed tool records its failure.
+    /// Record the actual outcome and redacted, bounded result delivered to the model.
     async fn capture_tool_result(
         &self,
         tool_call_id: &str,
@@ -1222,12 +1062,7 @@ impl AgentLoop {
         &self.session_id
     }
 
-    /// The context window the agent resolved for this turn.
-    ///
-    /// Mirrors what `AppEvent::ContextUpdated` publishes and what the
-    /// compaction threshold is measured against. `None` before an execution
-    /// policy is installed, so a turn that never resolved a profile cannot
-    /// render a percentage against an invented limit.
+    /// Resolved context window used by compaction; `None` until execution policy is installed.
     pub fn context_limit(&self) -> Option<usize> {
         let limit = self.services.context_tracker.context_limit();
         (limit > 0).then_some(limit)
@@ -1250,10 +1085,7 @@ impl AgentLoop {
         self.services.execution_policy = Some(policy);
     }
 
-    /// Explicit approval mode for escalation routing. Separate from
-    /// sandbox profile and built-in permission modes. Daemon turns resolve
-    /// the persisted principal preference before construction; frontends
-    /// change it via the approval protocol (next turn boundary).
+    /// Escalation mode, separate from sandbox and built-in permission modes.
     pub fn set_approval_mode(&mut self, mode: codegg_core::approval::ApprovalMode) {
         self.services.approval_mode = mode;
     }
@@ -1266,8 +1098,7 @@ impl AgentLoop {
         self.services.human_approval_channel = available;
     }
 
-    /// Explicit sandbox profile preference. Separate from approval
-    /// mode; production enforcement wiring is not yet connected.
+    /// Sandbox preference, separate from approval mode.
     pub fn set_sandbox_profile(&mut self, profile: codegg_core::approval::SandboxProfile) {
         self.services.sandbox_profile = profile;
     }
@@ -1280,12 +1111,7 @@ impl AgentLoop {
         self.services.network_intent = intent;
     }
 
-    /// Attach the daemon-owned live policy handle for `principal_id`.
-    ///
-    /// Every permission decision and pending human wait reads the current
-    /// published revision, so a mid-turn `/approval` change applies without
-    /// waiting for the next turn admission. Without this handle the loop uses
-    /// the fixed fields captured at construction.
+    /// Attach live policy so permission decisions observe the current revision; otherwise use captured fields.
     pub fn set_live_policy(
         &mut self,
         registry: Arc<codegg_core::approval::LivePolicyRegistry>,
@@ -1295,11 +1121,7 @@ impl AgentLoop {
         self.services.policy_principal_id = Some(principal_id);
     }
 
-    /// Capture the effective execution-policy snapshot for a permission
-    /// decision. With a live policy handle this reads the current published
-    /// revision; without one it captures the loop's fixed policy fields.
-    /// Completed calls keep the snapshot they were accepted under, so a
-    /// later change is never applied retroactively.
+    /// Capture policy per permission decision; completed calls retain the revision they were accepted under.
     pub(super) fn capture_execution_snapshot(
         &self,
     ) -> codegg_core::approval::ExecutionPolicySnapshot {
@@ -1536,11 +1358,8 @@ impl AgentLoop {
         self.services.progress_recovery = RecoveryController::default();
         self.habit_actions.clear();
         self.habit_had_failure = false;
-        // Gated effective-cost driven tool palette reduction (prototype). Applies only to
-        // the per-request payload (request.tools), never to ToolRegistry. Decision may reduce
-        // before the InitialRequest observe so diagnostics reflect the sent palette.
-        // Reductions now derive from the captured base_request_tools (full profile-filtered palette)
-        // so they are stateless per call and non-cumulative.
+        // Reduce only the per-request palette from the captured base; never mutate ToolRegistry.
+        // Apply before observation so diagnostics match the tools sent.
         self.apply_tool_palette_policy_if_active(&mut request, "InitialRequest");
         self.apply_context_plan(&mut request)?;
         self.services
@@ -1594,11 +1413,7 @@ impl AgentLoop {
         self.inject_pending_notifications(&mut request.messages)
             .await;
 
-        // Turn-start recovery: load the latest installed continuation
-        // checkpoint and inject its bounded projection before the current
-        // user turn. Prepared/Aborted rows are ignored; corrupt rows fall
-        // back to durable goal/todo/session state with a diagnostic. A newer
-        // active goal revision is merged with precedence, never hidden.
+        // Inject the latest installed checkpoint; ignore Prepared/Aborted rows and diagnose corrupt rows.
         self.inject_installed_continuation_for_turn(&mut request.messages, &model_profile)
             .await;
 
@@ -1613,10 +1428,8 @@ impl AgentLoop {
         loop {
             if let Some(reason) = self.check_limits() {
                 tracing::info!("Agent loop stopping: {}", reason);
-                // The reason used to be logged and dropped here, which let the
-                // previous provider finish (or the literal `completed`) speak
-                // for a turn that had actually run out of budget. Retain it so
-                // publication reports the stop that happened.
+                // Retain the limit stop reason so publication does not mistake the
+                // previous provider finish for the turn outcome.
                 let interrupted = self.steering.load(Ordering::SeqCst)
                     || self.cancel_rx.as_ref().is_some_and(|rx| *rx.borrow());
                 let summarize = !interrupted
@@ -1769,11 +1582,8 @@ impl AgentLoop {
                 &model_profile,
                 ContextPackObservationPhase::AfterCompaction,
             );
-            // Apply policy reduction (if triggered) immediately before the BeforeProviderCall observe
-            // so that packer diagnostics (tool hash, slow-changing tokens, effective cost) reflect the
-            // palette actually sent to the provider for this turn.
-            // Uses base_request_tools as source of truth so repeated calls from the same base do not
-            // compound; noop/backoff can restore the full base.
+            // Reduce from the captured base before observation so diagnostics match the sent palette.
+            // Repeated calls remain non-cumulative; a no-op/backoff restores the full base.
             self.apply_tool_palette_policy_if_active(&mut request, "BeforeProviderCall");
             // Apply volatile-tail compaction policy after tool palette reduction.
             // This only touches late volatile context (tool results) and preserves
@@ -2121,21 +1931,12 @@ impl AgentLoop {
                         session_id: Some(self.session_id.clone()),
                         message: message.clone(),
                     });
-                    // The model asked to call tools and the loop could honour
-                    // none of them: that is a failed turn, not a finished one.
-                    // Persist what the turn produced first, so the failure
-                    // path does not also discard the evidence the next user
-                    // message needs.
+                    // Persist the turn evidence before failing when none of the requested tools can run.
                     self.persist_turn_transcript(&all_events).await;
                     processor.reset();
                     return Err(AppError::Agent(crate::error::AgentError::Invalid(message)));
                 }
-                // WorkPlan completion arbiter: before accepting a terminal
-                // answer, check the active plan. Required actionable work
-                // injects one bounded control message and continues within the
-                // existing turn/tool/time/token limits; other assessments end
-                // the turn without marking the plan complete unless the host
-                // assessment is Complete.
+                // Before accepting a terminal answer, the plan arbiter may inject one bounded continuation; only Complete closes it.
                 if let Some(pool) = self
                     .services
                     .goal_store
@@ -2240,12 +2041,7 @@ impl AgentLoop {
             }
             self.observe_tool_palette_starvation(&tool_calls);
             self.lifecycle.set_phase(TurnPhase::ToolExecution);
-            // A peer event can arrive after the provider request was built
-            // and while the provider is returning this tool batch. Keep the
-            // in-flight request immutable, but drain once more before any
-            // action from that response is dispatched. If new group state or
-            // a continuity gap arrived, retain it after the assistant/tool
-            // result pair and require a fresh provider decision.
+            // Drain peer state before dispatch; new state or gaps require a fresh provider decision without changing the in-flight request.
             let (deferred_peer_observations, fenced_results) =
                 self.fence_tool_batch_on_peer_update(&tool_calls);
             let mut tool_results = if let Some(results) = fenced_results {
@@ -2329,16 +2125,7 @@ impl AgentLoop {
                     // `None` only when the registry has no entry for this tool
                     // name. Recovery treats that as unknown, never as a read.
                     effect_class,
-                    // The only state-change oracle the loop owns is the
-                    // file-change bus, and the only tools that emit on it are
-                    // the durable file writers. A mutating `bash`, a git
-                    // mutation, and a job submission all change state, but
-                    // nothing observable separates "changed it" from "ran and
-                    // changed nothing", so crediting them would credit every
-                    // successful step a looping model takes. They stay
-                    // uncredited on purpose; widening this needs a per-tool
-                    // state-change observation that does not exist yet.
-                    //
+                    // Credit only file-change events; other mutators lack an observable changed/no-op distinction.
                     state_changed: observed_file_change
                         && is_file_modifying_tool(&tc.name)
                         && tool_outcome_is_success(outcome),
@@ -2575,11 +2362,7 @@ impl AgentLoop {
                 };
                 self.services.context_tracker.add_message(&msg);
                 request.messages.push(msg);
-                // The loop has delivered this result to the model. Record it
-                // here, so a recorded result is one the model actually
-                // received. The output is the redacted, bounded text the model
-                // saw, and the flag is the tool's actual outcome — a failed
-                // tool records its failure, never a synthetic success.
+                // Record the redacted, bounded result actually delivered, with the tool's real outcome.
                 let (delivered_output, delivered_truncated) =
                     bound_retained_tool_output(&delivered_text);
                 self.capture_tool_result(
@@ -2710,9 +2493,8 @@ impl AgentLoop {
             {
                 Ok(Some((plan, _items, backed))) if plan.goal_id.is_none() => {
                     let budget_expired = self.check_limits().is_some();
-                    // A bound repository plan closes only through Eggplan
-                    // guarded finalization: the repository is the
-                    // closure authority and the CodeGG mirror follows.
+                    // A bound plan completes through Eggplan guarded finalization; the
+                    // repository is authoritative and CodeGG mirrors the result.
                     let completed = if budget_expired {
                         Ok(false)
                     } else if backed.engine

@@ -5,8 +5,7 @@
 //! caps. These are lightweight integration tests; the heavier soak
 //! tests live in `crates/codegg-tui/tests/tui_render/tui_manifest_restore.inc`.
 //!
-//! See `plans/implementation/tui-project-sessions/004-persistent-restoration-resource-closure.md`
-//! for the full resource-cap specification.
+//! The resource caps are the contract these tests enforce.
 
 use codegg_tui::app::state::manifest::{
     validate_manifest, ManifestDiagnostic, PersistedProjectTab, TuiWorkspaceManifest,

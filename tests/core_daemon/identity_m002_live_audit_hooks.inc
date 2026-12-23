@@ -1,6 +1,6 @@
 //! Live execution audit hooks.
 //!
-//! Regression matrix for command, interactive-process, and Git live
+//! Contract matrix for command, interactive-process, and Git live
 //! audit hooks at their canonical owners:
 //!
 //! - shell/process command success + failure/timeout (bash, terminal);

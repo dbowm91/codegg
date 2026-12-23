@@ -785,12 +785,8 @@ impl DurableRow {
 /// `MessageStore::list` is the shipped decode path and the canonical row order
 /// (`ORDER BY time_created ASC, id ASC`), so a row the reader cannot decode
 /// fails the scenario instead of being papered over by a decoder of this
-/// module's own. An earlier revision duplicated the decode here because
-/// `MessageData` could not decode a tool-call part at all: `PartInfo` and
-/// `PartData::ToolCall` shared the wire name `id` under `#[serde(flatten)]`,
-/// which serialized to a duplicate key. The tool-call id now has its own wire
-/// name (`toolCallID`), the duplicate decoder is gone, and a decode regression
-/// is a scenario failure.
+/// module's own. Tool-call parts use a distinct wire name so flattened
+/// message fields remain unambiguous in the shared decoder.
 pub async fn read_durable_rows(
     pool: &SqlitePool,
     session_id: &str,

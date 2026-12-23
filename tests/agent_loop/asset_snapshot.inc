@@ -1,12 +1,5 @@
-//! Integration tests for the unified `ProjectAssetSnapshot` runtime
-//! surface (Runtime Assets Milestone 002).
-//!
-//! These tests exercise the production builder from outside the
-//! library and assert the invariants promised by the plan: two
-//! concurrently active projects never cross-contaminate; the root
-//! application and daemon turn runtime can consume the unified
-//! snapshot; skill discovery remains source-aware; and unchanged
-//! inputs reconstruct identical fingerprints across rebuilds.
+//! Integration tests for the unified `ProjectAssetSnapshot` runtime surface.
+//! Active projects stay isolated, runtime consumers share the snapshot, discovery remains source-aware, and unchanged inputs retain fingerprints.
 
 use std::fs;
 use std::sync::Arc;

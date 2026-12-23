@@ -110,9 +110,8 @@ impl codegg::scheduler::JobExecutor for SimpleExecutor {
     }
 }
 
-/// An executor that holds the permit until the `release` flag is set
-/// or the cancellation token fires. Used to saturate the single
-/// process slot so subsequent jobs are temporarily blocked.
+/// Holds the permit until `release` is set or cancellation fires, saturating
+/// the single process slot so subsequent jobs are temporarily blocked.
 struct HoldingExecutor {
     release: Arc<AtomicBool>,
     active: Arc<AtomicUsize>,

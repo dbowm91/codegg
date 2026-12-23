@@ -1,8 +1,6 @@
 //! End-to-end trajectory, recovery, contention,
 //! and security qualification.
 //!
-//! Qualification for
-//! `plans/implementation/project-work-orders-task-view/007-work-order-trajectory-and-recovery-qualification.md`.
 //! This file does not redesign the domain: it composes the landed
 //! substrate (store/CAS/idempotency, coordinator/materialization, Task view,
 //! dashboard, trigger, agent batch) and proves the composed invariants under
@@ -1178,9 +1176,9 @@ async fn e_fault_windows_converge_without_duplicates() {
         .await
         .expect("running");
 
-    // Window 8 — during daemon shutdown/restart while running: the
-    // incomplete-occurrence scan no longer surfaces the running row as
-    // partial, and the durable links survive reopen.
+    // Window 8 — during daemon shutdown/restart while running, the incomplete-
+    // occurrence scan excludes the running row as partial and durable links
+    // survive reopen.
     let incomplete = reopened
         .list_incomplete_occurrences(&project_a(), 16)
         .await

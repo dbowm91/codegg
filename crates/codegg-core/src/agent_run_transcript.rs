@@ -164,10 +164,7 @@ pub struct AgentRunTranscriptPage {
     pub total_entries: i64,
 }
 
-/// The read result for one run. [`AgentRunTranscriptRead::Absent`] is a
-/// **typed** "no transcript recorded", not an empty transcript: a run
-/// recorded before this milestone has no transcript, and a caller must be
-/// able to tell that apart from a transcript that exists and holds nothing.
+/// Distinguishes a run with no recorded transcript from a present, empty transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentRunTranscriptRead {
     /// No transcript was ever recorded for this run.

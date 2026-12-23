@@ -231,7 +231,7 @@ pub enum Evidence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveryCandidate {
     pub source_root_id: String,
-    /// The path used to observe the entry, retained only for alias decisions.
+    /// Path observed during scanning, retained only for alias decisions.
     pub observed_path: PathBuf,
     /// Canonical path after containment checks.
     pub canonical_path: PathBuf,

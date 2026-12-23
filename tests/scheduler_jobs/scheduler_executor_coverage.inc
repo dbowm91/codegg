@@ -1,5 +1,5 @@
-//! Regression guard: every job kind a model-facing tool can submit must have a
-//! registered executor in the production registration path.
+//! Every job kind a model-facing tool can submit has a registered production
+//! executor.
 //!
 //! `python_script` shipped with `PythonJobExecutor` registered only in a dead
 //! helper function, never in

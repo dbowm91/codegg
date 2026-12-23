@@ -530,8 +530,8 @@ impl ProjectStorage {
     /// Bind a managed checkout's workspace to the project that owns
     /// the checkout's repository.
     ///
-    /// The catalog's auto-provisioning rule gives every previously unseen
-    /// workspace root **its own logical project**
+    /// The catalog auto-provisions a distinct logical project for each new
+    /// workspace root
     /// ([`Self::reconcile_workspace_path`] → `resolve_project_and_repository`).
     /// That rule is right for a directory the user opens and wrong for a
     /// launch: a checkout is not a new project, it is a second working
@@ -1113,7 +1113,7 @@ async fn resolve_project_and_repository(
 
         // A repository can have many working directories (clones and
         // worktrees). Keep lineage as shared metadata, but create one logical
-        // project for each previously unseen workspace root.
+        // project for each new workspace root.
         let project_id = ProjectId::new();
         sqlx::query(
             "INSERT INTO logical_project (id, display_name, lifecycle, time_created, time_updated) VALUES (?, ?, 'active', ?, ?)",

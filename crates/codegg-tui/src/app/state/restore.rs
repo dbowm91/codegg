@@ -269,15 +269,14 @@ pub struct CatalogEntry {
 pub struct ProjectDetailSnapshot {
     pub project_id: String,
     pub archived: bool,
-    /// Workspace ids known to the daemon for this project. Used to
-    /// validate persisted `workspace_id`.
+    /// Workspace ids in the daemon catalog for this project; persisted
+    /// `workspace_id` values must match one.
     pub workspaces: Vec<String>,
     /// Canonical roots keyed by workspace id. Roots are routing data,
     /// not project identity, and are copied only into the live tab.
     pub workspace_roots: HashMap<String, PathBuf>,
-    /// Session ids known to the daemon for this project, each
-    /// tagged with the canonical project binding. Used to detect
-    /// `Rebound` and `Missing`.
+    /// Session ids known to the daemon for this project, each tagged with
+    /// the canonical project binding for detecting `Rebound` and `Missing`.
     pub sessions: Vec<SessionBinding>,
     /// Whether `sessions` is an authoritative enumeration of the
     /// project's sessions, as opposed to "the daemon did not tell
@@ -639,7 +638,7 @@ pub enum LaunchBindingOutcome {
 ///
 /// Returns the heavy-load target unchanged when the launch binding survived,
 /// and `None` when the active tab changed: the plan's heavy load targets a
-/// session the user is no longer looking at.
+/// session the user is not currently viewing.
 ///
 /// Reporting the disagreement is the caller's job — this function only
 /// decides. Silently correcting would be the opposite mistake (the user may

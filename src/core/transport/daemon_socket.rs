@@ -128,8 +128,7 @@ impl WindowsPipeListener {
 
     async fn accept(&mut self) -> std::io::Result<BoxCoreSocketIo> {
         // Keep the pending instance stored while `connect()` is in flight:
-        // the outer accept loop races this future with shutdown and task
-        // joins, so cancellation must not drop the only listener instance.
+        // cancellation must not drop the only listener instance.
         self.pending
             .as_ref()
             .expect("listener always holds an available pipe instance")
@@ -140,8 +139,7 @@ impl WindowsPipeListener {
             .take()
             .expect("connected instance remains owned by listener");
         let mut security = codegg_client::PipeSecurity::current_user()?;
-        // Create the next instance before transferring this connected one to
-        // a client task so connects cannot observe a NotFound gap.
+        // Create the next instance before transferring this connected one to a client task.
         self.pending = Some(Self::create_server(&self.name, false, &mut security)?);
         Ok(Box::new(server))
     }
@@ -165,9 +163,7 @@ impl LocalSocketListener {
     }
 }
 
-/// Bind the platform-local listener to `endpoint`. Used by the singleton lifecycle
-/// path so the caller can decide when to bind (after lock acquisition)
-/// and can pass a pre-bound listener to [`run_core_socket_with_listener`].
+/// Bind the platform-local listener to `endpoint`; the caller can pass it to [`run_core_socket_with_listener`].
 pub fn bind_listener(endpoint: &Path) -> Result<LocalSocketListener, AppError> {
     let endpoint_text = endpoint.to_string_lossy();
     codegg_client::LocalEndpoint::parse(&endpoint_text).map_err(|error| {
@@ -202,10 +198,7 @@ pub fn bind_listener(endpoint: &Path) -> Result<LocalSocketListener, AppError> {
     }
 }
 
-/// Serve a pre-bound listener until `shutdown` is cancelled. This is the
-/// lifecycle-aware variant of [`run_core_socket`]; it never deletes paths
-/// it does not own and stops accepting new connections cleanly when the
-/// token fires.
+/// Serve a pre-bound listener until `shutdown` is cancelled without deleting paths it does not own.
 pub async fn run_core_socket_with_listener(
     daemon: Arc<CoreDaemon>,
     listener: LocalSocketListener,
@@ -222,9 +215,7 @@ pub async fn run_core_socket_with_listener(
     .await
 }
 
-/// Serve a listener with an explicit maximum connection-drain interval after
-/// shutdown begins. The bound applies only to socket connection tasks; core
-/// jobs and scheduler semantics are owned elsewhere.
+/// Serve a listener with an explicit maximum connection-drain interval after shutdown.
 pub async fn run_core_socket_with_listener_with_timeout(
     daemon: Arc<CoreDaemon>,
     listener: LocalSocketListener,
@@ -244,9 +235,7 @@ pub async fn run_core_socket_with_listener_with_timeout(
     .await
 }
 
-/// Serve a pre-bound listener with an adapter-local lifecycle seam. The seam
-/// is normally a no-op; integration tests use it to pause or fail at the
-/// response/receiver/activation boundaries without global mutable hooks.
+/// Serve a pre-bound listener with an adapter-local lifecycle seam (no-op outside tests).
 pub async fn run_core_socket_with_listener_and_seam(
     daemon: Arc<CoreDaemon>,
     listener: LocalSocketListener,
@@ -360,9 +349,7 @@ async fn run_core_socket_with_listener_and_seam_and_observer_with_timeout(
     Ok(())
 }
 
-/// Backwards-compatible serve entry point. Binds and serves without
-/// lifecycle cancellation. The singleton-lifecycle path uses
-/// [`run_core_socket_with_listener`] instead.
+/// Backwards-compatible serve entry point: bind and serve without lifecycle cancellation.
 pub async fn run_core_socket(daemon: Arc<CoreDaemon>, endpoint: &str) -> Result<(), AppError> {
     let listener = bind_listener(std::path::Path::new(endpoint))?;
     run_core_socket_with_listener(
@@ -374,10 +361,7 @@ pub async fn run_core_socket(daemon: Arc<CoreDaemon>, endpoint: &str) -> Result<
     .await
 }
 
-/// Keep the daemon's large request-dispatch future off the connection task's
-/// bounded runtime stack. The dispatch function covers the complete core
-/// protocol, while the socket adapter only needs its result; boxing at this
-/// ownership boundary preserves the request authority and wire behavior.
+/// Box request dispatch to keep the large future off the connection task's bounded stack.
 async fn handle_request_for_client_bounded(
     daemon: &Arc<CoreDaemon>,
     request: RequestEnvelope<crate::protocol::core::CoreRequest>,
@@ -428,7 +412,7 @@ fn core_projection_unsubscribe_request_id(
         crate::protocol::core::CoreRequest::CommandExecute { request }
             if request.command_id == "stop_observing" =>
         {
-            let id = request.argument.trim_start().split_whitespace().next()?;
+            let id = request.argument.split_whitespace().next()?;
             Some(ProjectionSubscriptionId::new(id))
         }
         _ => None,
@@ -491,10 +475,8 @@ async fn handle_client(
     let mut reader = BufReader::new(read_half);
     let writer = Arc::new(tokio::sync::Mutex::new(write_half));
 
-    // Negotiated per-connection client identity and per-connection filter set.
-    // `client_id` is stable for the lifetime of the connection; `filters` is
-    // mutated by the read loop on `Subscribe` frames and read by the live
-    // event forwarder.
+    // Per-connection client identity and filter set: `client_id` is stable for the
+    // connection; the read loop mutates `filters`, read by the live forwarder.
     let client_id = format!("client-{}", uuid::Uuid::new_v4());
     let filters: Arc<RwLock<Vec<EventFilter>>> = Arc::new(RwLock::new(Vec::new()));
     let projection_state = Arc::new(Mutex::new(
@@ -520,8 +502,7 @@ async fn handle_client(
             Some(event_log_for_replay),
         )
         .await;
-        // A writer failure (or a closed event log) must wake the reader loop
-        // so it follows the same cleanup path as EOF and listener shutdown.
+        // A writer failure must wake the reader loop so it follows the EOF/shutdown cleanup path.
         raw_cancellation.cancel();
     });
 
@@ -609,10 +590,8 @@ async fn handle_client(
                                 &response,
                             )
                             .await;
-                            // Install the daemon-issued receiver before the
-                            // response is released. This closes the replay /
-                            // live handoff window and makes the receiver the
-                            // only source of projection-private events.
+                            // Install the daemon-issued receiver before releasing the response, closing the
+                            // replay/live handoff window; the receiver is the only source of private events.
                             let lifecycle_seam = projection_state.lock().await.lifecycle_seam();
                             let nested_projection_response = match &response {
                                 CoreResponse::CommandExecute { result }
@@ -805,17 +784,9 @@ async fn handle_client(
                                 break;
                             }
                             if let Some(subscription_id) = response_subscription_id {
-                                // A replay/continuation on an already-live
-                                // owned subscription is not a birth: the
-                                // receiver and forwarder are already
-                                // installed, so deliver the batch and leave
-                                // the live lifecycle untouched. Re-running
-                                // activation here would trip
-                                // InvalidLifecycle(Live) and destroy the
-                                // healthy subscription ( live-turn:
-                                // cursor resume ~1s after subscribe cleaned
-                                // up the desktop session subscription, going
-                                // deaf to permission/turn events).
+                                // A replay/continuation on an already-live subscription is not a birth: the
+                                // receiver and forwarder are installed, so deliver without re-running activation
+                                // (which would trip InvalidLifecycle(Live) and destroy the healthy subscription).
                                 let already_live = projection_state
                                     .lock()
                                     .await
@@ -871,15 +842,9 @@ async fn handle_client(
                             from_event_seq,
                             ..
                         } => {
-                            // Build the new filter from this Subscribe frame.
-                            //
-                            // A session_id produces a session-scoped filter
-                            // (events for that session, plus allowlisted
-                            // sessionless events when `include_global: true`). The absence
-                            // of session_id yields a global-only filter
-                            // (`include_global: false`); it does NOT match
-                            // every session. An all-sessions subscription
-                            // would require a distinct protocol field.
+                            // Build the new filter from this Subscribe frame. A session_id produces a
+                            // session-scoped filter (plus allowlisted sessionless events with include_global);
+                            // absence yields a global-only filter, never an all-sessions filter.
                             let new_filter = if let Some(sid) = session_id.clone() {
                                 EventFilter {
                                     session_id: Some(sid),
@@ -893,9 +858,7 @@ async fn handle_client(
                                     include_global: false,
                                 }
                             };
-                            // Keep one filter per session on this connection.
-                            // Repeat subscriptions replace it; global-only
-                            // filters are deduplicated exactly.
+                            // One filter per session; repeat subscriptions replace it, global-only filters deduplicate.
                             {
                                 let mut guard = filters.write().await;
                                 replace_subscription_filter(&mut guard, new_filter.clone());
@@ -923,10 +886,7 @@ async fn handle_client(
                             if let Err(error) = w.flush().await {
                                 tracing::warn!(error = %error, "failed to flush daemon socket replay");
                             }
-                            // `_sub_client_id` is a wire field kept for
-                            // compatibility; the daemon-issued id in
-                            // `client_id` (the closure variable) is the one
-                            // it actually trusts.
+                            // `_sub_client_id` is a compatibility wire field; the daemon trusts the issued `client_id`.
                         }
                         CoreFrame::ClientHello(hello) => {
                             let projection_supported = hello.capabilities.session_projection;
@@ -964,14 +924,8 @@ async fn handle_client(
                                 hello.client_kind,
                                 client_id
                             );
-                            // Trusted local transport binds LocalOwner
-                            // with no login ceremony. The Unix socket lives in
-                            // the user-scoped runtime directory; per-connection
-                            // SO_PEERCRED UID validation is future hardening
-                            // and is explicitly not claimed. The binding is
-                            // immutable for the connection and never derived
-                            // from the ClientHello payload (the hello supplies
-                            // only the display name and capabilities).
+                            // Trusted local transport binds LocalOwner. The binding is immutable for the
+                            // connection and never derived from ClientHello; per-connection SO_PEERCRED is not claimed.
                             let local_principal = match daemon.pool.as_ref() {
                                 Some(pool) => {
                                     let team = codegg_core::team::TeamStore::new(pool.clone());
@@ -999,11 +953,7 @@ async fn handle_client(
                                     )
                                 }
                             };
-                            // Register the negotiated id with the actual
-                            // client name from the hello. Registration is
-                            // deferred until after ClientHello so the name
-                            // is correct (previously this was a hardcoded
-                            // "websocket" placeholder).
+                            // Register under the ClientHello name (deferred so the name is correct).
                             daemon.clients.register_with_principal(
                                 client_id.clone(),
                                 hello.client_name.clone(),
@@ -1070,9 +1020,7 @@ async fn handle_client(
     }
 
     connection_cancel.cancel();
-    // Join the raw task before doing any connection-owned daemon I/O. The
-    // cancellation is idempotent, so this is the same safe path for EOF,
-    // listener shutdown, and a writer failure reported by the forwarder.
+    // Join the raw task before connection-owned daemon I/O; cancel is idempotent.
     if let Err(error) = raw_forwarder.await {
         tracing::warn!(
             client_id = %client_id,
@@ -1082,8 +1030,7 @@ async fn handle_client(
     }
 
     daemon.clients.unregister(&client_id);
-    // Disconnect shortens/expires the connection's
-    // contributions without touching session history.
+    // Disconnect shortens/expires connection contributions without touching session history.
     daemon.note_client_disconnected(&client_id);
 
     let subscription_ids = cleanup_projection_state(&projection_state, true).await;
@@ -1204,9 +1151,7 @@ async fn cleanup_projection_subscription(
     .await;
 }
 
-/// Cancel and join one projection forwarder without holding the connection
-/// state lock across the join. Removing it first also makes repeated cleanup
-/// calls harmless.
+/// Cancel and join one projection forwarder without holding the connection lock across the join.
 async fn stop_projection_subscription(
     projection_state: &Arc<Mutex<ProjectionConnectionState>>,
     subscription_id: &ProjectionSubscriptionId,
@@ -1226,9 +1171,7 @@ async fn stop_projection_subscription(
     true
 }
 
-/// Drain all projection subscriptions owned by a connection. State is
-/// removed while locked, then cancellation and joins happen after the lock is
-/// released. This is safe to call more than once.
+/// Drain connection-owned projection subscriptions; remove state under lock, then cancel and join.
 async fn cleanup_projection_state(
     projection_state: &Arc<Mutex<ProjectionConnectionState>>,
     cancel_connection: bool,
@@ -1251,16 +1194,9 @@ async fn cleanup_projection_state(
         (cancellation, subscriptions)
     };
 
-    // Fire the connection-level cancellation only when subscriptions were
-    // actually removed. A hello-time capability downgrade on a fresh
-    // connection removes nothing; cancelling here would permanently break
-    // `bounded_critical_delivery` for that connection, so clients that
-    // truthfully declare no session-projection support (e.g. the desktop
-    // GUI) could handshake but never complete a request.
-    // Connection teardown already cancels through its own token before
-    // calling this helper, so skipping the redundant fire when empty
-    // changes nothing there. Each removed subscription is still
-    // individually cancelled, aborted, and joined below.
+    // Fire connection-level cancellation only when subscriptions were actually removed.
+    // A hello-time capability downgrade removes none; cancelling here would break
+    // `bounded_critical_delivery` for the whole connection.
     if cancel_connection && !subscriptions.is_empty() {
         cancellation.cancel();
     }
@@ -1278,9 +1214,7 @@ async fn cleanup_projection_state(
     ids
 }
 
-/// Forward projection events from a subscription receiver to the client writer.
-/// Wraps each `ProjectionEnvelope` in a `CoreEvent::ProjectionStreamEvent` and
-/// sends it as a regular `CoreFrame::Event` to the client.
+/// Forward projection events to the client writer as `CoreEvent::ProjectionStreamEvent` frames.
 async fn projection_forwarder(
     sub_id: ProjectionSubscriptionId,
     stream_id: codegg_protocol::projection::replay::ProjectionStreamId,
@@ -1321,25 +1255,12 @@ async fn projection_forwarder(
     }
 }
 
-/// The code carried by the frame that tells a client its event stream has a
-/// hole in it.
-///
-/// The frame is an ordinary [`CoreFrame::Error`] with no request id, so no
-/// consumer's wire shape changes: a consumer that ignores error frames keeps
-/// working, and one that reads this code knows the events it is missing
-/// rather than assuming its stream was complete. The code is namespaced so
-/// it cannot collide with another error the daemon may raise.
+/// The code carried by a frame reporting an event-stream hole; an ordinary `CoreFrame::Error`
+/// with no request id, namespaced to avoid collisions.
 pub use crate::protocol::frames::EVENT_STREAM_GAP_CODE;
 
-/// Report a dropped-event span to the client.
-///
-/// The forwarder cannot repair the hole: the event log's ring buffer and the
-/// bounded broadcast retain the same window, so the events a lagged
-/// subscriber missed are the ones the ring has already evicted. What the
-/// forwarder *can* do is stop pretending the stream is complete — the
-/// consumer is told how many events it is missing, and can mark the affected
-/// span unmeasured instead of pairing a tool call with a completion it never
-/// saw.
+/// Report a dropped-event span to the client. The forwarder cannot repair the
+/// hole; it tells the consumer how many events are missing.
 async fn report_event_stream_gap(
     writer: &CoreSocketWriter,
     cancellation: &CancellationToken,
@@ -1414,8 +1335,7 @@ async fn forward_events_with_observer(
     connection_id: &str,
     replay: Option<Arc<crate::core::event_log::EventLog>>,
 ) {
-    // The last sequence this connection actually delivered. It is recorded so
-    // the report can name the span the consumer is missing.
+    // Last sequence this connection actually delivered, recorded to name the missing span.
     let mut last_delivered_seq: u64 = 0;
     loop {
         let receive = tokio::select! {
@@ -1427,15 +1347,12 @@ async fn forward_events_with_observer(
                 if matches!(event.payload, CoreEvent::ProjectionStreamEvent { .. }) {
                     continue;
                 }
-                // Snapshot the filter list under the read lock, then drop the
-                // lock before serializing/writing the frame. This keeps the
-                // write path from blocking on Subscribe frame processing.
+                // Snapshot the filter list under the read lock, then drop the lock before
+                // serializing/writing the frame.
                 let matches = {
                     let guard = filters.read().await;
                     if guard.is_empty() {
-                        // No subscription yet: live events do not flow.
-                        // Clients must send a Subscribe frame after the
-                        // ClientHello/ServerHello handshake to opt in.
+                        // No subscription yet: live events do not flow until a Subscribe frame.
                         false
                     } else {
                         guard.iter().any(|f| event_matches_raw_filter(f, &event))
@@ -1461,9 +1378,7 @@ async fn forward_events_with_observer(
                 last_delivered_seq = event.event_seq;
             }
             Err(broadcast::error::RecvError::Lagged(n)) => {
-                // The bounded broadcast dropped events for this subscriber.
-                // Dropping them silently is what made the hole invisible, so
-                // the consumer is told how many events it is missing.
+                // The bounded broadcast dropped events for this subscriber; tell the consumer how many.
                 tracing::warn!(
                     dropped = n,
                     last_delivered_seq,
@@ -1575,8 +1490,7 @@ async fn staged_socket_critical_delivery(
             cancellation,
         )
         .await?;
-    // The Unix transport has no intermediate bounded queue, so this marks
-    // the point at which the response is committed to the direct writer path.
+    // The Unix transport has no intermediate bounded queue; this marks response commit.
     lifecycle_seam
         .checkpoint(
             ProjectionLifecycleBoundary::AfterControlEnqueueBeforeWriterReceipt,
@@ -1796,13 +1710,8 @@ mod tests {
 
     #[tokio::test]
     async fn hello_downgrade_cleanup_preserves_live_connection() {
-        // Regression for the desktop live-qualification finding: a
-        // hello-time capability downgrade on a fresh connection removed no
-        // subscriptions, but `cleanup_projection_state` still fired the
-        // connection-level cancellation. Every later critical response
-        // delivery then failed with `Cancelled`, so GUI clients that
-        // truthfully declare no session-projection support could handshake
-        // but never complete a request.
+        // A hello-time capability downgrade on a fresh connection removes no subscriptions,
+        // so cleanup must not fire connection cancellation; later critical delivery still works.
         use super::super::projection::ProjectionConnectionState;
         let state = Arc::new(Mutex::new(ProjectionConnectionState::new(
             "connection-test",
@@ -1864,13 +1773,7 @@ mod tests {
         }
     }
 
-    /// A bounded-broadcast lag must reach the consumer as a fact.
-    ///
-    /// Before the change the forwarder's lag arm was a bare `tracing::warn!`:
-    /// the events were dropped and the consumer's stream simply continued as
-    /// if it were complete. A consumer that pairs a tool call with its
-    /// completion is then left with an unpaired start and no way to tell the
-    /// difference from "the tool is still running".
+    /// A bounded-broadcast lag reaches the consumer as a reported gap, not a silent drop.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lagged_forwarder_reports_the_gap_to_the_client() {
         use tokio::io::{AsyncBufReadExt, BufReader};
@@ -1886,8 +1789,7 @@ mod tests {
         }]));
         let cancellation = CancellationToken::new();
 
-        // Publish past the channel's capacity before the forwarder reads, so
-        // the subscriber's first receive reports the lag.
+        // Publish past channel capacity before the forwarder reads so the first receive lags.
         for seq in 1..=4u64 {
             event_tx.send(envelope(seq, None)).expect("send");
         }
@@ -1945,9 +1847,7 @@ mod tests {
         );
     }
 
-    /// The gap report and the events around it keep the stream's ordering
-    /// guarantee: the delivered events are still in sequence order, and the
-    /// gap is reported rather than papered over.
+    /// Gap reporting preserves delivered-events sequence order rather than hiding the hole.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_delivered_events_stay_ordered_across_a_gap() {
         use tokio::io::{AsyncBufReadExt, BufReader};
@@ -2029,9 +1929,7 @@ mod tests {
 
     #[test]
     fn global_filter_rejects_session_event() {
-        // session_id=None must NOT match session-scoped events, regardless
-        // of include_global. This is the core Pass 1 invariant: a global
-        // subscription is global-only, not all-sessions.
+        // session_id=None matches no session-scoped events regardless of include_global.
         let ev = envelope(1, Some("s1"));
         let filter = EventFilter {
             session_id: None,
@@ -2071,9 +1969,7 @@ mod tests {
 
     #[test]
     fn session_filter_can_include_global_event_if_configured() {
-        // A session-specific filter with include_global=true must also
-        // match sessionless/global events so session subscribers still
-        // see updates that affect them (e.g. session list changes).
+        // include_global=true also matches sessionless events for session subscribers.
         let ev_global = envelope(1, None);
         let filter = EventFilter {
             session_id: Some("s1".into()),
@@ -2406,9 +2302,7 @@ mod tests {
 
     #[tokio::test]
     async fn event_log_replay_respects_filter() {
-        // Construct an EventLog directly and verify replay uses the same
-        // filter semantics the forwarder relies on. This protects against
-        // divergent logic between live forwarding and replay.
+        // EventLog constructed directly: replay must use the same filter semantics as live forwarding.
         let log = crate::core::event_log::EventLog::new(64);
         log.publish(
             Some("s1".into()),
@@ -2438,21 +2332,18 @@ mod tests {
         )
         .await;
 
-        // Session-scoped filter (include_global: true to also pull global events).
         let s1_filter = EventFilter {
             session_id: Some("s1".into()),
             client_id: None,
             include_global: true,
         };
         let s1_events = log.replay_from(0, &s1_filter).await;
-        // s1 events + the global event.
         assert_eq!(s1_events.len(), 2);
         for env in &s1_events {
             let sid = env.session_id.as_deref();
             assert!(sid == Some("s1") || sid.is_none());
         }
 
-        // Session-scoped filter without include_global -> s1 only.
         let s1_strict = EventFilter {
             session_id: Some("s1".into()),
             client_id: None,
@@ -2462,8 +2353,7 @@ mod tests {
         assert_eq!(s1_strict_events.len(), 1);
         assert_eq!(s1_strict_events[0].session_id.as_deref(), Some("s1"));
 
-        // Global filter: session_id: None, regardless of include_global, must
-        // NOT return session events. Only the sessionless one.
+        // Global filter matches only the sessionless event, never session events.
         let global_filter = EventFilter {
             session_id: None,
             client_id: None,

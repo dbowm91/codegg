@@ -44,7 +44,7 @@ impl TerminalGuard {
     /// 3. Enable bracketed paste
     /// 4. Enable mouse capture
     ///
-    /// If a later step fails, all previously enabled features are rolled back
+    /// If a later step fails, all features enabled by earlier steps are rolled back
     /// before returning the error.
     pub fn enter() -> Result<Self, AppError> {
         let mut guard = Self {

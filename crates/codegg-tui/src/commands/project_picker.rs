@@ -1,4 +1,4 @@
-//! Project picker and tab navigation commands (Milestone 2).
+//! Project picker and tab navigation commands.
 //!
 //! Handles the project picker dialog, tab switching, session listing,
 //! and one-off registration workflows. All async operations use the
@@ -1458,8 +1458,7 @@ pub(crate) fn previous_project_tab(app: &mut App) {
 /// Close the active project tab. If the last tab is closed, creates
 /// a fallback tab. Never sends daemon-side delete/archive requests.
 ///
-/// Milestone 3: also drops the routing registry entries for the
-/// closed tab and cancels any tasks scoped to that tab.
+/// Closing the tab also drops its routing entries and cancels tab-scoped tasks.
 pub(crate) fn close_active_project_tab(app: &mut App) {
     let current_id = match app.project_tabs.active_tab_id().cloned() {
         Some(id) => id,

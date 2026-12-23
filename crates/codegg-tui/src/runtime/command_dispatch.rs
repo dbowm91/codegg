@@ -1452,9 +1452,9 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 Ok(result) => {
                     // State catalog reachability and credential
                     // verification as the separate facts they are. A single
-                    // "connected" message implied the credential had been
-                    // validated, which catalog discovery never establishes for
-                    // most providers.
+                    // "connected" message implied a validated credential,
+                    // which catalog discovery does not establish for most
+                    // providers.
                     let message = crate::components::dialogs::connect::connect_success_message(
                         &result.connection.display_name,
                         &result.connection.endpoint,
@@ -1517,12 +1517,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                     }
                 }
                 Err(error) => {
-                    // Clearing the secret is required — the failed attempt's
-                    // credential must not stay in memory — but it used to
-                    // leave the dialog on `EnterApiKey` with an empty masked
-                    // field and no explanation, which reads as a silent
-                    // re-prompt for the same key. Say what failed and that the
-                    // field is now empty on purpose.
+                    // Clear the failed credential and explain that the field is empty for re-entry.
                     let message = format!(
                         "Rotation failed: {error}. The credential field is now empty — enter it again."
                     );
@@ -1689,13 +1684,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             focused_connection_id,
             error,
         } => {
-            // The durable session selection is authoritative for what the
-            // daemon will actually run, so it must be reflected in the
-            // displayed model even when no dialog is open. Previously the
-            // handler returned early unless the connection dialog existed,
-            // so the fetched selection was discarded and the status line
-            // kept showing a manifest-sourced model — the UI and the
-            // provider could silently disagree.
+            // Keep the displayed model aligned with durable session selection, even without an open dialog.
             let mut catalog_model_ids = models
                 .iter()
                 .map(|model| model.model_id.clone())

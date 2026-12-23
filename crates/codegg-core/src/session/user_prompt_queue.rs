@@ -1,15 +1,7 @@
-//! Durable, bounded, expiring ownership for queued user prompts (ADR-0035),
-//! plus the mutation slice (ADR-0037) and the delivery slice (ADR-0038)
-//! layered on top of it.
+//! Durable, bounded, expiring ownership for queued user prompts (ADR-0035).
 //!
-//! Storing an entry was the whole contract until a producer existed, and no
-//! entry had a user-visible surface until one was written. **The producer makes
-//! `delivering`, `delivered`, and `failed` reachable**, so all five v80
-//! `status` values now have one, and a queued prompt actually runs.
-//!
-//! Entry text is user-authored prompt content with the same sensitivity as a
-//! submitted turn. It never appears in an error message, an audit record, or a
-//! `tracing` call; diagnostics reference entry identity only.
+//! Prompt text is sensitive user input; errors, audit records, and tracing expose
+//! entry identity only.
 
 use sqlx::{FromRow, SqlitePool};
 use thiserror::Error;
@@ -17,8 +9,7 @@ use thiserror::Error;
 use crate::error::StorageError;
 use crate::storage::immediate::begin_immediate;
 
-/// Bounds chosen for a *user prompt* rather than a derived shell projection.
-/// See ADR-0035 for the ownership contract these encode.
+/// Bounds for the durable user prompt queue (ADR-0035).
 pub const USER_PROMPT_QUEUE_MAX_ENTRY_BYTES: usize = 64 * 1024;
 pub const USER_PROMPT_QUEUE_MAX_PENDING: i64 = 64;
 pub const USER_PROMPT_QUEUE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -34,17 +25,7 @@ pub const USER_PROMPT_QUEUE_MAX_RETAINED_PER_SESSION: i64 = 256;
 /// wake for its session.
 pub const USER_PROMPT_QUEUE_MAX_RECONCILE: i64 = 256;
 
-/// `Delivering` is **not** a terminal state, so it must behave like a
-/// live entry in exactly three places it did not have to before — the read
-/// projection, the backlog bound, and the expiry sweep.
-///
-/// These three are one constant because they are one fact. They were separate
-/// `status = 'pending'` literals under M002a/M002b, which was correct only
-/// while `delivering` had no producer. Splitting them again is how a
-/// `delivering` row becomes invisible, uncounted, and unexpired — the exact
-/// defect exists to close.
-///
-/// `expired` and `delivered` and `failed` are terminal and deliberately absent.
+/// Pending and delivering entries are live for reads, capacity, and expiry.
 const LIVE_STATUS_PREDICATE: &str = "status IN ('pending', 'delivering')";
 
 /// The subset of [`LIVE_STATUS_PREDICATE`] a mutation may act on.
@@ -54,19 +35,7 @@ const LIVE_STATUS_PREDICATE: &str = "status IN ('pending', 'delivering')";
 /// read projection includes it; the operable set does not.
 const OPERABLE_STATUS_PREDICATE: &str = "status = 'pending'";
 
-/// M002b: the displacement used to renumber a queue without colliding with
-/// `UNIQUE (session_id, ordinal)`.
-///
-/// v80 added that constraint, so a renumber that walks straight to its target
-/// can collide with a row it has not yet moved. Displacing every affected row
-/// above the whole reachable ordinal band first, then writing the dense targets,
-/// makes the renumber collision-free in one transaction.
-///
-/// A positive band offset — rather than negative sentinels — because v80's
-/// `CHECK (ordinal >= 0)` forbids them. It sits far above every reachable
-/// ordinal (`MAX_RETAINED_PER_SESSION` is 256) so the displaced band can never
-/// overlap the dense targets, and it is uniform, so displaced rows stay distinct
-/// from each other.
+/// Positive displacement above reachable ordinals avoids uniqueness collisions during dense renumbering.
 pub const USER_PROMPT_QUEUE_RENUMBER_BAND_OFFSET: i64 = 1_000_000;
 
 /// Lifecycle of one queue entry.
@@ -158,12 +127,7 @@ pub struct UserPromptQueueEntryRecord {
     pub run_at_ms: Option<i64>,
 }
 
-/// One live queue entry, as returned by the read projection.
-///
-/// This is no longer a `pending`-only list. A `delivering` entry
-/// appears here so a client can render an entry it can see but must not yet edit —
-/// an entry that vanished from the list while a turn started for it would read as
-/// data loss.
+/// Live entries include `delivering` rows, which clients may display but not mutate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserPromptQueueLiveEntry {
     pub id: String,
@@ -198,32 +162,19 @@ pub enum UserPromptQueueError {
     NotFound,
     #[error("user prompt queue entry has expired")]
     Expired,
-    /// M002b (ADR-0037): the caller is not this session's queue owner.
-    ///
-    /// Deliberately carries **no owner identity**. Naming the owner to a refused
-    /// caller would itself be the leak the refusal exists to prevent.
+    /// Does not reveal the session's owner to a refused caller.
     #[error("caller is not the owner of this session's prompt queue")]
     NotQueueOwner,
-    /// M002b (ADR-0037): the queue has entries but no owner row, so it has no
-    /// authorized mutator at all. Only an explicit adoption repairs it.
+    /// Entries without an owner cannot be mutated; explicit adoption is required.
     #[error("prompt queue has no recorded owner; explicit adoption is required")]
     QueueUnowned,
-    /// M002b (ADR-0037): the ownership revision fence rejected a transfer. Two
-    /// concurrent transfers converge on exactly one winner through this.
+    /// A concurrent ownership transfer lost its revision compare-and-set.
     #[error("prompt queue ownership revision conflict: expected {expected}, current {current}")]
     OwnerRevisionConflict { expected: u64, current: u64 },
-    /// M002b: a reorder's entry set is not a permutation of the live queue.
-    /// Refused rather than partially applied, so a stale client view cannot
-    /// silently drop or resurrect entries.
+    /// The requested order must match the live queue and is refused atomically otherwise.
     #[error("reorder entry list does not match the live prompt queue")]
     OrderMismatch,
-    /// An edit, delete, or reorder named an entry that is `delivering`.
-    ///
-    /// This is **not** [`Self::Expired`] and must not be reported as one. While
-    /// `delivering` had no producer every non-`pending` row was terminal, so
-    /// collapsing the two was correct; now a `delivering` row is live and will
-    /// either become `delivered` or return to `pending`, and telling a client its
-    /// entry expired because a turn started would be a lie it might act on.
+    /// A delivering entry cannot be edited, deleted, or reordered and is not expired.
     #[error("user prompt queue entry is being delivered")]
     Delivering,
     /// The requested due time is at or beyond the entry's own expiry.
@@ -271,12 +222,7 @@ impl UserPromptQueueError {
     }
 }
 
-/// M002b (ADR-0037): the durable queue-owner binding for one session.
-///
-/// `revision` is the transfer fence, exactly as `session_turn_controller`'s is
-/// for the turn lease. It is **not** the turn lease: see
-/// [`UserPromptQueueOwnership`] for why the two ownership notions must stay
-/// distinguishable.
+/// Durable queue-owner binding; `revision` fences ownership transfers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserPromptQueueOwnerRecord {
     pub session_id: String,
@@ -286,23 +232,9 @@ pub struct UserPromptQueueOwnerRecord {
     pub updated_at_ms: i64,
 }
 
-/// M002b (ADR-0037): who may mutate this session's queue — a three-valued
-/// fact whose values are **not** interchangeable.
-///
-/// | State | Meaning | Who may mutate |
-/// |---|---|---|
-/// | `Absent` | no owner row **and** no entries — the queue has never existed | the first `add`, which creates both in one transaction |
-/// | `Owned` | an owner row names a principal | that principal |
-/// | `Unowned` | entries exist but **no** owner row | nobody — an invalid state |
-///
-/// `Unowned` fails closed on **every** mutation including `add`, and is repaired
-/// only by an explicit adoption. First-add must not silently adopt here, or an
-/// invalidated queue would quietly become owned by whoever touched it next.
-///
-/// `Unowned` is unreachable through this milestone's own code paths, because the
-/// only path that creates entries also creates the owner atomically. It is a
-/// defensive state required by ADR-0037 rather than by an observed defect, and
-/// the tests construct it directly.
+/// Queue authorization state: first-add may create an absent owner; only the recorded
+/// owner may mutate an owned queue; an unowned queue fails closed until adoption.
+/// First-add never adopts an unowned queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UserPromptQueueOwnership {
     Absent,
@@ -486,18 +418,8 @@ impl UserPromptQueueStore {
         Ok(record)
     }
 
-    /// Report whether one more entry may be added to this session's queue.
-    ///
-    /// The count bounds have no write path until M002b, so this is where they
-    /// are enforced today: a read that refuses rather than truncates. It counts
-    /// live entries and total retained rows independently, because the two
-    /// bounds fail for different reasons and a caller must be able to tell a
-    /// full backlog from a full retention window.
-    ///
-    /// `Delivering` counts toward the backlog.** A claimed entry is still
-    /// occupying a queue slot — its turn is running or about to be — so a user
-    /// who can enqueue past it would let the backlog exceed its bound by however
-    /// many deliveries are in flight.
+    /// Refuse when either the live backlog or retained-row limit is reached.
+    /// Delivering entries count toward the live backlog.
     pub async fn check_capacity(
         &self,
         session_id: &str,
@@ -582,17 +504,7 @@ impl UserPromptQueueStore {
     }
 }
 
-/// M002b (ADR-0037): the mutation slice.
-///
-/// A separate `impl` block on purpose: the M002a read surface above is closed
-/// and reviewed, and keeping this milestone's additions in their own block makes
-/// the boundary readable rather than interleaved.
-///
-/// **Authorization is evaluated inside the transaction that writes.** Every
-/// mutating method resolves [`UserPromptQueueOwnership`] on its own connection
-/// before touching a row, so ownership and mutation are never separable by a
-/// crash: a rejected mutation leaves no partial write, and a committed mutation
-/// was authorized by the same owner row it acted under.
+/// Mutations resolve ownership and write inside the same transaction.
 impl UserPromptQueueStore {
     /// Resolve who may mutate this session's queue.
     ///
@@ -611,23 +523,9 @@ impl UserPromptQueueStore {
         Ok(ownership)
     }
 
-    /// Append one entry, adopting ownership in the same transaction when the
-    /// queue is `Absent`.
-    ///
-    /// The adoption policy ADR-0037 deferred to this milestone: **the calling
-    /// principal becomes the owner.** Not the session creator, and not the local
-    /// interactive owner — the caller, so the binding records who actually
-    /// authored the queue. This is the audit decision ADR-0037's "Neutral or
-    /// deferred" section required here.
-    ///
-    /// This is the only path that creates both the owner row and an entry, and
-    /// it does so in one transaction, so a crash leaves neither or both — never
-    /// an owner with no queue or a queue with no owner.
-    ///
-    /// `entry_id` is client-supplied and is the table's primary key, so a
-    /// duplicate retry converges on the existing entry instead of creating a
-    /// second one. That is at-most-once by identity and adds **no** receipt
-    /// namespace, which ADR-0035 forbids.
+    /// Append an entry and create its owner row atomically when the queue is absent.
+    /// The caller becomes owner; a duplicate ID converges only on the same live entry
+    /// in this session.
     pub async fn add(
         &self,
         caller: &str,
@@ -1270,12 +1168,7 @@ async fn list_projected_in(
         .collect()
 }
 
-/// Why a mutation refused to act on a named entry.
-///
-/// The `Delivering` arm is separate because a non-`pending` row used to be
-/// terminal and mapping all of them to `Expired` was accurate; a `delivering`
-/// row is live and will either become `delivered` or return to `pending`, so
-/// reporting it as expired would be a lie a client may render to a user.
+/// Distinguish an in-flight delivery from an expired or missing entry.
 fn refusal_for(
     existing: Option<&QueueEntryRow>,
     session_id: &str,
@@ -1314,31 +1207,10 @@ fn is_permutation(live: &[UserPromptQueueLiveEntry], target: &[String]) -> bool 
         .all(|id| seen.insert(id.as_str()) && live.iter().any(|entry| &entry.id == id))
 }
 
-/// Fold the caller's desired order for the **operable** set into the full
-/// **live** order, holding every non-operable live row at the rank it already
-/// holds.
+/// Merge the caller's pending-entry permutation into the full live order.
 ///
-/// `live` is the whole live set in ordinal order; `desired_operable` is the
-/// permutation the caller validated against [`list_live_in`] — the `pending`
-/// rows only, because a `delivering` row has an in-flight admission bound to it
-/// and is not the caller's to place.
-///
-/// The rule is *preserve existing rank*, and it is decided rather than inferred:
-/// a non-operable live row keeps the **slot** it occupied before the reorder. It
-/// is never pinned to the head or to the tail. Pinning looks tidier and is a
-/// one-line change here, but it would move a released entry to an end — which is
-/// the very defect this milestone exists to remove.
-///
-/// Concretely, for `live = [p1(0), d1(1), p2(2)]` reordered to `[p2, p1]`, slot 0
-/// is operable so it yields `p2`, slot 1 is not so it stays `d1`, slot 2 yields
-/// `p1` — `[p2(0), d1(1), p1(2)]`. When `d1` is later released it resumes at
-/// ordinal 1, between the two, which is where the user put it.
-///
-/// Refusing a length mismatch is a backstop, not the primary check: both callers
-/// derive `desired_operable` from a read taken in this same transaction, under
-/// the write lock `sweep_expired` already holds, so the two cannot disagree. It
-/// exists so a future caller that forgets the contract gets a typed refusal
-/// instead of a silently undensified row.
+/// Non-pending entries keep their existing slots. Both callers validate the
+/// pending IDs in the write transaction; a mismatch fails closed.
 fn merge_operable_into_live(
     live: &[UserPromptQueueLiveEntry],
     desired_operable: &[String],
@@ -1359,28 +1231,11 @@ fn merge_operable_into_live(
     Ok(merged)
 }
 
-/// Renumber the whole **live** set densely, in the order [`merge_operable_into_live`]
-/// produces.
+/// Write the merged live order densely using a collision-free displacement.
 ///
-/// The write set used to be the caller's operable ids alone,
-/// while the displacement in front of it was **status-blind and session-wide** —
-/// so a `delivering` row was pushed above the dense band and never re-densified.
-/// Nothing wrote its ordinal back when delivery was released, retried, or
-/// reconciled, so it returned to `pending` *outside* the band. Since
-/// `claim_next_for_delivery` selects `ORDER BY ordinal ASC`, that is not a
-/// rendering artefact: the entry was delivered last.
-///
-/// Writing the merged live order fixes **two** of the three return paths without
-/// touching any of them, because a `delivering` row now *receives* a dense
-/// ordinal and simply keeps it: `release_delivery` and
-/// `resolve_stranded_delivery(Retry)`. The third, `retry_failed`, is **not**
-/// reached — it revives a row that was already terminal, and a terminal row is
-/// absent from the live set this function reads. Where such a row belongs is
-/// an open maintainer decision, not a detail to settle here.
-///
-/// The displacement step below is unchanged, and it has to stay: terminal rows are
-/// not in the live set but still hold ordinals under a session-wide `UNIQUE`, so
-/// they must still be pushed clear of the band this function writes.
+/// Delivering entries keep dense slots when released, retried, or reconciled.
+/// Terminal rows remain outside the live order but retain session-wide unique
+/// ordinals, so every row must be displaced before assigning the dense range.
 async fn renumber_dense(
     conn: &mut sqlx::SqliteConnection,
     session_id: &str,
@@ -1605,7 +1460,7 @@ impl UserPromptQueueStore {
     /// The claim and the transition are one statement guarded on the row still
     /// being `pending`. That guard is the at-most-once fence at this layer: two
     /// concurrent callers race to `rows_affected == 1` and at most one can win,
-    /// because the loser no longer matches `status = 'pending'`.
+    /// because the loser's status predicate fails.
     ///
     /// Ordering by ordinal rather than by age is what makes a queue a queue. A
     /// trigger that fires out of order must not reorder the user's work.

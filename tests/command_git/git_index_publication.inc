@@ -795,7 +795,7 @@ async fn a_non_add_mutation_is_never_published() {
 // ── The publication invariants ──────────────────────────────────────
 //
 // The publication vertical claims four invariants.
-// These tests are the regression cover for them:
+// These tests pin all four publication invariants:
 //
 // 1. the real `Add` dispatch runs its **preflight** before the publisher is
 //    consulted;

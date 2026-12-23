@@ -696,15 +696,15 @@ pub fn finalize(
         }
         PreparedSpecializedRuntime::Research { plan, ledger } => {
             // Evidence sufficiency is a *coverage quality* gate, not an
-            // integrity gate. It used to hard-fail the turn, which discarded a
+            // integrity gate: hard-failing the turn would discard a
             // model answer the user had already streamed into the transcript
             // and reported the whole run as failed — the dominant "research is
             // broken" symptom. Reachability made it worse: `QuickLookup` is the
             // tolerant branch, but the caller always supplies a workspace
-            // scope, so every research turn hit the hard gate whenever no
+            // scope, so every research turn hits the hard gate whenever no
             // child produced schema-conforming evidence.
             //
-            // The completed answer is real work and is now preserved; the gap
+            // The completed answer is real work and is preserved; the gap
             // is recorded so it stays observable. Integrity checks below
             // (malformed JSON, out-of-ledger citations, bounds) still fail the
             // turn, because those mean the contract itself was violated.
@@ -1061,11 +1061,11 @@ mod tests {
 
     // --- research child fan-out ------------------------------------------------
     //
-    // The stall this guards against: children used to be dispatched in a
-    // sequential `for` loop that blocked on `send_and_wait` before starting the
-    // next, so `MAX_CHILD_TASKS` children each allowed the full
-    // `MAX_CHILD_TIMEOUT` stalled the turn for the *sum* of them before the
-    // agent loop could begin. These tests pin the fan-out contract that
+    // The stall this guards against: dispatching children in a
+    // sequential `for` loop that blocks on `send_and_wait` before starting the
+    // next means `MAX_CHILD_TASKS` children each consume the full
+    // `MAX_CHILD_TIMEOUT`, stalling the turn for the *sum* of them before the
+    // agent loop can begin. These tests pin the fan-out contract that
     // replaced it.
 
     #[tokio::test]

@@ -208,12 +208,7 @@ impl DiffViewer {
 
     /// Draw the viewer into `area`.
     ///
-    /// `theme` is a parameter rather than a field this box refreshes when it is
-    /// opened. `DiffViewer` used to cache an `Arc<Theme>` that was set once by
-    /// its owner, so a `patch` view opened before a theme change kept drawing the old
-    /// palette while the rest of the UI followed the new one. The owner already
-    /// holds the live theme at every call site, so reading it is strictly less
-    /// state — there is no path on which the value can be stale.
+    /// Render with the current theme from the owner; the viewer stores no theme state.
     pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
         let chunks = Layout::vertical([
             Constraint::Length(3),
@@ -747,8 +742,7 @@ mod tests {
         );
     }
 
-    /// The counter is produced by the copy itself, so a reintroduced
-    /// whole-patch clone cannot go unmeasured.
+    /// Every cloned hunk increments this counter, including a whole-patch clone.
     #[test]
     fn copying_a_hunk_moves_the_review_copy_counter() {
         let viewer = viewer();

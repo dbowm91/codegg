@@ -1,34 +1,16 @@
 //! File-tree commands.
 //!
-//! Every entry point here resolves authority
-//! from the active project tab through `project_execution_context()` and
-//! then issues a daemon-owned `WorkspaceDirectoryList` request. The TUI
-//! never walks its own filesystem: a same-spelled local path can describe
-//! a different machine's directory, so only daemon-origin metadata is
-//! displayed, keyed to the echoed daemon workspace identity plus the
-//! existing generation/root/request fencing. There is no local `read_dir`
-//! fallback in any mode, including standalone — an unavailable daemon
-//! listing is an explicit error, never a silent local walk.
+//! Every entry point resolves authority from the active project tab through
+//! `project_execution_context()` and issues a daemon-owned
+//! `WorkspaceDirectoryList` request. The TUI never walks its own filesystem:
+//! only daemon-origin metadata keyed to the echoed workspace identity and the
+//! existing generation/root/request fencing is displayed. There is no local
+//! `read_dir` fallback, including in standalone mode.
 //!
-//! Opening a listed entry hands its workspace-relative path to the existing
-//! [`crate::commands::editor::open_editor`], the only thing that turns a
-//! path into a document attachment (and reauthorizes it via `DocumentOpen`).
-//!
-//! ## The keymap
-//!
-//! [`handle_panel_key`] owns every key the tree pane claims: navigation, the
-//! **peek** motion (`l`/`h`), the panel-local **live filter**, paging and the
-//! refresh. The editor command module calls it while the tree holds the
-//! focus, so the tree's verbs and the editor's verbs cannot both claim the
-//! same key.
-//!
-//! ## Peek, not re-root
-//!
-//! `l` opens the selected directory *in place* and leaves the cursor on it,
-//! or steps into it when it is already open; `h` closes the open folder the
-//! cursor is on, else goes up a level. The daemon's listing window is three
-//! levels deep, so a directory at the window's edge cannot show its children:
-//! the **scope** slides instead, and that slide is a daemon round-trip.
+//! Opening a listed entry goes through [`crate::commands::editor::open_editor`],
+//! the only path that attaches a document. [`handle_panel_key`] owns the tree
+//! keymap; `l`/`h` peek in place and slide the scope only at the listing
+//! window's edge.
 
 use std::path::PathBuf;
 
@@ -47,17 +29,14 @@ use codegg_protocol::workspace_files::{
 
 use super::editor::open_editor;
 
-/// Show or hide the tree pane, rebuilding it when it becomes visible.
-///
-/// Hiding keeps the last listing so re-showing is instant; only an explicit
-/// refresh re-requests.
+/// Show or hide the tree pane, rebuilding it when it becomes visible. Hiding
+/// keeps the last listing so re-showing is instant; only an explicit refresh
+/// re-requests.
 pub fn toggle_tree(app: &mut App) {
     let visible = !app.file_tree_state.visible;
     app.file_tree_state.visible = visible;
     app.ui_state.tree_focused = visible;
-    // Focus moved. A prefix armed over the buffer belongs to the surface the
-    // user just looked away from, so it disarms rather than surviving until
-    // its second key happens to arrive.
+    // Focus moved: a prefix armed over the buffer disarms with its surface.
     app.editor_state.disarm_prefix();
     if !visible {
         app.file_tree_state.selected = None;
@@ -72,17 +51,11 @@ pub fn toggle_tree(app: &mut App) {
 
 /// Request the daemon-owned directory listing under single-flight admission.
 ///
-/// At most one listing round-trip is in flight — the permit is held
-/// from admission until the completion arrives. A rebuild that arrives while
-/// a request is active supersedes intent immediately (generation bump) but
-/// coalesces as the single pending latest intent; no new request issues
-/// until the active one completes.
-///
-/// The request carries the tab's canonical project/workspace binding
-/// and the response must echo the daemon's workspace identity before it is
-/// displayed. A slow or failed daemon round-trip cannot preempt anything;
-/// the newest request shows an explicit `Waiting` state while the prior
-/// request drains.
+/// At most one round-trip is in flight; newer rebuilds coalesce into one
+/// latest pending intent until it completes. The request carries the tab's
+/// project/workspace binding and the response must echo the daemon's
+/// workspace identity. The newest request shows `Waiting` while the prior
+/// one drains.
 pub fn rebuild(app: &mut App) {
     let context = match app.project_execution_context() {
         Ok(context) => context,
@@ -93,9 +66,7 @@ pub fn rebuild(app: &mut App) {
             return;
         }
     };
-    // The daemon resolves the canonical root from this binding; the local
-    // `workspace_root` below is only fencing state (which workspace the
-    // pane believes it shows), never an authority and never walked.
+    // The local `workspace_root` is fencing state only, never walked or authoritative.
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state
             .toasts
@@ -106,9 +77,7 @@ pub fn rebuild(app: &mut App) {
     let tab_id = app.active_tab_id().map(|id| id.to_string());
     let (generation, request_id) = app.file_tree_state.begin_rebuild(root.clone());
 
-    // The UI must never synchronously request: with no command channel there
-    // is nowhere to report back, and a blocking wait here would hang the
-    // event loop. Fail explicitly instead of leaving the pane in `Loading`.
+    // No command channel means nowhere to report back; fail explicitly, never block or stay Loading.
     let Some(tx) = app.tui_cmd_tx.clone() else {
         app.file_tree_state.apply_error(
             generation,
@@ -122,9 +91,7 @@ pub fn rebuild(app: &mut App) {
         return;
     };
 
-    // Without an attached core client there is no daemon to ask. Fail
-    // explicitly: guessing the tree from the local filesystem would display
-    // client-host entries as if they were daemon workspace entries.
+    // No core client means no daemon to ask; never fall back to local filesystem entries.
     let Some(core_client) = app.core_client.clone() else {
         app.file_tree_state.apply_error(
             generation,
@@ -147,9 +114,7 @@ pub fn rebuild(app: &mut App) {
     };
     match app.file_tree_coordinator.try_admit(request) {
         crate::file_tree_coordinator::Admit::Run => {
-            // No request active: issue exactly one. Reap finished tasks
-            // first so the registry count reflects live workers, not
-            // retained completions.
+            // No active request: reap finished workers, then issue exactly one.
             app.task_registry.reap_finished();
             // Read after `begin_rebuild`, which normalizes the root history.
             let prefix = app.file_tree_state.root_prefix().to_string();
@@ -167,10 +132,7 @@ pub fn rebuild(app: &mut App) {
             );
         }
         crate::file_tree_coordinator::Admit::Queued => {
-            // A request is active: coalesced as pending, no new issue, no
-            // abort of the active waiter (it must complete to drive the
-            // pending). The pane keeps its old nodes and reports waiting
-            // explicitly.
+            // Active request: coalesce as pending without aborting the active waiter; report Waiting.
             app.file_tree_state.status = crate::app::state::file_tree::FileTreeStatus::Waiting;
             tracing::debug!("{}", app.file_tree_coordinator.diagnostics());
         }
@@ -179,10 +141,8 @@ pub fn rebuild(app: &mut App) {
 
 /// Issue one daemon listing round-trip for an admitted request.
 ///
-/// The future tracks actual round-trip entry/exit for instrumentation
-/// (`running`/`peak`) and never touches admission state: `active` is
-/// cleared only on the event loop when its completion arrives (so aborting
-/// the waiter never frees capacity early).
+/// Tracks round-trip entry/exit for instrumentation only; admission state is
+/// cleared on the event loop when completion arrives, never on waiter abort.
 #[allow(clippy::too_many_arguments)]
 fn spawn_listing(
     app: &mut App,
@@ -206,14 +166,9 @@ fn spawn_listing(
         None,
         None,
         async move {
-            // Round-trip accounting: released on return *and* on panic
-            // unwind. Never logs paths or entry names.
+            // Released on return and panic unwind; never logs paths or entry names.
             let _running = coordinator.track_enter();
-            // The pane's current scope travels with the request. The daemon
-            // validates it, walks that subtree with the same bounded walker,
-            // and echoes it back so the completion can be matched to what was
-            // asked for — there is no client-side filter that could show a
-            // subtree the daemon never listed.
+            // Scope travels with the request and is echoed back; there is no client-side filter.
             let request = codegg::core::new_request(
                 format!("file-tree-{request_id}"),
                 codegg::protocol::core::CoreRequest::WorkspaceDirectoryList {
@@ -227,9 +182,7 @@ fn spawn_listing(
             match core_client.request(request).await {
                 Ok(codegg::protocol::core::CoreResponse::WorkspaceDirectoryList { result }) => {
                     if result.workspace_id != workspace_id {
-                        // The daemon answered for a scope this pane did not
-                        // ask for (stale worker, confused deputy). Discard
-                        // loudly rather than rendering foreign entries.
+                        // Wrong scope in the answer (stale worker or confused deputy): discard loudly.
                         return Some(crate::TuiCommand::FileTreeFailed {
                             request_id,
                             generation,
@@ -275,10 +228,8 @@ fn spawn_listing(
 
 /// Convert a scope-checked daemon result into presentation state.
 ///
-/// Advisory statuses stay visible in the pane rather than failing loudly:
-/// `busy` means explicit retry, and a `ready` listing that hit a bound
-/// carries its truncation reason. Anything that is not displayable
-/// metadata never reaches this function (see `spawn_listing`).
+/// Advisory statuses (`busy`, truncation) stay visible; non-displayable
+/// metadata never reaches this function.
 fn listing_from_daemon(
     result: &codegg_protocol::document::WorkspaceDirectoryListResultDto,
 ) -> crate::file_tree::TreeListing {
@@ -314,22 +265,19 @@ fn listing_from_daemon(
     }
 }
 
-/// Launch a taken pending request after the active request's completion arrives.
+/// Launch a taken pending request after the active request completes.
 ///
-/// `pending` was already removed from the queue by `finish_active`.
-/// Revalidate it against the current view (generation + root) before
-/// issuing: a reset may have made it stale. Never lists the wrong
-/// workspace after a delayed permit.
+/// `pending` was removed by `finish_active`; revalidate generation and root
+/// before issuing so a reset cannot list the wrong workspace.
 fn launch_taken_pending(app: &mut App, pending: crate::file_tree_coordinator::ScanRequest) {
     let current_generation = app.file_tree_state.generation;
     let current_root = app.file_tree_state.root.clone();
     let Some(current_root) = current_root else {
-        // View was reset (project switch/close): drop the taken pending.
+        // View reset: drop the taken pending.
         return;
     };
     if pending.generation != current_generation || pending.root != current_root {
-        // Stale pending (e.g. reset bumped generation after queueing without
-        // a new rebuild): drop rather than listing the wrong workspace.
+        // Stale pending: drop rather than listing the wrong workspace.
         return;
     }
     let Some(tx) = app.tui_cmd_tx.clone() else {
@@ -353,11 +301,7 @@ fn launch_taken_pending(app: &mut App, pending: crate::file_tree_coordinator::Sc
         app.file_tree_state.cancel_in_flight();
         return;
     };
-    // Promote the taken pending to active. It is the latest generation and
-    // `finish_active` just cleared the old active, so admission must return
-    // `Run`; a `Queued` here would mean an unexpected active appeared between
-    // `finish_active` and now (event-loop-only, so it cannot happen — fail
-    // closed rather than pile up).
+    // Promote the taken pending to active; it must admit, so a Queued result fails closed.
     match app.file_tree_coordinator.try_admit(pending.clone()) {
         crate::file_tree_coordinator::Admit::Run => {
             app.file_tree_state.status = crate::app::state::file_tree::FileTreeStatus::Loading;
@@ -370,9 +314,6 @@ fn launch_taken_pending(app: &mut App, pending: crate::file_tree_coordinator::Sc
                 pending.generation,
                 pending.request_id,
                 pending.root,
-                // The generation check above already proved this pending is
-                // the latest intent, so the pane's current scope is the one
-                // it was admitted for.
                 app.file_tree_state.root_prefix().to_string(),
                 tab_id,
                 pending.project_id,
@@ -380,8 +321,7 @@ fn launch_taken_pending(app: &mut App, pending: crate::file_tree_coordinator::Sc
             );
         }
         crate::file_tree_coordinator::Admit::Queued => {
-            // Should not happen on the event loop; keep waiting rather than
-            // issuing a second request.
+            // Unreachable on the event loop; keep waiting rather than issuing a second request.
             app.file_tree_state.status = crate::app::state::file_tree::FileTreeStatus::Waiting;
             tracing::warn!("{}", app.file_tree_coordinator.diagnostics());
         }
@@ -389,9 +329,7 @@ fn launch_taken_pending(app: &mut App, pending: crate::file_tree_coordinator::Sc
 }
 
 /// Release the single-flight permit after any completion and drive the
-/// coalesced pending request, if any. Shared by the listing and failure
-/// paths: a late completion after shutdown force-clear mismatches and
-/// yields `None`.
+/// coalesced pending request, if any. A late completion after shutdown yields `None`.
 fn release_after_completion(app: &mut App, generation: u64, request_id: u64) {
     if let Some(pending) = app
         .file_tree_coordinator
@@ -401,15 +339,10 @@ fn release_after_completion(app: &mut App, generation: u64, request_id: u64) {
     }
 }
 
-/// Apply a completed daemon listing. A stale completion is discarded here
-/// rather than rendered, which is what keeps a tree from showing a
-/// workspace the user has already left.
-///
-/// The completion also releases the single-flight permit and drives
-/// the coalesced pending request, if any. A stale completion must **not**
-/// cancel the current request (`AsyncUiRequestState::cancel` bumps the
-/// request id and would invalidate the queued latest intent); it is simply
-/// dropped while the pending request is launched.
+/// Apply a completed daemon listing; stale completions are discarded rather
+/// than rendered. Releases the single-flight permit and drives the coalesced
+/// pending request. A stale completion is not cancelled — cancelling would
+/// bump the request id and invalidate the queued latest intent.
 pub fn apply_listing(
     app: &mut App,
     request_id: u64,
@@ -417,23 +350,15 @@ pub fn apply_listing(
     root: PathBuf,
     listing: crate::file_tree::TreeListing,
 ) {
-    // A stale completion is dropped inside the authority, and it is
-    // deliberately not cancelled: cancelling would strand the queued intent.
     app.file_tree_state
         .apply_listing(generation, request_id, root, listing);
-    // Release the permit even for a stale completion: the active round-trip
-    // has ended, and the pending latest intent is now eligible to issue. A late
-    // completion after shutdown force-clear mismatches and yields `None`.
+    // Release the permit even for a stale completion; a late completion after shutdown yields None.
     release_after_completion(app, generation, request_id);
-    // The listing needs no mirror: the frame pass pushes the structure into
-    // every mounted `/files` surface before it is drawn, and a mirror here
-    // would be a second, dead way to adopt a listing.
+    // No mirror here: the frame pass pushes state into every mounted /files surface.
 }
 
-/// Apply a failed daemon listing: record the explicit error, then release
-/// the permit and drive the pending request exactly like a listing
-/// completion. Failures are fail-visible in the pane; there is deliberately
-/// no local walk that could mask them.
+/// Apply a failed daemon listing: record the error, release the permit and
+/// drive the pending request. Failures are fail-visible; there is no local walk.
 pub fn apply_failure(
     app: &mut App,
     request_id: u64,
@@ -463,9 +388,8 @@ fn start_inline_create(app: &mut App, kind: InlineEditKind) {
     app.file_tree_state.begin_inline_create(kind);
 }
 
-/// Open the inline rename field for the selected row (`r`).
-///
-/// No selection is a no-op: rename never invents a target.
+/// Open the inline rename field for the selected row (`r`). No selection is
+/// a no-op: rename never invents a target.
 pub fn start_rename(app: &mut App) {
     if app.file_tree_state.inline_edit.is_some() {
         return;
@@ -488,12 +412,11 @@ pub fn cancel_inline_edit(app: &mut App) {
     app.file_tree_state.cancel_inline_edit();
 }
 
-/// Handle one key while the inline name field is open in the tree pane.
+/// Handle one key while the inline name field is open; every key is consumed.
 ///
-/// Every key is consumed here: printable characters (a space included) edit
-/// the name, `Backspace` deletes, `Enter` submits and `Esc` cancels.
-/// Navigation, paging and the space menu are unreachable until the field
-/// closes, and a space never opens the menu in it.
+/// Printable characters (including space) edit, `Backspace` deletes, `Enter`
+/// submits and `Esc` cancels. Navigation, paging and the space menu are
+/// unreachable until the field closes.
 pub fn handle_inline_edit_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
     use crossterm::event::{KeyCode, KeyModifiers};
     if app.file_tree_state.inline_edit.is_none() {
@@ -515,9 +438,7 @@ pub fn handle_inline_edit_key(app: &mut App, key: crossterm::event::KeyEvent) ->
 
 /// Local shape feedback for an inline name before asking the daemon.
 ///
-/// Only the obvious shape is refused locally so the user sees it while the
-/// field is still open; the daemon remains the authority for containment,
-/// collisions and every other rule, and its refusal is reported as a toast.
+/// The daemon remains the authority for containment, collisions and other rules.
 fn validate_inline_name(name: &str) -> Result<(), &'static str> {
     if name == "." || name == ".." {
         return Err("a file name cannot be `.` or `..`");
@@ -533,10 +454,8 @@ fn validate_inline_name(name: &str) -> Result<(), &'static str> {
 
 /// Submit the inline name field on `Enter`.
 ///
-/// A blank name cancels and removes the field without a request: it never
-/// creates anything and, for a rename, never deletes the row. An unchanged
-/// rename cancels the same way. A valid name closes the field and asks the
-/// daemon to execute the mutation.
+/// A blank name or unchanged rename cancels without a request; a valid name
+/// closes the field and asks the daemon to execute the mutation.
 pub fn submit_inline_edit(app: &mut App) {
     let Some(edit) = app.file_tree_state.inline_edit.clone() else {
         return;
@@ -609,10 +528,9 @@ pub(crate) fn selected_relative_path(app: &App) -> Option<String> {
         .filter(|path| !path.trim().is_empty())
 }
 
-/// The workspace root the active tab is bound to, when one is available.
+/// The workspace root the active tab is bound to, when available.
 ///
-/// This is the frontend's own bound display root for composing a full path;
-/// it is never sent to the daemon and never resolved against the process cwd.
+/// Display-only: never sent to the daemon and never resolved against the process cwd.
 pub(crate) fn files_bound_workspace_root(app: &App) -> Option<PathBuf> {
     let context = app.project_execution_context().ok()?;
     if context.project_id.is_none() || context.workspace_id.is_none() {
@@ -626,8 +544,8 @@ pub(crate) fn files_bound_workspace_root(app: &App) -> Option<PathBuf> {
 
 /// Duplicate the selected row in its parent (`Shift+D`).
 ///
-/// The daemon applies the free ` copy` suffix rule; the panel only names the
-/// source row and selects the produced path once the completion lands.
+/// The daemon applies the free ` copy` suffix; the panel selects the produced
+/// path once the completion lands.
 pub fn duplicate_selected(app: &mut App) {
     let Some(from) = selected_relative_path(app) else {
         return;
@@ -641,9 +559,8 @@ pub fn duplicate_selected(app: &mut App) {
 /// Copy the selected row's name to the clipboard and mark it for paste
 /// (`Shift+C`).
 ///
-/// The clipboard is presentation only. Clipboard failure still marks the row
-/// as the paste source and says so with an informational toast naming it,
-/// rather than pretending the name was copied.
+/// Clipboard failure still marks the paste source and reports it rather than
+/// pretending the name was copied.
 pub fn copy_selected_name(app: &mut App) {
     let Some(path) = selected_relative_path(app) else {
         return;
@@ -667,20 +584,17 @@ fn name_copied_message(name: &str, path: &str) -> String {
     format!("Copied name {name} and marked {path} for paste")
 }
 
-/// The informational status when the clipboard is unavailable. It names the
-/// row instead of pretending the name was copied; the paste marker still set.
+/// Informational status when the clipboard is unavailable; the paste marker is still set.
 fn clipboard_unavailable_message(name: &str, path: &str) -> String {
     format!("Clipboard unavailable; name {name} was not copied; {path} marked for paste")
 }
 
 /// Paste the marked source into the selected directory (`Shift+P`).
 ///
-/// With no marked source the key is a no-op and issues no request. A selected
-/// directory is the target; a selected file's parent is; with no selection
-/// the current scope root is. The daemon decides the name: a paste into the
-/// source's own parent uses duplicate semantics with the ` copy` suffix, and
-/// a cross-directory collision refuses rather than overwriting. The marked
-/// source stays set so repeated pastes work, matching clipboard semantics.
+/// The target is the selected directory, a selected file's parent, or the
+/// scope root; no marked source is a no-op. The daemon decides the name,
+/// duplicates into the source's parent with a ` copy` suffix, and refuses
+/// cross-directory collisions. The marked source stays set for repeated pastes.
 pub fn paste_into_selected(app: &mut App) {
     let Some(from) = app
         .file_tree_state
@@ -704,8 +618,7 @@ pub fn paste_into_selected(app: &mut App) {
     );
 }
 
-/// Write `text` to the system clipboard. Presentation only: this never
-/// touches the workspace or the daemon. Returns whether the write succeeded.
+/// Write `text` to the system clipboard; presentation only. Returns success.
 fn write_clipboard_text(text: &str) -> bool {
     #[cfg(feature = "arboard")]
     {
@@ -721,8 +634,7 @@ fn write_clipboard_text(text: &str) -> bool {
     }
 }
 
-/// Compose the display full path for `relative` under the bound workspace
-/// root: `<root>/<relative>`, never resolving anything on the filesystem.
+/// Compose the display-only `<root>/<relative>` path without resolving the filesystem.
 fn compose_full_path(root: &std::path::Path, relative: &str) -> String {
     let root = root.to_string_lossy();
     format!(
@@ -752,8 +664,7 @@ pub fn copy_selected_full_path(app: &mut App) {
     }
 }
 
-/// Copy the selected row's workspace-relative path to the clipboard
-/// (`space p r`).
+/// Copy the selected row's workspace-relative path (`space p r`).
 pub fn copy_selected_relative_path(app: &mut App) {
     let Some(relative) = selected_relative_path(app) else {
         return;
@@ -769,8 +680,7 @@ pub fn copy_selected_relative_path(app: &mut App) {
     }
 }
 
-/// Ask the daemon to append the selected row to `.gitignore` or the
-/// repository's gitdir `info/exclude` (`space g i` / `space g e`).
+/// Ask the daemon to append the selected row to `.gitignore` or `info/exclude` (`space g i` / `space g e`).
 pub fn append_ignore_selected(app: &mut App, target: WorkspaceFileIgnoreTargetDto) {
     let Some(relative_path) = selected_relative_path(app) else {
         return;
@@ -811,9 +721,7 @@ fn delete_confirmation_text(kind: WorkspaceFileDeleteKind, path: &str) -> (Strin
 
 /// Open a delete confirmation and record the typed pending payload it answers.
 ///
-/// The payload names the selection and workspace binding the dialog was
-/// opened for; `apply_pending_delete_confirmation` validates both again at
-/// confirmation time.
+/// The payload records selection and workspace binding; confirmation validates both again.
 fn confirm_workspace_file_delete(app: &mut App, kind: WorkspaceFileDeleteKind) {
     let Some(path) = selected_relative_path(app) else {
         return;
@@ -847,18 +755,15 @@ fn confirm_workspace_file_delete(app: &mut App, kind: WorkspaceFileDeleteKind) {
             title, message,
         )),
     );
-    // `push_dialog` clears any previous pending payload; record this one only
-    // when the confirmation is the dialog that actually opened.
+    // `push_dialog` clears any previous pending payload; record this one only if it opened.
     app.dialog_state.pending_workspace_file_delete =
         (app.ui_state.dialog == crate::app::Dialog::Confirm).then_some(pending);
 }
 
 /// Apply a confirmed files-panel delete.
 ///
-/// The pending payload was captured when the dialog opened. If the selection
-/// or the workspace binding moved since then, nothing is sent and the user is
-/// told the action was cancelled; a stale confirmation never deletes the new
-/// selection.
+/// If selection or workspace binding moved since opening, send nothing and
+/// report cancellation; a stale confirmation never deletes the new selection.
 pub fn apply_pending_delete_confirmation(app: &mut App, pending: PendingWorkspaceFileDelete) {
     let current = app.project_execution_context().ok();
     let selection = selected_relative_path(app);
@@ -893,10 +798,8 @@ enum WorkspaceFileRequest {
 
 /// Issue one workspace file mutation, undo or redo through the daemon client.
 ///
-/// The request carries the active tab's typed project/workspace binding and
-/// the authority's serial fence; the completion is routed back through
-/// [`apply_workspace_file_mutation`]. No local filesystem call exists on this
-/// path: the daemon owns every mutation and its bounded undo journal.
+/// Completion routes back through [`apply_workspace_file_mutation`]; there is
+/// no local filesystem call on this path.
 fn request_workspace_file_request(app: &mut App, request: WorkspaceFileRequest) {
     let context = match app.project_execution_context() {
         Ok(context) => context,
@@ -1017,13 +920,10 @@ fn request_workspace_file_request(app: &mut App, request: WorkspaceFileRequest) 
 
 /// Apply a completed workspace file mutation, undo or redo.
 ///
-/// A completion is applied only when the authority's pending fence matches
-/// (serial, request id, root) and the tree is still bound to that root; a
-/// stale answer is dropped. A completed operation refreshes the listing and
-/// selects the resulting workspace-relative path. Refusals and transport
-/// failures update availability when reported and show the daemon's own
-/// message through the toast path, leaving the listing in place; nothing
-/// here ever displays an absolute path.
+/// Applies only when the pending fence (serial, request id, root) matches and
+/// the tree is still bound to that root; stale answers are dropped. A
+/// completion refreshes the listing and selects the resulting path. Refusals
+/// show the daemon's message without an absolute path.
 pub fn apply_workspace_file_mutation(
     app: &mut App,
     request_id: String,
@@ -1076,12 +976,9 @@ pub fn apply_workspace_file_mutation(
 
 /// Report a completed mutation's user-visible outcome.
 ///
-/// Only outcomes the refreshed listing does not make self-evident carry a
-/// status: a trash delete reports undo availability, a permanent delete
-/// states what happened, and an ignore append names the target file the
-/// daemon updated. Duplicate, copy, create and rename select the resulting
-/// row in the refreshed listing and need no extra notice. Undo/redo carry no
-/// requested operation here and stay silent like the rename history they join.
+/// Only outcomes the refreshed listing does not show carry a status: trash
+/// undo availability, permanent delete, and the ignore target. Duplicate,
+/// copy, create, rename, undo and redo stay silent.
 fn report_workspace_file_completion(
     app: &mut App,
     requested_operation: Option<&WorkspaceFileOperationDto>,
@@ -1124,32 +1021,22 @@ pub fn move_selection(app: &mut App, delta: isize) {
     app.file_tree_state.move_selection(delta);
 }
 
-/// Page the tree selection: `Ctrl+d` down, `Ctrl+u` up.
-///
-/// A full listing of a large workspace does not fit in a pane, and `j`/`k`
-/// are one row at a time. The step comes from the measured viewport
-/// ([`FileTreeState::viewport_rows`]), so a taller terminal pages further.
+/// Page the tree selection: `Ctrl+d` down, `Ctrl+u` up, by the measured
+/// viewport rows ([`FileTreeState::viewport_rows`]).
 pub fn page_selection(app: &mut App, direction: isize) {
     app.file_tree_state.page_selection(direction);
 }
 
 /// Peek at `path`: the `l`/right-arrow verb.
 ///
-/// A path that is not a directory in the listing does nothing rather than
-/// issuing a request the daemon would answer with nothing.
-///
-/// The peek motion does not re-root the pane: a directory whose children are
-/// inside the listing window is opened *in place* and the cursor stays on
-/// it; only a directory at the window's edge slides the scope.
-///
-/// A **file** has nothing to peek into, so the motion opens it: `l` on a
-/// file is the path `Enter` takes, and the key is never dead.
+/// A non-directory path does nothing. A directory whose children fit the
+/// listing window opens in place with the cursor kept on it; only a directory
+/// at the window's edge slides the scope. A file opens like `Enter`.
 pub fn descend_to(app: &mut App, path: &str) {
     apply_peek_step(app, app.file_tree_state.peek_into(path));
 }
 
-/// The `Enter` verb: open a closed directory, close an open one, never move
-/// the cursor. `l` and `h` are the motions that step in and out.
+/// The `Enter` verb: toggle a directory in place without moving the cursor; on a file, open it.
 pub fn toggle_selected(app: &mut App) {
     let Some(path) = app.file_tree_state.selected_row().map(|row| row.path) else {
         return;
@@ -1160,12 +1047,7 @@ pub fn toggle_selected(app: &mut App) {
 /// The toggle verb for a named path, the form the box can carry as an intent.
 pub fn toggle_path(app: &mut App, path: &str) {
     match app.file_tree_state.peek_into(path) {
-        // Already open: close it where it stands. The cursor is on the
-        // directory and the directory is still a row, so it does not move.
         PeekStep::Enter { directory } => app.file_tree_state.collapse(&directory),
-        // A closed directory, a directory at the window's edge and a file all
-        // take the `l` path: open in place, slide the scope, or open the
-        // document.
         other => apply_peek_step(app, other),
     }
 }
@@ -1173,30 +1055,19 @@ pub fn toggle_path(app: &mut App, path: &str) {
 fn apply_peek_step(app: &mut App, step: PeekStep) {
     match step {
         PeekStep::Expand { directory } => {
-            // The directory opens where it stands and the cursor stays on
-            // it: opening a folder is not a move.
             app.file_tree_state.expand_in_place(&directory);
-            // The motion acts on the row it names, so the cursor names it too.
             app.file_tree_state.select(&directory);
-            // The listing is re-requested for the scope the pane is showing,
-            // so what the pane draws is the daemon's current answer rather
-            // than a listing that may predate the last edit.
+            // Re-request the listing for the current scope so it is not pre-edit state.
             rebuild(app);
         }
         PeekStep::Enter { directory } => {
-            // The directory is already open, so the motion goes into it;
-            // the listing does not change, so no re-walk is asked for.
             app.file_tree_state.enter_directory(&directory);
         }
         PeekStep::Slide { scope, directory } => {
             if !app.file_tree_state.set_root_prefix(&scope) {
                 return;
             }
-            // The scope moved, so the directory is a row of the *new* scope,
-            // but not a top-level one: the chain between them is collapsed and
-            // the directory would not be on screen at all. That chain is opened
-            // here, the directory with it, and the cursor lands on it after the
-            // relist comes back.
+            // The scope moved: expand the chain down to the directory and select it after relist.
             app.file_tree_state.expand_ancestors_of(&scope, &directory);
             app.file_tree_state.expand_and_select(&directory);
             app.file_tree_state.set_pending_cursor(&directory);
@@ -1210,18 +1081,13 @@ fn apply_peek_step(app: &mut App, step: PeekStep) {
 }
 
 /// Open a file from a `/files` surface and hand the keyboard to the editor.
-///
-/// **One** path for both open verbs: `Enter` and `l` on a file are the same
-/// verb, and the handoff is armed *before* the open.
+/// One path for both `Enter` and `l`; the handoff is armed before the open.
 pub fn open_file(app: &mut App, path: &str) {
     app.file_tree_state.set_pending_editor_handoff(path);
     open_editor(app, path);
 }
 
-/// Close the `/files` box, and nothing else.
-///
-/// Resolved against a mounted `/files` **dialog**: a docked panel is not
-/// one, so the key is inert there.
+/// Close the mounted `/files` dialog and nothing else; a docked panel is inert.
 pub fn close_files_box(app: &mut App) {
     if app.focus_manager.active_dialog_type() != crate::components::component::DialogType::Files {
         return;
@@ -1229,26 +1095,16 @@ pub fn close_files_box(app: &mut App) {
     app.close_dialog();
 }
 
-/// Make `path` the pane's selection.
-///
-/// The path-bearing half of every movement verb: a surface names the row it
-/// wants and the authority records it, so the selection is a **path** rather
-/// than an index into whichever rows a surface happened to be showing.
+/// Make `path` the pane's selection, recorded by path rather than row index.
 pub fn select_path(app: &mut App, path: &str) {
     app.file_tree_state.select(path);
 }
 
-/// The `h`/left-arrow verb.
+/// The `h`/left-arrow verb, mirroring [`descend_to`] but not its inverse.
 ///
-/// The mirror of [`descend_to`], and deliberately **not** its inverse: `l`
-/// opens a directory, `h` closes the one the cursor is on. An open
-/// directory closes where the cursor stands, at any depth and in any scope.
-/// A row that is not an open directory goes up one level: the cursor moves
-/// to its parent row and that directory collapses, and a top-level row of a
-/// scoped listing slides the scope up.
-///
-/// `path` is the row the surface is on; the relation is resolved against the
-/// **unfiltered** row set.
+/// Closes an open directory where the cursor stands; any other row goes up
+/// one level (parent row, collapsed), or slides the scope up at top level.
+/// Resolved against the unfiltered row set.
 pub fn ascend_one_level(app: &mut App, path: &str) {
     match app.file_tree_state.peek_up(path) {
         PeekUp::Leave { parent } => {
@@ -1258,8 +1114,7 @@ pub fn ascend_one_level(app: &mut App, path: &str) {
             if !app.file_tree_state.set_root_prefix(&scope) {
                 return;
             }
-            // The old scope root becomes a top-level row of the new scope,
-            // expanded, with the cursor on it.
+            // The old scope root becomes an expanded top-level row of the new scope.
             app.file_tree_state.expand_and_select(&root);
             rebuild(app);
         }
@@ -1272,26 +1127,16 @@ pub fn ascend_one_level(app: &mut App, path: &str) {
 
 /// Move focus into or out of the tree.
 ///
-/// Focus leaves the tree on `Esc`, which keeps the non-modal contract: the
-/// composer is reachable again without a route change.
-///
-/// Focusing the tree parks the route in Normal. The tree holds no text buffer
-/// of its own, so leaving the keyboard in Insert would mean typing a path
-/// prefix into the document while the user is looking at the tree — and the
-/// tree's own keys are then free to be navigation. This is the same rule
-/// `focus_panel` follows for a side panel, and it is why focus and mode are
-/// set together: a focused tree with the document still in Insert is the
-/// half-state that made the editor look dead.
+/// Focusing parks the route in Normal: the tree has no text buffer, so Insert
+/// would type into the document and the tree keys own navigation. `Esc` leaves
+/// focus so the composer stays reachable. Focus and mode are set together.
 pub fn set_focus(app: &mut App, focused: bool) {
     let focused = focused && app.file_tree_state.visible;
     app.ui_state.tree_focused = focused;
     if !focused {
         app.file_tree_state.cancel_inline_edit();
     }
-    // Same rule as `toggle_tree`: focus moving into the tree retires any
-    // prefix the buffer was waiting on. This runs before the Normal-mode
-    // coercion below, so the prefix is gone by the time the buffer is no
-    // longer the focused surface.
+    // Disarm before the Normal-mode coercion below, same rule as `toggle_tree`.
     app.editor_state.disarm_prefix();
     if focused {
         app.ui_state.input_mode = crate::input::InputMode::Normal;
@@ -1306,55 +1151,24 @@ pub fn set_focus(app: &mut App, focused: bool) {
 
 /// Handle one key while the file-tree pane holds focus.
 ///
-/// Returns `true` only for keys the tree owns. Everything else returns
-/// `false` so it falls through to the editor and composer unchanged — the
-/// non-modal contract depends on this being a strict subset.
+/// Returns `true` only for keys the tree owns; everything else falls through
+/// to the editor and composer unchanged.
 ///
-/// This is the whole of the tree's keymap:
-///
-/// | key | verb |
-/// |---|---|
-/// | `j` / `Down` | one row down |
-/// | `k` / `Up` | one row up |
-/// | `l` / `Right` | peek down: open the directory in place, step **into** it when it is already open, or slide the scope |
-/// | `h` / `Left` / `Backspace` | close the open folder the cursor is on, or go up one level |
-/// | `Enter` | toggle the directory the cursor is on — open it when closed, close it when open — and never move the cursor; on a file, open it |
-/// | `n` / `d` | open the inline name field for a new file / new directory under the selected directory (or its file's parent, or the scope) |
-/// | `r` | open the inline rename field for the selected row |
-/// | `Shift+D` | duplicate the selected row in its parent (daemon ` copy` suffix rule) |
-/// | `Shift+C` | copy the selected row's name to the clipboard and mark it for paste |
-/// | `Shift+P` | paste the marked source into the selected directory; no-op without one |
-/// | `Delete` | confirm moving the selected row to the system trash (undoable) |
-/// | `Shift+Delete` | confirm permanent delete of the selected row (not recoverable, never undoable) |
-/// | `u` / `Shift+U` | undo / redo the latest daemon-journaled rename or trash delete |
-/// | `Ctrl+r` | re-list the scope |
-/// | `Ctrl+d` / `Ctrl+u` | page down / up |
-/// | `i` | the panel's filter (insert mode) |
-/// | `Esc` | in insert mode, leave insert mode and keep the filter; in an inline name field, cancel it |
-/// | `Shift+Q` | leave the tree and return the keyboard to the editor |
-///
-/// While an inline name field is open every key belongs to it: printable
-/// characters (a space included) type, `Backspace` deletes, `Enter` submits
-/// and `Esc` cancels. A blank `Enter` cancels without a request: it never
-/// deletes the row being renamed.
-///
-/// The panel's mode is **panel-local**: the composer badge reports the
-/// app-level mode, so a filter being typed is never reported as Insert.
-// The editor-side keymap is the caller; until that call lands the crate has
-// no live user of this function, and the lint is about the wiring.
+/// Keys: `j`/`k`/arrows move; `l`/`h` peek down/up; `Enter` toggles a
+/// directory or opens a file; `n`/`d` create file/directory; `r` rename;
+/// `Shift+D` duplicate; `Shift+C` copy name; `Shift+P` paste; `Delete`/
+/// `Shift+Delete` trash/permanent delete; `u`/`Shift+U` undo/redo; `Ctrl+r`
+/// re-list; `Ctrl+d`/`Ctrl+u` page; `i` live filter; `Esc` leaves insert
+/// mode or cancels the inline field; `Shift+Q` leaves the tree. An inline name
+/// field consumes every key. The panel's mode is panel-local.
+
 pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
     use crossterm::event::{KeyCode, KeyModifiers};
-    // The inline name field owns every key before paging, the filter and the
-    // character arms: a name being typed is text, not a chord, and a space
-    // in it is a space. `Esc` cancels and `Enter` submits.
+    // The inline name field consumes every key: a name being typed is text, not a chord.
     if app.file_tree_state.inline_edit.is_some() {
         return handle_inline_edit_key(app, key);
     }
-    // Paging is checked before the character arms below: `Ctrl+d`/`Ctrl+u`
-    // carry `Char('d')`/`Char('u')` codes, and a listing that does not fit
-    // the pane needs a verb that moves more than one row. The tree only
-    // claims them while focused, so the editor's own half-page motions are
-    // untouched.
+    // Check paging before character arms: Ctrl+d/u carry Char('d')/Char('u').
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
             KeyCode::Char('d') => {
@@ -1365,7 +1179,6 @@ pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool 
                 page_selection(app, -1);
                 return true;
             }
-            // `Ctrl+r` re-walks the workspace now that `r` renames.
             KeyCode::Char('r') => {
                 rebuild(app);
                 return true;
@@ -1373,26 +1186,18 @@ pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool 
             _ => {}
         }
     }
-    // The panel's own insert mode owns the printable keys: the filter is
-    // typed into the pane, and the navigation verbs are not reachable until
-    // the filter is done. Paging stays available in both modes, because a
-    // `Ctrl+d` that leaked to the editor would scroll a document the user
-    // is not looking at.
+    // Insert mode owns printable keys; paging stays available in both modes.
     if app.file_tree_state.panel_mode == TreePanelMode::Insert {
         return handle_panel_insert_key(app, key);
     }
     match key.code {
-        // `Esc` is a **mode** step, never an exit: it leaves insert mode and
-        // keeps the filter, and in Normal it clears one so a query with no
-        // matches has a way back. The way out is still `Shift+Q`.
+        // Esc leaves insert mode and keeps the filter; Shift+Q is the way out.
         KeyCode::Esc => {
             if app.file_tree_state.filter_clear() {
                 app.file_tree_state.reanchor_selection();
             }
             true
         }
-        // `Shift+Q` leaves the tree and returns focus to the editor buffer
-        // without changing the route, so the composer stays reachable.
         KeyCode::Char('Q') if key.modifiers.contains(KeyModifiers::SHIFT) => {
             set_focus(app, false);
             true
@@ -1405,15 +1210,10 @@ pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool 
             move_selection(app, -1);
             true
         }
-        // `l` peeks down: the directory opens in place and the cursor
-        // stays on it, or the scope slides when the listing window runs out.
         KeyCode::Char('l') | KeyCode::Right => {
             peek_into_selected(app);
             true
         }
-        // `h` peeks up. `Backspace` is the same verb: it is what a user
-        // reaches for when the cursor is "inside" something. The row the
-        // cursor is on is named, and the authority resolves the relation.
         KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
             let Some(path) = app.file_tree_state.selected.clone() else {
                 return true;
@@ -1425,9 +1225,6 @@ pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool 
             toggle_selected(app);
             true
         }
-        // `d`/`n`/`r` open the shared inline name field. The authority owns
-        // the field and the command layer owns the daemon request; the TUI
-        // never creates or renames on its own filesystem.
         KeyCode::Char('d') if key.modifiers.is_empty() => {
             start_new_directory(app);
             true
@@ -1440,26 +1237,18 @@ pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool 
             start_rename(app);
             true
         }
-        // `Shift+D` duplicates the selected row; the daemon applies the
-        // free ` copy` suffix rule and answers the produced path.
         KeyCode::Char('D') if key.modifiers.contains(KeyModifiers::SHIFT) => {
             duplicate_selected(app);
             true
         }
-        // `Shift+C` copies the selected row's name and marks it as the paste
-        // source; clipboard failure is reported without pretending it copied.
         KeyCode::Char('C') if key.modifiers.contains(KeyModifiers::SHIFT) => {
             copy_selected_name(app);
             true
         }
-        // `Shift+P` pastes the marked source into the selected directory and
-        // is a no-op with no marked source.
         KeyCode::Char('P') if key.modifiers.contains(KeyModifiers::SHIFT) => {
             paste_into_selected(app);
             true
         }
-        // `Delete` / `Shift+Delete` open the typed confirmation dialogs; only
-        // a confirmed dialog sends the daemon request.
         KeyCode::Delete if key.modifiers.contains(KeyModifiers::SHIFT) => {
             confirm_permanent_delete_selected(app);
             true
@@ -1468,8 +1257,6 @@ pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool 
             confirm_trash_selected(app);
             true
         }
-        // `u`/`Shift+U` undo and redo through the daemon's bounded journal.
-        // They are always sent: availability is the daemon's answer.
         KeyCode::Char('u') if key.modifiers.is_empty() => {
             undo_file_change(app);
             true
@@ -1478,8 +1265,6 @@ pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool 
             redo_file_change(app);
             true
         }
-        // `i` opens the panel's live filter. The mode is panel-local, so
-        // the app-level mode (and the composer badge) does not move.
         KeyCode::Char('i') => {
             app.file_tree_state.set_panel_mode(TreePanelMode::Insert);
             true
@@ -1492,8 +1277,6 @@ pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool 
 fn handle_panel_insert_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
     use crossterm::event::{KeyCode, KeyModifiers};
     match key.code {
-        // `Esc` leaves insert mode and keeps the filter: the user is
-        // navigating the filtered rows now, not discarding the search.
         KeyCode::Esc => {
             app.file_tree_state.set_panel_mode(TreePanelMode::Normal);
             true
@@ -1503,14 +1286,10 @@ fn handle_panel_insert_key(app: &mut App, key: crossterm::event::KeyEvent) -> bo
             app.file_tree_state.reanchor_selection();
             true
         }
-        // Enter applies the filter: the same rows stay, and the mode goes
-        // back to navigation.
         KeyCode::Enter => {
             app.file_tree_state.set_panel_mode(TreePanelMode::Normal);
             true
         }
-        // Only plain (or shifted) characters are typed. A control or alt
-        // combination is a chord, not a character.
         KeyCode::Char(character)
             if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
         {
@@ -1522,10 +1301,7 @@ fn handle_panel_insert_key(app: &mut App, key: crossterm::event::KeyEvent) -> bo
     }
 }
 
-/// The `l`/right motion on the current selection.
-///
-/// A file has nothing to peek into, so the verb is a no-op there — `Enter`
-/// opens it instead.
+/// The `l`/right motion on the current selection; a file is a no-op.
 pub fn peek_into_selected(app: &mut App) {
     let Some(path) = app.file_tree_state.selected_row().map(|row| row.path) else {
         return;
@@ -1535,14 +1311,8 @@ pub fn peek_into_selected(app: &mut App) {
 
 /// Move the keyboard from the tree to the editor after a document open.
 ///
-/// The open is asynchronous, so the handoff cannot happen when the key is
-/// pressed: the document has to be attached first, or the user would be
-/// handed an empty editor to type into. The tree therefore records the
-/// intent when it opens a file, and the completion path calls this with the
-/// daemon's answer.
-///
-/// `succeeded` is that answer. A failed open keeps the keyboard in the tree:
-/// there is no document to look at.
+/// The open is asynchronous: the intent is recorded at key time and completed
+/// with the daemon's answer. Failure keeps focus in the tree.
 pub fn complete_editor_open_handoff(app: &mut App, succeeded: bool) {
     let Some(path) = app.file_tree_state.take_pending_editor_handoff() else {
         return;
@@ -1550,29 +1320,19 @@ pub fn complete_editor_open_handoff(app: &mut App, succeeded: bool) {
     if !succeeded {
         return;
     }
-    // The completion must be the open the tree asked for. A second open
-    // elsewhere supersedes it, and then the tree must not steal the
-    // keyboard back.
+    // Only hand off if the completion matches the open the tree requested.
     if app.editor_state.path.as_deref() != Some(path.as_str()) {
         return;
     }
     hand_off_to_editor(app);
 }
 
-/// Give the keyboard to the editor: the tree and the **side panel** lose the
-/// focus, and the editor is put in **Normal**.
-///
-/// Normal, and not merely "not Insert": an editor left in Select would keep
-/// extending a selection that no longer means anything once the tree moved
-/// on, and the stale highlight would survive a document the user has not
-/// read yet.
+/// Give the keyboard to the editor: the tree and side panel lose focus, and the editor is put in Normal.
+/// Select would keep extending a stale selection.
 pub fn hand_off_to_editor(app: &mut App) {
     set_focus(app, false);
     super::panels::blur_panel(app);
-    // A `/files` **box** is a modal: opening a document from it must put the
-    // box away or it stays mounted on top of the editor it just opened, which
-    // is exactly what a user sees as "the file didn't open". A docked Files
-    // *panel* is not a dialog, so this is inert there.
+    // A /files box is modal and must close so it does not cover the opened document; a docked panel is inert.
     close_files_box(app);
     super::editor::enter_editor_normal(app);
 }
@@ -1587,8 +1347,7 @@ mod tests {
     use super::*;
     use crate::app::state::file_tree::FileTreeStatus;
 
-    /// The `h` verb from the authority's own selection: what the tree pane
-    /// does, which is to name the row the cursor is on.
+    /// The `h` verb from the authority's own selection.
     fn ascend(app: &mut App) {
         let Some(path) = app.file_tree_state.selected.clone() else {
             return;
@@ -1596,8 +1355,7 @@ mod tests {
         ascend_one_level(app, &path);
     }
 
-    /// The `l` verb from the authority's own selection: what the tree pane
-    /// does, which is to name the row the cursor is on.
+    /// The `l` verb from the authority's own selection.
     fn descend_selected(app: &mut App) {
         let Some(path) = app.file_tree_state.selected.clone() else {
             return;
@@ -1613,15 +1371,12 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
     use std::sync::Mutex;
 
-    /// Scripted daemon: answers `WorkspaceDirectoryList` from canned
-    /// results keyed by workspace id, plus an optional per-prefix table for
-    /// scope-aware answers. It never touches the filesystem, so any rendered
-    /// entry provably came from the "daemon", not from a local walk — the
-    /// decoy tests rely on exactly this.
+    /// Scripted daemon answering `WorkspaceDirectoryList` from canned results;
+    /// never touches the filesystem. Scoped answers are consulted before the
+    /// workspace-wide table.
     struct FakeListingClient {
         results: Mutex<HashMap<String, WorkspaceDirectoryListResultDto>>,
-        /// Answers keyed by listing prefix, consulted before the
-        /// workspace-wide table so a subtree request can be scripted.
+        /// Answers keyed by listing prefix, consulted before the workspace-wide table.
         scoped: Mutex<HashMap<String, WorkspaceDirectoryListResultDto>>,
         /// Every `(workspace_id, prefix)` pair actually requested.
         prefixes: Mutex<Vec<(String, String)>>,
@@ -1855,11 +1610,8 @@ mod tests {
         }
     }
 
-    /// The daemon's answer for the workspace root in the worked example.
-    ///
-    /// The window is three levels deep: `src/tui/app` is the last row, and
-    /// its own child is not in the listing — which is exactly what makes the
-    /// scope slide necessary.
+    /// Daemon answer for the workspace root; the three-level window ends at
+    /// `src/tui/app`, whose child is outside and forces the scope slide.
     fn worked_example_root() -> WorkspaceDirectoryListResultDto {
         WorkspaceDirectoryListResultDto {
             nodes: vec![
@@ -2006,8 +1758,6 @@ mod tests {
         rebuild_once(&mut app, &mut rx).await;
 
         let before = client.requests.load(std::sync::atomic::Ordering::SeqCst);
-        // A file has nothing to peek into, and a path the daemon never
-        // reported is not a directory at all.
         descend_to(&mut app, "top.rs");
         descend_to(&mut app, "not-in-the-listing");
         assert_eq!(
@@ -2028,7 +1778,6 @@ mod tests {
         app.tui_cmd_tx = Some(tx);
         rebuild_once(&mut app, &mut rx).await;
 
-        // Put the pane in the `src` scope.
         assert!(app.file_tree_state.set_root_prefix("src"));
         rebuild_once(&mut app, &mut rx).await;
         assert_eq!(app.file_tree_state.root_prefix(), "src");
@@ -2059,8 +1808,6 @@ mod tests {
     #[test]
     fn ascending_at_the_workspace_root_collapses_the_selected_directory_in_place() {
         let root = tempfile::tempdir().expect("tempdir");
-        // No command channel: if the fallback issued a walk it would fail
-        // loudly, which is how this asserts that it did not.
         let mut app = app_with_root(root.path());
         let listing = crate::file_tree::TreeListing {
             nodes: vec![crate::file_tree::TreeNode {
@@ -2080,7 +1827,6 @@ mod tests {
             root.path().to_path_buf(),
             listing
         ));
-        // The verb, so the authority's row cache moves with the expansion.
         app.file_tree_state.expand_and_select("src");
 
         ascend(&mut app);
@@ -2100,12 +1846,9 @@ mod tests {
         );
     }
 
-    /// The worked example from the peek design, end to end.
-    ///
-    /// `l` opens a folder in place and leaves the cursor on it, then steps
-    /// into it on the next press; at the window's edge the scope slides to
-    /// the target's **grandparent**; `h` closes the folder the cursor is on
-    /// and then leaves; on a top-level row the scope slides up.
+    /// The peek design worked end to end: `l` opens in place then steps in,
+    /// the window's edge slides scope to the grandparent, and `h` closes,
+    /// leaves, or slides the scope up at top level.
     #[tokio::test]
     async fn the_peek_motion_walks_the_worked_example() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -2123,7 +1866,6 @@ mod tests {
         );
         assert_eq!(app.file_tree_state.selected.as_deref(), Some("src"));
 
-        // `l` on `src`: opened in place, and the cursor stays on it.
         descend_selected(&mut app);
         drain_completion(&mut app, &mut rx).await;
         assert_eq!(app.file_tree_state.root_prefix(), "");
@@ -2141,7 +1883,6 @@ mod tests {
             "opening a folder is not a move: the cursor stays on the folder"
         );
 
-        // `l` again: the folder is open now, so the motion steps into it.
         descend_selected(&mut app);
         assert_eq!(
             app.file_tree_state.selected.as_deref(),
@@ -2158,7 +1899,6 @@ mod tests {
             "stepping into an open folder changes no row"
         );
 
-        // `l` on `src/tui`: still inside the window, so still in place.
         descend_selected(&mut app);
         drain_completion(&mut app, &mut rx).await;
         assert_eq!(app.file_tree_state.root_prefix(), "");
@@ -2178,10 +1918,7 @@ mod tests {
             "the cursor stays on the folder it opened"
         );
 
-        // `l` on `src/tui/app`: its children are outside the window, so the
-        // scope slides to its **grandparent** — the shallowest scope in which
-        // those children fit back inside — and the chain down to the
-        // directory is expanded, so the directory is on screen at all.
+        // At the window edge, scope slides to the grandparent and expands the chain down.
         move_selection(&mut app, 2);
         assert_eq!(app.file_tree_state.selected.as_deref(), Some("src/tui/app"));
         descend_selected(&mut app);
@@ -2207,7 +1944,6 @@ mod tests {
             "the cursor stays on the directory the scope slid to"
         );
 
-        // `h` on the open `app`: it closes where the cursor stands.
         ascend(&mut app);
         assert_eq!(app.file_tree_state.root_prefix(), "src");
         assert_eq!(
@@ -2224,14 +1960,12 @@ mod tests {
             "the directory under the cursor is collapsed"
         );
 
-        // `h` again: out of `tui` as well, still inside the `src` scope.
         ascend(&mut app);
         assert_eq!(app.file_tree_state.root_prefix(), "src");
         assert_eq!(shown(&app), vec!["src/tui".to_string()]);
         assert_eq!(app.file_tree_state.selected.as_deref(), Some("src/tui"));
 
-        // `h` on a top-level row: the scope slides up, with the old scope
-        // root expanded in the new scope.
+        // A top-level row slides the scope up, with the old scope root expanded.
         ascend(&mut app);
         assert_eq!(app.file_tree_state.root_prefix(), "");
         drain_completion(&mut app, &mut rx).await;
@@ -2266,7 +2000,6 @@ mod tests {
 
         rebuild(&mut app);
 
-        // Explicit error, not a synchronous request and not a stuck `Loading`.
         let FileTreeStatus::Error(message) = &app.file_tree_state.status else {
             panic!(
                 "expected an explicit error, got {:?}",
@@ -2311,9 +2044,8 @@ mod tests {
         assert_eq!(app.task_registry.active_count(), 0, "no request may spawn");
     }
 
-    /// Remote-only case: the workspace root does not exist on this
-    /// host at all, yet the daemon listing renders. The old
-    /// `local_walk_root` gate refused exactly this shape.
+    /// Remote-only case: the workspace root does not exist on this host, yet
+    /// the daemon listing renders.
     #[tokio::test]
     async fn rebuild_lists_through_the_daemon_for_a_remote_only_root() {
         let missing = std::path::PathBuf::from("/nonexistent-workspace-root-for-test");
@@ -2336,9 +2068,8 @@ mod tests {
         );
     }
 
-    /// Decoy proof at the TUI layer: a same-spelled local directory
-    /// exists with entries the daemon does not report. Only daemon-origin
-    /// entries may render; the local tree is never scanned.
+    /// Decoy proof: a same-spelled local directory exists, but only daemon-origin
+    /// entries render; the local tree is never scanned.
     #[tokio::test]
     async fn daemon_listing_never_reads_the_local_decoy_tree() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -2363,11 +2094,8 @@ mod tests {
         );
     }
 
-    /// Scope fencing: a daemon answer for another workspace is
-    /// discarded loudly, never rendered. The scripted result is keyed to
-    /// `workspace-foreign` while the tab asks as `workspace-test` — the
-    /// mismatch a confused-deputy daemon must never produce, and the TUI
-    /// must survive if one ever does.
+    /// Scope fencing: a daemon answer keyed to another workspace
+    /// (`workspace-foreign` for a `workspace-test` tab) is discarded loudly.
     #[tokio::test]
     async fn listing_for_another_workspace_is_discarded_without_rendering() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -2397,8 +2125,7 @@ mod tests {
         );
     }
 
-    /// Busy/unavailable transparency: advisory statuses stay visible
-    /// in the pane with an explicit reason, never a silent empty tree.
+    /// Advisory statuses stay visible with an explicit reason, never a silent empty tree.
     #[tokio::test]
     async fn busy_and_unavailable_answer_with_visible_reasons() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -2435,9 +2162,8 @@ mod tests {
         }
     }
 
-    /// Old-daemon transparency: a transport failure, a daemon
-    /// `Error`, or an unexpected response variant is an explicit error
-    /// with no local fallback, never an empty tree presented as complete.
+    /// Transport failures, daemon errors and unexpected responses are explicit errors,
+    /// never a silent empty tree or local fallback.
     #[tokio::test]
     async fn daemon_errors_fail_closed_with_no_local_fallback() {
         /// Scripted daemon that answers with one canned outcome.
@@ -2542,9 +2268,6 @@ mod tests {
             panic!("expected a FileTreeListed completion");
         };
 
-        // Switch projects and rebuild: the generation moves on, so the
-        // listing for the previous workspace is stale even though it
-        // completed.
         let mut tab = ProjectTabState::empty(ProjectTabId::new(), "second".into());
         tab.project_id = Some("project-second".into());
         tab.workspace_id = Some("workspace-second".into());
@@ -2571,12 +2294,10 @@ mod tests {
         );
         let (tx, _rx) = tokio::sync::mpsc::channel(256);
         app.tui_cmd_tx = Some(tx);
-        // Keep the receiver alive so completions can land; capacity holds
-        // all completions without the test needing to pump the loop.
+        // Keep the receiver alive so completions can land without pumping the loop.
 
         let before = app.file_tree_state.generation;
-        // Hold the first round-trip: without draining, admission stays held
-        // exactly like a held blocking scan did older.
+        // Hold the first round-trip unread to keep admission held.
         for _ in 0..100 {
             rebuild(&mut app);
         }
@@ -2589,13 +2310,9 @@ mod tests {
         let _ = client;
     }
 
-    // ── Single-flight admission (now over daemon round-trips) ───────────
-
-    /// Single-flight proof over the daemon transport: one held round-trip
-    /// plus 100 rebuilds yields one active waiter, one queued latest
-    /// intent, an explicit `Waiting` state, and no second concurrent
-    /// daemon request. No sleeps: the first completion sits unread in the
-    /// channel, holding admission.
+    /// Single-flight proof over the daemon transport: one held round-trip plus
+    /// 100 rebuilds yields one active waiter, one queued latest intent, a
+    /// `Waiting` state, and no second concurrent request.
     #[tokio::test]
     async fn c004_held_scan_plus_100_rebuilds_keeps_one_worker_one_pending() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -2613,7 +2330,6 @@ mod tests {
         for _ in 0..100 {
             rebuild(&mut app);
         }
-        // 1 initial + 100 superseding = 101 generations, 1 waiter, 1 pending.
         assert_eq!(app.file_tree_state.generation, first_generation + 100);
         assert_eq!(
             app.task_registry.active_count(),
@@ -2636,10 +2352,7 @@ mod tests {
             FileTreeStatus::Waiting,
             "the newest request must report waiting, not silent loading"
         );
-        // No second concurrent daemon request could have issued: at most
-        // the first round-trip entered (peak <= 1). The first completion is
-        // still unread, so its round-trip already exited (running 0) or is
-        // still inside (running 1).
+        // peak <= 1 proves no second concurrent daemon request issued.
         assert!(
             app.file_tree_coordinator.running_scan_count() <= 1,
             "running must be 0 or 1, got {}",
@@ -2651,7 +2364,6 @@ mod tests {
             app.file_tree_coordinator.peak_running()
         );
 
-        // Drain the held first completion (stale) and drive the pending.
         let first = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
             .await
             .expect("first completion arrives")
@@ -2671,13 +2383,10 @@ mod tests {
             } => apply_failure(&mut app, request_id, generation, completed_root, message),
             other => panic!("expected a file-tree completion, got {other:?}"),
         }
-        // The stale first completion launched the latest pending as a new
-        // active request; the pane is loading it, not stuck waiting.
         assert!(app.file_tree_coordinator.has_active());
         assert!(!app.file_tree_coordinator.has_queued());
         assert_eq!(app.file_tree_state.status, FileTreeStatus::Loading);
 
-        // Drain the pending request's completion (current) and apply it.
         let second = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
             .await
             .expect("pending completion arrives")
@@ -2716,9 +2425,8 @@ mod tests {
         );
     }
 
-    /// Project switch: a held A request plus a B rebuild shows only B.
-    /// Late A is discarded; `/files` parity holds because both consume the
-    /// same generation-guarded state.
+    /// Project switch: a held A request plus a B rebuild shows only B; late A
+    /// is discarded, and `/files` sees the same generation-guarded state.
     #[tokio::test]
     async fn c004_switch_from_a_to_b_shows_only_b() {
         let first = tempfile::tempdir().expect("tempdir");
@@ -2732,10 +2440,7 @@ mod tests {
         app.tui_cmd_tx = Some(tx);
         rebuild(&mut app);
 
-        // Switch workspaces and rebuild before A's completion is applied:
-        // B queues behind the held A request. The B tab reuses the same
-        // scripted workspace binding so the fake answers identically; the
-        // fencing under test is generation/root, not scope.
+        // Switch workspaces before A completes; B queues behind A and is fenced by generation/root.
         let mut tab = ProjectTabState::empty(ProjectTabId::new(), "second".into());
         tab.project_id = Some("project-test".into());
         tab.workspace_id = Some("workspace-test".into());
@@ -2745,7 +2450,6 @@ mod tests {
         assert_eq!(app.file_tree_state.status, FileTreeStatus::Waiting);
         assert!(app.file_tree_coordinator.has_queued());
 
-        // A's completion arrives stale and is discarded, launching B.
         let stale = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
             .await
             .expect("A completes")
@@ -2768,7 +2472,6 @@ mod tests {
             "late A must never render after the switch"
         );
 
-        // B's completion is current and renders.
         let current = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
             .await
             .expect("B completes")
@@ -2794,7 +2497,6 @@ mod tests {
             app.file_tree_coordinator.peak_running() <= 1,
             "peak must stay <= 1 across the switch"
         );
-        // `/files` seeds from the same state, so it sees the same tree.
         let dialog_rows = app.file_tree_state.rows();
         assert!(
             dialog_rows.iter().any(|row| row.name == "from-first.txt"),
@@ -2802,8 +2504,8 @@ mod tests {
         );
     }
 
-    /// Shutdown: clearing admission discards a late completion without
-    /// relaunching, and never claims the worker was joined.
+    /// Shutdown clears admission and discards a late completion without
+    /// relaunching; it never claims the worker was joined.
     #[tokio::test]
     async fn c004_shutdown_discards_late_completion_without_relaunch() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -2816,15 +2518,12 @@ mod tests {
         rebuild(&mut app);
         assert!(app.file_tree_coordinator.has_active());
 
-        // Shut down before the completion is applied: pending cleared (none),
-        // active force-cleared, waiters aborted. A daemon round-trip may
-        // still be in flight; shutdown does not join it.
+        // Shutdown force-clears active and aborts waiters; an in-flight round-trip is not joined.
         app.prepare_shutdown();
         assert!(!app.file_tree_coordinator.has_active());
         assert!(!app.file_tree_coordinator.has_queued());
 
-        // A late completion (if the waiter sent before abort, or the test
-        // synthesizes one) mismatches and is discarded with no relaunch.
+        // A late completion mismatches and is discarded without relaunch.
         let late = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await;
         if let Ok(Some(msg)) = late {
             match msg {
@@ -2863,9 +2562,7 @@ mod tests {
     }
 
     /// Truncated panic-converted completion still releases the permit and
-    /// drives the queued latest intent. The panic itself is proven to
-    /// release `running` in the coordinator unit test; here the truncated
-    /// listing proves the event-loop handoff.
+    /// drives the queued latest intent.
     #[tokio::test]
     async fn c004_truncated_panic_completion_still_drives_pending() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -2878,9 +2575,7 @@ mod tests {
 
         rebuild(&mut app);
         assert!(!app.file_tree_coordinator.has_queued());
-        // Capture the active request before queueing the next.
         let (first_gen, first_req) = {
-            // Read from the state (generation/request just minted).
             (
                 app.file_tree_state.generation,
                 app.file_tree_state.request.request_id(),
@@ -2889,16 +2584,13 @@ mod tests {
         rebuild(&mut app);
         assert!(app.file_tree_coordinator.has_queued());
 
-        // Simulate the waiter's panic conversion: same fence as the real
-        // completion, but a truncated listing. Stale, discarded, yet it must
-        // still launch the pending request.
+        // Simulate panic conversion with a truncated listing and the same fence.
         let panic_listing = crate::file_tree::TreeListing {
             truncated: true,
             truncated_reason: Some("tree walk task was aborted".to_string()),
             ..Default::default()
         };
-        // Drain the real first completion unread and drop it; drive with the
-        // synthetic truncated one instead (same fence).
+        // Drain the real first completion unread; drive with the synthetic truncated one.
         let _ = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
             .await
             .expect("first completion arrives");
@@ -2914,7 +2606,6 @@ mod tests {
             "a panic-converted completion must still promote the pending request"
         );
 
-        // The promoted request completes normally.
         let second = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
             .await
             .expect("pending completes")
@@ -2933,10 +2624,8 @@ mod tests {
         assert!(app.file_tree_coordinator.peak_running() <= 1);
     }
 
-    /// A wire-cap empty listing (`Ready` + no nodes + truncated with
-    /// a reason) stays visibly truncated — never mistaken for an empty
-    /// project (`Ready` + no nodes + not truncated). The daemon emits the
-    /// distinction; the TUI preserves it verbatim.
+    /// A wire-cap empty listing stays visibly truncated, distinct from an
+    /// empty project.
     #[test]
     fn c006_wire_cap_empty_truncated_stays_visible_not_empty_success() {
         use codegg_protocol::document::{
@@ -3038,9 +2727,8 @@ mod tests {
         ));
     }
 
-    /// The panel's own insert mode: printable keys type into the filter, the
-    /// navigation verbs stop being navigation, and the filter survives
-    /// leaving insert mode.
+    /// Panel insert mode: printable keys filter, navigation stops, and the
+    /// filter survives leaving insert mode.
     #[test]
     fn the_panel_filter_is_typed_in_insert_mode_and_survives_esc() {
         use crossterm::event::KeyCode;
@@ -3071,16 +2759,12 @@ mod tests {
             "the filter narrows the rows the pane shows"
         );
 
-        // In insert mode the navigation verbs are text.
         assert!(handle_panel_key(&mut app, key(KeyCode::Char('j'))));
         assert_eq!(app.file_tree_state.filter, "maj");
 
-        // Backspace edits the filter.
         assert!(handle_panel_key(&mut app, key(KeyCode::Backspace)));
         assert_eq!(app.file_tree_state.filter, "ma");
 
-        // `Esc` leaves insert mode and **keeps** the filter: the user is
-        // navigating the filtered rows now, not discarding the search.
         assert!(handle_panel_key(&mut app, key(KeyCode::Esc)));
         assert_eq!(app.file_tree_state.panel_mode, TreePanelMode::Normal);
         assert_eq!(app.file_tree_state.filter, "ma", "the filter survives");
@@ -3140,12 +2824,7 @@ mod tests {
         );
     }
 
-    /// Opening a file from the tree hands the keyboard to the editor — and
-    /// only once the document is attached.
-    ///
-    /// The open is asynchronous, so the handoff cannot happen when the key is
-    /// pressed: the user would be handed an empty editor. The tree records
-    /// the intent, and the completion path completes it.
+    /// Opening a file hands focus to the editor only once the document is attached.
     #[tokio::test]
     async fn opening_a_file_hands_the_keyboard_to_the_editor_after_the_open_succeeds() {
         use crate::editor::EditorMode;
@@ -3176,8 +2855,7 @@ mod tests {
             "the handoff is pending"
         );
 
-        // The document arrived, and the editor is in Insert — the mode the
-        // handoff has to override, because "not Insert" is not "Normal".
+        // The handoff overrides an editor already in Insert to Normal.
         let session = app
             .editor_state
             .session
@@ -3185,8 +2863,7 @@ mod tests {
             .expect("the open installed a session");
         session.presentation_mut().mode = EditorMode::Insert;
 
-        // The open came from the `/files` box, which must not survive the
-        // handoff: a modal left mounted covers the editor it opened.
+        // The /files box must close so it does not cover the opened document.
         app.open_dialog(crate::app::Dialog::Files);
         complete_editor_open_handoff(&mut app, true);
         assert!(
@@ -3212,8 +2889,7 @@ mod tests {
         assert!(app.file_tree_state.pending_editor_handoff.is_none());
     }
 
-    /// A failed open keeps the keyboard in the tree: there is no document to
-    /// look at.
+    /// A failed open keeps the keyboard in the tree.
     #[tokio::test]
     async fn a_failed_open_keeps_the_keyboard_in_the_tree() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -3324,7 +3000,6 @@ mod tests {
             "the box is mounted"
         );
 
-        // An unrelated modal opens on top of the box.
         app.open_dialog(crate::app::Dialog::Tree);
         assert_eq!(
             app.focus_manager.active_dialog_type(),
@@ -3368,8 +3043,7 @@ mod tests {
         Transport(String),
     }
 
-    /// Scripted daemon for file mutations: records every request and answers
-    /// mutations with one scripted response. It never touches the filesystem.
+    /// Scripted daemon for file mutations; never touches the filesystem.
     struct MutationClient {
         listing: Mutex<WorkspaceDirectoryListResultDto>,
         requests: Mutex<Vec<RecordedRequest>>,
@@ -3609,7 +3283,6 @@ mod tests {
         );
         app.file_tree_state.visible = true;
 
-        // A selected file targets its parent directory, the scope root here.
         app.file_tree_state.selected = Some("top.rs".to_string());
         start_new_file(&mut app);
         assert_eq!(
@@ -3650,7 +3323,6 @@ mod tests {
             "a completed mutation refreshes the listing"
         );
 
-        // A selected directory is the parent; the new child lands under it.
         app.file_tree_state.selected = Some("src".to_string());
         start_new_directory(&mut app);
         assert_eq!(
@@ -3678,7 +3350,6 @@ mod tests {
         );
         assert_eq!(client.list_prefixes().len(), 2);
 
-        // A genuinely unselected (empty) tree opens the field at the scope root.
         let empty_root = tempfile::tempdir().expect("empty tempdir");
         let mut empty = app_with_tree(empty_root.path(), Vec::new());
         start_new_directory(&mut empty);
@@ -3906,7 +3577,6 @@ mod tests {
         );
         app.file_tree_state.visible = true;
 
-        // Blank rename: cancels the field, sends nothing, leaves the row in place.
         app.file_tree_state.selected = Some("top.rs".to_string());
         start_rename(&mut app);
         for _ in 0.."top.rs".len() {
@@ -3920,34 +3590,29 @@ mod tests {
             "blank rename never sends a request"
         );
 
-        // Esc cancels a create without a request.
         start_new_file(&mut app);
         type_inline(&mut app, "draft.rs");
         assert!(handle_inline_edit_key(&mut app, key(KeyCode::Esc)));
         assert!(app.file_tree_state.inline_edit.is_none());
         assert!(client.recorded().is_empty());
 
-        // Enter on a blank create cancels.
         start_new_directory(&mut app);
         assert!(handle_inline_edit_key(&mut app, key(KeyCode::Enter)));
         assert!(app.file_tree_state.inline_edit.is_none());
         assert!(client.recorded().is_empty());
 
-        // Whitespace-only text is blank too.
         start_new_file(&mut app);
         type_inline(&mut app, "   ");
         submit_inline_edit(&mut app);
         assert!(app.file_tree_state.inline_edit.is_none());
         assert!(client.recorded().is_empty());
 
-        // An unchanged rename cancels without a request.
         app.file_tree_state.selected = Some("dir".to_string());
         start_rename(&mut app);
         submit_inline_edit(&mut app);
         assert!(app.file_tree_state.inline_edit.is_none());
         assert!(client.recorded().is_empty());
 
-        // Local invalid shape warns while keeping the field open.
         start_rename(&mut app);
         for _ in 0.."dir".len() {
             inline_edit_backspace(&mut app);
@@ -4252,7 +3917,6 @@ mod tests {
         );
         assert_eq!(latest_toast(&app), "");
 
-        // The real completion still applies exactly once.
         client.set_listing(FakeListingClient::ready_listing(
             "workspace-test",
             &["alpha.rs", "top.rs"],
@@ -4394,7 +4058,6 @@ mod tests {
             "copying a name is presentation-only and sends no daemon request"
         );
 
-        // Paste with a selected directory targets that directory itself.
         client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
             outcome: WorkspaceFileMutationOutcomeDto::Completed,
             operation: Some(WorkspaceFileOperationDto::Copy {
@@ -4427,7 +4090,6 @@ mod tests {
             "paste keeps the marked source so repeated pastes work"
         );
 
-        // A selected file targets its parent directory (the scope root here).
         app.file_tree_state.selected = Some("top.rs".to_string());
         paste_into_selected(&mut app);
         drain_mutation_completion(&mut app, &mut rx).await;
@@ -4440,7 +4102,6 @@ mod tests {
             })
         );
 
-        // No selection targets the current scope root.
         app.file_tree_state.selected = None;
         paste_into_selected(&mut app);
         drain_mutation_completion(&mut app, &mut rx).await;
@@ -4500,7 +4161,6 @@ mod tests {
         app.file_tree_state.selected = Some("top.rs".to_string());
         app.file_tree_state.mark_paste_source("top.rs");
 
-        // Opening the confirmation sends nothing until the dialog is answered.
         assert!(handle_panel_key(&mut app, key(KeyCode::Delete)));
         assert!(matches!(app.ui_state.dialog, crate::app::Dialog::Confirm));
         let pending = app
@@ -4526,13 +4186,11 @@ mod tests {
             "opening the dialog sends no request"
         );
 
-        // Cancel closes the dialog, drops the payload and sends nothing.
         app.process_msg(crate::app::TuiMsg::ConfirmResult(Some(false)));
         assert!(matches!(app.ui_state.dialog, crate::app::Dialog::None));
         assert!(app.dialog_state.pending_workspace_file_delete.is_none());
         assert!(client.recorded().is_empty(), "cancel sends no request");
 
-        // Confirm after the selection moved cancels rather than deleting the new row.
         assert!(handle_panel_key(&mut app, key(KeyCode::Delete)));
         assert!(app.dialog_state.pending_workspace_file_delete.is_some());
         app.file_tree_state.selected = Some("other.rs".to_string());
@@ -4545,7 +4203,6 @@ mod tests {
         assert!(stale.contains("Delete cancelled"), "got {stale:?}");
         assert!(app.dialog_state.pending_workspace_file_delete.is_none());
 
-        // Confirm after the workspace binding moved cancels too.
         app.file_tree_state.selected = Some("top.rs".to_string());
         assert!(handle_panel_key(&mut app, key(KeyCode::Delete)));
         let mut other_tab = ProjectTabState::empty(ProjectTabId::new(), "other".into());
@@ -4562,7 +4219,6 @@ mod tests {
         let moved = latest_toast(&app);
         assert!(moved.contains("Delete cancelled"), "got {moved:?}");
 
-        // Restore the original workspace and confirm: MoveToTrash goes to the daemon.
         let mut original_tab = ProjectTabState::empty(ProjectTabId::new(), "project".into());
         original_tab.project_id = Some("project-test".into());
         original_tab.workspace_id = Some("workspace-test".into());
@@ -4607,7 +4263,6 @@ mod tests {
         ));
         drain_completion(&mut app, &mut rx).await;
 
-        // Permanent delete has its own unrecoverable wording and sends DeletePermanent.
         assert!(handle_panel_key(&mut app, shifted(KeyCode::Delete)));
         let pending = app
             .dialog_state
@@ -4661,7 +4316,6 @@ mod tests {
         app.file_tree_state.visible = true;
         app.file_tree_state.mark_paste_source("top.rs");
 
-        // An undo completion echoes the journaled MoveToTrash operation.
         client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
             outcome: WorkspaceFileMutationOutcomeDto::Completed,
             operation: Some(WorkspaceFileOperationDto::MoveToTrash {
@@ -4691,7 +4345,6 @@ mod tests {
         ));
         drain_completion(&mut app, &mut rx).await;
 
-        // A refused redo reports the daemon's message with the relative path only.
         client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
             outcome: WorkspaceFileMutationOutcomeDto::Refused,
             operation: Some(WorkspaceFileOperationDto::MoveToTrash {
@@ -4915,7 +4568,6 @@ mod tests {
             "the relative copy never exposes the absolute root: {toast:?}"
         );
 
-        // An unbound app (no project/workspace binding) has no bound root.
         let unbound = App::new_for_testing("/tmp".into());
         assert!(files_bound_workspace_root(&unbound).is_none());
     }
@@ -4965,8 +4617,6 @@ mod tests {
                 drawn.contains(expected_title),
                 "the dialog paints its title: {drawn}"
             );
-            // The dialog's fixed width clips a long message; the full wording
-            // was pinned through `delete_confirmation_text` above.
             let painted_prefix: String = expected_message.chars().take(45).collect();
             assert!(
                 drawn.contains(&painted_prefix),
@@ -5046,7 +4696,6 @@ mod tests {
         assert!(matches!(app.ui_state.dialog, crate::app::Dialog::None));
         assert!(app.dialog_state.pending_workspace_file_delete.is_none());
 
-        // Paste still resolves from the marked source and targets the scope root.
         app.file_tree_state.selected = None;
         app.process_msg(crate::app::TuiMsg::FilesPaste);
         drain_mutation_completion(&mut app, &mut rx).await;

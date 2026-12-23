@@ -2446,11 +2446,6 @@ mod tests {
             .get::<Option<String>, _>("repository_id")
     }
 
-    /// Regression: local registration used to record `status = 'resolved'`
-    /// with a NULL repository and never probe Git, so the `repository` table
-    /// stayed empty for every TUI-launched project. A delegated run that needs
-    /// managed isolation then failed `isolation_unavailable` even though the
-    /// root had unique remote evidence.
     #[tokio::test(flavor = "current_thread")]
     async fn registration_binds_repository_identity_from_lineage() {
         let root = tempfile::tempdir().unwrap();
@@ -2543,7 +2538,7 @@ mod tests {
         let pool = catalog_pool().await;
         register_workspace(&pool, &workspace).await;
 
-        // Reproduce the poisoned binding the launch bootstrap used to write.
+        // Seed a project binding that registration must repair.
         let seeded = ProjectId::new();
         sqlx::query(
             "INSERT INTO logical_project (id, display_name, lifecycle, registration_source, time_created, time_updated) VALUES (?, 'seeded', 'active', 'tui-launch', 0, 0)",

@@ -1,10 +1,9 @@
 //! Production schedule materialization and crash-safe occurrence
 //! idempotency.
 //!
-//! The daemon used to persist schedules and never fire them: nothing called
-//! [`ScheduleStore::claim_due`] outside a test, so a recurring schedule was
-//! durable data with no trigger. These tests pin the production path that
-//! closes that gap:
+//! The daemon claims due occurrences through the production path, which
+//! materializes one durable job per occurrence and preserves idempotency
+//! across crashes:
 //!
 //! * an occurrence materializes exactly one durable job, through the single
 //!   production admission facade;

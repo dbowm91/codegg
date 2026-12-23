@@ -86,7 +86,7 @@ impl HostPanel {
     /// What this panel is saying while nothing has been adopted into it.
     ///
     /// None once a real box is mounted: the placeholder is off screen, so its
-    /// last state no longer describes anything the reader can see.
+    /// state is not visible.
     pub fn placeholder_state(&self) -> Option<&PlaceholderState> {
         self.widget
             .as_any()
@@ -170,20 +170,11 @@ impl SidePanel for HostPanel {
 
     /// The verbs this panel actually dispatches, named once by the widget.
     fn composer_hints(&self, hints: &PanelHints<'_>) -> Option<String> {
-        // Nothing adopted, so there are no verbs to teach and no keys the user
-        // could usefully press — and the panel cannot take the keyboard either
-        // (`focus` refuses an empty panel, so `hints.focused` is never true
-        // here), which is why this says nothing rather than naming the command
-        // that would fill it. That line used to live in this branch and could
-        // never render: advice about a surface you cannot enter is advice for
-        // someone who is not there.
+        // Empty placeholders have no useful verbs and refuse keyboard focus, so expose no hints.
         if !self.has_content() {
             return None;
         }
-        // The widget's own keymap, not a paraphrase of it. `/files` peeks
-        // with `l`, expands with `enter` and pages with `^d`/`^u`, and none of
-        // those are `i act`; a docked panel that advertised the generic line was
-        // teaching the wrong keys for the one box whose keys cannot be guessed.
+        // Report the widget's own keymap; generic panel hints could name keys it does not handle.
         let keys = self
             .widget
             .keymap_hint()
@@ -433,10 +424,7 @@ mod tests {
     /// sentence.
     #[test]
     fn a_hosted_placeholder_never_asks_the_user_to_go_and_come_back() {
-        // The panels that cannot fill themselves from the manager are the ones
-        // that used to be told to name a command. Their loaders are spelled
-        // out here on purpose: the assertion is that the copy no longer
-        // reaches for them, not that the registry still tracks them.
+        // These panels need loading commands, but a hosted placeholder must not direct the user away from its surface.
         let cases = [
             (SidePanelId::Memory, "/memory search"),
             (SidePanelId::Plan, "/plan"),

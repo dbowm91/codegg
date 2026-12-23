@@ -1,14 +1,11 @@
-//! Deterministic scripted supervisor and restart tests for LSP Phase 3.
+//! Deterministic scripted supervisor and restart tests.
 //!
 //! **Resource class: process-heavy** — each test spawns a fake LSP server
 //! subprocess via stdio. Must run serially (`--test-threads=1`).
 //! Do not broaden coverage here if a mock/in-process test can cover the behavior.
 //! ## Restart design notes
 //!
-//! Process start counts are derived from the start-counter file
-//! the fake server appends to on startup. (The transcript file is
-//! truncated on each start, so it cannot be used to count
-//! process starts.)
+//! Count process starts from the start-counter file; the transcript is truncated on each start.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -405,8 +402,7 @@ fn successful_scenario(
     })
 }
 
-/// Build a "successful init + immediate crash" scenario used to
-/// trigger an unexpected exit.
+/// Build a scenario that initializes successfully and then exits immediately.
 fn crash_scenario(
     name: &str,
     root_uri: &str,
@@ -685,7 +681,7 @@ edition = "2021"
     .unwrap();
     std::fs::write(&source_path, SOURCE_TEXT).unwrap();
 
-    // Phase 1: initialize → initialized → didOpen → hold the
+    // Initialize → initialized → didOpen → hold the
     // process. After the test sends a hover request that won't be
     // answered, the test then forces the server to exit.
     let scenario = json!({
@@ -887,8 +883,8 @@ edition = "2021"
     .unwrap();
     std::fs::write(&source_path, SOURCE_TEXT).unwrap();
 
-    // Phase 1 scenario: initialize, initialized, didOpen, then
-    // crash. Phase 2 scenario: successful init, didOpen, semantic
+    // Initialize, initialized, didOpen, then
+    // crash. After successful init, didOpen, semantic
     // request, graceful shutdown.
     let phase1 = crash_scenario("phase1_crash", &root_uri, &source_uri, 1);
     let phase2 = successful_scenario(
@@ -1025,7 +1021,7 @@ edition = "2021"
     .unwrap();
     std::fs::write(&source_path, SOURCE_TEXT).unwrap();
 
-    // Phase 1 scenario: initialize + immediate Exit. gen 1
+    // Initialize + immediate Exit. gen 1
     // crashes during init. The service's get_or_create returns
     // the init error. Then the test triggers restart manually
     // (or via the exit handler) so the coordinator retries.
@@ -1046,7 +1042,7 @@ edition = "2021"
     let service = LspService::new_arc(config);
     let key = canonical_root_key(&root, "rust-analyzer");
 
-    // The first init call will fail because phase1 exits
+    // The first init call fails because the initial process exits
     // immediately on receiving initialize. We don't expect
     // get_or_create_client to succeed in this scenario, so the
     // test will need to seed the descriptor manually and trigger
@@ -1094,7 +1090,7 @@ edition = "2021"
 
     // Manually invoke the restart coordinator (uses the
     // descriptor's policy + max_attempts). It will try
-    // attempt 1 (phase2, succeeds), publish gen 2, and return
+    // attempt 1 succeeds, publish gen 2, and return
     // Ok.
     let restart_result =
         tokio::time::timeout(Duration::from_secs(15), service.restart_client(&key))
@@ -1240,7 +1236,7 @@ edition = "2021"
     .unwrap();
     std::fs::write(&source_path, SOURCE_TEXT).unwrap();
 
-    // Phase 1 crashes (to schedule restart). Phase 2 would
+    // The initial process crashes to schedule restart. The next would
     // succeed but we want to verify shutdown cancels BEFORE it
     // runs. We use a scenario file that simply crashes.
     let phase1 = crash_scenario("phase1_crash", &root_uri, &source_uri, 1);
@@ -1337,7 +1333,7 @@ edition = "2021"
     .unwrap();
     std::fs::write(&source_path, SOURCE_TEXT).unwrap();
 
-    // Phase 1 crashes; phase 2 succeeds. After the restart
+    // The initial process crashes; the next succeeds. After restart
     // completes we manually inject a stale gen-1 exit event and
     // verify the gen-2 client remains healthy.
     let phase1 = crash_scenario("phase1_crash", &root_uri, &source_uri, 1);
@@ -1447,7 +1443,7 @@ edition = "2021"
     .unwrap();
     std::fs::write(&source_path, SOURCE_TEXT).unwrap();
 
-    // Phase 1: open, update to v2 dirty text, then crash. Phase
+    // Open, update to v2 dirty text, then crash. On restart,
     // 2: didOpen is expected and the test inspects the text
     // field; we assert it equals the dirty (v2) text.
     let phase1 = json!({
@@ -1720,9 +1716,9 @@ fn hover_crash_scenario(
 /// Verifies that generation increments monotonically across
 /// multiple crash-restart cycles.
 ///
-/// - Phase 1: gen 1 crashes on didOpen → coordinator restarts → gen 2
-/// - Phase 2: gen 2 crashes on hover → coordinator restarts → gen 3
-/// - Phase 3: gen 3 is healthy
+/// - Gen 1 crashes on didOpen → coordinator restarts → gen 2
+/// - Gen 2 crashes on hover → coordinator restarts → gen 3
+/// - Gen 3 is healthy
 #[tokio::test]
 async fn two_consecutive_restarts_use_monotonic_generations() {
     let tempdir = tempfile::tempdir().expect("tempdir");
@@ -1750,7 +1746,7 @@ edition = "2021"
     let phase2 = hover_crash_scenario("phase2_hover_crash", &root_uri, &source_uri, 2);
     let phase3 = successful_scenario("phase3_recovery", &root_uri, &source_uri, None);
 
-    // Write phase1, init gen 1, open → crashes on didOpen.
+    // Initialize gen 1 and open the document; didOpen crashes.
     std::fs::write(
         &scenario_path,
         serde_json::to_string_pretty(&phase1).unwrap(),
@@ -1783,8 +1779,8 @@ edition = "2021"
         })
         .await;
 
-    // Write phase2 (hover-crash) so the coordinator's gen-2
-    // process reads it. Phase 2 succeeds init+didOpen, reaches
+    // Configure the gen-2 process to crash on hover.
+    // Initialization and didOpen succeed, reaching
     // Ready, then crashes on hover.
     std::fs::write(
         &scenario_path,
@@ -1807,7 +1803,7 @@ edition = "2021"
         "gen 2 should be Ready, got {state:?}"
     );
 
-    // Write phase3 (recovery) so the gen-3 process reads it.
+    // Configure the gen-3 process for recovery.
     std::fs::write(
         &scenario_path,
         serde_json::to_string_pretty(&phase3).unwrap(),
@@ -1903,7 +1899,7 @@ edition = "2021"
     let phase2 = hover_crash_scenario("phase2_hover_crash", &root_uri, &source_uri, 1);
     let phase3 = successful_scenario("phase3_recover", &root_uri, &source_uri, None);
 
-    // Write phase1, init gen 1.
+    // Initialize gen 1 with the successful scenario.
     std::fs::write(
         &scenario_path,
         serde_json::to_string_pretty(&phase1).unwrap(),
@@ -1943,8 +1939,8 @@ edition = "2021"
         })
         .await;
 
-    // Write phase2 (hover-crash) so the coordinator's gen-2
-    // process reads it. Phase 2 succeeds init+didOpen, reaches
+    // Configure the gen-2 process to crash on hover.
+    // Initialization and didOpen succeed, reaching
     // Ready, then crashes on hover.
     std::fs::write(
         &scenario_path,
@@ -1984,10 +1980,7 @@ edition = "2021"
     })
     .await;
 
-    // Write phase3 (recovery) so the gen-3 process reads it
-    // (Pass 11 — was previously overwritten before gen 2
-    // started, causing the gen-2 process to read the gen-3
-    // scenario).
+    // Write the recovery scenario after generation 2 starts so generation 3 reads it.
     std::fs::write(
         &scenario_path,
         serde_json::to_string_pretty(&phase3).unwrap(),
@@ -2090,7 +2083,7 @@ fn make_test_descriptor(
 }
 
 // Suppress unused-import warning for `LspProcessRuntime` re-export.
-// ── Pass 9 — Final race tests ────────────────────────────────────────
+// ── Final race tests ──────────────────────────────────────────────
 
 /// A manual restart MUST wait for an in-flight automatic restart
 /// owner to complete before touching the live client. We seed
@@ -2124,7 +2117,7 @@ edition = "2021"
     std::fs::write(&source_path, SOURCE_TEXT).unwrap();
 
     let phase1 = crash_scenario("p9_phase1_crash", &root_uri, &source_uri, 1);
-    // Phase 2 hangs on shutdown so the auto restart's coordinator
+    // The next process hangs on shutdown so the auto restart's coordinator
     // stays "in flight" until we release it.
     let _phase2 = successful_scenario(
         "p9_phase2_hangs",
@@ -2191,20 +2184,7 @@ edition = "2021"
     //   because the budget exhaustion is a service-level
     //   invariant we trust)
     //
-    // Pass 4 (Phase 3 final closure) — The following
-    // *deterministic* invariants are enforced regardless of
-    // which bounded outcome is returned:
-    //
-    // 1. The service shutdown completed within the bounded
-    //    budget (no leaked process or hung state).
-    // 2. The process-start count is at most
-    //    `1 + max_attempts + 1` (initial + max restart
-    //    attempts + manual restart). Anything larger would
-    //    indicate a duplicate spawn during supersession.
-    // 3. If the manual restart succeeded, the live client
-    //    remains in the live-clients map after shutdown
-    //    returns (the shutdown path retains entries for
-    //    post-mortem inspection).
+    // These bounds hold regardless of the returned outcome: shutdown completes, starts stay within the retry budget, and a successful manual restart remains inspectable after shutdown.
     let starts = count_process_starts(&start_counter_path);
     assert!(
         starts <= 1 + 3 + 1,
@@ -2224,7 +2204,7 @@ edition = "2021"
     }
 }
 
-/// Pass 9 — A manual restart issued while a previous manual
+/// A manual restart issued while another manual
 /// restart is still in flight must be rejected with a typed
 /// busy error, NOT block the second caller indefinitely. We
 /// seed the service, run one manual restart to completion, then
@@ -2313,7 +2293,7 @@ edition = "2021"
     let _ = tokio::time::timeout(Duration::from_secs(10), service.shutdown_all()).await;
 }
 
-// ── Pass 4 — Manual supersession revalidates after auto publishes ───
+// ── Manual supersession revalidates after auto publishes ─────────
 
 /// A manual restart MUST wait for an in-flight automatic restart
 /// owner to complete its full coordinator cycle (including
@@ -2351,9 +2331,9 @@ edition = "2021"
     .unwrap();
     std::fs::write(&source_path, SOURCE_TEXT).unwrap();
 
-    // Phase 1: crash → triggers automatic restart.
+    // A crash triggers the automatic restart.
     let phase1 = crash_scenario("p4_super_phase1_crash", &root_uri, &source_uri, 1);
-    // Phase 2: successful init → publishes gen 2.
+    // Successful initialization publishes generation 2.
     let phase2 = successful_scenario(
         "p4_super_phase2_success",
         &root_uri,
@@ -2396,7 +2376,7 @@ edition = "2021"
         .await;
 
     // Overwrite scenario file so the auto restart picks up a
-    // SUCCESSFUL phase 2 (which will publish gen 2).
+    // successful recovery scenario (which will publish gen 2).
     std::fs::write(
         &scenario_path,
         serde_json::to_string_pretty(&phase2).unwrap(),
@@ -2404,14 +2384,14 @@ edition = "2021"
     .unwrap();
 
     // Issue a manual restart shortly after the auto restart is
-    // expected to start. The auto will succeed (phase 2 is
-    // successful) and publish gen 2. The manual flow must
+    // expected to start. The automatic restart succeeds and
+    // publishes gen 2. The manual flow must
     // wait for the auto to complete, then detect the
     // generation advance and return ServerRestarted.
     tokio::time::sleep(Duration::from_millis(150)).await;
     let manual_result = service.manual_restart_client(&key).await;
 
-    // Pass 4 — deterministic bounded outcome. With the
+    // The bounded outcome is deterministic. With the
     // auto succeeding and publishing gen 2 BEFORE the manual
     // can acquire the slot, the manual flow's pre-wait/post-
     // wait generation comparison detects the advance and

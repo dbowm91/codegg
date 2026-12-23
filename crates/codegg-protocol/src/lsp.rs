@@ -712,8 +712,7 @@ pub struct LspFormatPreviewDto {
     /// Bounded by [`MAX_LSP_FORMAT_DIFF_CHARS`].
     pub diff: String,
     pub truncated: bool,
-    /// The file changed on disk while the preview was being built, so this
-    /// preview may no longer describe what is on disk.
+    /// The file changed on disk during preview construction, so the preview is stale.
     pub base_stale: bool,
     /// The reviewable candidate, when this preview can become one.
     #[serde(default)]
@@ -2050,8 +2049,7 @@ mod tests {
 
     #[test]
     fn document_symbols_are_file_scoped_rather_than_point_anchored() {
-        // This used to ride on `is_point()` with a line exemption bolted on,
-        // so `is_point()` meant two different things at once.
+        // Document symbols are file-scoped and do not require a position.
         let mut request = point(LspReadOperation::DocumentSymbols);
         assert!(!request.operation.is_point());
         assert!(request.operation.is_file_scoped());

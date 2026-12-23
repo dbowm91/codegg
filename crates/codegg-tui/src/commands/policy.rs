@@ -376,21 +376,14 @@ pub(crate) fn apply_snapshot_loaded(
 
 /// Open the `/approval` / `/sandbox` fast-select.
 ///
-/// Bare `/approval` previously only printed the cached status line, which
-/// left `yolo` reachable solely by remembering `/approval yolo`. The
-/// selector makes the strong option visible *and* requires a deliberate
-/// keystroke, which is the property the argument form also had.
+/// Bare `/approval` exposes the strong option as a deliberate selection.
 ///
 /// The cursor is seeded from the daemon-resolved effective value so Enter is
 /// a re-affirmation rather than a silent change, and committing a row hands
 /// off to [`request_policy_change`] — the warning matrix, the FullHost/Yolo
 /// double confirmation, and the revision CAS all still run.
 pub fn open_policy_selector(app: &mut App, kind: PolicySelectorKind) {
-    // Deliberately not gated on `core_client`. Refusing to open the box when
-    // the core connection is down is what made `/approval` feel broken in the
-    // first place; the selector is a pure view over cached state, and an
-    // unreachable daemon surfaces as a clear toast from `start_policy_update`
-    // at commit time instead of a dead keystroke here.
+    // Open from cached state even without a core connection; commit reports an unavailable daemon.
     let current = app.policy_ui.cached.as_ref().map(|view| match kind {
         PolicySelectorKind::Approval => view.effective_mode.as_str(),
         PolicySelectorKind::Sandbox => view.effective_profile.as_str(),
@@ -771,9 +764,9 @@ pub(crate) fn apply_policy_updated(
         preference.last_model_id.clone(),
     ));
     app.policy_ui.cached = Some(view.clone());
-    // A live change to Automatic/Yolo re-evaluates pending daemon waits; a
-    // dialog for one of those waits is no longer answerable. Automatic will
-    // re-publish if the reviewer defers to the human.
+    // A live change to Automatic/Yolo re-evaluates pending daemon waits.
+    // Dialogs for those waits become unavailable; Automatic re-publishes if
+    // the reviewer defers to the human.
     app.dismiss_pending_permissions_for_live_policy(view.effective_mode);
     let line = compact_policy_line(&view);
     if view.is_degraded() {

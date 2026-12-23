@@ -28,8 +28,8 @@ impl EditorOperation {
     /// Whether completing this operation invalidates frontend undo history.
     ///
     /// Reload, resync, and close can replace or drop the local replica, so
-    /// inverse transactions recorded against the previous text no longer
-    /// describe it. Open starts a fresh document. Save does not: it writes
+    /// inverse transactions recorded against the prior text do not describe
+    /// its replacement. Open starts a fresh document. Save does not: it writes
     /// the same local text to disk, so undo stays meaningful.
     pub fn clears_undo_history(self) -> bool {
         !matches!(self, EditorOperation::Save)
@@ -63,7 +63,7 @@ pub enum EditorStatus {
     ReadOnly,
     /// Transport is down. The local draft is retained.
     Disconnected,
-    /// The daemon no longer has this document. The local draft is retained.
+    /// The document is absent from the daemon. The local draft is retained.
     GoneWithDraft,
 }
 
@@ -349,7 +349,7 @@ pub struct EditorState {
     /// It lives on the editor state rather than on the LSP state because it is
     /// an **editor** fact, not a language-server one: a file picker and a
     /// clipboard verb are named here too, and neither is an LSP read. A scope
-    /// change therefore no longer clears it — the document change below does.
+    /// change does not clear it; the document change below does.
     pub pending_effect: Option<crate::editor_effect::EditorPendingEffect>,
     /// When the quiet-period syntax-highlight re-request is due.
     ///
@@ -581,11 +581,9 @@ impl EditorState {
         self.lsp.reset();
         self.completion.clear();
         self.inline_assist.clear();
-        // A parked effect is aimed at the document the editor was showing.
-        // A file picker opened against a document the editor no longer shows
-        // is stale, so a document change discards it — the same fate it had
-        // when the slot lived on the LSP state, but for a reason that no
-        // longer depends on the language server.
+        // A parked effect targets the editor's displayed document. Discard it
+        // when that document changes; editor effects include file pickers and
+        // clipboard actions.
         self.pending_effect = None;
         // The built-in highlighter keys on path, code theme, and revision —
         // and a fresh attachment to an unmodified file is *revision 0*, so

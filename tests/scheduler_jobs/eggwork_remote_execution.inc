@@ -50,9 +50,8 @@ struct ScriptedClient {
     capabilities: Mutex<NodeCapabilities>,
     status: Mutex<NodeStatus>,
     submitted_argv: Mutex<Vec<Vec<String>>>,
-    /// Full submitted handles in acceptance order. The persisted-handle
-    /// tests compare the submitted lease against the durable lease so a
-    /// divergent-lease regression cannot hide behind id-only assertions.
+    /// Full submitted handles are kept in acceptance order so tests compare
+    /// submitted and durable lease identity, not only IDs.
     submitted_handles: Mutex<Vec<ExecutionHandle>>,
     uploads: AtomicUsize,
     submits: AtomicUsize,

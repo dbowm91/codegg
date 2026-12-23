@@ -572,7 +572,7 @@ async fn controller_transfer_hands_off_control() {
         }
         other => panic!("expected transfer ack, got {other:?}"),
     }
-    // Bob steers; Alice no longer can.
+    // Bob steers after transfer; Alice's steering request is refused.
     assert!(matches!(
         steer_as(
             &fixture.daemon,

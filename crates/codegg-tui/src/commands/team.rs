@@ -36,11 +36,7 @@ fn show_team_usage(app: &mut App, message: &str) {
 
 /// Parse a membership revision, or say why it could not be parsed.
 ///
-/// The revision is the membership's optimistic-concurrency token, so a
-/// non-numeric one is an input error rather than a request the daemon can
-/// refuse. It used to be swallowed by an empty `Err` arm: `/team role a b c`
-/// did nothing whatsoever, which reads as success. The usage dialog is the
-/// surface for it — the same one every neighbouring validation arm uses.
+/// Non-numeric revisions are invalid input and use the shared usage dialog.
 fn parse_revision(app: &mut App, text: &str, usage: &str) -> Option<u64> {
     match text.parse::<u64>() {
         Ok(revision) => Some(revision),
@@ -1926,13 +1922,7 @@ mod tests {
         assert!(!unauthorized_of("team_revision_conflict"));
     }
 
-    /// A non-numeric revision is an input error, and the surface for it is the
-    /// usage dialog.
-    ///
-    /// It used to land in an empty `Err` arm, so `/team revoke alice banana`
-    /// did nothing at all — indistinguishable from success. The usage dialog is
-    /// what every neighbouring validation arm uses, and it repeats the usage
-    /// line so the correction is in front of the reader.
+    /// A non-numeric revision opens the usage dialog with the correction.
     #[test]
     fn a_non_numeric_revision_opens_the_usage_dialog_instead_of_doing_nothing() {
         let mut app = crate::app::App::new_for_testing("/tmp".to_string());

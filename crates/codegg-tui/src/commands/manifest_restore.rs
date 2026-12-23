@@ -1,23 +1,8 @@
-//! TUI commands for milestone 4 manifest restore.
+//! Restore persisted project tabs from the manifest and daemon state.
 //!
-//! The pipeline is implemented as a coordinator that runs on the TUI
-//! command channel. The single entry point `apply_manifest_restore`
-//! is dispatched on startup (or on explicit operator request) and
-//! drives the following sequence:
-//!
-//! 1. Load the manifest if not already loaded. Records the
-//!    `daemon_instance_hint` for diagnostic purposes.
-//! 2. If the manifest is empty/rejected, leave the TUI in its
-//!    compat single-tab mode and exit.
-//! 3. Issue bounded `ProjectGet` requests for each persisted
-//!    project in parallel (capped). Completions update an internal
-//!    daemon snapshot.
-//! 4. When all in-flight requests complete (or are cancelled), build
-//!    a [`crate::app::state::restore::RestorePlan`] and apply
-//!    it to `App::project_tabs`.
-//! 5. The plan emits at most one `pending_heavy_load` tab; the
-//!    heavy-load transaction reuses the existing milestone 3 view
-//!    switch machinery.
+//! The coordinator issues bounded parallel `ProjectGet` requests, builds a
+//! [`crate::app::state::restore::RestorePlan`], and applies it to
+//! `App::project_tabs`. At most one tab enters heavy loading.
 
 use crate::app::state::manifest::{ManifestLoadOutcome, TuiWorkspaceManifest};
 use crate::app::state::restore::{
@@ -126,15 +111,8 @@ pub(crate) fn apply_manifest_restore(app: &mut App) {
     apply_plan(app, plan);
 }
 
-/// Assemble the daemon lookup snapshot the restore planner needs from
-/// the catalog the TUI has cached plus every `ProjectGet` result that
-/// has landed so far.
-///
-/// The detail map lives on `App` rather than being rebuilt per call:
-/// each `ProjectGet` completion used to reconstruct the snapshot from
-/// scratch and insert only its own project, so with several persisted
-/// tabs every completion erased the evidence gathered by the previous
-/// ones and the last one to land won.
+/// Build a restore snapshot from the cached catalog and accumulated project details.
+/// Details stay on `App` so each completion contributes to later snapshots.
 fn build_daemon_snapshot(app: &App) -> DaemonLookupSnapshot {
     DaemonLookupSnapshot {
         catalog: app
@@ -396,7 +374,7 @@ pub(crate) fn apply_manifest_project_get_loaded(
     // coordinator must treat the session binding as unverifiable
     // rather than absent, otherwise a live session is dropped on
     // every restore. Per-session Rebound detection is owned by the
-    // SessionSelection/Milestone 3 project-correct event routing.
+    // Session-selection routing owns per-session Rebound detection.
     let archived = details.project.archived_at.is_some();
     let detail = ProjectDetailSnapshot {
         project_id: details.project.project_id.clone(),
@@ -419,10 +397,7 @@ pub(crate) fn apply_manifest_project_get_loaded(
         sessions_known: false,
     };
 
-    // Merge into the accumulated map instead of rebuilding the
-    // snapshot from scratch. Rebuilding dropped every previously
-    // fetched sibling, so only the last completion to land survived
-    // and the other tabs regressed to `project_missing`.
+    // Preserve details from earlier completions so each restore snapshot includes loaded siblings.
     app.restore_project_details
         .insert(detail.project_id.clone(), detail);
 

@@ -1,6 +1,6 @@
 //! D3: RunStore credential-leak sentinel scan tests.
 //!
-//! Pins the contract added by the corrective security closure pass:
+//! Pins the credential-storage boundary:
 //! no credential-bearing remote URL is observable in any Codegg-owned
 //! persistent surface — RunStore manifest, audit argv, stdout/stderr
 //! artifacts, projection summary, serialized RunManifest JSON, or

@@ -1,6 +1,6 @@
 //! Notification delivery and SQLite CAS tests.
 //!
-//! Covers closure criteria C-07 through C-11:
+//! Verifies notification delivery and SQLite compare-and-set behavior:
 //! - C-07: SQLite compare-and-set is the authority for claim, acknowledge, suppress, failure.
 //! - C-08: Two concurrent service instances cannot both claim the same pending notification.
 //! - C-09: A database transition error is returned to the caller and never reported as success.
@@ -167,7 +167,7 @@ async fn c10_restart_after_claim_preserves_state() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn c10_restart_after_acknowledgement_preserves_state() {
-    // C-10: After acknowledgement, the notification is no longer pending.
+    // C-10: Acknowledged notifications are absent from pending results.
     let service = ToolProgramNotificationService::new();
     let notification = make_notification("tp-c10b", "sess-1", "completed", true);
     service.record_notification(notification).await.unwrap();
@@ -314,7 +314,7 @@ async fn c10_injection_pipeline_survives_restart() {
         "notification should be loadable from SQLite after restart"
     );
 
-    // The notification is no longer pending (was claimed before restart).
+    // The claimed notification remains absent from pending results after restart.
     let pending = service2.pending_for_session("sess-pipe").await.unwrap();
     assert!(
         pending.is_empty(),
@@ -326,8 +326,8 @@ async fn c10_injection_pipeline_survives_restart() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn c10_ack_durability_across_sqlite_restart() {
-    // C-10: An acknowledgement via service1 is durable — service2 (simulating
-    // restart) sees the notification as no longer pending.
+    // Acknowledgement persists across restart, so service2 sees no pending
+    // notification.
     let pool = common::pool::isolated_pool().await;
 
     let service1 = ToolProgramNotificationService::with_pool(pool.clone());

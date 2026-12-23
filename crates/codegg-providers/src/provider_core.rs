@@ -2140,12 +2140,7 @@ mod tests {
 
     #[test]
     fn read_http_request_tolerates_transient_wouldblock() {
-        // Regression: prove the hardened reader survives the transient
-        // not-ready condition that panicked the old
-        // `stream.read(...).expect("read HTTP request")` helper. Coordination
-        // (not chance): the client withholds bytes
-        // until the server has proven `WouldBlock` on the accepted
-        // nonblocking stream, so the old helper would panic here.
+        // Withhold bytes until the accepted nonblocking stream reports `WouldBlock`, then verify reading resumes.
         use std::sync::mpsc::channel;
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind WouldBlock fixture");
         let address = listener.local_addr().expect("fixture address");
@@ -2752,11 +2747,7 @@ mod tests {
         }
     }
 
-    /// Regression: `list()` orders the model catalog, and consumers that have
-    /// no explicit selection fall back to `models[0]`. Backed by a `HashMap`,
-    /// it iterated in `RandomState` order — reseeded per process — so the
-    /// "first" provider, and therefore the model a session silently got,
-    /// changed between launches.
+    /// Provider catalogs are sorted because default model selection uses `models[0]` and must be stable across runs.
     #[test]
     fn provider_list_order_is_sorted_and_stable_across_constructions() {
         const IDS: [&str; 6] = [
@@ -2898,12 +2889,7 @@ mod tests {
 
     #[test]
     fn resolve_provider_credential_falls_back_to_store_without_config_entry() {
-        // Regression: a credential added through the TUI `/connect` flow is
-        // written only to the credential store — there is no `[provider.*]`
-        // config entry and no env var. Without the store fallback the resolver
-        // returned `None`, the provider was skipped at registration
-        // ("NO KEY for provider ..."), and it contributed no models, so
-        // `/connect` reported success while `/models` stayed empty.
+        // Credentials added through `/connect` may exist only in the store; registration must resolve them without config or environment entries.
         let _guard = crate::auth_types::test_support::lock_env();
         let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
         std::env::set_var("CODEGG_MASTER_KEY", "connect-fallback-test-master");
@@ -3173,11 +3159,7 @@ mod tests {
 
     #[test]
     fn register_builtin_with_config_uses_legacy_api_key_through_resolver() {
-        // Phase 1: register_config_provider no longer reads
-        // `cfg.api_key` directly. The legacy field must still register
-        // providers via the resolver path (which inspects
-        // `ctx.legacy_api_key`). Use the `anthropic` slot, which is
-        // one of the providers routed through register_config_provider.
+        // Legacy API keys must register through the resolver's `ctx.legacy_api_key` path.
         let _guard = crate::auth_types::test_support::lock_env();
         let prev_anthropic = std::env::var("ANTHROPIC_API_KEY").ok();
         let prev_xai = std::env::var("XAI_API_KEY").ok();
@@ -3329,7 +3311,7 @@ mod tests {
         }
     }
 
-    // ---- Auth capability matrix and stored bearer closure ----
+    // ---- Auth capability matrix and stored bearer handling ----
 
     #[test]
     fn capability_matrix_covers_every_registration_branch() {
@@ -3600,9 +3582,7 @@ mod tests {
 
     // ---- Turn credential authority ----
 
-    /// Account ids shaped like a real rotated credential, so a regression that
-    /// silently returns to file order has to pick a *different* key and fails
-    /// loudly rather than passing by coincidence.
+    /// Distinct credential ids make an incorrect file-order fallback observable.
     const TURN_DEAD_ACCOUNT: &str = "d04e5c1e-8b22-4691-b9e9-7d44dda3b7be";
     const TURN_STALE_ACCOUNT: &str = "rot-10dc54e4-2a6f-4c1e-9f0b-1d2e3f4a5b6c";
     const TURN_BOUND_ACCOUNT: &str = "rot-b3c68955-77d1-4f0e-9a3c-2b5e6d7c8a90";
@@ -4174,11 +4154,7 @@ mod tests {
         assert!(registry.get("openscale").is_none());
     }
 
-    /// The regression guard: a turn bound to one connection must authenticate
-    /// with that connection's account while two other records for the same
-    /// provider sit in the store, one of them first on disk. Reading the key
-    /// back off the wire is what makes this a real guard — the first record's
-    /// dead key would be sent here if the binding were ignored.
+    /// A turn must authenticate with its bound account even when another same-provider record appears first in the store.
     #[tokio::test]
     async fn turn_authenticates_with_the_credential_its_connection_is_bound_to() {
         let (base_url, authorization) = capture_models_server();

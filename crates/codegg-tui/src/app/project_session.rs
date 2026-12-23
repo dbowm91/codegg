@@ -229,9 +229,9 @@ impl App {
         // later metadata shows configuration and offers rotation.
         crate::commands::work_orders::clear_trigger_secret_on_scope_loss(self);
         self.projection_client.on_reconnect();
-        // The prior snapshot is no longer authoritative for the new
-        // transport epoch. Do not keep session work rows or an addressed
-        // child visible while the replacement snapshot is loading.
+        // A snapshot from the prior transport epoch cannot authorize the new
+        // epoch. Hide session work rows and addressed children while the
+        // replacement snapshot is loading.
         self.ui_state.subagents.set_rows(Vec::new());
         // The fetched transcript rows were authorized under the **old**
         // transport epoch, and the reconnect may have changed who owns the

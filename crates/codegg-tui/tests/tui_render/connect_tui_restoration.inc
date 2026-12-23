@@ -873,10 +873,8 @@ async fn connect_tui_restoration_keyboard_mouse_cancel_and_secrecy() {
     assert!(!format!("{probe:?}").contains(ORDINARY_SECRET));
 }
 
-/// Regression: a credential pasted together with the source line's trailing
-/// newline used to be rejected by the TUI's own secret-envelope check before
-/// any request left the client. The user saw a misleading "API key is
-/// invalid" for a key that was in fact correct.
+/// A pasted credential's trailing source-line newline is removed before the
+/// request leaves the client, so a valid key passes the secret-envelope check.
 ///
 /// The same flow also pins the two neighbouring defects: the vim movement
 /// keys must be typeable on the display-name step, and OpenCode Go — which

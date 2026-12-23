@@ -737,12 +737,9 @@ mod tests {
     #[test]
     fn a_multi_byte_character_is_a_word_and_not_a_separator() {
         let text = "日本語 text";
-        // The three CJK characters are nine bytes and the space is the tenth,
-        // so `text` starts at byte 10 — which is where `w` from byte 0 must
-        // land. Before the fix it landed on the end of the document.
+        // `text` starts at byte 10, the expected word-motion destination.
         assert_eq!(word_forward(text, 0), 10);
         assert_eq!(&text[word_forward(text, 0)..], "text");
-        // And the same answer from the editor's replica.
         let buffer = codegg_document::DocumentBuffer::new(text);
         let snapshot = buffer.snapshot();
         assert_eq!(word_forward(&snapshot, 0), 10);
@@ -750,11 +747,7 @@ mod tests {
 
     /// The two adapters answer `byte_at` for exactly the same offsets.
     ///
-    /// The editor's adapter used to read a one-byte range through
-    /// `read_bytes`, which allocates a `String` per scanned byte — an
-    /// *n*-byte word motion made *n* of them. The raw accessor answers the
-    /// same question in constant time, and the two surfaces must still agree
-    /// on which offsets exist and which are inside a multi-byte character.
+    /// Both adapters must agree on byte availability, including UTF-8 continuation offsets.
     #[test]
     fn a_string_and_a_snapshot_agree_on_every_byte() {
         let text = "aé日🐻 z";

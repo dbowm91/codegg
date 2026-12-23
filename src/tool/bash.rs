@@ -1,37 +1,11 @@
-//! Model-facing `bash` tool facade.
-//!
-//! `BashTool` remains the single model-facing shell tool. This file owns
-//! only configuration/builders and the high-level execution sequence:
-//!
-//! ```text
-//! parse/classify
-//!  -> authorize/path/child policy
-//!  -> route to scheduler or local supervised process
-//!  -> collect bounded result
-//!  -> project/redact/persist
-//!  -> return structured tool result
-//! ```
-//!
-//! Responsibility owners:
-//!
-//! - policy/classification glue: [`policy`] (advisory risk patterns, allowlist,
-//!   child-workspace ceiling, kill switches, intent-family adapters).
-//! - supervised execution: [`process`] (raw-shell spawn, native/managed
-//!   dispatch, scheduler submission, [`process::DispatchOutcome`]).
-//! - output/result handling: [`output`] (truncation, routing metadata,
-//!   RunStore persistence, result shaping).
-//!
-//! Existing canonical owners are invoked, never duplicated:
-//! `tool::destructive`, scheduler services, shell/projector helpers,
-//! sandbox modules, and command-intent services.
+//! Model-facing `bash` facade; configuration and dispatch composition live here.
+//! Policy, process execution, and output handling are owned by [`policy`], [`process`], and [`output`].
 
 pub mod output;
 pub mod policy;
 pub mod process;
 
-// The temporary-Git-repository fixture used by the routing tests below lives
-// in a `tests/` directory: `src/tool/bash.rs` is a canonical finite path, and
-// the execution-ownership guard forbids a direct process spawn anywhere in it.
+// Routing tests use a separate fixture because this file is a guarded no-spawn path.
 #[cfg(test)]
 #[path = "bash/tests/git_fixture.rs"]
 pub(crate) mod git_fixture;
@@ -49,11 +23,7 @@ use std::time::Duration;
 /// Shell timeout used when neither the broker nor the caller supplies one.
 pub(crate) const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 120;
 
-/// Ceiling the model may not exceed by asking for a longer `timeout`.
-///
-/// One hour, matching the bound the config validator already enforces on
-/// `server.tool_timeout_seconds`. Stated in the tool schema so the model can
-/// see the limit instead of discovering it by having its call killed.
+/// One-hour ceiling, matching `server.tool_timeout_seconds` and exposed in the tool schema.
 pub(crate) const MAX_SHELL_TIMEOUT_SECS: u64 = 3600;
 
 use crate::command_intent::pipeline::prepare_command;
@@ -90,23 +60,10 @@ pub struct BashTool {
     /// Per-turn default directory; workspace_root remains the independent
     /// filesystem and sandbox ceiling.
     pub(crate) default_workdir: Option<PathBuf>,
-    /// Root of the isolated child-Git worktree, when the child Git policy is
-    /// active. This is the ceiling `validate_child_workspace_command`
-    /// enforces, and it is deliberately **separate** from `workspace_root`:
-    /// that field is the ordinary session workspace (default `workdir`,
-    /// command-intent context) and is populated for every session, whereas the
-    /// ceiling is a child-Git-only lexical restriction. Deriving the ceiling
-    /// from `workspace_root` made every ordinary `bash` call reject any
-    /// absolute path outside the workspace — including `/dev/null`,
-    /// `/tmp/…`, and `/usr/bin/git`.
+    /// Child-Git lexical ceiling, deliberately separate from the session `workspace_root`.
     pub(crate) child_workspace_ceiling: Option<PathBuf>,
     pub(crate) windows_shell: Option<crate::config::schema::WindowsShellKind>,
-    /// The private index publication backend.
-    ///
-    /// A bash-routed `git add` is an authorized `Add`, so it must reach the
-    /// same publisher the native `git` and `commit` tools reach. Without it,
-    /// the typed executor **refuses** the `Add` — it does not fall back to
-    /// the in-place route — so an ordinary `git add` in a shell would break.
+    /// Shared fenced-native publisher; `git add` refuses rather than falling back when absent.
     pub(crate) publication: Option<Arc<crate::git_publication::GitIndexPublisher>>,
 }
 
@@ -162,8 +119,7 @@ impl BashTool {
         self
     }
 
-    /// Bound the isolated child-Git worktree ceiling. Only meaningful when the
-    /// child Git policy is configured; see `child_workspace_ceiling`.
+    /// Set the separate child-Git worktree ceiling.
     pub fn with_child_workspace_ceiling(mut self, root: PathBuf) -> Self {
         self.child_workspace_ceiling = Some(root);
         self
@@ -192,9 +148,7 @@ impl BashTool {
         self
     }
 
-    /// Give the bash-routed Git mutations the private index
-    /// publication backend, so a bash `git add` is published rather than
-    /// refused.
+    /// Set the fenced-native publisher used by bash-routed Git mutations.
     pub fn with_publication(
         mut self,
         publication: Arc<crate::git_publication::GitIndexPublisher>,
@@ -243,10 +197,7 @@ impl BashTool {
         self
     }
 
-    /// Configure the sandbox profile this tool instance was built to enforce.
-    ///
-    /// The per-call accepted authorization still has to match this profile;
-    /// this setting alone does not grant execution authority.
+    /// Configure the enforced sandbox ceiling; per-call authorization is still required.
     pub fn with_configured_sandbox_profile(
         mut self,
         profile: codegg_core::approval::SandboxProfile,
@@ -284,12 +235,7 @@ impl BashTool {
         self
     }
 
-    /// Apply the resolved [`codegg_core::approval::SandboxProfile`]
-    /// using the authoritative workspace root.
-    ///
-    /// - `ReadOnly`/`WorkspaceWrite` build an enabled [`SandboxConfig`]
-    ///   over exactly `workspace_root`.
-    /// - `FullHost` clears any sandbox config (explicit no containment).
+    /// Apply the resolved profile over the authoritative workspace root; `FullHost` clears containment.
     pub fn with_sandbox_profile(
         mut self,
         profile: codegg_core::approval::SandboxProfile,
@@ -313,17 +259,7 @@ impl BashTool {
         self.landlock_sandbox.as_ref().is_some_and(|c| c.enabled)
     }
 
-    /// Truthful enforcement for the current config/host.
-    ///
-    /// `requested` is the daemon-resolved profile. Filesystem enforcement
-    /// reflects host Landlock availability. Approval mode never alters this
-    /// value.
-    ///
-    /// This is the **profile on the host**, not a launch. Its network field
-    /// is the profile's network posture, because an obtained network
-    /// boundary belongs to a launch: the launch reports it on its outcome,
-    /// and the audit record states it from there. A snapshot cannot report
-    /// an obtained boundary, so it does not claim one.
+    /// Report host/profile enforcement only; obtained network boundaries belong to launch outcomes.
     pub fn sandbox_enforcement(
         &self,
         requested: codegg_core::approval::SandboxProfile,
@@ -343,15 +279,7 @@ impl BashTool {
         }
     }
 
-    /// Emit one structural `command_execute` event for a real
-    /// dispatch, or stay silent.
-    ///
-    /// Emits only when `audit_ctx` carries BOTH the trusted
-    /// execution-audit context and the shared bounded emitter. The
-    /// digest covers normalized command/argv bytes only; command text
-    /// never enters audit metadata. Retries of one logical invocation
-    /// reuse the deterministic event id via the invocation key so the
-    /// store returns the stored row instead of duplicating it.
+    /// Emit one bounded event per real dispatch; audit metadata contains only a normalized digest and stable invocation ID.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn emit_command_audit(
         &self,
@@ -384,10 +312,7 @@ impl BashTool {
             ctx.execution_authorization.as_ref(),
             route,
             filesystem_enforcement,
-            // The network boundary is recorded only when it was observed. A
-            // record that asserted "unrestricted" for every authorized
-            // command would state a boundary nobody saw, and it would
-            // contradict the launch when the launch obtained one.
+            // Record only an observed boundary; the launch outcome owns that fact.
             network_enforcement,
             risk_level,
             result_metadata,
@@ -420,12 +345,7 @@ fn sandbox_outcome_label(
     }
 }
 
-/// The obtained network boundary, as the audit record states it.
-///
-/// The audit states the boundary the launch **obtained**, never the one it
-/// requested. A record that named the request would overstate what the
-/// system actually provided; a record that asserted a boundary nobody
-/// observed would understate it.
+/// Return the observed launch boundary for audit; never substitute the request.
 fn network_outcome_label(outcome: &crate::managed_process::SandboxExecutionOutcome) -> String {
     use codegg_core::approval::NetworkEnforcement;
     match outcome {
@@ -436,8 +356,7 @@ fn network_outcome_label(outcome: &crate::managed_process::SandboxExecutionOutco
                 NetworkEnforcement::Unavailable { .. } => "unavailable".into(),
             }
         }
-        // A disabled sandbox means the child ran with the host's network, so
-        // "unrestricted" is the obtained fact rather than a request.
+        // Disabled sandbox means the observed boundary is unrestricted.
         crate::managed_process::SandboxExecutionOutcome::Disabled => "unrestricted".into(),
         #[cfg(all(windows, feature = "windows-sandbox-test-support"))]
         crate::managed_process::SandboxExecutionOutcome::TestOnlyAppContainer { .. } => {
@@ -459,13 +378,7 @@ fn intent_risk_label(
     })
 }
 
-/// F2: trailing `&` inside a background job is redundant — the scheduler
-/// already backgrounds the whole command, and a surviving `&` child keeps
-/// the output pipe open so the job fails opaquely. Detect a single trailing
-/// unquoted `&` (not `&&`) and fail closed with a typed hint.
-///
-/// Quote-awareness comes from the existing shell-split: a quoted `&` is
-/// literal and never yields a `Background` reason, so it cannot trigger.
+/// F2: reject a trailing unquoted `&` in a scheduler-backgrounded command; quoted `&` stays literal.
 fn has_redundant_background_operator(command: &str) -> bool {
     let trimmed = command.trim_end();
     if trimmed.is_empty() || !trimmed.ends_with('&') || trimmed.ends_with("&&") {
@@ -479,9 +392,7 @@ fn has_redundant_background_operator(command: &str) -> bool {
     }
 }
 
-/// A15: plan-mode compound read-only check. Split `| && || ; &` outside
-/// quotes; allow when every segment is read-only. A leading `cd` into the
-/// session root (or bare `cd`) is a no-op for planning purposes.
+/// A15: allow plan-mode compounds only when every quote-aware segment is read-only.
 fn plan_mode_compound_is_read_only(
     command: &str,
     context: &crate::command_intent::CommandIntentContext,
@@ -493,9 +404,7 @@ fn plan_mode_compound_is_read_only(
     if segments.len() < 2 {
         return false;
     }
-    // Reject shapes the splitter cannot see through (substitution,
-    // expansion, heredoc, unbalanced quotes): same rule as permission
-    // scopes — fall back to the single-intent verdict.
+    // Unknown shell syntax falls back to the single-intent verdict.
     match parse_shell_words(command) {
         crate::command_intent::shell_shape::ShellShape::ComplexShell { reasons } => {
             use crate::command_intent::shell_shape::ShellComplexityReason;
@@ -520,7 +429,7 @@ fn plan_mode_compound_is_read_only(
         if seg.is_empty() {
             continue;
         }
-        // `cd <ws>` / bare `cd` is a planning no-op; any other `cd` is not.
+
         if seg == "cd" || seg.starts_with("cd ") {
             let target = seg.strip_prefix("cd").unwrap_or("").trim();
             let target = target.trim_matches(|c| c == '\'' || c == '"').trim();
@@ -550,7 +459,7 @@ fn plan_mode_compound_is_read_only(
             }
             return false;
         }
-        // `head`/`tail` truncations of a read-only stream stay read-only.
+
         let sub_context = CommandIntentContext {
             workspace_root: context.workspace_root.clone(),
             cwd: context.cwd.clone(),
@@ -622,8 +531,6 @@ impl Tool for BashTool {
         "bash"
     }
 
-    // Policy sources under crates/codegg-sandbox/src: policy.rs::sensitive_deny_paths and
-    // seatbelt.rs::sbpl_profile; lib.rs::{sandbox_profile_for_mode, resolve_sandbox_enforcement}.
     fn description(&self) -> &str {
         "Routing: use bash for general POSIX sh commands (pipelines; on Unix commands run under sh -c, not bash, and Windows uses the configured shell); use terminal only for compat one-shot, test for test runners, python_script for Python. Execute a shell command and return its output. File tools are jailed to the workspace. Where CodeGG installs a sandboxed profile, it denies credential paths and confines writes to the workspace and launch-scoped scratch; egress is unrestricted by default, and offline-network isolation is separate and applies only when explicitly requested and enforced. DangerFullAccess maps to FullHost and installs no sandbox profile. Absolute paths outside workspace/scratch trigger an advisory path-guard warning, not a deny. See tool_search for the shell chooser. For web search and URL fetching, prefer the `websearch` and `webfetch` tools — they handle rate limits, SSRF protection, and bot detection. `curl`/`wget` to arbitrary URLs is permitted but discouraged; use them only when a tool is genuinely unsuitable. Set execution_mode=background for long builds/tests to receive a stable JobHandle immediately and one terminal notification on completion without blocking or polling."
     }
@@ -682,8 +589,7 @@ impl Tool for BashTool {
         input: serde_json::Value,
         ctx: Option<ToolExecutionContext>,
     ) -> Result<StructuredToolResult, ToolError> {
-        // Refuse a process launch under the restricted shared
-        // profile, before the tool runs and before any process exists.
+        // Refuse restricted shared-checkout launches before spawn.
         crate::tool::process_admission::admit_tool_process("bash", ctx.as_ref()).await?;
         let output = self.execute_inner(input, ctx.as_ref()).await?;
         Ok(StructuredToolResult::legacy("bash", output))
@@ -691,11 +597,7 @@ impl Tool for BashTool {
 }
 
 impl BashTool {
-    /// Shared execution body for [`Tool::execute`] (no audit context,
-    /// older silent behavior) and [`Tool::execute_structured`]
-    /// (emits one structural `command_execute` event per real process
-    /// dispatch when the broker threaded the trusted context plus
-    /// the shared emitter).
+    /// Shared execution body for silent and structured audited dispatches.
     async fn execute_inner(
         &self,
         input: serde_json::Value,
@@ -708,7 +610,6 @@ impl BashTool {
             .as_str()
             .ok_or_else(|| ToolError::Execution("missing 'command' parameter".to_string()))?;
 
-        // 1. parse/classify gate: length and deterministic pre-spawn policy.
         if self.deny_all {
             return Err(ToolError::Permission("bash tool is disabled".to_string()));
         }
@@ -746,9 +647,7 @@ impl BashTool {
         let preflight_warning = if let Some(authorization) =
             audit_ctx.and_then(|ctx| ctx.execution_authorization.as_ref())
         {
-            // The agent boundary already evaluated command preflight before
-            // approval. Reuse its bounded result; never run a second scan
-            // that could produce a contradictory decision after approval.
+            // Reuse the pre-approval preflight result; never rescan after approval.
             authorization
                 .command_preflight
                 .as_ref()
@@ -1322,30 +1221,15 @@ mod tests {
         assert!(description.contains("installs no sandbox profile"));
     }
 
-    /// A `BashTool` with no `workspace_root` has no directory it is
-    /// allowed to run in, and now fails closed with
-    /// `ToolError::MissingWorkspaceRoot` instead of inheriting the test
-    /// process's cwd. Tests that exercise routing or execution must therefore
-    /// name a root explicitly, which is what the daemon always does.
+    /// Build a test tool with an explicit workspace root.
     fn rooted_bash() -> BashTool {
         let mut tool = BashTool::new();
-        // The repo, not temp: some tests run real `git` commands, and the
-        // repository is what the process cwd used to supply implicitly.
+        // Real Git tests use the repository root.
         tool.workspace_root = Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         tool
     }
 
-    /// A `BashTool` whose workspace root is a temporary Git repository owned
-    /// by exactly one test.
-    ///
-    /// `rooted_bash()` points at the host checkout, so a test that runs a real
-    /// `git` command reads whatever repository the test process happened to
-    /// be started in. Two such tests running at once read the same
-    /// repository, and the same test reads a different one depending on where
-    /// cargo was invoked. A per-test repository removes that shared state.
-    ///
-    /// The `TempDir` is returned alongside the tool so the repository stays
-    /// alive for the whole test and is removed afterwards.
+    /// Build a tool with a test-owned temporary Git repository.
     fn rooted_bash_in_temp_git_repo() -> (tempfile::TempDir, BashTool) {
         let (dir, root) = super::git_fixture::temp_git_repo();
         let mut tool = BashTool::new();
@@ -1353,13 +1237,7 @@ mod tests {
         (dir, tool)
     }
 
-    /// The audit's network field states the boundary the launch **obtained**.
-    ///
-    /// The anti-overclaim case is the third one: a launch that could not
-    /// determine its network boundary is recorded as `unavailable`, never as
-    /// `unrestricted` — reporting "no isolation" for a boundary nobody
-    /// observed would be a claim, and a claim in an audit record is worse
-    /// than an absence.
+    /// Verify unavailable network enforcement is never overclaimed as unrestricted.
     #[test]
     fn the_audit_network_label_states_the_obtained_boundary() {
         use crate::managed_process::SandboxExecutionOutcome;
@@ -1407,14 +1285,7 @@ mod tests {
         );
     }
 
-    /// A bash-routed `git add` is an authorized `Add`, so the bash
-    /// tool must build its Git mutation executor **with** the private index
-    /// publication backend.
-    ///
-    /// Without it the typed executor refuses the `Add` rather than falling
-    /// back to the in-place `git add` route, so an ordinary `git add` in a
-    /// shell would break with "the private index publication backend is not
-    /// configured".
+    /// Bash-routed `git add` must carry the publisher or refuse without an in-place fallback.
     #[tokio::test]
     async fn the_bash_git_executor_carries_the_publication_backend() {
         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -2130,22 +2001,15 @@ mod timeout_execution_tests {
     use super::*;
     use crate::tool::backend::ToolExecutionContext;
 
-    /// A `BashTool` with no `workspace_root` has no directory it is
-    /// allowed to run in, and now fails closed with
-    /// `ToolError::MissingWorkspaceRoot` instead of inheriting the test
-    /// process's cwd. Tests that exercise routing or execution must therefore
-    /// name a root explicitly, which is what the daemon always does.
+    /// Build a test tool with an explicit workspace root.
     fn rooted_bash() -> BashTool {
         let mut tool = BashTool::new();
-        // The repo, not temp: some tests run real `git` commands, and the
-        // repository is what the process cwd used to supply implicitly.
+        // Real Git tests use the repository root.
         tool.workspace_root = Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         tool
     }
 
-    /// End-to-end proof against a real child: a timed-out command reports
-    /// what it managed to print. Before this change the tool returned only
-    /// the command name and the drained pipes were discarded.
+    /// A timed-out command report includes output already written to its pipes.
     #[tokio::test]
     async fn a_timed_out_command_still_reports_what_it_printed() {
         let tool = rooted_bash();

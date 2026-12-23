@@ -8,9 +8,7 @@
 //! its internal representation to the canonical snapshot's logical
 //! state. Equivalent inputs MUST produce equivalent logical state.
 //!
-//! This is the Work Package D acceptance criterion: at least two
-//! independent consumers produce equivalent logical state from the
-//! same fixtures.
+//! Independent consumers of the same fixtures must produce equivalent logical state.
 
 use codegg_protocol::projection::dto::{
     AgentTreeStatus, MessageRole, PermissionStatus, ToolStatus, TurnStatus,

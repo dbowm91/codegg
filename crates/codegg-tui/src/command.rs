@@ -1049,15 +1049,7 @@ mod tests {
 
     #[test]
     fn built_in_command_count_matches_release_docs() {
-        // Keep the builtin cache length in sync with its architecture/command.md
-        // pin; dialog and template rows are outside this count. The count was 89
-        // before the command-surface consolidation retired ten identities
-        // (`/thinking`, `/agent`, `/task`, `/task-del`, `/tests`, `/edit-undo`,
-        // `/edit-reapply`, `/edit-checkpoints`, `/tool-backends`,
-        // `/tool-contracts`) and added the two parents `/edit` and `/tool`:
-        // 89 - 10 + 2 = 81. Later added here: `/statusline` 82, `/snippet` 83, `/retry` 84,
-        // `/repos` 85, `/ssh` 86, `/vim` 87, `/helix` 88,
-        // `/git` 89, `/debug` 90.
+        // Dialog and template rows are outside the built-in command count.
         assert_eq!(CommandRegistry::built_in_commands().len(), 90);
     }
 
@@ -1105,9 +1097,7 @@ mod tests {
         assert_eq!(row.description, identity.description);
     }
 
-    /// WP5: the duplicate identity was two rows, and the fix is one row plus
-    /// the alias the catalogue already declared — so both spellings still
-    /// resolve, and the completion list offers the identity once.
+    /// The primary name and alias resolve to one catalog row.
     #[test]
     fn the_stats_alias_and_name_resolve_to_one_row() {
         let registry = CommandRegistry::new();
@@ -1138,9 +1128,6 @@ mod tests {
 
     #[test]
     fn built_in_catalog_passes_validation() {
-        // Every built-in must resolve without a name/alias collision.
-        // A duplicate name used to pass validation and silently shadow the
-        // second command's action.
         let commands = CommandRegistry::built_in_commands();
         let registry = CommandRegistry {
             commands: commands.clone(),
@@ -1209,9 +1196,7 @@ mod tests {
 
     #[test]
     fn stats_command_reaches_a_mountable_action() {
-        // `/stats` used to be registered as `Dialog(Stats)`, which
-        // `open_dialog` has no arm for, so the frame never rendered and
-        // the stale `ui_state.dialog` swallowed the next keypress.
+        // `/stats` must resolve to an action that can mount the dialog.
         let commands = CommandRegistry::built_in_commands();
         let stats = commands
             .iter()
@@ -1287,9 +1272,8 @@ mod tests {
         // `command_docs_count_matches_registry` above can only see the
         // registry total: its regexes match `(\d+)\s+(hardcoded|built-in|total)`
         // and `[Cc]ount is (\d+)`, and a `BuiltinSlashAction` **variant** count
-        // is neither. That blind spot is not hypothetical — the document
-        // historical prose carried 149 and later 156–158 counts without a
-        // source-backed variant assertion; the current total is 77.
+        // is not included in that total; compare the documentation with source
+        // variants directly below.
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let doc = manifest.join("../../architecture/command.md");
         let text = std::fs::read_to_string(&doc).expect("architecture/command.md must be readable");
@@ -1315,15 +1299,9 @@ mod tests {
     pub(crate) fn all_builtin_variants() -> Vec<BuiltinSlashAction> {
         use BuiltinSlashAction as B;
         vec![
-            // `/Nodes`. The variant was added to the enum and
-            // to the registry but omitted here, so the "no surplus" arm of
-            // `every_builtin_action_is_referenced_by_a_canonical_command`
-            // failed with 159 registry variants against 158 listed ones.
+            // Keep this list exhaustive; the registry parity test rejects omissions.
             B::Nodes,
-            // `/Queue`. The variant was added to the enum and to the
-            // registry but omitted here, so this test failed to notice it.
             B::Queue,
-            // `/Subagent-send`. Same reason the comment above records.
             B::SubagentSend,
             B::ProjectInit,
             B::Reload,
@@ -1514,8 +1492,6 @@ mod tests {
     /// `Ctrl+\\`; only the duplicate command spellings were removed.
     #[test]
     fn duplicate_project_commands_are_gone() {
-        // The survivor was renamed to `/projects`: that spelling used to be
-        // one of the removed duplicates, and `/workspace` is the retirement.
         let registry = CommandRegistry::new();
         for removed in ["/workspace", "/project", "/workspaces"] {
             assert!(
@@ -1675,10 +1651,7 @@ mod tests {
     #[test]
     fn previously_unreachable_literals_now_resolve_to_bounded_actions() {
         let registry = CommandRegistry::new();
-        // Retired `/checkpoints`, `/history`, `/edit-undo`,
-        // `/edit-reapply` and `/tool-contracts`: each named an operation that
-        // is now a form of `/edit` or `/tool`, so only the spellings that kept
-        // an identity of their own remain here.
+        // These operations are `/edit` or `/tool` forms, not separate commands.
         let expectations: &[(&str, &str)] = &[("/model", "/models"), ("/worktree", "/worktree")];
         for (literal, canonical) in expectations {
             let cmd = registry
@@ -1699,8 +1672,7 @@ mod tests {
             worktree.action,
             CommandAction::Builtin(BuiltinSlashAction::Worktree)
         );
-        // The retired ids are gone as commands and present as forms, so the
-        // operation survived the fold while the extra spelling did not.
+        // The operation remains available as a form; the retired spelling does not resolve as a command.
         for retired in [
             "/checkpoints",
             "/history",

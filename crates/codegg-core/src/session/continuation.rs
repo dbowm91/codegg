@@ -825,7 +825,7 @@ impl ContinuationCheckpointStore {
     /// identity; a duplicate retry with semantically identical content
     /// converges idempotently while a conflicting payload or event for the
     /// same identity fails closed. A stale candidate whose recorded parent
-    /// no longer equals the latest installed checkpoint is rejected.
+    /// differs from the latest installed checkpoint is rejected.
     pub async fn install_with_compaction_event(
         &self,
         session_id: &str,

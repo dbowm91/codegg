@@ -156,8 +156,8 @@ pub enum RouteDecision {
     /// The event's ownership is unknown/ambiguous/rebound; the caller
     /// must schedule a bounded refresh and surface a diagnostic.
     RefreshRequired { reason: &'static str },
-    /// The event was routed to a tab or session that no longer exists;
-    /// caller drops the event without mutating state.
+    /// The event targets a tab or session absent from current state; the
+    /// caller drops it without mutating state.
     DropDiagnostic { reason: &'static str },
 }
 
@@ -429,11 +429,8 @@ pub fn classify_event(
         // resolution. These come from project health, asset refresh,
         // and catalog-cache invalidation events.
         (None, Some(proj), _) => {
-            // Project-scoped events route to whichever tab holds that
-            // project id. Without a project-index (which is not in
-            // scope for this milestone) we treat project-only events
-            // as a refresh hint so the caller's global lane can
-            // surface a diagnostic and a resync request.
+            // Without a project index, treat project-only events as a refresh
+            // hint so the global lane can surface a diagnostic and resync.
             let _ = proj; // explicit use to keep the variable intent obvious
             RouteDecision::RefreshRequired {
                 reason: "project_scoped_no_tab_index",

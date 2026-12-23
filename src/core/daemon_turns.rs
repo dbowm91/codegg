@@ -10,14 +10,8 @@ use super::daemon::CoreDaemon;
 use super::daemon_control::{queue_error_response, ControllerScope};
 use super::event_log::EventFilter;
 
-/// The locators a turn path registers its provider registry with.
-///
-/// The pool's locators already cover every active connection, keyed by the name
-/// it registers under. A pinned session adds its own locator for the kind the
-/// pool could not speak for — a connection whose binding the read skipped — under
-/// the key the pin chose. Two connections of one kind are ambiguous
-/// process-wide, but the pin already chose one, so here it is a key and not a
-/// refusal. `architecture/provider.md`, "Turn Credential Authority".
+/// Locators the turn registers its provider registry with; a pinned session
+/// adds its own locator under the chosen key (`architecture/provider.md`).
 fn turn_registry_locators(
     mut locators: Vec<(String, crate::provider::TurnCredentialLocator)>,
     pinned_provider: Option<&str>,
@@ -60,26 +54,16 @@ fn turn_admission_receipt_response(
     }
 }
 
-/// The outcome of admitting one reasoning
-/// selection against the model's effective capability.
+/// Outcome of admitting one reasoning selection against model capability.
 pub(crate) struct ReasoningCapabilityAdmission {
-    /// The selection the turn carries after the policy.
+    /// The selection the turn carries after policy.
     pub selection: Option<crate::protocol::core::ReasoningOverride>,
-    /// The notice to record, when a dimension was dropped or is uncertain.
-    /// A dropped dimension is never silent.
+    /// Notice recorded when a dimension is dropped or uncertain; drops are never silent.
     pub notice: Option<String>,
 }
 
-/// The wire surface a turn's request is encoded on, when the daemon knows it.
-///
-/// The shared provider profile is the codebase's only wire-routing authority,
-/// and it adapts one provider for routing with exact reviewed model hints. A
-/// turn whose provider/model pair has no reviewed route has no surface this
-/// boundary can claim.
-///
-/// The daemon therefore passes **no** surface rather than a guessed one: the
-/// kernel reads the surface only to label the notice it returns, and CodeGG's
-/// notice text names the model and the dimension instead.
+/// Wire surface for a turn's request, or `None` when provider/model has no
+/// reviewed route; the kernel uses it only to label notices (`architecture/provider.md`).
 fn reasoning_target_surface(model: &str) -> Option<codegg_providers::capability::WireSurface> {
     let provider = crate::core::session_selection::runtime_model_provider_segment(model);
     let model_id = match model.trim().split_once('/') {
@@ -91,8 +75,7 @@ fn reasoning_target_surface(model: &str) -> Option<codegg_providers::capability:
         .map(|route| route.surface)
 }
 
-/// Narrow domain error for daemon-side prompt composition. Protocol
-/// response construction belongs to the `SessionPromptSubmit` boundary.
+/// Prompt-composition domain error.
 #[derive(Debug)]
 pub(crate) struct PromptCompositionError {
     code: &'static str,
@@ -116,26 +99,16 @@ impl PromptCompositionError {
 }
 
 impl CoreDaemon {
-    /// The capability advertisement this
-    /// daemon serves and enforces.
-    ///
-    /// The same value is served by `ReasoningCapabilities` and consulted by
-    /// the turn-admission check, so "advertised" and "accepted" cannot
-    /// drift apart.
+    /// Capability advertisement served and enforced; `ReasoningCapabilities` and
+    /// turn admission share this value so advertised and accepted cannot drift.
     pub(crate) fn reasoning_capabilities(
         &self,
     ) -> &crate::protocol::core::ReasoningCapabilitiesDto {
         &self.reasoning_capabilities
     }
 
-    /// Whether this daemon accepts a
-    /// reasoning label.
-    ///
-    /// A non-enumerated label — one outside the advertised `known_labels` —
-    /// is accepted only when the daemon advertised the open, provider-scoped
-    /// vocabulary. A daemon that has not advertised it refuses the label
-    /// with a typed error rather than folding it onto a known level: that
-    /// would silently change what the model is asked to do.
+    /// Whether this daemon accepts a reasoning label. Non-enumerated labels pass
+    /// only when the open provider-scoped vocabulary is advertised; otherwise typed refusal.
     pub(crate) fn check_reasoning_label(&self, label: &str) -> Result<(), String> {
         let capabilities = self.reasoning_capabilities();
         if capabilities.accepts_open_label() || capabilities.is_enumerated_label(label) {
@@ -146,22 +119,10 @@ impl CoreDaemon {
         ))
     }
 
-    /// Resolve the effective extended-thinking selection for one turn.
-    ///
-    /// Precedence: **explicit turn override ▸ persisted principal preference ▸
-    /// agent / model-profile default**. The agent-layer precedence
-    /// (`apply_agent_config` → `apply_model_profile_defaults` →
-    /// `apply_reasoning_override`) is unchanged.
-    ///
-    /// The principal comes from transport authority, never from the request
-    /// body. A preference store that cannot be read is not authority: the turn
-    /// falls back to the agent / model-profile default rather than failing the
-    /// whole turn. The **loss is reported, not silent** — a store that cannot
-    /// be read drops the choice the person made, and a turn that continued
-    /// without saying so would hand them different model behaviour silently.
-    ///
-    /// `session_id` scopes the report: the WS filter drops a session-less
-    /// `CoreEvent::Error` (`event_matches_raw_filter` in `src/server/ws.rs`).
+    /// Resolve one turn's effective extended-thinking selection. Precedence:
+    /// explicit turn override -> persisted principal preference -> agent/model-profile
+    /// default. The principal comes from transport authority; an unreadable store
+    /// falls back with a reported loss rather than failing or changing behavior silently.
     pub(crate) async fn resolve_reasoning_selection(
         &self,
         session_id: &str,
@@ -185,15 +146,8 @@ impl CoreDaemon {
         }
     }
 
-    /// Report a persisted reasoning
-    /// selection that could not be read.
-    ///
-    /// The code is deliberately its own — not `reasoning_capability_notice`
-    /// (a capability drop), not `reasoning_capability_unsupported` (a
-    /// capability refusal), and not `reasoning_vocabulary_unsupported` (a
-    /// vocabulary refusal). A frontend has to be able to tell the four
-    /// apart: one is a notice, two are refusals of the turn, and one is a
-    /// refusal of the *label* rather than of the model.
+    /// Report a persisted reasoning selection that could not be read. Its code is
+    /// distinct from capability drop/refusal and vocabulary refusal codes.
     async fn record_reasoning_selection_unreadable(
         &self,
         session_id: &str,
@@ -213,25 +167,10 @@ impl CoreDaemon {
             .await;
     }
 
-    /// Admit one resolved reasoning selection against the model's effective reasoning capability.
-    ///
-    /// The effective capability comes from
-    /// `codegg_core::model_profile::capability`: operator override ▸ adapter
-    /// baseline ▸ discovery overlay ▸ unknown, with the configuration override
-    /// applied **exactly once**.
-    ///
-    /// The policy is `capability::local_admission_policy()`, not the kernel's
-    /// fail-closed default: that default refuses an `unknown` dimension, and
-    /// four of the seven adapter families publish no capability record — so on
-    /// those families every resolved selection, including a persisted `Off`,
-    /// refused the turn before any provider request. The shipped policy
-    /// forwards an unknown dimension (no contract is not evidence of
-    /// unsupported) and drops a declared-`unsupported` one with a notice, so a
-    /// preference never decides whether the call happens. An unknown **effort**
-    /// axis is the one exception: the accepted set is CodeGG's own record, so
-    /// an undeclared label is dropped too.
-    ///
-    /// The check is **read-only**: it mutates nothing.
+    /// Admit one resolved reasoning selection against effective capability from
+    /// `model_profile::capability` (override -> adapter baseline -> discovery ->
+    /// unknown, override applied once). Shipped policy forwards unknown dimensions
+    /// and drops declared-unsupported or unknown-effort axes with a notice. Read-only.
     pub(crate) fn admit_reasoning_capability(
         &self,
         config: &crate::config::schema::Config,
@@ -274,13 +213,8 @@ impl CoreDaemon {
         }
     }
 
-    /// Record a capability notice on the
-    /// turn's event log.
-    ///
-    /// The daemon's turn event log is the session-scoped channel the
-    /// clients already read, and it is the only one that carries a typed
-    /// code alongside the message — so the notice says both *what* was
-    /// dropped and *why*.
+    /// Record a capability notice on the turn's session-scoped event log, carrying
+    /// both a typed code and the dropped or refused reason.
     async fn record_reasoning_capability_notice(&self, session_id: &str, notice: String) {
         self.event_log
             .publish(
@@ -294,13 +228,9 @@ impl CoreDaemon {
             .await;
     }
 
-    /// Resolve a principal's persisted runtime policy for turn admission,
-    /// publish it into the daemon-owned live projection, and return the
-    /// explicit turn values. Restart reloads the persisted preference; an
-    /// absent row seeds the Interactive/WorkspaceWrite defaults at revision 0
-    /// so active turns can still observe a mid-turn `/approval` change. A
-    /// stale or conflicting publish is rejected by the registry's revision
-    /// guard.
+    /// Resolve a principal's persisted runtime policy for turn admission, publish
+    /// it into the daemon-owned live projection, and return explicit turn values.
+    /// Missing rows seed Interactive/WorkspaceWrite at revision 0; stale publishes are rejected.
     pub(crate) async fn seed_live_policy_for_principal(
         &self,
         principal_id: &str,
@@ -356,11 +286,7 @@ impl CoreDaemon {
             let bytes = serde_json::to_vec(&request).unwrap_or_default();
             format!("{:x}", sha2::Sha256::digest(bytes))
         });
-        // Session-control operations dispatch to the dedicated
-        // session-control handler (same Turns family, separate function to keep this
-        // match small). The capability gate has already run; the
-        // handler enforces lease eligibility against current team
-        // state.
+        // Session-control operations use the dedicated handler; lease eligibility is enforced there.
         match &request {
             CoreRequest::SessionControlGet { .. }
             | CoreRequest::SessionControlRequest { .. }
@@ -506,8 +432,7 @@ impl CoreDaemon {
                     model: (!model.trim().is_empty()).then(|| model.clone()),
                 })
                 .ok();
-                // Agent trust is the first admission decision: a blocked
-                // directory must not reach any later precondition at all.
+                // Agent trust is the first admission decision; a blocked directory must not reach later gates.
                 let runtime = match self.bind_runtime_for_session(&session_id).await {
                     Ok(rt) => rt,
                     Err(e) => {
@@ -572,16 +497,13 @@ impl CoreDaemon {
                     )
                     .await
                     {
-                        // A refused turn that leaves no trace is indistinguishable
-                        // from one that never happened, so the denial is recorded
-                        // where the user can read it later.
+                        // A refusal with no trace is indistinguishable from none; record it for the user.
                         tracing::warn!(
                             directory = %runtime.workspace_root.display(),
                             session_id = %session_id,
                             "agent trust refused the turn: the directory may not run agents"
                         );
-                        // A refusal is a turn failure and the frontend's error row
-                        // is fed by this event, not by the response.
+                        // A turn refusal is a failure; the frontend error row is fed by this event.
                         if let CoreResponse::Error { message, .. } = &refusal {
                             crate::bus::global::GlobalEventBus::publish(
                                 crate::bus::events::AppEvent::Error {
@@ -617,8 +539,7 @@ impl CoreDaemon {
                         }
                     }
                 }
-                // Refuse a non-enumerated label before admission, so an
-                // unadvertised vocabulary answers typed instead of mis-decoding.
+                // Refuse a non-enumerated label before admission so unadvertised vocabulary is a typed error.
                 if let Some(crate::protocol::core::ReasoningOverride::Effort { level }) =
                     reasoning.as_ref()
                 {
@@ -629,18 +550,14 @@ impl CoreDaemon {
                         });
                     }
                 }
-                // Resolve the effective selection at this one admission point;
-                // `resolve_reasoning_selection` owns the precedence.
+                // Resolve the effective selection at this one admission point; helper owns precedence.
                 let reasoning = self
                     .resolve_reasoning_selection(&session_id, reasoning, &authority)
                     .await;
-                // One config snapshot per turn: the capability check and the
-                // turn input cannot read two different operator states.
+                // One config snapshot per turn: capability check and input cannot see different operator states.
                 let config = super::load_config_or_default();
-                // Judge the **resolved**
-                // selection against the model's effective reasoning
-                // capability. A selection the model does not accept is
-                // refused here, before any provider request is dispatched.
+                // Judge the resolved selection against the model's effective capability;
+                // unacceptable selections refuse before any provider request.
                 let reasoning =
                     match self.admit_reasoning_capability(&config, &model, reasoning.as_ref()) {
                         Ok(admission) => {
@@ -673,9 +590,7 @@ impl CoreDaemon {
                         message: "Invalid agent index".to_string(),
                     });
                 }
-                // A durable session selection is authoritative for new
-                // turns. Never silently route around a selected connection
-                // that has entered a non-active lifecycle state.
+                // A durable session selection is authoritative for new turns; never route around an inactive connection.
                 let mut selected_connection = None;
                 let mut selected_model_info = None;
                 if let Some(selection_service) = self.selection_service.as_ref() {
@@ -708,50 +623,31 @@ impl CoreDaemon {
                             supports_tools: model.supports_tools,
                             supports_vision: model.supports_vision,
                             variants: Vec::new(),
-                            // The durable selection carries the resolved
-                            // record, not this model's published one.
+                            // The durable selection carries its resolved record, not this model's published one.
                             reasoning_capability: None,
                         });
-                        // Remember the exact selected revision so the
-                        // turn's terminal inference outcome can feed
-                        // revision-scoped connection credential qualification.
+                        // Remember the selected revision so terminal inference outcome can qualify credential revision.
                         selected_connection = Some(connection);
                     }
                 }
-                // The durable selection is also the authority for two
-                // things the projected DTO cannot express — whether the
-                // pinned model still exists in the connection's bounded
-                // catalog, and which registry provider the connection-scoped
-                // provider kind names. `SessionSelectionDto::Selected`
-                // synthesises a zero-capability model row for a model the
-                // connection cannot serve, so a turn that trusts it ships a
-                // 404 to the user instead of naming the gone model.
+                // Also resolve two facts the projected DTO cannot express: whether the pinned
+                // model still exists in the connection catalog, and its registry provider kind.
                 let mut durable_provider: Option<String> = None;
                 // The pinned connection's own account: one connection, one authority.
                 let mut pinned_credential_locator: Option<crate::provider::TurnCredentialLocator> =
                     None;
-                // The pinned connection's own name: the registry keys a kind with
-                // several connections by it, and the bare kind only when a single
-                // connection speaks for the kind.
+                // Registry names a multi-connection kind by connection name, bare kind only when single.
                 let mut pinned_display_name: Option<String> = None;
                 if let Some(selection_service) = self.selection_service.as_ref() {
-                    // A classification that cannot be read is not authority:
-                    // it must not change this path's outcome, exactly as the
-                    // projection lookup above tolerates a failed read.
+                    // Unreadable classification is not authority; tolerate it as the projection lookup does.
                     match selection_service.classify_model(&session_id).await {
                         Ok(crate::core::session_selection::DurableModelSelection::Live {
                             connection_id,
                             ..
                         }) => {
-                            // The pinned connection is the authority for its
-                            // provider and its account: re-resolving the model
-                            // string against the catalogue is ambiguous once a
-                            // second connection of one kind is active, and the
-                            // `ambiguous_provider` refusal stopped every turn
-                            // for a session that had already chosen. The client
-                            // string still has to name a provider that exists,
-                            // so an unknown provider keeps its own code.
-                            // `architecture/provider.md`, "Turn Credential Authority".
+                            // The pinned connection is authority for provider/account; re-resolving the model
+                            // string is ambiguous once a second connection is active. Unknown providers keep
+                            // their own code (`architecture/provider.md`, "Turn Credential Authority").
                             if let Err(resolve_error) =
                                 crate::core::session_selection::resolve_turn_provider(
                                     selection_service.connection_store.as_ref(),
@@ -759,8 +655,7 @@ impl CoreDaemon {
                                 )
                                 .await
                             {
-                                // The pin already chose the connection, so an
-                                // ambiguous kind is not a refusal.
+                                // The pin chose the connection; an ambiguous kind is not a refusal.
                                 if !matches!(
                                     resolve_error,
                                     ModelSelectResolveError::AmbiguousProvider { .. }
@@ -812,9 +707,7 @@ impl CoreDaemon {
                             connection_id,
                             model_id,
                         }) => {
-                            // Reuse the selection service's own wire shape.
-                            // An unavailable model is surfaced, never
-                            // replaced by a different one.
+                            // Unavailable model is surfaced, never silently replaced by another.
                             let outcome = crate::core::session_selection::SelectionUpdateOutcome::UnknownModel { connection_id, model_id };
                             return Ok(CoreResponse::Error {
                                 code: crate::core::session_selection::selection_outcome_code(
@@ -830,10 +723,7 @@ impl CoreDaemon {
                             connection_id,
                             state,
                         }) => {
-                            // The user selected a connection by name; a refusal
-                            // that answers with a UUID names nothing they can act
-                            // on. The label is read best-effort and the id stays
-                            // as the detail, so an unreadable row still refuses.
+                            // Answer with the connection label (best effort) plus id; an unreadable row still refuses.
                             let label = match self
                                 .selection_service
                                 .as_ref()
@@ -862,12 +752,8 @@ impl CoreDaemon {
                         Ok(crate::core::session_selection::DurableModelSelection::ConnectionMissing {
                             connection_id,
                         }) => {
-                            // The connection the session pinned is gone. A
-                            // silent fallback to the ambient store would run the
-                            // turn on a provider the user never chose, so the
-                            // turn refuses and names the connection that is
-                            // missing. The pin survives the removal, so this
-                            // is the turn's answer to it.
+                            // The pinned connection is gone; refusing names the missing connection and never
+                            // silently falls back to the ambient store's provider.
                             return Ok(CoreResponse::Error {
                                 code: "connection_missing".to_string(),
                                 message: crate::core::session_selection::pinned_connection_missing_message(
@@ -875,11 +761,8 @@ impl CoreDaemon {
                                 ),
                             });
                         }
-                        // No durable selection, or a revision that moved past
-                        // the pin: neither can speak for the model, so the
-                        // client-supplied model string stays the identity. A
-                        // *present* connection with a *missing* model is
-                        // `UnknownModel` above and never lands here.
+                        // With no durable selection or a moved revision, the client model string stays
+                        // the identity; a present connection with a missing model never lands here.
                         Ok(
                             crate::core::session_selection::DurableModelSelection::Unselected
                             | crate::core::session_selection::DurableModelSelection::RevisionMoved {
@@ -896,9 +779,8 @@ impl CoreDaemon {
                         }
                     }
                 }
-                // When present, a selected connection's `secret_binding` pins the turn's account.
-                // Unbound sessions use the ambiguity-checked locator when available;
-                // see `architecture/provider.md`, "Turn Credential Authority".
+                // A selected connection's `secret_binding` pins the account; unbound sessions
+                // use the ambiguity-checked locator (`architecture/provider.md`).
                 let credential_locator = match (
                     selected_connection.as_ref(),
                     self.selection_service.as_ref(),
@@ -927,12 +809,8 @@ impl CoreDaemon {
                             Err(_) => None,
                         }
                     }
-                    // No durable model selection. The provider may still have
-                    // exactly one `active` connection, and that connection is
-                    // the credential authority for this turn. Without it the
-                    // turn falls through to the ambiguity-checked store
-                    // fallback, where the live record sits beside the orphan
-                    // its rotation replaced.
+                    // No durable model selection: a sole active connection is still the credential
+                    // authority, else fall through to the ambiguity-checked store fallback.
                     (_, Some(selection_service)) => {
                         let provider_name =
                             crate::core::session_selection::runtime_model_provider_segment(&model);
@@ -948,8 +826,7 @@ impl CoreDaemon {
                 let credential_locator = pinned_credential_locator.take().or(credential_locator);
                 // Preserve the daemon's `provider_not_found` response shape.
                 let mut registry = crate::provider::ProviderRegistry::new();
-                // Match the turn runtime's credential authority; see
-                // `architecture/provider.md`, "Turn Credential Authority".
+                // Match runtime credential authority (`architecture/provider.md`).
                 let locators = match self.pool.clone() {
                     Some(pool) => {
                         crate::core::session_selection::pool_connection_credential_locators(&pool)
@@ -957,18 +834,15 @@ impl CoreDaemon {
                     }
                     None => Vec::new(),
                 };
-                // A pinned connection is the authority for its own provider even
-                // when a second of that kind is active: the pin can choose.
+                // A pinned connection is provider authority even when its kind has another active connection.
                 let locators = turn_registry_locators(
                     locators,
                     durable_provider.as_deref(),
                     pinned_display_name.as_deref(),
                     credential_locator.as_ref(),
                 );
-                // The key the registry holds for this turn's provider, which is
-                // not the implementation id: a kind with several active
-                // connections registers each under `KIND:NAME`. `architecture/provider.md`,
-                // "Turn Credential Authority".
+                // The registry key for this provider (not implementation id): a multi-connection
+                // kind registers `KIND:NAME` (`architecture/provider.md`).
                 let registry_key = durable_provider.as_deref().map(|kind| {
                     crate::core::session_selection::pinned_registration_key(
                         &locators,
@@ -1000,9 +874,8 @@ impl CoreDaemon {
                     });
                 }
                 if !is_virtual_model {
-                    // The check runs against the *resolved* provider: a durable
-                    // selection's own connection kind, which is neither the
-                    // storage key nor a bare string split of the model id.
+                    // Check the resolved provider: the durable selection's connection kind, not the
+                    // storage key or a split of the model id.
                     let provider_name = match registry_key.as_deref() {
                         Some(key) => key.to_owned(),
                         None => {
@@ -1010,10 +883,8 @@ impl CoreDaemon {
                         }
                     };
                     if registry.get(&provider_name).is_none() {
-                        // A bare kind with two active connections is absent by
-                        // design. Ask the grammar which key was meant: it names the
-                        // connection or refuses with the names that exist, instead
-                        // of hiding a connection the user already has.
+                        // A bare kind with two active connections is absent by design; ask the grammar
+                        // which key was meant so it names the connection or refuses with valid names.
                         if let Some(selection_service) = self.selection_service.as_ref() {
                             if let Err(resolve_error) =
                                 crate::core::session_selection::resolve_turn_provider(
@@ -1051,9 +922,8 @@ impl CoreDaemon {
                     }
                 }
 
-                // Session-open and manual refreshes converge here as the
-                // final correctness gate: the turn captures the currently
-                // published immutable generation before runtime assembly.
+                // Session-open and refreshes converge here; capture the published immutable
+                // generation before runtime assembly.
                 let asset_refresh = match self
                     .refresh_runtime_assets(
                         &runtime,
@@ -1142,13 +1012,9 @@ impl CoreDaemon {
                     turn_id
                 };
 
-                // Atomic controller acquisition with
-                // accepting the turn. The durable row is written before
-                // any execution starts; a store conflict rolls back the
-                // in-memory turn so a failed submission leaves no lease.
-                // LocalOwner broad policy still records a lease (solo
-                // behavior unchanged: the submitter controls its turn)
-                // so projection/presence stay coherent.
+                // Acquire the controller atomically with admitting the turn; write the durable
+                // row before execution and roll back in-memory state on conflict. LocalOwner
+                // broad policy still records a lease so projection/presence stay coherent.
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 let (admitted_promotions, admission_receipt) = match self
                     .acquire_turn_controller_with_promotions(
@@ -1198,8 +1064,7 @@ impl CoreDaemon {
                         (admission.promotions, admission.receipt)
                     }
                     Err(error) => {
-                        // Roll back: failed submissions must not leave a
-                        // controller lease or a stuck active turn behind.
+                        // Roll back on failed submission; no lease or stuck active turn may remain.
                         if let Some(runtime) = self.sessions.get(&session_id) {
                             let mut active = runtime.active_turn.write().await;
                             if let Some(handle) = active.as_ref() {
@@ -1241,9 +1106,8 @@ impl CoreDaemon {
                         }],
                     });
                 }
-                // The terminal transition wins over later transfer: the
-                // reaper releases the lease on the first TurnCompleted /
-                // TurnFailed for this exact turn id.
+                // Terminal transition wins over transfer: the reaper releases the lease on the
+                // first TurnCompleted/TurnFailed for this exact turn id.
                 self.spawn_turn_reaper(session_id.clone(), turn_id.clone());
 
                 {
@@ -1251,8 +1115,7 @@ impl CoreDaemon {
                     *status = crate::core::session_runtime::RuntimeSessionStatus::Running;
                 }
 
-                // Emit TurnStarted immediately so subscribers (and the bridge
-                // fallback) see a coherent turn identity from the first event.
+                // Emit TurnStarted immediately so subscribers see coherent turn identity from the first event.
                 self.event_log
                     .publish(
                         Some(session_id.clone()),
@@ -1273,8 +1136,7 @@ impl CoreDaemon {
                 )
                 .await;
 
-                // Meaningful agent activity. Best-effort
-                // only; turn correctness never depends on presence.
+                // Best-effort agent activity; turn correctness never depends on presence.
                 self.note_presence_activity(
                     &authority,
                     trusted_client_id,
@@ -1283,9 +1145,8 @@ impl CoreDaemon {
                     codegg_core::presence::PresenceActivity::AgentRunning,
                 );
 
-                // Build an immutable execution context from the bound
-                // runtime's workspace identity. The context flows through
-                // every daemon-owned execution path inside the turn.
+                // Build immutable execution context from the bound runtime's workspace identity;
+                // it flows through every daemon-owned execution path in the turn.
                 let workspace_record: Arc<codegg_core::workspace::WorkspaceRecord> =
                     match remote_workspace_record.clone() {
                         Some(record) => record,
@@ -1318,9 +1179,8 @@ impl CoreDaemon {
                         });
                     }
                 }
-                // The daemon-resolved root of this
-                // turn. The process admission policy is scoped to it, so the
-                // scope never comes from a request payload.
+                // The daemon-resolved root scopes process admission; the scope never comes from
+                // a request payload.
                 let turn_workspace_root = execution.workspace_root.clone();
                 if !runtime.is_remote() {
                     let reclaimed = crate::workspace_cache::gc_workspace_caches(
@@ -1336,9 +1196,7 @@ impl CoreDaemon {
                         );
                     }
                 }
-                // Pin the resolved root to the log: a turn whose tools
-                // all fail with "not a directory" is otherwise
-                // indistinguishable from a model looping on bad paths.
+                // Pin the resolved root to the log; tool failures then name the scope they used.
                 tracing::info!(
                     session_id = %session_id,
                     turn_id = %turn_id,
@@ -1346,12 +1204,9 @@ impl CoreDaemon {
                     "turn execution context bound",
                 );
 
-                // Delegate to the injected turn runtime which handles tool
-                // registry, agent loop construction, and background spawning.
-                //
-                // The plugin service is the
-                // **process's one** registry, not a per-turn construction
-                // that could disagree with the daemon's.
+                // Delegate to the injected turn runtime (tool registry, agent loop, background
+                // spawning). The plugin service is the process's one registry, never a per-turn
+                // construction that could disagree with the daemon.
                 let plugin_service = match self.plugin_registry().await {
                     Some(registry) => match registry
                         .service()
@@ -1359,10 +1214,8 @@ impl CoreDaemon {
                         .await
                     {
                         Ok(mut contextual) => {
-                            // Bind plugin invocation context to the
-                            // authoritative workspace root rather than the
-                            // daemon process CWD. A remote workspace has no
-                            // local root to bind.
+                            // Bind plugin invocation to the authoritative workspace root, not daemon cwd; a
+                            // remote workspace has no local root to bind.
                             if !runtime.is_remote() {
                                 contextual.set_workspace_root(execution.workspace_root.clone());
                             }
@@ -1375,17 +1228,14 @@ impl CoreDaemon {
                     },
                     None => None,
                 };
-                // Publish the daemon's plugin catalogue
-                // so the frontend's read-only forms render what it holds.
+                // Publish the daemon's plugin catalogue for frontend read-only forms.
                 self.publish_plugin_catalogue(
                     session_id.as_str(),
                     Some(runtime.workspace_id.as_str()),
                 )
                 .await;
-                // Retain the daemon-owned workspace service for the detached
-                // turn. This keeps its canonical lock table alive until the
-                // loop exits, so checkpoint capture and native mutation share
-                // one inter-session repository authority.
+                // Retain the workspace service for the detached turn so its canonical lock table
+                // stays alive until the loop exits; checkpoint and mutation share one authority.
                 let workspace_service_lease = if runtime.is_remote() {
                     None
                 } else {
@@ -1396,22 +1246,16 @@ impl CoreDaemon {
                             .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?,
                     )
                 };
-                // Resolve the persisted principal approval/sandbox
-                // preference for this turn and seed the daemon-owned live
-                // projection. Restart reloads the last preference; explicit
-                // turn overrides (none in this path) would win, then project
-                // ceiling, then persisted, then Interactive/WorkspaceWrite
-                // defaults. The live handle lets each permission decision and
-                // pending approval observe a mid-turn /approval change; older
-                // revisions can never overwrite a newer published one.
+                // Resolve the persisted principal approval/sandbox preference and seed the live
+                // projection: project ceiling -> persisted -> Interactive/WorkspaceWrite defaults.
+                // The live handle lets permission decisions observe mid-turn `/approval` changes.
                 let policy_principal_id = authority.principal_id().as_str().to_owned();
                 let (approval_mode, sandbox_profile, network_intent) = self
                     .seed_live_policy_for_principal(&policy_principal_id)
                     .await;
                 let credential_observer = selected_connection.as_ref().and_then(|connection| {
-                    // Bind this turn's terminal inference outcome to the
-                    // exact selected connection revision. A turn that is not
-                    // bound to a durable connection produces no verdict.
+                    // Bind terminal inference outcome to the selected connection revision; a turn
+                    // unbound to a durable connection produces no verdict.
                     self.pool.as_ref().map(|pool| {
                         std::sync::Arc::new(
                             crate::core::provider_qualification::ProviderConnectionCredentialReporter::new(
@@ -1424,8 +1268,7 @@ impl CoreDaemon {
                 });
                 let turn_input = crate::agent::turn_runtime::TurnRunInput {
                     session_id: session_id.clone(),
-                    // The turn honours the session's
-                    // pending compaction request.
+                    // The turn honors the session's pending compaction request.
                     compaction_requested: Some(runtime.compaction_requested.clone()),
                     agents_dto: agents,
                     current_agent_idx,
@@ -1465,17 +1308,12 @@ impl CoreDaemon {
                     live_policy: Some(Arc::clone(&self.live_policy)),
                     policy_principal_id: Some(policy_principal_id),
                     credential_observer,
-                    // Daemon singletons: every turn shares one notifier
-                    // + one watcher; closing a turn leaves watchers live.
+                    // Daemon singletons: turns share one notifier and watcher; closing a turn keeps watchers live.
                     shared_job_notification_service: self.deps.job_notification_service.clone(),
                     shared_ci_watch_service: self.deps.ci_watch_service.clone(),
                     credential_locator,
-                    // The turn's process admission
-                    // policy. The scope is the daemon-resolved workspace
-                    // root of this turn — never a model-supplied path — and
-                    // the authority is the daemon's shared service, so the
-                    // turn cannot be handed a wider profile than the
-                    // checkout it is bound to.
+                    // Process admission policy uses this turn's daemon-resolved workspace root and
+                    // the shared daemon service; a model path can never widen the bound checkout profile.
                     process_admission: if runtime.is_remote() {
                         None
                     } else {
@@ -1509,12 +1347,8 @@ impl CoreDaemon {
                                     session_id: session_id.clone(),
                                     turn_id: Some(turn_id.clone()),
                                     message: error.to_string(),
-                                    // The turn never reached the agent loop,
-                                    // so no provider response was observed
-                                    // and no usage is knowable. The error
-                                    // itself is typed, so the category is the
-                                    // same classification the agent-loop
-                                    // failure path uses.
+                                    // Turn never reached the agent loop: no response or usage is knowable, so use
+                                    // the same typed classification as the agent-loop failure path.
                                     category: Some(
                                         crate::agent::turn_runtime::classify_turn_failure(&error),
                                     ),
@@ -1567,10 +1401,8 @@ impl CoreDaemon {
                         }
                     }
                 }
-                // Desktop session slice: resolve the composed
-                // turn daemon-side, then submit through the identical
-                // `TurnSubmit` path above (single recursion, no new
-                // runtime, scheduler, or authority).
+                // Desktop session slice resolves the turn daemon-side and submits through the
+                // same TurnSubmit path (single recursion, no new runtime/scheduler/authority).
                 let (model, agents, messages) = match self
                     .resolve_prompt_submit_composition(&session_id, &text)
                     .await
@@ -1578,12 +1410,8 @@ impl CoreDaemon {
                     Ok(composed) => composed,
                     Err(error) => return Ok(error.into_core_response()),
                 };
-                // A session-prompt submit
-                // carries no per-turn override of its own, so the
-                // daemon-owned selection applies here rather than being
-                // dropped on the floor. Resolving it at this site (rather
-                // than hard-coding `None`) keeps the persisted selection
-                // live for this path.
+                // Session-prompt submit carries no override, so resolve the daemon-owned
+                // selection here rather than hard-coding `None`; persisted selection stays live.
                 let reasoning = self
                     .resolve_reasoning_selection(&session_id, None, &authority)
                     .await;
@@ -1607,10 +1435,8 @@ impl CoreDaemon {
                 ))
                 .await;
             }
-            // The ask, as one request. The
-            // daemon stages the evidence and admits the turn together, so
-            // there is no state in which the evidence is staged and the
-            // turn was not admitted.
+            // One request: stage evidence and admit the turn atomically, so evidence is
+            // never staged without an admitted turn.
             CoreRequest::SessionPromptSubmitWithHumanShellPromotions {
                 session_id,
                 text,
@@ -1654,10 +1480,8 @@ impl CoreDaemon {
             CoreRequest::UserPromptQueueList { session_id } => {
                 return Ok(self.list_user_prompt_queue(&session_id).await);
             }
-            // Every queue mutation goes through one handler that runs the
-            // capability gate's follow-up — the durable queue owner — before
-            // any write. Routing them to a single function keeps that from being
-            // re-implemented per operation.
+            // All queue mutations go through one handler that runs the capability gate's
+            // durable-owner follow-up before any write.
             CoreRequest::UserPromptQueueAdd {
                 session_id,
                 entry_id,
@@ -1753,14 +1577,9 @@ impl CoreDaemon {
                     )
                     .await);
             }
-            // Deliberately NOT a `QueueMutation`. It reaches the
-            // running turn, and ADR-0037 excludes steering from the durable owner
-            // binding — so gating it here on `ControllerScope::QueueMutation`
-            // would refuse the legitimate case of a caller steering its own turn
-            // in a session it does not own. The turn controller is the only gate
-            // that applies; the queue-side ownership check happens inside the
-            // settlement write, where it is answering a different question
-            // ("may this principal change this queue?").
+            // Deliberately not a `QueueMutation`: this reaches the running turn, and ADR-0037
+            // excludes steering from durable-owner binding. The turn controller is the only
+            // gate here; the store's settlement check answers queue ownership separately.
             CoreRequest::UserPromptQueueSendNow {
                 session_id,
                 entry_id,
@@ -1787,22 +1606,10 @@ impl CoreDaemon {
                         });
                     }
                 };
-                // Extract session_id, turn_id, and simple perm_id from protocol ID:
-                // perm:{session_id}:{turn_id}:{perm_id}. Reject malformed IDs
-                // explicitly rather than silently using empty defaults (which
-                // could route a response to the wrong session). The owning
-                // session/turn is resolved before the controller check so opaque
-                // IDs cannot bypass it.
-                //
-                // A bare simple id is also accepted. The local TUI receives
-                // `AppEvent::PermissionPending` straight off the bus, where
-                // `perm_id` is the unprefixed `{tool_call_id}-{tool}` form, and
-                // echoes it back verbatim. Previously that reply was rejected
-                // with `invalid_permission_id`, the responder's oneshot was
-                // never completed, and the human wait blocked the tool forever
-                // with no dialog and no error. Ownership is recovered from the
-                // registry (which fails closed when the id is unknown or
-                // ambiguous) so the controller check runs against the true owner.
+                // Parse `perm:{session}:{turn}:{id}` or a bare simple id from local TUI events.
+                // Malformed ids are rejected explicitly; bare ids recover ownership from the
+                // registry (fail-closed when unknown/ambiguous) so the true owner faces the
+                // controller check and a human reply cannot strand the tool.
                 let (session_id, turn_id, simple_perm_id) =
                     match id.strip_prefix("perm:").and_then(|rest| {
                         let mut parts = rest.splitn(3, ':');
@@ -1826,14 +1633,9 @@ impl CoreDaemon {
                             }
                         },
                     };
-                // Permission responses are in-flight human control.
-                // The capability gate for this Global operation is `none`,
-                // so the handler enforces the owning-session mutation
-                // authority plus the controller lease here. Failures use
-                // the no-pending shape when the caller lacks session
-                // authority (no existence oracle) and the typed
-                // controller code when an authorized member is not the
-                // controller.
+                // Permission responses are in-flight human control. Under capability `none`,
+                // enforce owning-session mutation authority plus controller lease here; lack of
+                // session authority uses the no-pending shape to avoid an existence oracle.
                 if let Some(denial) = self
                     .check_control_response(&session_id, &turn_id, &authority, &authz_decision)
                     .await
@@ -1846,11 +1648,9 @@ impl CoreDaemon {
                     parsed,
                 );
                 if sent {
-                    // Remove from session runtime's pending set
                     if let Some(runtime) = self.sessions.get(&session_id) {
                         runtime.pending_permissions.remove(&id);
                     }
-                    // Emit PermissionResponded event
                     crate::bus::global::GlobalEventBus::publish(
                         crate::bus::events::AppEvent::PermissionResponded {
                             session_id,
@@ -1867,14 +1667,9 @@ impl CoreDaemon {
                 }
             }
             CoreRequest::QuestionRespond { id, answers } => {
-                // Extract session_id, turn_id, and simple question_id from
-                // protocol ID: question:{session_id}:{turn_id}:{question_id}.
-                // Reject malformed IDs explicitly.
-                //
-                // As with permissions, a bare simple id is accepted and its
-                // owner resolved from the registry, so the local TUI's
-                // verbatim echo of `AppEvent::QuestionPending` is not dropped
-                // on the floor (which left the questioner waiting forever).
+                // Parse `question:{session}:{turn}:{id}` or a bare simple id from local TUI
+                // events; malformed ids are rejected explicitly and bare ids resolve ownership
+                // from the registry, so a human answer cannot be dropped.
                 let (session_id, turn_id, simple_question_id) = match id
                     .strip_prefix("question:")
                     .and_then(|rest| {
@@ -1912,11 +1707,9 @@ impl CoreDaemon {
                     answers.to_string(),
                 );
                 if sent {
-                    // Remove from session runtime's pending set
                     if let Some(runtime) = self.sessions.get(&session_id) {
                         runtime.pending_questions.remove(&id);
                     }
-                    // Emit QuestionAnswered event
                     crate::bus::global::GlobalEventBus::publish(
                         crate::bus::events::AppEvent::QuestionAnswered {
                             session_id,
@@ -1940,8 +1733,7 @@ impl CoreDaemon {
                 };
                 let config = super::load_config_or_default();
                 let mut registry = crate::provider::ProviderRegistry::new();
-                // A live connection is the authority for its own provider, so
-                // the picker sees what a turn would use.
+                // A live connection is provider authority, so the picker shows what a turn would use.
                 let locators =
                     crate::core::session_selection::pool_connection_credential_locators(&pool)
                         .await;
@@ -1992,12 +1784,9 @@ impl CoreDaemon {
 
                 let current_seq = self.event_log.current_seq();
 
-                // `ResyncRequired` means "the requested sequence is too old
-                // to replay from available event storage" -- not "there are
-                // no new events". A client that is already caught up
-                // (from_event_seq >= current_seq) gets an empty `Events`
-                // response so the resume handshake always completes for
-                // in-sync clients.
+                // `ResyncRequired` means the requested sequence is too old for storage, not
+                // that there are no new events; a caught-up client gets an empty `Events`
+                // response so the resume handshake completes.
                 if !self.event_log.covers_from(from_event_seq).await {
                     return Ok(CoreResponse::ResyncRequired {
                         from_event_seq,
@@ -2006,10 +1795,8 @@ impl CoreDaemon {
                     });
                 }
 
-                // Already caught up (or covered by the ring/DB): return
-                // an empty events vector. A future `from_event_seq` (above
-                // `current_seq`) also returns empty here rather than
-                // erroring; clients treat that as a no-op resume.
+                // Caught-up or covered ranges (and future from_event_seq) return empty rather
+                // than erroring; clients treat this as a no-op resume.
                 if from_event_seq >= current_seq {
                     return Ok(CoreResponse::Events {
                         events: Vec::new(),
@@ -2036,11 +1823,8 @@ impl CoreDaemon {
                         message: format!("No runtime for session: {}", session_id),
                     });
                 };
-                // Controller authorization runs after the
-                // capability gate. Only the submitting principal (any
-                // of its devices) may cancel the active turn; an
-                // eligible Maintainer/Owner recovers via explicit
-                // takeover, never by direct cancel.
+                // Controller authorization runs after capability: only the submitting principal
+                // may cancel; Maintainer/Owner recover via takeover, never direct cancel.
                 if let Some(denial) = self
                     .check_turn_controller(&session_id, &turn_id, &authority, &authz_decision)
                     .await
@@ -2079,9 +1863,8 @@ impl CoreDaemon {
                         message: format!("No runtime for session: {}", session_id),
                     });
                 };
-                // Same controller predicate as cancel. Observers
-                // and non-controller Contributors cannot steer another
-                // human's active turn.
+                // Same controller predicate as cancel; observers and non-controller contributors
+                // cannot steer another human's active turn.
                 if let Some(denial) = self
                     .check_turn_controller(&session_id, &turn_id, &authority, &authz_decision)
                     .await
@@ -2095,9 +1878,7 @@ impl CoreDaemon {
                             match steer_tx.try_send(text) {
                                 Ok(()) => Ok(CoreResponse::Ack),
                                 Err(ref error) => {
-                                    // The code comes from the shared
-                                    // mapping so direct steering and send-now
-                                    // cannot drift apart; only the prose here.
+                                    // Shared code mapping keeps direct steering and send-now from drifting; only prose differs here.
                                     let code = steer_channel_code(error);
                                     tracing::debug!(turn_id = %turn_id, code = code, "turn steering refused");
                                     Ok(CoreResponse::Error {
@@ -2200,12 +1981,9 @@ impl CoreDaemon {
                 reasoning,
                 expected_revision,
             } => {
-                // Convergence: `ModelSelect` is a compatibility
-                // adapter over the durable `SelectionService`. The
-                // runtime cache is only updated after durable success;
-                // failures leave both durable state and the cache
-                // untouched (no silent fallback, no runtime-only
-                // authority).
+                // `ModelSelect` is a compatibility adapter over durable `SelectionService`; the
+                // runtime cache updates only after durable success, so failures leave both
+                // durable state and cache untouched with no silent fallback.
                 let Some(service) = self.selection_service.as_ref() else {
                     return Ok(CoreResponse::Error {
                         code: "session_selection_unavailable".to_string(),
@@ -2233,9 +2011,8 @@ impl CoreDaemon {
                         connection_id,
                         model_id,
                     } => {
-                        // Resolve the current connection/catalog revision first
-                        // and perform a CAS update so a concurrent catalog bump
-                        // surfaces a stale diagnostic instead of overwriting.
+                        // Resolve current connection/catalog revision first and perform a CAS so
+                        // concurrent catalog bumps surface stale diagnostics instead of overwriting.
                         let (expected_connection_revision, expected_catalog_revision) =
                             match service.connection_store.get(&connection_id).await {
                                 Ok(Some(connection)) => {
@@ -2279,10 +2056,8 @@ impl CoreDaemon {
                     Ok(crate::core::session_selection::SelectionUpdateOutcome::Updated(
                         selection,
                     )) => {
-                        // Durable success: project the canonical
-                        // `provider/model` string into the runtime cache.
-                        // Best-effort only; the durable row is canonical
-                        // and `SnapshotSession` lazily reconciles on read.
+                        // After durable success, project `provider/model` into the runtime cache
+                        // best-effort; the durable row is canonical and snapshot read lazily reconciles.
                         let canonical =
                             crate::core::session_selection::durable_selected_runtime_model(
                                 &selection,
@@ -2292,17 +2067,10 @@ impl CoreDaemon {
                             let mut selected = runtime.selected_model.write().await;
                             *selected = Some(canonical);
                         }
-                        // The model identity and the thinking level are one
-                        // preference write under the revision the client sent.
-                        // The model write used to bump the row and the reasoning
-                        // write then compared its own stale cache against that
-                        // bump, so the user's selection conflicted with itself.
-                        // One row, one compare-and-set.
-                        //
-                        // A conflict is the honest answer: the explicit session
-                        // selection already landed (it has its own durable
-                        // authority), and the caller must re-read the preference
-                        // row rather than overwrite another writer's change.
+                        // Model identity and thinking level are one preference write under the client's
+                        // revision and one compare-and-set, so they cannot conflict with each other.
+                        // A conflict leaves the explicit session selection authoritative and requires a
+                        // re-read rather than overwriting another writer's change.
                         let preference = if let Some(pool) = self.pool.clone() {
                             let principal_id = authority.principal_id().as_str().to_owned();
                             let preference_store =
@@ -2359,8 +2127,7 @@ impl CoreDaemon {
                                     &preference,
                                 ),
                             }),
-                            // No preference store: the durable selection is
-                            // still the authority for this session.
+                            // No preference store: durable selection remains authority for this session.
                             None => Ok(CoreResponse::Ack),
                         }
                     }
@@ -2410,13 +2177,9 @@ impl CoreDaemon {
                     }
                 };
 
-                // The runtime `selected_model` cache is a
-                // projection of the durable selection row. When the
-                // durable row is `Selected`, its canonical
-                // `provider/model` string wins over any stale cache and
-                // the cache is repaired in place (restart
-                // reconstruction). Unselected/legacy states keep the
-                // existing cache (e.g. a turn-level override).
+                // Runtime `selected_model` is a projection of the durable selection row: when
+                // `Selected`, its canonical `provider/model` wins over a stale cache and repairs
+                // it in place; unselected/legacy states keep the cache (e.g. turn override).
                 let durable_canonical = if let Some(service) = self.selection_service.as_ref() {
                     match service.get(&session_id).await {
                         Ok(selection) => {
@@ -2477,10 +2240,8 @@ impl CoreDaemon {
                     let active_subagents = runtime
                         .active_subagent_count
                         .load(std::sync::atomic::Ordering::Relaxed);
-                    // Safe controller projection (principal id plus
-                    // coarse revision only; never credentials or device
-                    // secrets). Prefers the durable lease; falls back to
-                    // the in-memory handle for pool-less daemons.
+                    // Safe controller projection: principal id and coarse revision only, never
+                    // credentials or device secrets; prefer durable lease, fall back to live handle.
                     let (controller_principal, controller_revision) =
                         if let Some(store) = self.controller_store() {
                             match store.get(&session_id).await {
@@ -2575,13 +2336,9 @@ impl CoreDaemon {
                         std::path::PathBuf::new(),
                     )
                     .with_pool(pool);
-                    // Seed from the persisted cache, then hit the network only
-                    // when the cache is missing or stale. This used to call
-                    // `refresh()` unconditionally on a fresh service, so every
-                    // `SnapshotModels` request re-queried all providers and
-                    // returned `[]` whenever any of them was slow — the TUI
-                    // picker then rendered permanently empty. Mirrors the
-                    // standalone path in `crates/codegg-cli/src/main.rs`.
+                    // Seed from cached models and query providers only when cache is missing/stale;
+                    // mirrors the standalone path in `crates/codegg-cli/src/main.rs` and prevents
+                    // slow providers from leaving the picker permanently empty.
                     discovery.initialize().await;
                     if discovery.needs_refresh().await {
                         let models = discovery.refresh(&registry).await;
@@ -2618,28 +2375,16 @@ impl CoreDaemon {
         }
     }
 
-    /// Desktop session slice: daemon-side composition for `SessionPromptSubmit`.
-    ///
-    /// Resolves model/agents/messages the narrow desktop client must not assert:
-    ///
-    /// - model comes only from the durable session selection (`Selected`);
-    ///   `Unselected`/`LegacyUnresolved`/lookup failure fail closed, so the
-    ///   daemon never invents provider identity;
-    /// - agents come from daemon-owned configuration resolved against the
-    ///   session-bound workspace root (the ACP `session/prompt` root);
-    /// - messages carry the single user prompt (ACP precedent); the desktop
-    ///   owns no history store to replay.
-    ///
-    /// At-most-once across reconnect derives from the shared `TurnSubmit` body:
-    /// a still-active turn rejects the duplicate with `turn_already_active`.
+    /// Desktop session slice for `SessionPromptSubmit`: model comes only from the
+    /// durable selection (`Selected`; unselected/lookup failure fails closed),
+    /// agents come from daemon-owned config resolved against the session workspace,
+    /// and messages carry the single user prompt (no history replay). At-most-once
+    /// derives from the shared `TurnSubmit` body (`turn_already_active`).
     pub(crate) const SESSION_PROMPT_MAX_TEXT_CHARS: usize = 200_000;
 
-    /// The ask, as one request.
-    ///
-    /// The daemon owns both halves. It reads the evidence from its **own**
-    /// run bytes, stages every promotion in one transaction, and admits the
-    /// turn. If the admission fails, the staged evidence is expired in the
-    /// same request, so a failed ask leaves no `pending` row behind.
+    /// Submit one ask: the daemon reads its own run bytes, stages evidence in one
+    /// transaction, and admits the turn. Failed admission expires staged evidence in
+    /// the same request so no `pending` row remains.
     #[allow(clippy::too_many_arguments)]
     async fn submit_prompt_with_human_shell_promotions(
         &self,
@@ -2664,8 +2409,7 @@ impl CoreDaemon {
                 "the ask names no shell evidence",
             ));
         }
-        // The runtime binding resolves the project and workspace the
-        // evidence belongs to. It fails before anything is staged.
+        // Runtime binding resolves the project/workspace before anything is staged.
         let runtime = match self.bind_runtime_for_session(&session_id).await {
             Ok(runtime) => runtime,
             Err(error) => {
@@ -2675,8 +2419,7 @@ impl CoreDaemon {
                 ))
             }
         };
-        // The evidence is assembled from the daemon's own run bytes, and
-        // the redaction happens in the staging path below.
+        // Evidence comes from daemon run bytes; redaction happens in the staging path.
         let created_at_ms = chrono::Utc::now().timestamp_millis();
         let mut inputs = Vec::with_capacity(human_shell_promotions.len());
         for promotion in &human_shell_promotions {
@@ -2731,8 +2474,7 @@ impl CoreDaemon {
                 .await;
             }
         }
-        // The turn's composition is resolved daemon-side, exactly as the
-        // prompt submit it replaces does.
+        // Composition is resolved daemon-side, as on the prompt-submit path.
         let (model, agents, messages) = match self
             .resolve_prompt_submit_composition(&session_id, &text)
             .await
@@ -2771,9 +2513,8 @@ impl CoreDaemon {
             Ok(_) => true,
         };
         if !admitted {
-            // The turn was not admitted, so the evidence must not stay
-            // staged: a `pending` row no turn will consume is the seam this
-            // request exists to close.
+            // Admission failed: expire staged evidence rather than leave a `pending` row no
+            // turn will consume.
             let _ = store.expire_pending(&session_id, &promotion_ids).await;
         }
         admission
@@ -2927,13 +2668,9 @@ impl CoreDaemon {
         }
     }
 
-    /// Read the durable user prompt queue projection.
-    ///
-    /// Read-only. Authority is enforced by the `operation_descriptor` seam
-    /// (`ScopeKind::ViaSession` + `Capability::SessionRead`) before this
-    /// handler runs — there is no hand-rolled check here and deliberately no
-    /// `is_controller_bypass` path: a read needs session read authority, not
-    /// an identity bypass.
+    /// Read the durable user prompt queue projection. Authority is enforced by the
+    /// `operation_descriptor` seam (`ViaSession` + `SessionRead`); no hand-rolled check
+    /// or controller bypass exists.
     async fn list_user_prompt_queue(&self, session_id: &str) -> CoreResponse {
         let Some(pool) = self.pool.clone() else {
             return promotion_error_response(
@@ -2952,28 +2689,21 @@ impl CoreDaemon {
                     .map(user_prompt_queue_entry_to_dto)
                     .collect(),
             },
-            // `UserPromptQueueError`'s Display never carries entry text: the
-            // typed variants are about identity, bounds, and availability.
+            // Queue errors never display entry text; variants cover identity/bounds/availability.
             Err(error) => promotion_error_response(error.code(), &error.to_string()),
         }
     }
 }
 
-/// One queue mutation, after the capability gate has run.
-///
-/// The capability gate is necessary but not sufficient: `AgentInvoke` says the
-/// caller may act on this project, not that this caller owns this session's
-/// queue. The durable owner row answers the second question, and the store
-/// re-reads it inside the mutation's own transaction, so authorization and
-/// mutation are never separable by a crash.
+/// One queue mutation after the capability gate: the gate permits project action,
+/// while the durable owner row plus transaction-local re-check decides session
+/// queue authority, so authorization and mutation cannot separate across a crash.
 #[derive(Debug)]
 enum QueueMutation<'a> {
     Add {
         entry_id: &'a str,
         text: &'a str,
-        /// The requested due time, or `None` for an immediate
-        /// entry. Carried through to the store, which owns the expiry check —
-        /// the daemon does not second-guess it with a duplicate rule.
+        /// Requested due time, or `None` for immediate; the store owns expiry rules.
         run_at_ms: Option<i64>,
     },
     Edit {
@@ -2996,8 +2726,7 @@ enum QueueMutation<'a> {
 }
 
 impl QueueMutation<'_> {
-    /// Stable operation label for the audit record. It mirrors the protocol
-    /// variant name, not the descriptor name, so one label is unambiguous.
+    /// Stable operation label for the audit record, mirroring the protocol variant name.
     const fn operation(&self) -> &'static str {
         match self {
             Self::Add { .. } => "add",
@@ -3039,9 +2768,8 @@ impl CoreDaemon {
         let caller = authority.principal_id().as_str();
         let now_ms = chrono::Utc::now().timestamp_millis();
 
-        // Adoption answers a different question from the other five: it repairs
-        // a queue that has no owner, so the queue-owner term is absent by
-        // definition. Every other mutation requires ownership.
+        // Adoption repairs an ownerless queue, so the owner term is absent by definition;
+        // every other mutation requires ownership.
         let scope = match mutation {
             QueueMutation::Adopt => ControllerScope::QueueAdoption {
                 session_id: &session_id,
@@ -3057,8 +2785,7 @@ impl CoreDaemon {
             return denial;
         }
 
-        // Resolved before the write so a refusal can name the entry it refused
-        // to change, without ever naming the owner to a non-owner.
+        // Resolve before writing so refusal names the entry, never the owner.
         let operation = mutation.operation();
         let entry_id = mutation.entry_id().map(str::to_owned);
 
@@ -3130,9 +2857,8 @@ impl CoreDaemon {
                         "transfer recipient is not a valid principal",
                     );
                 };
-                // Mirrors `session_control_transfer`: the recipient must already
-                // be eligible for in-flight control, so a transfer never mints
-                // authority the recipient did not already hold.
+                // Recipient must already be eligible for in-flight control, so transfer never
+                // mints authority the recipient did not hold.
                 if !self
                     .principal_holds_invoke(
                         &pool,
@@ -3181,26 +2907,17 @@ impl CoreDaemon {
                     "applied",
                 )
                 .await;
-                // Tell the advance task the schedule may have
-                // moved. It is parked with no timer when nothing is scheduled,
-                // so without this a newly scheduled entry would have nothing to
-                // wake it.
-                //
-                // Deliberately unconditional over add and edit rather than
-                // "only when `run_at_ms` is `Some`": clearing the last schedule
-                // must also wake the task so it can go back to parking, and
-                // tracking the prior value would mean reading the row the store
-                // has already replaced. The cost is one indexed `MIN()` per
-                // queue mutation.
+                // Wake the advance task unconditionally after add/edit: it parks with no timer
+                // when nothing is scheduled, and clearing the last schedule must also wake it to
+                // re-evaluate. Avoiding a prior-value read costs one indexed `MIN()` per mutation.
                 if matches!(operation, "add" | "edit") {
                     self.queue_schedule_changed.notify_one();
                 }
                 response
             }
             Err(error) => {
-                // The store refused. `authorize_request` already audited a
-                // controller-level denial upstream; this records the store-level
-                // refusal so a rejected mutation is not invisible.
+                // The store refused; authorization already audited controller denial upstream,
+                // while this records the store-level refusal so no rejected mutation is invisible.
                 self.audit_queue_mutation(
                     authority,
                     authz_decision,
@@ -3216,11 +2933,8 @@ impl CoreDaemon {
         }
     }
 
-    /// Read back the resulting projection for a mutation that already succeeded.
-    ///
-    /// `store_error` short-circuits the read when the mutation itself was
-    /// refused, so a refusal never costs an extra query and never reports a
-    /// projection that did not result from this call.
+    /// Read back the resulting projection after a successful mutation; `store_error`
+    /// short-circuits so a refusal never costs a query or reports a stale projection.
     async fn queue_projection(
         &self,
         store: &codegg_core::session::UserPromptQueueStore,
@@ -3241,19 +2955,11 @@ impl CoreDaemon {
         })
     }
 
-    /// Hand one queued prompt to the turn that is running now.
-    ///
-    /// **Not a `QueueMutation`** — see the dispatch arm for why the durable owner
-    /// binding does not gate this. The order below *is* the safety argument:
-    /// pre-flight the entry, steer the active turn through the same controller
-    /// predicate `TurnSteer` uses and against the `turn_id` the daemon resolves
-    /// itself, then settle the row in the store, which re-checks queue ownership
-    /// inside its transaction and is guarded on `status = 'pending'`.
-    ///
-    /// Settling can still fail after steering succeeded: the turn holds the text
-    /// and the row did not move. That is `AcceptedNotSettled`, never an error —
-    /// an error would invite a resend of a prompt that has already run, which is
-    /// exactly the duplication ADR-0036 forbids.
+    /// Hand one queued prompt to the running turn: not a `QueueMutation` (ADR-0037
+    /// excludes steering from durable-owner binding). Pre-flight the entry, steer the
+    /// active turn through the same controller predicate and daemon-resolved `turn_id`,
+    /// then settle the row in the store, whose transaction re-checks ownership.
+    /// Settlement failure is `AcceptedNotSettled`, never a resend error (ADR-0036).
     async fn handle_user_prompt_queue_send_now(
         &self,
         session_id: &str,
@@ -3272,10 +2978,8 @@ impl CoreDaemon {
 
         let preflight = match store.get_live(entry_id, now_ms).await {
             Ok(record) if record.session_id == session_id => record,
-            // `get_live` reads by identity alone, so a row in another session is
-            // indistinguishable from a row that never existed. Reported as the
-            // latter on purpose: telling a caller that an id exists in a session
-            // it cannot see would leak that session's queue.
+            // `get_live` matches identity alone, so a row in another session is reported as
+            // nonexistent to avoid leaking that session's queue.
             Ok(_) | Err(codegg_core::session::UserPromptQueueError::NotFound) => {
                 return self
                     .finish_send_now(
@@ -3305,9 +3009,8 @@ impl CoreDaemon {
             }
         };
 
-        // A `delivering` row is already running as its own turn, and any other
-        // non-pending status is terminal. Both refuse before the steer, so the
-        // only prompt this path can hand over is one still waiting its turn.
+        // Delivering is already running and other non-pending states are terminal; both
+        // refuse before steering, leaving only a waiting prompt to hand over.
         if preflight.status != codegg_core::session::UserPromptQueueStatus::Pending {
             let code = match preflight.status {
                 codegg_core::session::UserPromptQueueStatus::Delivering => {
@@ -3350,9 +3053,8 @@ impl CoreDaemon {
             }
         };
 
-        // The turn has the prompt. From here the settlement cannot be allowed to
-        // fail into silence, which is why this is a reported outcome rather than
-        // a discarded error.
+        // The turn has the prompt: settlement failures must not be silent, so they are a
+        // reported outcome rather than a discarded error.
         match store
             .mark_steer_delivered(caller, session_id, entry_id, &turn_id, now_ms)
             .await
@@ -3413,9 +3115,8 @@ impl CoreDaemon {
             session_id,
             "send_now",
             Some(entry_id),
-            // Deliberately absent: the audit records that a prompt was handed to
-            // a turn, never what the prompt said. The byte count was recorded by
-            // the `add` that stored it.
+            // Audit records that a prompt was handed over, never its text; byte count was
+            // recorded by the `add` that stored it.
             None,
             audit_outcome,
         )
@@ -3436,12 +3137,9 @@ impl CoreDaemon {
         }
     }
 
-    /// Send-now with no durable store at all.
-    ///
-    /// The entry's text lives only in the queue, so with no queue there is
-    /// nothing to steer and nothing honest to report as accepted. Audited like
-    /// every other outcome — a refused attempt that left no record would make
-    /// this path the one hole in the trail.
+    /// Send-now with no durable store: the text lives only in the queue, so there is
+    /// nothing to steer and nothing honest to report as accepted. Audited like every
+    /// outcome so a refused attempt never leaves a hole in the trail.
     async fn send_now_unavailable(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -3469,18 +3167,10 @@ impl CoreDaemon {
         }
     }
 
-    /// Put one prompt into the session's active turn.
-    ///
-    /// Resolves `turn_id` from the daemon's **own** runtime handle rather than
-    /// from the caller, then applies the same controller predicate `TurnSteer`
-    /// applies, and returns the turn that accepted or a stable code.
-    ///
-    /// The handle is read once, under a short lock, and the `(turn_id, sender)`
-    /// pair is cloned out before any database work — a read lock across the
-    /// controller check would serialise every turn's steering behind one storage
-    /// round trip. A sender cloned from a handle whose turn has since ended is
-    /// not a hazard: its receiver is dropped with the turn, so `try_send` reports
-    /// `Closed` and the prompt stays queued.
+    /// Put one prompt into the session's active turn. Resolve `turn_id` from the
+    /// daemon's runtime handle and apply the same controller predicate as `TurnSteer`;
+    /// clone `(turn_id, sender)` under a short lock before any database work, and let
+    /// a closed channel leave the prompt queued.
     async fn steer_running_turn(
         &self,
         session_id: &str,
@@ -3521,12 +3211,9 @@ impl CoreDaemon {
         }
     }
 
-    /// Audit one queue mutation with entry and owner identity, never text.
-    ///
-    /// Uses the `prompt_submit` action ADR-0037 selected, with queue-shaped
-    /// metadata. The owner is recorded only on an applied action by its own
-    /// actor; a refusal never carries an owner identity, because telling a
-    /// refused caller who owns the queue would itself be the leak.
+    /// Audit one queue mutation with entry and owner identity, never text. Refusals
+    /// never carry an owner identity, since naming the owner to a non-owner is itself
+    /// the leak.
     async fn audit_queue_mutation(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -3640,9 +3327,8 @@ impl CoreDaemon {
                 ),
             ));
         };
-        // Bind the session to learn its authoritative workspace root
-        // for agent resolution. Unknown sessions fail here with
-        // `session_unbound` before any composition occurs.
+        // Bind the session to resolve its authoritative workspace root for agents;
+        // unknown sessions fail with `session_unbound` before composition.
         let runtime = self
             .bind_runtime_for_session(session_id)
             .await
@@ -3689,12 +3375,8 @@ fn promotion_error_response(code: &str, message: &str) -> CoreResponse {
     }
 }
 
-/// The three conditions a steering channel can present, as stable codes.
-///
-/// Shared by `TurnSteer` and the send-now path so the two cannot disagree
-/// about what a full or closed channel means — both push into the same channel
-/// on the same turn, and a divergence here would show as one user getting an
-/// inexplicable refusal where the other gets a clear one.
+/// Three steering-channel conditions as stable codes, shared by `TurnSteer` and
+/// send-now so full/closed channels get the same refusal wording.
 fn steer_channel_code(error: &tokio::sync::mpsc::error::TrySendError<String>) -> &'static str {
     match error {
         tokio::sync::mpsc::error::TrySendError::Closed(_) => "steer_unavailable",
@@ -3702,15 +3384,9 @@ fn steer_channel_code(error: &tokio::sync::mpsc::error::TrySendError<String>) ->
     }
 }
 
-/// Reduce a controller refusal to its stable code.
-///
-/// A denial is a `CoreResponse::Error` already carrying the code a client
-/// depends on. Send-now reports the code rather than the whole response so its
-/// frontend owns the wording, and so it cannot inherit prose that interpolates
-/// ids a queue box has no reason to parse. A denial of any other shape cannot
-/// occur — the controller check returns exactly this — but it degrades to a
-/// named refusal rather than to an empty string a client would present as a
-/// blank reason.
+/// Reduce a controller refusal to its stable code. Send-now returns the code so
+/// the frontend owns wording and cannot inherit prose that interpolates ids; an
+/// unexpected shape degrades to a named refusal, never an empty reason.
 fn controller_denial_code(denial: &CoreResponse) -> String {
     match denial {
         CoreResponse::Error { code, .. } => code.clone(),
@@ -3734,14 +3410,9 @@ fn promotion_record_to_dto(
     }
 }
 
-/// Project one live queue entry.
-///
-/// **The status is the entry's own, not a constant.** This mapper used to hardcode
-/// `"pending"` on the reasoning that every row in `list_live` was pending by
-/// construction — true only while nothing set `delivering`. Once an entry
-/// starts delivering it still appears in the projection (so a client can see an
-/// entry it must not edit), and a hardcoded `pending` would tell the client it
-/// may edit it.
+/// Project one live queue entry using the entry's own status, not a constant:
+/// delivering entries remain visible, and reporting `pending` would suggest they
+/// are editable.
 pub(crate) fn user_prompt_queue_entry_to_dto(
     entry: codegg_core::session::user_prompt_queue::UserPromptQueueLiveEntry,
 ) -> crate::protocol::core::UserPromptQueueEntryDto {
@@ -3760,11 +3431,7 @@ pub(crate) fn user_prompt_queue_entry_to_dto(
 #[cfg(test)]
 mod tests {
     //! Turn-path provider resolution and durable-model validation.
-    //!
-    //! These are in-crate tests because both entry points
-    //! (`classify_durable_model_selection`, `resolve_turn_provider`) are
-    //! `pub` crate-module seams that a `tests/` integration binary cannot
-    //! observe through the daemon's private plumbing.
+    //! In-crate tests cover `pub` crate-module seams not reachable from integration binaries.
 
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -3809,13 +3476,11 @@ mod tests {
         project_id: Option<String>,
     }
 
-    /// Records that the turn actually reached the injected runtime, so a
-    /// test can tell "accepted" from "rejected early" without a provider
-    /// call ever leaving the process.
+    /// Records that the turn reached the injected runtime, distinguishing accepted
+    /// from early rejection without a provider call.
     struct RecordingTurnRuntime {
         called: AtomicBool,
-        /// The selection the daemon
-        /// resolved for the admitted turn.
+        /// The selection the daemon resolved for the admitted turn.
         reasoning_override: std::sync::Mutex<Option<crate::protocol::core::ReasoningOverride>>,
         selected_model_info: std::sync::Mutex<Option<crate::provider::ModelInfo>>,
         captured: std::sync::Mutex<Option<CapturedTurn>>,
@@ -4163,11 +3828,8 @@ mod tests {
     async fn a_blocked_directory_refuses_before_every_other_admission_check() {
         let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
         record_session_trust(&daemon, &session_id, codegg_core::AgentTrustState::Denied).await;
-        // The label is not in the enumerated vocabulary, so the reasoning check
-        // would refuse this turn on its own. Trust is the *first* decision, so
-        // the block has to answer first: a gate placed behind any other
-        // precondition reports that precondition and silently admits the
-        // directory it was supposed to refuse.
+        // The label is non-enumerated and would otherwise refuse, but directory trust is
+        // the first decision: it must answer before any later precondition.
         let response = daemon
             .handle_request(turn_request_with_reasoning(
                 &session_id,
@@ -4313,8 +3975,7 @@ mod tests {
             .id
     }
 
-    /// Persist the bounded catalog rows a successful probe would write, at
-    /// the connection's current revision.
+    /// Persist bounded catalog rows a successful probe would write at current revision.
     async fn seed_catalog(
         pool: &sqlx::SqlitePool,
         connection_id: &ProviderConnectionId,
@@ -4336,9 +3997,8 @@ mod tests {
         }
     }
 
-    /// Write a durable selection straight onto the session row. This is how
-    /// a *stale* selection — one whose model left the catalog — exists in
-    /// production: `update_selection` refuses to write one.
+    /// Write a durable selection straight onto the session row, including a stale
+    /// selection whose model left the catalog (`update_selection` refuses those).
     async fn write_durable_selection(
         pool: &sqlx::SqlitePool,
         session_id: &str,
@@ -4415,17 +4075,9 @@ mod tests {
             .expect("persist reasoning selection");
     }
 
-    /// Hold the process-global environment lock and make the `minimax`
-    /// provider registrable for the duration of one test.
-    ///
-    /// The reasoning tests need a provider whose model family ships a
-    /// reasoning capability baseline, because the admission policy is
-    /// fail-closed: a family with no baseline leaves every dimension
-    /// `unknown`, and an unknown dimension is refused. `minimax` is the
-    /// shipped baseline that publishes an effort ladder.
-    ///
-    /// Environment mutation is process-global, so the lock serializes it
-    /// against every other test that touches the same variable.
+    /// Hold the process-global env lock and make `minimax` registrable for one test;
+    /// its shipped baseline publishes an effort ladder needed by fail-closed reasoning
+    /// admission. The lock serializes process-global environment mutation.
     struct MiniMaxEnv {
         _guard: std::sync::MutexGuard<'static, ()>,
         previous: Option<String>,
@@ -4454,8 +4106,7 @@ mod tests {
             self.previous_extra.push((name.to_owned(), previous));
         }
 
-        /// Install a temporary configuration file for the duration of the
-        /// test.
+        /// Install a temporary configuration file for the test's duration.
         fn install_config(&mut self, contents: &str) {
             let dir = tempfile::tempdir().expect("config temp dir");
             let path = dir.path().join("codegg.json");
@@ -4484,9 +4135,7 @@ mod tests {
         }
     }
 
-    /// A daemon whose session already carries a durable model selection, so
-    /// the turn-admission path can resolve a provider. Returns the daemon,
-    /// the recording runtime, and the session id.
+    /// Daemon with a durable model selection, recording runtime, and session id.
     async fn daemon_with_selected_model() -> (
         MiniMaxEnv,
         CoreDaemon,
@@ -4517,8 +4166,7 @@ mod tests {
         (env, daemon, runtime, pool, session_id)
     }
 
-    /// The persisted, principal-scoped
-    /// selection reaches a turn that carries no explicit override.
+    /// Persisted principal selection reaches a turn with no explicit override.
     #[tokio::test(flavor = "current_thread")]
     async fn the_persisted_selection_reaches_a_direct_turn_submit() {
         let (_env, daemon, runtime, pool, session_id) = daemon_with_selected_model().await;
@@ -4547,9 +4195,8 @@ mod tests {
         );
     }
 
-    /// The same selection reaches a
-    /// **session-prompt submit**, the first of the three paths that used to
-    /// drop it on the floor.
+    /// The same selection reaches **session-prompt submit**, which preserves the
+    /// persisted selection rather than dropping it.
     #[tokio::test(flavor = "current_thread")]
     async fn the_persisted_selection_reaches_a_session_prompt_submit() {
         let (_env, daemon, runtime, pool, session_id) = daemon_with_selected_model().await;
@@ -4583,8 +4230,7 @@ mod tests {
         );
     }
 
-    /// An explicit per-turn override wins
-    /// over the persisted principal preference.
+    /// Explicit per-turn override wins over persisted principal preference.
     #[tokio::test(flavor = "current_thread")]
     async fn an_explicit_turn_override_beats_the_persisted_selection() {
         let (_env, daemon, runtime, pool, session_id) = daemon_with_selected_model().await;
@@ -4627,8 +4273,7 @@ mod tests {
         );
     }
 
-    /// With no persisted selection the turn
-    /// inherits the agent / model-profile default (no override at all).
+    /// No persisted selection: turn inherits agent/model-profile default.
     #[tokio::test(flavor = "current_thread")]
     async fn no_persisted_selection_means_no_override() {
         let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
@@ -4647,8 +4292,7 @@ mod tests {
         );
     }
 
-    /// The selection is principal-scoped, so
-    /// another principal's preference never leaks into this turn.
+    /// Selection is principal-scoped; another principal's preference never leaks in.
     #[tokio::test(flavor = "current_thread")]
     async fn the_selection_is_principal_scoped() {
         let (_env, daemon, runtime, pool, session_id) = daemon_with_selected_model().await;
@@ -4668,9 +4312,8 @@ mod tests {
         );
     }
 
-    /// A daemon that has not advertised the
-    /// open vocabulary refuses a non-enumerated label with a typed error
-    /// instead of failing the daemon or mis-decoding the label.
+    /// A daemon without the open vocabulary refuses a non-enumerated label with a
+    /// typed error instead of failing or mis-decoding.
     #[tokio::test(flavor = "current_thread")]
     async fn a_daemon_without_the_open_vocabulary_refuses_a_non_enumerated_label() {
         let (_env, daemon, _runtime, _pool, session_id) = daemon_with_selected_model().await;
@@ -4709,8 +4352,7 @@ mod tests {
         );
     }
 
-    /// The daemon advertises the open
-    /// vocabulary, and a known label is accepted by any daemon.
+    /// With open vocabulary advertised, a known label is accepted by any daemon.
     #[tokio::test(flavor = "current_thread")]
     async fn the_daemon_advertises_the_open_vocabulary() {
         let pool = pool().await;
@@ -4728,14 +4370,9 @@ mod tests {
         assert_eq!(capabilities.max_label_bytes, 64);
     }
 
-    /// Corrective: a label the model does not accept is **dropped**, not a
-    /// refusal.
-    ///
-    /// `minimax/minimax-m3` publishes a closed ladder (`low`, `medium`,
-    /// `high`, `xhigh`, `max`), so `turbo` is outside it. The shipped
-    /// policy drops the selection, records the drop, and dispatches the
-    /// turn: a preference about *how* to think must not decide whether a
-    /// model call can happen.
+    /// A label the model does not accept is dropped, not a refusal: the shipped policy
+    /// records the drop and dispatches the turn, so a thinking preference cannot decide
+    /// whether the model call happens.
     #[tokio::test(flavor = "current_thread")]
     async fn an_unaccepted_reasoning_label_is_dropped_and_the_turn_still_dispatches() {
         let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
@@ -4779,14 +4416,9 @@ mod tests {
         );
     }
 
-    /// Corrective: an explicit disable on a model that always reasons is
-    /// **dropped**, not refused.
-    ///
-    /// The MiniMax baseline declares `disable_status = "unsupported"` and
-    /// `always_reasons = true`, so the disable cannot be expressed. The
-    /// turn runs on the model's own default and the drop is recorded. A
-    /// persisted `Off` is the most common selection there is, and it used
-    /// to refuse every MiniMax turn.
+    /// An explicit disable on an always-reasoning model is dropped, not refused: the
+    /// shipped policy records the drop and runs the model's default, so persisted `Off`
+    /// remains usable.
     #[tokio::test(flavor = "current_thread")]
     async fn an_explicit_disable_on_an_always_reasons_model_is_dropped_and_runs() {
         let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
@@ -4828,8 +4460,7 @@ mod tests {
         );
     }
 
-    /// A selection the model accepts
-    /// proceeds and reaches the request **unchanged**.
+    /// Accepted selection proceeds unchanged to the request.
     #[tokio::test(flavor = "current_thread")]
     async fn a_supported_reasoning_selection_reaches_the_turn_unchanged() {
         let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
@@ -4856,21 +4487,14 @@ mod tests {
         );
     }
 
-    /// Corrective: a family with no capability baseline declares no
-    /// record, so every dimension is `Unknown` — and an **effort** choice
-    /// is dropped while the turn still dispatches.
-    ///
-    /// `opencode_go` ships no model adapter, so it resolves to the generic
-    /// adapter, which declares no reasoning capability record. An effort
-    /// *label* is not a preference a provider can honour when no axis is
-    /// declared: the accepted set is CodeGG's own record, and there is
-    /// none, so the label is dropped with a notice.
+    /// A family with no capability baseline has all dimensions unknown; an unknown
+    /// effort label is dropped with a notice while the turn still dispatches, because
+    /// the accepted set is CodeGG's own record.
     #[tokio::test(flavor = "current_thread")]
     async fn an_effort_on_an_unknown_dimension_is_dropped_and_the_turn_still_dispatches() {
         let (mut env, daemon, runtime, pool, session_id) = daemon_with_selected_model().await;
         env.set_provider_key("GENERALCOMPUTE_API_KEY", "test-key-not-used");
-        // The provider needs a live connection, a catalog entry and a
-        // credential, so the turn reaches provider resolution.
+        // Provider resolution still runs: a live connection, catalog entry, and credential exist.
         let connection_id =
             seed_connection(&pool, ProviderKind::Other("generalcompute".to_string())).await;
         seed_catalog(
@@ -4940,15 +4564,9 @@ mod tests {
         );
     }
 
-    /// A turn with **no** reasoning
-    /// selection is never gated by the capability check — the check exists
-    /// to refuse a selection the model does not accept, not to gate
-    /// ordinary turns.
-    ///
-    /// The model here is the MiniMax family, whose baseline is deliberately
-    /// restrictive: it always reasons and refuses an explicit disable. A
-    /// plain turn still runs, because a turn that asks for nothing must not
-    /// be refused for what it did not ask for.
+    /// A turn with no reasoning selection is never gated: the capability check exists
+    /// to refuse an unacceptable selection, not to gate ordinary turns. Even a
+    /// restrictive baseline must run a plain turn.
     #[tokio::test(flavor = "current_thread")]
     async fn a_turn_without_a_reasoning_selection_is_not_gated() {
         let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
@@ -4963,16 +4581,13 @@ mod tests {
         assert!(runtime.called.load(Ordering::SeqCst));
     }
 
-    /// A dimension the capability says is
-    /// only partly supported is **dropped**, and the drop is recorded as a
-    /// notice that names what was dropped. A silently dropped dimension is
-    /// the defect this workstream exists to remove.
+    /// A partially supported dimension is dropped but never silently: the notice names
+    /// what was dropped.
     #[tokio::test(flavor = "current_thread")]
     async fn a_dropped_reasoning_dimension_is_recorded_as_a_notice() {
         let (mut env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
-        // The operator's override narrows the shipped MiniMax baseline to
-        // a `mixed` effort dimension, which the shipped policy drops with
-        // a notice rather than refusing.
+        // Operator override narrows MiniMax to a `mixed` effort dimension, which the
+        // shipped policy drops with a notice rather than refusing.
         env.install_config(
             r#"{"model_profile":{"minimax/minimax-m3":{"reasoning_capability":{"effort_status":"mixed"}}}}"#,
         );
@@ -5012,23 +4627,14 @@ mod tests {
         );
     }
 
-    /// A persisted reasoning selection that **cannot be read** is reported,
-    /// not silently dropped.
-    ///
-    /// A store that cannot be read is not authority, so the turn continues on
-    /// the agent / model-profile default. But the person who chose a label
-    /// would otherwise get a different model behaviour with no indication that
-    /// their stored choice was gone. The loss is published as a typed notice
-    /// on the session's event channel.
-    ///
-    /// The code is its own: a frontend has to tell this apart from
-    /// `reasoning_capability_notice` (a drop), `reasoning_capability_unsupported`
-    /// (a refusal), and `reasoning_vocabulary_unsupported` (a vocabulary refusal).
+    /// An unreadable persisted selection is reported, not silently dropped: the turn
+    /// continues on agent/model-profile default, but the loss is published as a typed
+    /// notice on the session event channel. The code is distinct from capability drop,
+    /// capability refusal, and vocabulary refusal codes.
     #[tokio::test(flavor = "current_thread")]
     async fn an_unreadable_reasoning_selection_is_reported_as_a_notice() {
         let (_env, daemon, runtime, pool, session_id) = daemon_with_selected_model().await;
-        // The preference store's table is gone, so the read fails with a
-        // storage error instead of returning "no preference".
+        // The preference store's table is gone, so the read fails with a storage error.
         sqlx::query("DROP TABLE runtime_preferences")
             .execute(&pool)
             .await
@@ -5070,10 +4676,8 @@ mod tests {
         );
     }
 
-    /// The capability check is read-only.
-    ///
-    /// It resolves the profile and judges the selection; it never mutates
-    /// the adapter baseline, the configuration, or the in-flight turn.
+    /// The capability check is read-only: it resolves the profile and judges the
+    /// selection without mutating baseline, config, or the in-flight turn.
     #[tokio::test(flavor = "current_thread")]
     async fn the_capability_check_does_not_mutate_the_profile_or_the_config() {
         let (_env, daemon, _runtime, _pool, _session_id) = daemon_with_selected_model().await;
@@ -5154,22 +4758,14 @@ mod tests {
         );
     }
 
-    /// The same selection reaches a
-    /// **queued-prompt delivery**, the second of the three paths that used
-    /// to drop it on the floor.
-    ///
-    /// The ordering is the proof. The entry is enqueued while **no**
-    /// selection is persisted at all, and the selection is written only
-    /// afterwards, before the delivery. An implementation that captured the
-    /// selection into the entry at enqueue time would deliver no selection,
-    /// so this test distinguishes the two resolution points instead of
-    /// passing under either.
+    /// The same selection reaches queued-prompt delivery. The entry is enqueued with
+    /// no persisted selection and the selection is written afterward, proving delivery
+    /// resolves it at delivery time rather than capturing it at enqueue.
     #[tokio::test(flavor = "current_thread")]
     async fn the_persisted_selection_reaches_a_queued_prompt_delivery() {
         let (_env, daemon, runtime, pool, session_id) = daemon_with_selected_model().await;
         let team = codegg_core::team::TeamStore::new(pool.clone());
-        // The queue attributes the entry to a principal, and the queue
-        // owner needs `agent.invoke` on the owning project.
+        // Queue attributes the entry to a principal; owner needs `agent.invoke` on the project.
         let project_id: String = sqlx::query_scalar("SELECT project_id FROM session WHERE id = ?1")
             .bind(&session_id)
             .fetch_one(&pool)
@@ -5203,11 +4799,8 @@ mod tests {
             None,
             principal,
         );
-        // The entry is enqueued **before** any selection is persisted, so
-        // the delivered turn can only observe a selection that was resolved
-        // at delivery time. An implementation that captured the selection
-        // into the queue entry at enqueue time would deliver no selection
-        // at all, because none existed yet.
+        // The entry is enqueued before any selection exists, so delivery must resolve the
+        // selection then; an enqueue-time capture would deliver none.
         let response = daemon
             .handle_request_for_client(
                 crate::core::new_request(
@@ -5228,11 +4821,8 @@ mod tests {
             "the queue entry must be accepted, got {response:?}"
         );
 
-        // The stored entry carries no selection of its own: the selection is
-        // resolved at delivery time, so a captured one would be stale
-        // against the model chosen at delivery. This is the behavioural
-        // counterpart of `the_queue_entry_captures_no_selection`, which
-        // proves the shape is selection-free by reading the source.
+        // Stored entries carry no selection: resolving at delivery avoids a stale capture.
+        // This is the behavioral counterpart of `the_queue_entry_captures_no_selection`.
         let stored = codegg_core::session::UserPromptQueueStore::new(pool.clone())
             .list_all_for_session(&session_id)
             .await
@@ -5246,17 +4836,12 @@ mod tests {
             "the queued entry must carry no reasoning selection: {entry:?}"
         );
 
-        // The selection is the queue owner's, because the delivery resolves
-        // it against the entry's owner principal. It is persisted **after**
-        // the entry was enqueued and **before** the delivery.
+        // The selection is the queue owner's, persisted after enqueue and before delivery.
+        // Delivery uses the permitted post-terminal-wake entry, not a direct call;
+        // ADR-0038 fixes that entry's caller set to three (the guard rejects a fourth,
+        // including tests).
         persist_reasoning_selection(&pool, record.id.as_str(), "xhigh").await;
 
-        // The delivery is driven through the daemon's **permitted**
-        // post-terminal-wake entry, not by calling the delivery entry
-        // directly. ADR-0038 fixes that entry's caller set to three recorded
-        // callers, and `scripts/check_queue_delivery_callsites.py` fails a
-        // fourth — including a test. A test that called the entry directly
-        // would make the guard describe the tree it is supposed to police.
         daemon.deliver_next_queued_prompt(&session_id).await;
         assert!(
             runtime.called.load(Ordering::SeqCst),
@@ -5271,13 +4856,8 @@ mod tests {
         );
     }
 
-    /// The queue entry carries **no**
-    /// selection, so a selection written after the entry was enqueued still
-    /// applies at delivery time.
-    ///
-    /// A captured selection would be stale against the model chosen at
-    /// delivery, so the entry's wire shape and its durable row must both
-    /// stay selection-free.
+    /// The queue entry carries no selection, so selection written after enqueue still
+    /// applies at delivery; wire shape and durable row stay selection-free.
     #[test]
     fn the_queue_entry_captures_no_selection() {
         let dto = include_str!("../../crates/codegg-protocol/src/core.rs");
@@ -5301,11 +4881,8 @@ mod tests {
         );
     }
 
-    /// Drive one concrete model string for a session whose durable selection
-    /// is pinned to an `other:opencode_go` connection, and report the
-    /// daemon's answer. Each call owns its own daemon and session: a session
-    /// admits one turn at a time, so two submits would collide on the turn
-    /// controller.
+    /// Drive one concrete model string for a session pinned to an `other:opencode_go`
+    /// connection. Each call owns its daemon/session because turns admit one at a time.
     async fn submit_with_scoped_opencode_go(model: &str) -> (CoreResponse, bool) {
         let pool = pool().await;
         let (daemon, runtime) = daemon(pool.clone()).await;
@@ -5333,11 +4910,8 @@ mod tests {
         (response, runtime.called.load(Ordering::SeqCst))
     }
 
-    /// `opencode_go` is stored as `other:opencode_go`, the storage-key form
-    /// of `ProviderKind::Other`. A durable model id therefore carries a
-    /// connection-scoped kind, and the daemon must resolve it to the
-    /// registry provider `opencode_go` instead of rejecting a perfectly
-    /// valid model as `provider_not_found`.
+    /// `opencode_go` is stored as `other:opencode_go` (the storage-key form of
+    /// `ProviderKind::Other`); the daemon must resolve it to registry `opencode_go`.
     #[tokio::test(flavor = "current_thread")]
     #[allow(clippy::await_holding_lock)]
     async fn connection_scoped_provider_kind_resolves_to_the_registry_provider() {
@@ -5361,11 +4935,8 @@ mod tests {
             "opencode_go",
         );
 
-        // The durable projection spells the provider with the bare registry
-        // id, but a connection-scoped kind also legitimately arrives in its
-        // storage-key form. Neither may read as `provider_not_found`, and a
-        // naive `split('/').next()` gets the storage-key form wrong because
-        // `other:opencode_go` is not a registry id.
+        // Bare registry id and storage-key form both resolve; a naive `split('/')` gets
+        // `other:opencode_go` wrong.
         for model in ["opencode_go/minimax-m3", "other:opencode_go/minimax-m3"] {
             let (response, called) = submit_with_scoped_opencode_go(model).await;
             assert!(
@@ -5390,9 +4961,8 @@ mod tests {
         }
     }
 
-    /// A provider name that matches no connection is its own diagnostic.
-    /// `provider_not_found` means "no registered implementation", which is
-    /// a different user-facing failure, so the two must not collapse.
+    /// Unknown provider name is its own diagnostic: `provider_not_found` means no
+    /// registered implementation, a different failure, so they must not collapse.
     #[tokio::test(flavor = "current_thread")]
     #[allow(clippy::await_holding_lock)]
     async fn unknown_provider_gets_its_own_code_not_provider_not_found() {
@@ -5431,9 +5001,8 @@ mod tests {
         );
     }
 
-    /// A session pinned to one connection must run its turn even when a second
-    /// connection of the same kind is active: the pinned row is the authority,
-    /// and re-resolving by provider kind is ambiguous.
+    /// A pinned session runs even with another active connection of the same kind:
+    /// the pinned row is authority and provider-kind resolution would be ambiguous.
     #[tokio::test(flavor = "current_thread")]
     async fn a_pinned_connection_runs_its_turn_beside_a_second_connection_of_that_kind() {
         let _env = MiniMaxEnv::acquire();
@@ -5481,8 +5050,7 @@ mod tests {
         );
     }
 
-    /// The turn's own pin is the authority for its provider, and never displaces
-    /// an answer the pool already resolved.
+    /// The turn's pin is provider authority and never displaces an already-resolved pool answer.
     #[test]
     fn the_pinned_locator_is_added_only_when_the_pool_did_not_resolve_it() {
         let pinned = crate::provider::TurnCredentialLocator {
@@ -5704,10 +5272,8 @@ mod tests {
         assert!(runtime.called.load(Ordering::SeqCst));
     }
 
-    /// A durable selection whose model left the catalog must surface as
-    /// `unknown_model`. Previously `get_selection` synthesised a fully
-    /// populated `Selected` DTO for it (`context_window: 0`), the turn
-    /// accepted it, and the provider 404'd.
+    /// A durable selection whose model left the catalog surfaces as `unknown_model`;
+    /// the synthesised zero-capability projection must not be trusted by the turn path.
     #[tokio::test(flavor = "current_thread")]
     #[allow(clippy::await_holding_lock)]
     async fn stale_durable_model_is_rejected_as_unknown_model() {
@@ -5734,8 +5300,7 @@ mod tests {
         )
         .await;
 
-        // The projection still reports a synthesised zero-capability model
-        // row; the turn path must not trust it.
+        // The projection reports a synthesised zero-capability model row; the turn must not trust it.
         let selection = daemon
             .selection_service
             .as_ref()
@@ -5777,9 +5342,8 @@ mod tests {
         }
     }
 
-    /// The counterpart guard: a durable selection whose model *is* in the
-    /// catalog is unchanged. This is what stops the previous fix from
-    /// becoming an over-rejection.
+    /// Counterpart guard: a durable selection whose model is in the catalog is
+    /// unchanged, preventing over-rejection.
     #[tokio::test(flavor = "current_thread")]
     #[allow(clippy::await_holding_lock)]
     async fn live_durable_selection_is_unchanged() {
@@ -5855,8 +5419,7 @@ mod tests {
         }
     }
 
-    /// A *missing connection* is not a missing model. The two failures need
-    /// different diagnostics, so the classification must keep them apart.
+    /// Missing connection and missing model are distinct diagnostics.
     #[tokio::test(flavor = "current_thread")]
     async fn missing_connection_is_not_reported_as_an_unknown_model() {
         let pool = pool().await;
@@ -5896,10 +5459,8 @@ mod tests {
         );
     }
 
-    /// A removal is visible to the session that was pinned to it. The pin
-    /// survives the removal, so the next turn reports the connection as
-    /// missing and refuses — it never falls back to the ambient store, which
-    /// would run the turn on a provider the user never chose.
+    /// Removal is visible to a pinned session: the dangling pin makes the next turn
+    /// report the connection missing and refuse, never fall back to the ambient store.
     #[tokio::test(flavor = "current_thread")]
     async fn a_session_pinned_to_a_removed_connection_refuses_the_turn() {
         let pool = pool().await;
@@ -5921,8 +5482,7 @@ mod tests {
         )
         .await;
 
-        // The removal path: the row is tombstoned and purged, and the
-        // session's own pin is left dangling.
+        // Removal tombstones and purges the row while leaving the session pin dangling.
         ProviderConnectionStore::new(pool.clone())
             .delete_permanently(&connection_id, connection.revision)
             .await

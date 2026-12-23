@@ -1,11 +1,11 @@
 //! Hosted runtime truthfulness tests.
 //!
-//! Covers closure criteria C-27 through C-29:
+//! Verifies hosted runtime truthfulness:
 //! - C-27: Production configuration and model-facing schema expose only backends reachable
 //!   through normal runtime construction.
 //! - C-28: Under recommended Path B, production is explicitly native-only and no silent
 //!   `native_fallback` is recorded for an unattempted hosted path.
-//! - C-29: All closure-bearing restart, notification, descendant, and capacity tests exercise
+//! - C-29: Restart, notification, descendant, and capacity tests exercise
 //!   public production boundaries.
 
 use codegg::tool::tool_program::ToolProgramTool;
@@ -63,10 +63,7 @@ async fn c29_tests_exercise_public_boundaries() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn c30_all_m012_tests_compile_and_run() {
-    // C-30: This test itself is evidence that tests compile and run.
-    // The property is therefore *structural*: it is proven by the other
-    // Tests in this suite existing and running. The body used to be
-    // a comment, which made the test a pass it had not earned.
+    // C-30: The model-facing Tool Program parameter schema is an object.
     let tool = ToolProgramTool::new();
     assert!(
         tool.parameters().is_object(),

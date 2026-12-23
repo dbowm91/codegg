@@ -558,8 +558,6 @@ mod tests {
         assert_eq!(d.selected_option, 0);
     }
 
-    /// Regression: the confirm branch used to read `pending_persistent` after
-    /// clearing it, silently degrading an "always" answer to "allow once".
     #[test]
     fn always_allow_survives_confirmation_and_always_deny_is_reachable() {
         let mut d = dialog();
@@ -584,11 +582,7 @@ mod tests {
 
     #[test]
     fn esc_denies_when_no_confirmation_is_armed() {
-        // Regression: Esc used to emit `CloseDialog`, which only tore down
-        // the UI. The daemon-side waiter stayed parked on an unbounded human
-        // wait with no dialog left to answer it, so the turn hung until it
-        // was cancelled. Esc is advertised as "cancel", so it must answer the
-        // request — identically to the `n` direct key.
+        // Esc submits DenyOnce so dismissal cannot strand the daemon's permission waiter.
         let mut d = dialog();
         assert_eq!(
             d.handle_key(key(KeyCode::Esc)),

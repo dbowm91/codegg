@@ -13,8 +13,7 @@
 //!   recovery path;
 //! * an ordinary checkout is unaffected — the refusal is about the
 //!   *checkout*, not about processes in general;
-//! * two separate worktrees run shells concurrently under the previously
-//!   permitted profile;
+//! * two separate worktrees run shells concurrently under the permitted profile;
 //! * a live persistent process blocks a shared reservation until it is
 //!   drained;
 //! * the refusal is recorded durably, attributed and redacted.

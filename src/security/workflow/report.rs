@@ -18,12 +18,7 @@ use super::types::*;
 // Per-file patch DTO
 // ---------------------------------------------------------------------------
 
-/// Per-file diff patch returned from the discovery phase.
-///
-/// Carries the file path, the raw patch string (as returned by
-/// `egggit::file_diff`), and the parsed hunks for that file.
-/// Used to feed real patch data into the hunk source context policy
-/// evaluation instead of synthetic hunk-header-only patches.
+/// Per-file diff data from discovery: path, raw patch text, and parsed hunks.
 #[derive(Debug, Clone)]
 pub struct ChangedFileDiff {
     pub file_path: PathBuf,
@@ -58,10 +53,7 @@ impl Default for SecurityReviewRunId {
 // Report assembly
 // ---------------------------------------------------------------------------
 
-/// Assemble a [`SecurityReviewReport`] from targets, prompts, and notes.
-///
-/// Always includes the note that risk markers are review prompts, not
-/// confirmed findings.  `findings` is always empty in this vertical slice.
+/// Assemble a report from targets, prompts, and notes; risk markers remain prompts, not findings.
 pub fn assemble_security_review_report(
     targets: Vec<SecurityReviewTarget>,
     prompts: Vec<SecurityReviewPrompt>,
@@ -81,11 +73,7 @@ pub fn assemble_security_review_report(
 // Minimal invocation surface
 // ---------------------------------------------------------------------------
 
-/// Plan a security review from a unified diff string.
-///
-/// Creates targets and request payloads but does **not** execute LSP.
-/// Returns a [`SecurityReviewReport`] with targets, review prompts, and
-/// empty findings.
+/// Plan a review from a unified diff without executing LSP.
 pub fn plan_security_review_from_diff(diff: &str, _repo_root: &Path) -> SecurityReviewReport {
     let hunks = parse_changed_hunks(diff);
     let targets = build_security_review_targets(&hunks, |_| None);
@@ -118,20 +106,8 @@ pub fn plan_security_review_from_diff(diff: &str, _repo_root: &Path) -> Security
 // Target discovery from diff (async, egggit-backed)
 // ---------------------------------------------------------------------------
 
-/// Why a security-review diff read could not be produced.
-///
-/// The security review is a **generation-bound** consumer: the diff it
-/// reviews must describe one object generation, so both of its diff reads
-/// are admitted through [`crate::git_consistency::admit_generation_bound`]
-/// before their content is used.
-///
-/// The refusal is typed rather than a bare string, because the two failure
-/// modes are not the same fact: a consistency refusal says the read was
-/// *not admissible* (it was live and the caller held no live-read
-/// capability, or it observed no object generation at all), while a read
-/// error says the Git command itself did not produce a result. A caller
-/// cannot mistake one for the other, and neither of them produces a report
-/// built from an unfenced read.
+/// Typed failures for generation-bound Git reads; consistency refusals remain distinct from Git errors.
+/// No report is built from content that failed the consistency fence.
 #[derive(Debug, thiserror::Error)]
 pub enum SecurityReviewReadError {
     /// The read was refused by the generation-bound consistency fence.
@@ -143,12 +119,7 @@ pub enum SecurityReviewReadError {
 }
 
 impl From<GitServiceError> for SecurityReviewReadError {
-    /// Keep a consistency refusal typed all the way to the caller.
-    ///
-    /// The fence reports refusals as [`GitServiceError::Consistency`], so
-    /// this mapping must not flatten that variant into a string: the
-    /// refusal's stable machine name is what tells a caller *why* the read
-    /// was inadmissible.
+    /// Preserve typed consistency refusals and their stable machine names.
     fn from(error: GitServiceError) -> Self {
         match error {
             GitServiceError::Consistency(refusal) => Self::Consistency(refusal),
@@ -158,24 +129,13 @@ impl From<GitServiceError> for SecurityReviewReadError {
 }
 
 impl From<SecurityReviewReadError> for String {
-    /// Flatten the typed refusal for the surfaces that report an error as
-    /// text.
-    ///
-    /// The typed shape is kept at the security-review boundary; the
-    /// surfaces above it (`prepare_security_review`, the command handlers)
-    /// report a message, and the refusal's message names the consistency
-    /// class it was refused for.
+    /// Flatten typed refusals only for text-reporting surfaces.
     fn from(error: SecurityReviewReadError) -> Self {
         error.to_string()
     }
 }
 
-/// Admit a diff read fact for the security review, and take its content.
-///
-/// The security review is a generation-bound consumer, so every diff read
-/// goes through this one door: the fact is admitted with the crate's fence,
-/// and only an admitted fact yields content. A refusal is typed and
-/// propagates — there is no path from a refused read to a report.
+/// Return diff content only after generation-bound admission.
 fn admit_diff_read<T>(fact: GitReadFact<T>) -> Result<T, SecurityReviewReadError> {
     let admitted = crate::git_consistency::admit_generation_bound(
         fact,
@@ -184,18 +144,8 @@ fn admit_diff_read<T>(fact: GitReadFact<T>) -> Result<T, SecurityReviewReadError
     Ok(admitted.into_value())
 }
 
-/// Discover security review targets from a git diff.
-///
-/// Uses `egggit::diff_summary` and `egggit::file_diff` to get changed
-/// files, parse hunks, and create targets with the appropriate preset.
-///
-/// Both reads are **generation-bound**: they are admitted through
-/// [`crate::git_consistency::admit_generation_bound`] before their content
-/// is used, so a read whose consistency class is inadmissible produces a
-/// typed [`SecurityReviewReadError::Consistency`] instead of a diff that
-/// quietly dropped its class.
-///
-/// This is a read-only operation — it does not mutate the worktree.
+/// Discover targets through generation-bound diff reads; inadmissible content is refused.
+/// Read-only; does not mutate the worktree.
 pub async fn discover_targets_from_diff(
     root: &Path,
     base: Option<&str>,
@@ -379,17 +329,8 @@ pub struct HunkSourceContextFileResult {
     failed: bool,
 }
 
-/// Aggregate execution stats for `collect_hunk_source_context_all_files`.
-///
-/// Field semantics:
-/// - `files_considered`: number of files whose hunk-context policy was evaluated
-///   (i.e. files within the file cap, before any request-cap break).
-/// - `files_policy_skipped`: subset of `files_considered` where policy returned Skip.
-/// - `requests_attempted`: actual executor calls made.
-/// - `requests_succeeded` / `requests_failed` / `requests_timed_out`: outcome
-///   categories that sum to `requests_attempted`.
-/// - `evidence_items_emitted`: final aggregate evidence vector length across all
-///   files (assigned post-loop, not incrementally accumulated).
+/// Counts considered/skipped files and attempted/succeeded/failed/timed-out requests.
+/// Evidence count is the final merged vector length.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HunkSourceContextExecutionStats {
     pub files_considered: usize,
@@ -431,11 +372,7 @@ pub struct SecurityReviewWorkflowOptions {
     pub max_findings: usize,
     /// Maximum prompts to include (default: 100).
     pub max_prompts: usize,
-    /// Enable optional `hunkSourceContext` evidence collection (default: false).
-    /// When true, the workflow collects hunk navigation evidence (enclosing
-    /// symbols, diagnostics, definitions, references) for each changed file
-    /// that has hunks and injects it into the evidence-based synthesis.
-    /// Fail-open: errors are noted and do not block the workflow.
+    /// Optional fail-open hunk navigation evidence collection; disabled by default.
     pub enable_hunk_source_context: bool,
     /// Maximum files eligible for hunk source context collection (default: 8).
     pub max_hunk_context_files: usize,
@@ -475,25 +412,8 @@ impl Default for SecurityReviewWorkflowOptions {
     }
 }
 
-/// Run the security review workflow against changed files.
-///
-/// This is the main orchestration entry point.  It runs the existing
-/// security review phases in order and returns a stable report object.
-///
-/// Pipeline:
-/// 1. `discover_targets_from_diff(root, base)`
-/// 2. Build changed-hunk planning prompts from targets
-/// 3. Run filename preflight checks (if enabled)
-/// 4. Run hunk-local content preflight checks (if enabled)
-/// 5. Collect hunk source context evidence (if enabled, fail-open)
-/// 6. Call `synthesize_evidence_based_findings`
-/// 7. Assemble `SecurityReviewOutput`
-///
-/// This function does NOT execute `securityContext` LSP requests.
-/// It only uses the deterministic planning and preflight phases.
-/// Hunk source context evidence is collected with deterministic routing,
-/// ordering, and bounded invocation; best-effort, server-dependent LSP
-/// evidence; fail-open execution when `enable_hunk_source_context` is true.
+/// Run the deterministic review pipeline and return a stable report.
+/// Optional hunk source-context evidence is bounded and fail-open; this does not execute securityContext LSP requests.
 pub async fn run_security_review_workflow(
     root: &Path,
     base: Option<&str>,
@@ -506,13 +426,11 @@ pub async fn run_security_review_workflow(
     ),
     SecurityReviewReadError,
 > {
-    // Phase 1: Discover targets from diff
     let (targets, parsed_hunks, real_patches) = discover_targets_from_diff(root, base).await?;
 
     // Build hunk refs for TUI display
     let hunk_refs = build_hunk_refs_from_changed_hunks(&parsed_hunks);
 
-    // Phase 2: Build planning prompts from targets
     let planning_prompts: Vec<SecurityReviewPrompt> = targets
         .iter()
         .map(|target| {
@@ -538,14 +456,12 @@ pub async fn run_security_review_workflow(
         })
         .collect();
 
-    // Phase 3: Filename preflight checks
     let filename_preflight = if options.run_filename_preflight {
         run_preflight_checks(&targets)
     } else {
         Vec::new()
     };
 
-    // Phase 4: Content preflight checks
     // Use root.join(p) so content reads work regardless of process cwd.
     let content_preflight = if options.run_content_preflight {
         if options.hunk_local_content_preflight {
@@ -562,7 +478,6 @@ pub async fn run_security_review_workflow(
     let mut all_preflight = filename_preflight;
     all_preflight.extend(content_preflight);
 
-    // Phase 5: Hunk source context evidence (optional, fail-open)
     let mut notes = Vec::new();
     let mut hunk_stats: Option<HunkSourceContextExecutionStats> = None;
     let hunk_context_evidence = if options.enable_hunk_source_context {
@@ -593,7 +508,6 @@ pub async fn run_security_review_workflow(
         Vec::new()
     };
 
-    // Phase 6: Evidence-based finding synthesis
     let (findings, remaining_prompts) = if hunk_context_evidence.is_empty() {
         synthesize_evidence_based_findings(&targets, &planning_prompts, &all_preflight)
     } else {
@@ -605,7 +519,6 @@ pub async fn run_security_review_workflow(
         )
     };
 
-    // Phase 7: Assemble output
     if !options.include_findings {
         notes.push("findings disabled by workflow options".to_string());
     }
@@ -654,16 +567,8 @@ pub async fn run_security_review_workflow(
 // Enriched security review workflow (with optional LSP enrichment)
 // ---------------------------------------------------------------------------
 
-/// Run the security review workflow with optional LSP `securityContext`
-/// enrichment.
-///
-/// Executes the deterministic stage-1 review first. If
-/// `enable_lsp_enrichment` is true and an executor is provided, runs
-/// bounded LSP requests for escalated targets and reruns finding
-/// synthesis with enriched evidence.
-///
-/// If LSP is unavailable, unsupported, slow, or truncated, stage-1
-/// output is returned with clear notes.
+/// Run stage 1 first, then optionally enrich escalated targets with bounded LSP requests.
+/// Return stage-1 output with notes if enrichment is unavailable or incomplete.
 pub async fn run_security_review_workflow_with_lsp_enrichment<
     E: SecurityContextExecutor + ?Sized,
 >(
@@ -914,16 +819,7 @@ pub async fn run_security_review_command(
     run_security_review_command_with_executor(root, args, None).await
 }
 
-/// Run the security review command with an optional LSP executor.
-///
-/// Builds [`SecurityReviewWorkflowOptions`] from the args, runs the
-/// orchestrator, and renders the output as either JSON or human-readable text.
-///
-/// When `executor` is `Some` and `args.enrich` is true, the enriched
-/// workflow is used with the provided executor.  When `executor` is
-/// `None` and `args.enrich` is true, enrichment is skipped (stage-1
-/// only) and a note is appended indicating that no executor is
-/// available in this runtime.
+/// Run and render the review; requested enrichment without an executor falls back to stage 1 with a note.
 pub async fn run_security_review_command_with_executor(
     root: &Path,
     args: &SecurityReviewCommandArgs,
@@ -936,12 +832,7 @@ pub async fn run_security_review_command_with_executor(
     run_security_review_command_with_executors(root, args, executors).await
 }
 
-/// Run the security review command with a bundled pair of executors.
-///
-/// This is the primary entry point for programmatic callers that have
-/// both a `SecurityContextExecutor` and a `HunkSourceContextExecutor`.
-/// Builds [`SecurityReviewWorkflowOptions`] from the args, runs the
-/// orchestrator, and renders the output as either JSON or human-readable text.
+/// Run and render the review using both provided executors.
 pub async fn run_security_review_command_with_executors(
     root: &Path,
     args: &SecurityReviewCommandArgs,
@@ -962,12 +853,7 @@ pub async fn run_security_review_command_with_executors(
     }
 }
 
-/// Build the structured [`SecurityReviewOutput`] (no rendering) and
-/// optionally a human-readable rendering for the same args.
-///
-/// When `render_human` is true, returns both the structured output and
-/// the human-readable rendering. When false, returns the structured
-/// output and an empty string for the rendering.
+/// Return structured output and optionally its human-readable rendering.
 async fn run_security_review_command_inner(
     root: &Path,
     args: &SecurityReviewCommandArgs,
@@ -1070,26 +956,8 @@ async fn run_security_review_command_inner(
     Ok((output, report, hunk_stats))
 }
 
-/// Run the security review command from a background task context.
-///
-/// This is the same as [`run_security_review_command_with_executor`] but
-/// takes owned `root` and `args` and an already-cloned `Arc<LspTool>` so
-/// the caller can spawn the future without borrowing App state. The
-/// executor is constructed inside the function (not borrowed from the
-/// caller) so no `&self` borrow crosses an await boundary.
-///
-/// In local TUI mode the caller passes `Some(Arc::clone(&app.lsp_tool))`
-/// so the real `LspSecurityContextExecutor` is used. In socket/remote
-/// mode the caller passes `None` and the deterministic stage-1
-/// fallback runs with a `note_lsp_enrichment_unavailable` note.
-///
-/// Returns a structured [`SecurityReviewReceipt`] carrying both the
-/// rendered text (for the message timeline) and the structured output
-/// (for the result panel), including full hunk context stats:
-/// `hunk_context_requested`, `hunk_context_available`,
-/// `hunk_context_executed`, `hunk_context_succeeded`,
-/// `hunk_context_requests_attempted`, and
-/// `hunk_context_requests_succeeded`.
+/// Spawn-safe review entry point with owned arguments and an optional LSP tool.
+/// `None` uses the stage-1 fallback; the receipt includes text, structured output, and hunk-context stats.
 pub async fn run_security_review_background(
     root: PathBuf,
     args: SecurityReviewCommandArgs,
@@ -1193,16 +1061,7 @@ use crate::lsp::hunk_nav_prompt::format_hunk_source_context_summary;
 use egglsp::hunk_context::HunkSourceNavigationRequest;
 use egglsp::hunk_context::HunkSourceNavigationResponse;
 
-/// Convert a [`HunkSourceNavigationResponse`] into structured security
-/// evidence items that feed into the evidence-based synthesis.
-///
-/// Each hunk produces:
-/// - Enclosing symbol as `HunkNavigation` evidence
-/// - Diagnostics as `Diagnostic` evidence
-/// - Definitions as `HunkNavigation` evidence
-///
-/// Returns a flat list of evidence items. The evidence is file-scoped:
-/// each item carries the file_path from the response.
+/// Convert navigation results into file-scoped symbol, diagnostic, and definition evidence.
 pub fn evidence_from_hunk_source_context(
     response: &HunkSourceNavigationResponse,
 ) -> Vec<StructuredSecurityEvidence> {
@@ -1223,9 +1082,7 @@ pub fn evidence_from_hunk_source_context(
             });
         }
 
-        // Diagnostics in hunk.
-        // Note: FileDiagnostic.line is 0-indexed (LSP convention); convert
-        // to 1-indexed to match hunk/security-workflow line conventions.
+        // Convert 0-indexed LSP diagnostic lines to the workflow's 1-indexed convention.
         for diag in &ev.diagnostics {
             evidence.push(StructuredSecurityEvidence {
                 kind: SecurityEvidenceKind::Diagnostic,
@@ -1273,13 +1130,7 @@ pub fn evidence_from_hunk_source_context(
     evidence
 }
 
-/// Collect hunk source context evidence for a single file's changed hunks.
-///
-/// Uses the [`HunkSourceContextPolicy`] to decide whether to invoke
-/// hunkSourceContext. Returns a flat list of structured evidence items
-/// and a human-readable summary for inclusion in the output notes.
-///
-/// Fail-open: returns empty evidence on any error, appending a note.
+/// Collect one file's hunk context under policy; errors fail open and become notes.
 pub async fn collect_hunk_source_context_for_file<E: HunkSourceContextExecutor + ?Sized>(
     hunks: &[ChangedHunk],
     patch: &str,
@@ -1377,20 +1228,8 @@ pub async fn collect_hunk_source_context_for_file<E: HunkSourceContextExecutor +
     }
 }
 
-/// Collect hunk source context evidence for all files in a security review,
-/// using the provided hunk navigation collector.
-///
-/// This is the full integration path that actually calls `hunkSourceContext`
-/// via the collector. It processes each file's hunks independently and
-/// merges all evidence. Fail-open: errors per file are noted, not fatal.
-///
-/// The collection phase provides deterministic routing, ordering, and
-/// bounded invocation; best-effort, server-dependent LSP evidence;
-/// fail-open execution.
-///
-/// Returns a [`HunkSourceContextCollectionResult`] containing merged
-/// evidence, summaries per file, notes, and
-/// [`HunkSourceContextExecutionStats`] tracking request outcomes.
+/// Collect bounded, deterministic hunk-context evidence for all files.
+/// Per-file failures become notes; return merged evidence, summaries, and request stats.
 pub async fn collect_hunk_source_context_all_files<E: HunkSourceContextExecutor + ?Sized>(
     hunks: &[ChangedHunk],
     real_patches: &HashMap<PathBuf, String>,
@@ -1416,7 +1255,6 @@ pub async fn collect_hunk_source_context_all_files<E: HunkSourceContextExecutor 
             .push(hunk);
     }
 
-    // Phase 6: Sort for deterministic processing order.
     let mut grouped: Vec<(PathBuf, Vec<&ChangedHunk>)> = hunks_by_file.into_iter().collect();
     grouped.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -1424,7 +1262,6 @@ pub async fn collect_hunk_source_context_all_files<E: HunkSourceContextExecutor 
     let mut summaries = Vec::new();
     let mut notes = Vec::new();
     let mut stats = HunkSourceContextExecutionStats::default();
-    // Phase 2: Track actual executor request attempts, not loop index.
     let mut attempted_requests = 0usize;
 
     for (i, (file_path, file_hunks)) in grouped.iter().enumerate() {
@@ -1441,7 +1278,6 @@ pub async fn collect_hunk_source_context_all_files<E: HunkSourceContextExecutor 
         // meaningful within the file cap.
         stats.files_considered += 1;
 
-        // Phase 5: Use real patch for policy evaluation when available.
         let patch_for_policy = real_patches.get(file_path).cloned().unwrap_or_else(|| {
             // Fallback to synthetic patch from hunk headers.
             file_hunks
@@ -1515,8 +1351,7 @@ pub async fn collect_hunk_source_context_all_files<E: HunkSourceContextExecutor 
         }
     }
 
-    // Phase 1: Assign aggregate evidence count from the final vector length
-    // rather than incrementally accumulating, which overcounts across files.
+    // Assign the final merged evidence count.
     stats.evidence_items_emitted = all_evidence.len();
 
     HunkSourceContextCollectionResult {
@@ -1536,20 +1371,7 @@ mod tests {
     use crate::tool::lsp::LspTool;
     use std::sync::Arc;
 
-    /// A temporary Git repository owned by exactly one test.
-    ///
-    /// The security-review path performs a real `git diff HEAD`, so its root
-    /// has to be a working repository. Binding the process current directory
-    /// instead made every one of these tests depend on whatever repository
-    /// the test process happened to be started in — for a unit test, the host
-    /// checkout. That is the hidden shared state this fixture removes: two
-    /// tests running at once read the same repository, and the same test read
-    /// a different repository depending on where cargo was invoked.
-    ///
-    /// The repository is created, given one committed file, and then given
-    /// one uncommitted change, so `git diff HEAD` has something to report.
-    /// The `TempDir` is returned alongside the path so it stays alive for
-    /// the whole test and the repository is removed afterwards.
+    /// Per-test temporary repository, avoiding current-directory and parallel-test coupling.
     fn temp_git_repo() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::TempDir::new().expect("create temp repo dir");
         let root = dir.path().to_path_buf();
@@ -1581,14 +1403,8 @@ mod tests {
         (dir, root)
     }
 
-    /// An inadmissible diff read must produce a typed error, not content.
-    ///
-    /// The security review is a generation-bound consumer: its diff reads
-    /// are admitted through one door, and a read whose consistency class is
-    /// inadmissible is refused there. The refusal is typed — a caller can
-    /// tell "the read was live and no live-read capability was held" from
-    /// "the read observed no object generation" — and it is an error rather
-    /// than a report built from bytes whose class was never checked.
+    /// Inadmissible generation-bound reads produce typed errors, never report content.
+    /// Distinguishes missing live-read capability from missing object generation.
     #[test]
     fn inadmissible_diff_read_is_refused_with_a_typed_error() {
         let refused = admit_diff_read(GitReadFact::new(
@@ -1627,10 +1443,7 @@ mod tests {
         );
     }
 
-    /// An admissible read is consumed unchanged.
-    ///
-    /// The fence decides admissibility; it does not alter what it admits.
-    /// A captured generation carries the content through byte for byte.
+    /// Admissible read content passes through unchanged.
     #[test]
     fn admissible_diff_read_is_consumed_unchanged() {
         let payload = "one captured generation".to_string();
@@ -1726,8 +1539,7 @@ mod tests {
         // Should succeed with prompts_only + enrich
         assert!(result.is_ok());
         let _output = result.unwrap();
-        // Summary should not mention findings
-        // (it may or may not produce targets depending on git state)
+        // Summary is independent of findings.
     }
 
     #[tokio::test]
@@ -1781,9 +1593,7 @@ mod tests {
         };
         let (_repo, root) = temp_git_repo();
         let result = run_security_review_background(root, args, Some(tool)).await;
-        // The fixture is provided to the underlying workflow; the call
-        // must complete without erroring even if the executor is never
-        // actually invoked (e.g. when no targets meet escalation).
+        // The executor may be unused when no targets meet escalation.
         assert!(
             result.is_ok(),
             "background with executor should succeed: {:?}",
@@ -1869,9 +1679,7 @@ mod tests {
             ..Default::default()
         };
         let (_repo, root) = temp_git_repo();
-        // lsp_tool is None — the background runner should still succeed
-        // and should NOT add the unavailable-executor note because
-        // enrichment was not requested.
+        // Disabled enrichment adds no unavailable-executor note.
         let result = run_security_review_background(root, args, None).await;
         assert!(result.is_ok());
         let receipt = result.unwrap();
@@ -2409,7 +2217,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Phase 11: Typed executor wiring regression tests
+    // Typed executor wiring tests
     // -----------------------------------------------------------------------
 
     #[test]
@@ -2487,10 +2295,6 @@ mod tests {
         use super::collect_hunk_source_context_all_files;
         use super::HunkSourceContextPolicy;
 
-        // Verify that collect_hunk_source_context_all_files accepts the
-        // real_patches HashMap and processes in sorted order. This is a
-        // compile-time/API check — we verify the function signature and
-        // that it handles empty input gracefully.
         let patches: HashMap<PathBuf, String> = HashMap::new();
         let hunks: Vec<ChangedHunk> = vec![];
         let policy = HunkSourceContextPolicy::default();
@@ -2603,8 +2407,6 @@ mod tests {
     async fn hunk_executor_receives_request_with_hunks_field() {
         use super::HunkSourceContextExecutor;
 
-        // Verify that when we build a request with pre-populated hunks
-        // and pass it through the executor trait, the hunks are preserved.
         let request = HunkSourceNavigationRequest {
             file_path: "src/main.rs".to_string(),
             hunks: vec![HunkDescriptor {
@@ -2638,9 +2440,7 @@ mod tests {
 
         let executor = FixtureHunkSourceContextExecutor::new();
 
-        // The executor receives the typed request — verify hunks survive
-        // the trait boundary by matching on file_path and checking the
-        // executor would see them (the fixture errors on unknown paths).
+        // The fixture rejects unknown paths and confirms typed hunk forwarding.
         let result = executor.execute_hunk_source_context(request.clone()).await;
         assert!(
             result.is_err(),
@@ -2688,7 +2488,6 @@ mod tests {
             make_test_hunk("src/a_first.rs", 10, 5),
             make_test_hunk("src/m_middle.rs", 20, 2),
         ];
-        // Reverse to ensure sort is deterministic regardless of input order
         hunks.reverse();
 
         let mut patches: HashMap<PathBuf, String> = HashMap::new();
@@ -3448,15 +3247,13 @@ mod tests {
 
     #[tokio::test]
     async fn hunk_source_context_real_patches_used_for_policy_not_synthetic_headers() {
-        // `src/large.rs` is skipped using its oversized real patch; `src/small.rs`
-        // is processed from synthetic headers because it has no real patch.
+        // Oversized real patches are skipped; files without one use synthetic headers.
 
         let hunks = vec![
             make_test_hunk("src/large.rs", 10, 5),
             make_test_hunk("src/small.rs", 20, 3),
         ];
 
-        // Large real patch that exceeds default max_patch_bytes (64KB)
         let large_patch_content = format!("@@ -10,5 +10,5 @@\n{}\n", "x".repeat(70 * 1024));
 
         let mut real_patches: HashMap<PathBuf, String> = HashMap::new();
@@ -3514,9 +3311,7 @@ mod tests {
             *seen_files
         );
 
-        // Verify the skip note mentions the size cap
-        // The note format is "hunkSourceContext skipped: patch size N bytes exceeds cap M bytes"
-        // (it does NOT include the file path in the skip message)
+        // The skip note reports the size cap, not the file path.
         let skip_notes: Vec<_> = result
             .notes
             .iter()
@@ -3530,8 +3325,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Phase 6: Focused regression tests for evidence counting, file counting,
-    // invariants, and the production adapter seam.
+    // Evidence/file counts, invariants, and production adapter tests.
     // -----------------------------------------------------------------------
 
     // -- Evidence counting --
@@ -3608,8 +3402,7 @@ mod tests {
             result.evidence.len(),
             "evidence_items_emitted must equal final evidence vector length"
         );
-        // With 3 files each producing evidence, the count should be exactly
-        // the sum of per-file evidence, not a cumulative overcount.
+        // Aggregate evidence count equals the sum of per-file evidence.
         assert!(
             result.stats.evidence_items_emitted <= 30,
             "evidence count should be bounded: got {}",
@@ -3619,7 +3412,6 @@ mod tests {
 
     #[tokio::test]
     async fn zero_evidence_reports_zero_items_emitted() {
-        // Policy skip produces zero evidence.
         let hunks = vec![make_test_hunk("src/image.png", 10, 3)];
         let mut patches: HashMap<PathBuf, String> = HashMap::new();
         patches.insert(
@@ -3750,11 +3542,7 @@ mod tests {
 
     #[tokio::test]
     async fn request_cap_boundary_has_documented_considered_count() {
-        // Option B: policy is evaluated before request cap check.
-        // With 3 eligible files, max_requests=1:
-        // - file 0: considered=1, policy Use, request cap not hit → execute (attempted_requests becomes 1)
-        // - file 1: considered=2, policy Use, request cap hit → break
-        // So files_considered = 2.
+        // Request cap follows policy evaluation: the capped second file is still considered.
         let hunks = vec![
             make_test_hunk("src/a.rs", 10, 3),
             make_test_hunk("src/b.rs", 20, 3),
@@ -3782,8 +3570,7 @@ mod tests {
         )
         .await;
 
-        // Under Option B: file 0 executes (attempted=1), file 1 is considered
-        // (policy evaluated, request cap hit → break). files_considered = 2.
+        // The request-capped file is counted after policy evaluation but not executed.
         assert_eq!(result.stats.files_considered, 2);
         assert_eq!(result.stats.requests_attempted, 1);
     }
@@ -3925,7 +3712,7 @@ mod tests {
         );
     }
 
-    /// Simple executor used by regression tests — always succeeds.
+    /// Test executor that always succeeds.
     struct SimpleExecutor;
 
     #[async_trait::async_trait]

@@ -153,9 +153,7 @@ impl PluginDialog {
             }
             SectionFrame::Hosted => {
                 frame.render_widget(content_para, content_area);
-                // The indicator outlives the footer it used to be half-buried
-                // in, because it is content rather than a verb — and it is
-                // the only end-of-content signal on screen.
+                // The scroll indicator is content and the only end-of-content signal.
                 if let (Some(status_area), false) = (status_area, scroll_indicator.is_empty()) {
                     let indicator = Paragraph::new(Line::from(Span::styled(
                         scroll_indicator,

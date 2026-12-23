@@ -988,10 +988,8 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             category: CommandCategory::System,
             domain: CommandDomain::System,
             kind: CommandKind::FrontendEffect,
-            // The descriptor is no longer wholly frontend-effect: its
-            // `refresh` form is a daemon effect, so the command names the
-            // capability that form requires. The bare form still carries
-            // none of its own.
+            // The `refresh` form is a daemon effect and requires this
+            // capability; the bare form requires none.
             capability: Some(CommandCapability::CommandExecute),
             forms: &[
                 CommandForm {

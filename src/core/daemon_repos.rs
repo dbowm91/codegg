@@ -1,6 +1,4 @@
-//! Daemon-owned repositories panel: projection, pin stack, repository removal,
-//! daemon-mediated local directory browsing and new-session option resolution
-//! (ADR-0103; implementation plan RP001).
+//! Daemon-owned repositories panel: snapshot projection, pin stack, removal, and local browsing.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -27,15 +25,10 @@ use sqlx::Row;
 
 use crate::remote::NodeClientError;
 
-/// Maximum entries returned by one directory listing.
 pub const MAX_REPOS_DIRECTORY_ENTRIES: usize = 500;
-/// Maximum accepted path length for directory requests.
 pub const MAX_REPOS_DIRECTORY_PATH_BYTES: usize = 4096;
-/// Maximum accepted single-component directory name length.
 pub const MAX_REPOS_DIRECTORY_NAME_BYTES: usize = 255;
-/// Per-request deadline for node directory browse/create RPCs.
 const REMOTE_DIRECTORY_TIMEOUT: Duration = Duration::from_secs(10);
-/// Maximum returned repositories / pinned rows in one snapshot.
 pub const MAX_REPOS_PANEL_SESSIONS: usize = 2000;
 
 fn repos_error(code: &str, message: impl Into<String>) -> CoreResponse {
@@ -45,15 +38,13 @@ fn repos_error(code: &str, message: impl Into<String>) -> CoreResponse {
     }
 }
 
-/// Where one active project's repository group lives in the snapshot.
 #[derive(Debug, Clone)]
 enum RepoGroupSlot {
     Local(usize),
     Remote { host_id: String, index: usize },
 }
 
-/// One session row assembled from the durable session table before activity is
-/// attached.
+/// One session row assembled from the durable session table.
 #[derive(Debug, Clone)]
 struct SessionRowData {
     session_id: String,
@@ -88,7 +79,6 @@ impl SessionRowData {
 }
 
 impl crate::core::daemon::CoreDaemon {
-    /// Route one repositories-panel request.
     pub(crate) async fn handle_repos_request(
         &self,
         request: CoreRequest,
@@ -154,8 +144,7 @@ impl crate::core::daemon::CoreDaemon {
                             codegg_core::protocol_conversions::project_catalog_record_to_dto(
                                 &result.project,
                             );
-                        // Hidden sessions must not keep running turns or parked
-                        // waiters after the repository leaves the panel.
+                        // Hidden sessions must not keep running turns or parked waiters.
                         for session_id in &result.archived_session_ids {
                             self.cancel_and_evict_session_runtime(session_id).await;
                         }
@@ -314,7 +303,6 @@ impl crate::core::daemon::CoreDaemon {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     async fn emit_repos_audit(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -351,7 +339,7 @@ impl crate::core::daemon::CoreDaemon {
         self.audit_emitter().emit(builder).await;
     }
 
-    /// Build one bounded repositories-panel snapshot (ADR-0103 D1/D2/D6).
+    /// Build one bounded repositories-panel snapshot (ADR-0103).
     pub(crate) async fn repos_panel_snapshot(&self) -> Result<ReposPanelSnapshotDto, String> {
         let generation = self
             .repos_panel_generation
@@ -364,16 +352,13 @@ impl crate::core::daemon::CoreDaemon {
             });
         };
 
-        // Active remote hosts first: remote projects are grouped under their
-        // host and hidden while that host is tombstoned, while local projects
-        // stay in the top-level repository list (RP003).
+        // Remote projects are grouped under their host and hidden while that host is tombstoned.
         let mut remote_hosts = self.remote_hosts.panel_groups().await.unwrap_or_default();
         let active_host_ids: HashSet<String> = remote_hosts
             .iter()
             .map(|host| host.host_id.clone())
             .collect();
 
-        // Active projects with their primary workspace binding.
         let project_rows = sqlx::query(
             r#"SELECT lp.id AS project_id, w.id AS workspace_id, w.canonical_root AS canonical_root,
                       w.target_kind AS target_kind, w.host_ref AS host_ref
@@ -443,7 +428,6 @@ impl crate::core::daemon::CoreDaemon {
             }
         }
 
-        // Visible sessions of active projects, newest-updated first.
         let session_rows = sqlx::query(
             r#"SELECT s.id AS session_id, b.project_id AS project_id, s.workspace_id AS workspace_id,
                       s.title AS title, s.directory AS directory, s.time_updated AS time_updated
@@ -474,8 +458,7 @@ impl crate::core::daemon::CoreDaemon {
             ordered_sessions.push(data);
         }
 
-        // Visible pins in stack order (archived/deleted sessions stay hidden
-        // but keep their relative order in the pin table).
+        // Visible pins in stack order; archived/deleted sessions stay hidden.
         let pin_rows = sqlx::query(
             r#"SELECT p.session_id AS session_id, p.pin_order AS pin_order
                FROM session_pin p
@@ -498,8 +481,7 @@ impl crate::core::daemon::CoreDaemon {
             let Some(data) = sessions_by_id.get(&session_id).cloned() else {
                 continue;
             };
-            // Pins of a remote project whose host is tombstoned stay hidden
-            // with its repository group; the pin row itself is preserved.
+            // Pins of a tombstoned remote host stay hidden; the row itself is preserved.
             if !group_slots.contains_key(&data.project_id) {
                 continue;
             }
@@ -525,8 +507,7 @@ impl crate::core::daemon::CoreDaemon {
             let Some(slot) = group_slots.get(&data.project_id).cloned() else {
                 continue;
             };
-            // A pinned session is rendered once in the Pinned section; it
-            // returns to its repository group when unpinned (ADR-0103 D2).
+            // A pinned session renders once in Pinned, and returns to its group when unpinned (ADR-0103).
             if pin_orders.contains_key(&data.session_id) {
                 continue;
             }
@@ -545,8 +526,6 @@ impl crate::core::daemon::CoreDaemon {
             }
         }
 
-        // Stable alphabetical repository order by label (case-insensitive),
-        // within the local list and within each remote host.
         let sort_groups = |groups: &mut Vec<RepoGroupDto>| {
             groups.sort_by(|a, b| {
                 a.label
@@ -573,8 +552,6 @@ impl crate::core::daemon::CoreDaemon {
         })
     }
 
-    /// Live activity DTO for one session, overlaying the current runtime's
-    /// running subagent count.
     pub(crate) fn session_activity_dto(&self, session_id: &str) -> SessionActivityDto {
         let active_subagents = self
             .sessions
@@ -683,7 +660,6 @@ impl crate::core::daemon::CoreDaemon {
         let root_path = PathBuf::from(&root);
         let repo_label = repo_label_for_root(&root);
 
-        // Git facts for the primary root: current branch and base branches.
         let mut current_branch: Option<String> = None;
         let mut branches: Vec<RepoBranchOptionDto> = Vec::new();
         let mut default_branch: Option<String> = None;
@@ -818,8 +794,7 @@ impl crate::core::daemon::CoreDaemon {
         })
     }
 
-    /// Start a session from the new-session box's resolved selection
-    /// (ADR-0103 D7). Returns the created session DTO for every worktree kind.
+    /// Start a session from the new-session box's resolved selection (ADR-0103).
     #[allow(clippy::too_many_arguments)]
     async fn repos_new_session_start(
         &self,
@@ -979,8 +954,7 @@ impl crate::core::daemon::CoreDaemon {
         }
     }
 
-    /// Convert a worktree launch to a session DTO and record the session
-    /// create post-mutation, matching the local path's audit shape.
+    /// Convert a worktree launch to a session DTO and record the create post-mutation.
     async fn finish_repos_launch(
         &self,
         pool: &sqlx::SqlitePool,
@@ -1007,8 +981,7 @@ impl crate::core::daemon::CoreDaemon {
         Ok(response)
     }
 
-    /// Load the launched session so every new-session start returns the same
-    /// `CoreResponse::Session` shape.
+    /// Load the launched session so every start returns `CoreResponse::Session`.
     async fn launch_response_to_session(
         &self,
         pool: &sqlx::SqlitePool,
@@ -1035,9 +1008,7 @@ impl crate::core::daemon::CoreDaemon {
         }
     }
 
-    /// Primary remote workspace binding for one project, if any. Returns the
-    /// workspace id and the host-canonicalized target root text stored on the
-    /// workspace row.
+    /// Primary remote workspace binding (workspace id and canonical target root), if any.
     pub(crate) async fn remote_root_binding(
         &self,
         pool: &sqlx::SqlitePool,
@@ -1284,8 +1255,7 @@ fn local_home_dir() -> Option<PathBuf> {
         })
 }
 
-/// Resolve a requested local picker path: absent and `~` map to the home
-/// directory, `~/x` expands under home, everything else must be absolute.
+/// Resolve a picker path: absent or `~` maps to home, `~/x` expands, else must be absolute.
 pub fn resolve_local_directory_input(
     path: Option<&str>,
     home: &Path,
@@ -1464,8 +1434,7 @@ async fn create_local_directory(
     })?
 }
 
-// Keep the unused import referenced in builds where archive cause is only used
-// through the catalog constant.
+// Keep the unused import referenced in builds where archive cause is only used via the catalog constant.
 const _: &str = ARCHIVE_CAUSE_USER;
 
 #[cfg(test)]

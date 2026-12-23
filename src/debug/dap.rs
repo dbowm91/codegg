@@ -14,10 +14,12 @@ const MAX_DAP_HEADER_BYTES: usize = 8192;
 const MAX_DAP_PENDING_REQUESTS: usize = 64;
 const DAP_EVENT_QUEUE_CAPACITY: usize = 16;
 
+type PendingRequests = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, DebugError>>>>>;
+
 pub(crate) struct DapClient {
     next_seq: AtomicI64,
     stdin: Mutex<tokio::process::ChildStdin>,
-    pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, DebugError>>>>>,
+    pending: PendingRequests,
 }
 
 impl DapClient {
@@ -96,7 +98,7 @@ impl DapClient {
 
 async fn read_loop(
     mut reader: BufReader<tokio::process::ChildStdout>,
-    pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, DebugError>>>>>,
+    pending: PendingRequests,
     events: mpsc::Sender<Value>,
 ) {
     loop {

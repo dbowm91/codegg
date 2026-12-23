@@ -1,6 +1,6 @@
 //! Authority grant and broker verification tests.
 //!
-//! Covers closure criteria related to F01 / A1-A5 and F02 / B1-B4:
+//! Verifies the authority-grant and broker checks listed below:
 //! - A1: Production grant is derived from the actual permission/path-policy decision.
 //! - A2: Bounded, non-secret identity fields are present in the grant.
 //! - A3: Persist before admission; the executor never fabricates a replacement.

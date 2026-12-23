@@ -1,16 +1,5 @@
 /// Protocol version for the remote TUI WebSocket interface.
-///
-/// Bumped to 2 in Phase 10: added `PluginUiEffect` variant for
-/// frontend-neutral plugin UI transport. Bumped to 3 in Phase 15:
-/// `PluginUiEffect` now carries a typed [`crate::ui::UiEffectEnvelope`] (typed source)
-/// and `RemotePanelView`/`RemoteStatusItemView` carry an optional body
-/// for durable reconnect fidelity. Bumped to 4 in Phase 5 of session
-/// projections: added the additive `ProjectionCapabilities`,
-/// `ProjectionSubscribe`, `ProjectionSnapshot`, `ProjectionReplay`,
-/// `ProjectionResync`, and `ProjectionAck` variants. Old clients
-/// safely ignore unknown `#[serde(tag = "type")]` variants, so this
-/// is informational. Version 5 adds connection-owned projection resume,
-/// lifecycle, artifact, and compatibility-diagnostic messages.
+/// Version 5 includes connection-owned projection resume, lifecycle, artifact, and compatibility-diagnostic messages.
 pub const REMOTE_TUI_PROTOCOL_VERSION: u32 = 5;
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
@@ -81,9 +70,7 @@ pub enum TuiMessage {
     },
     /// A plugin produced a UI effect. Consumed by the TUI to apply
     /// through the same `apply_plugin_ui_effect` path as local effects.
-    /// Phase 15: carries a typed [`crate::ui::UiEffectEnvelope`] so the
-    /// origin (Plugin/Core/Tui) is encoded on the wire and ownership
-    /// checks can be enforced uniformly across embedded and remote TUI.
+    /// Carries a typed [`crate::ui::UiEffectEnvelope`] so origin and ownership checks are consistent across embedded and remote TUI.
     #[serde(rename = "PluginUiEffect")]
     PluginUiEffect {
         envelope: crate::ui::UiEffectEnvelope,
@@ -104,7 +91,7 @@ pub enum TuiMessage {
         pending_permissions: Vec<String>,
         pending_questions: Vec<String>,
     },
-    // ── Session projection transport (Phase 5 / M4) ──
+    // ── Session projection transport ────────────────────────────────
     /// Client → server: announce projection capabilities and request
     /// projection-primary mode if compatible. Server replies with
     /// [`TuiMessage::ProjectionCapabilitiesAck`].
@@ -437,8 +424,7 @@ mod tests {
 
     #[test]
     fn remote_panel_view_legacy_without_body_still_deserializes() {
-        // Old snapshot JSON without source_plugin_id/body fields must
-        // still be accepted by Phase 15+ clients (forward compat).
+        // Accept older snapshot JSON without the optional fields.
         let json = r#"{
             "id": "legacy-panel",
             "title": "Legacy",

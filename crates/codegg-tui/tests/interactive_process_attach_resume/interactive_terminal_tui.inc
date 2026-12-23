@@ -631,8 +631,7 @@ fn terminal_tool_surface_is_truthful_after_disposition() {
 
 #[test]
 fn terminal_focus_gate_leaves_on_esc_and_forwards_a_literal_escape() {
-    // One key per meaning. The gate used to need a hidden latch to tell "the
-    // user wants out" from "the program wants an escape" apart.
+    // Esc leaves terminal focus, while a forwarded escape remains a program key.
     assert_eq!(
         classify_key(true, TerminalKey::Esc),
         TerminalKeyAction::EscapeFocus

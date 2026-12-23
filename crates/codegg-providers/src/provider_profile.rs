@@ -2,7 +2,7 @@
 //!
 //! EggPool's `eggpool-provider-profile` crate owns the secret-free, sans-I/O
 //! provider metadata contract and the single canonical bundled profile asset.
-//! CodeGG consumes it at the pinned EggPool closure revision as the shared
+//! CodeGG consumes it at the pinned EggPool revision as the shared
 //! metadata source for providers represented in both repositories, rather than
 //! keeping a second, contradictory copy of the same endpoint/path/auth facts.
 //!
@@ -324,8 +324,7 @@ pub fn is_wire_resolved(provider_id: &str, model: &str) -> bool {
 
 /// Every model id the shared profile resolves to an executable surface.
 ///
-/// Used to qualify discovered catalogs: a model outside this set is wire
-/// unresolved and must not be advertised as ordinarily selectable.
+/// Qualifies discovered catalogs so unresolved models are not ordinarily selectable.
 pub fn wire_resolved_models(provider_id: &str) -> BTreeSet<String> {
     let Ok((_, profile)) = profile(provider_id) else {
         return BTreeSet::new();

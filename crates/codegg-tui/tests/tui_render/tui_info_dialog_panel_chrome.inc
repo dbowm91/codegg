@@ -294,7 +294,7 @@ const WRAPPED: &str = "the quick brown fox jumps over the lazy dog and keeps on 
 
 #[test]
 fn a_hosted_info_dialog_can_scroll_to_the_last_wrapped_line() {
-    // The hazard this milestone exists to avoid: `Down`/`j` is deliberately
+    // The hazard: `Down`/`j` is deliberately
     // unbounded and `scroll_to_end()` stores a `usize::MAX` sentinel, both
     // relying on the render pass to clamp against the true wrapped-row
     // maximum. An inset that leaves the clamp computed from a different rect
@@ -378,20 +378,9 @@ fn a_hosted_info_dialog_reaches_the_same_end_position_as_a_modal_one() {
 
 #[test]
 fn modal_rendering_shows_the_logs_filter_row() {
-    // The regression net for the extraction that made the two paths share one
-    // routine. Modal `InfoDialog` is what `/cost` and thirteen siblings show on
-    // first open. Its frame is, for a 44×16 modal:
-    //
-    //   rows 0-2   title box    (border, ` Logs `, border)
-    //   rows 3-15  content box  (filter row + ten content rows + bottom hint edge)
-    //
-    // The verbs ride the content box's **bottom edge**: there is no third box
-    // around the footer row any more, so the last row of the dialog is the
-    // one that names the keys.
-    //
-    // Every one of those positions is asserted, because "the extraction did
-    // not move the modal layout" is exactly the claim that cannot be checked by
-    // reading the new code.
+    // The 44×16 modal uses rows 0-2 for the title box and rows 3-15 for the
+    // content box: filter row, ten content rows, and bottom hint edge. Verb
+    // labels share the content box's bottom edge; the assertions pin each row.
     let (w, h) = (44u16, 16u16);
     let mut d = dialog(InfoType::Logs, &["alpha", "beta", "gamma"]);
     let rows = modal_rows(&mut d, Rect::new(0, 0, w, h));
@@ -648,8 +637,7 @@ fn the_hint_does_not_describe_a_caller_supplied_modal_footer() {
     // `/project-init` sets `"a: publish   Esc: cancel"` and `/shell-show` sets
     // a six-verb footer through `set_custom_footer`. Those strings describe
     // the **modal** box, where `Esc` really does close. Reusing them for the
-    // hosted status line would re-advertise a dead `Esc` — the defect this
-    // milestone removes — so the hint is derived from `handle_key` instead.
+    // hosted status line would advertise a modal-only `Esc`, so its hint comes from `handle_key`.
     let mut d = dialog(InfoType::ProjectInit, &["candidate"]);
     d.set_custom_footer(HintLine::from_items(&[("a", "publish"), ("Esc", "cancel")]));
     let hint = d.keymap_hint().expect("ProjectInit needs a hint");
@@ -667,8 +655,7 @@ fn the_hint_does_not_describe_a_caller_supplied_modal_footer() {
 
 #[test]
 fn the_two_unreachable_info_types_are_still_unreachable() {
-    // The guards own these two. This milestone must not disturb either,
-    // and a test that only checked the reachable cases would not notice it.
+    // These guarded cases must remain unreachable; reachable-case tests cannot catch regressions here.
     let terminal = dialog(InfoType::TerminalShow, &["$ htop"]);
     assert_eq!(
         terminal.dialog_type(),

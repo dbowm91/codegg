@@ -136,7 +136,7 @@ impl Tool for EggsactTool {
             }
         }
         let mut result = self.runtime.call_json(self.eggsact_name, input.clone())?;
-        apply_deterministic_noise_filter(&mut result, &self.codegg_name, &input);
+        apply_deterministic_noise_filter(&mut result, self.codegg_name, &input);
         if self.codegg_name == "math_eval" {
             apply_math_division_by_zero_fix(
                 &mut result,
@@ -184,7 +184,7 @@ impl Tool for EggsactTool {
             }
         }
         let mut result = self.runtime.call_json(self.eggsact_name, input.clone())?;
-        apply_deterministic_noise_filter(&mut result, &self.codegg_name, &input);
+        apply_deterministic_noise_filter(&mut result, self.codegg_name, &input);
         if self.codegg_name == "math_eval" {
             apply_math_division_by_zero_fix(
                 &mut result,

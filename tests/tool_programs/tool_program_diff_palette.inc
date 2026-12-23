@@ -232,11 +232,7 @@ fn broker_catalog_exposes_diff_with_programmatic_contract() {
 
 // ── E. Candidate census: eligible vs deferred ─────────────────────────────
 //
-// Disposition for every other nearby read-looking tool. Only the five local
-// deterministic reads are admitted by THIS milestone; everything else
-// records why it is not promoted. `repo_search` was deferred here
-// as scope and is now covered by `tests/tool_programs/tool_program_search_palette.inc`
-// (external nondeterministic matrix with cache disabled).
+// Remaining read-looking tools are deferred; `repo_search` has a separate external-read matrix.
 
 #[test]
 fn candidate_census_only_deterministic_local_reads_are_eligible() {

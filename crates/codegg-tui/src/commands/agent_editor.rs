@@ -271,8 +271,8 @@ pub struct AgentRow {
     pub subagent: bool,
     /// The `default` roster axis, as a badge.
     pub default_axis: bool,
-    /// Absolute path of the effective file, used to copy it on a scope move and to
-    /// classify a disable override.
+    /// Absolute path of the effective file for scope-move copying and disable
+    /// override classification.
     pub source_path: Option<PathBuf>,
     /// Whether that file exists only to carry `disable = true`.
     pub override_only_disable: bool,
@@ -489,7 +489,7 @@ fn ask_scope(app: &mut App, question: AgentScopeQuestion) {
 /// The surface is put away **after** the open is issued: a box left mounted on
 /// the editor is what a reader sees as "the file did not open", and a focused
 /// panel keeps every key. Normal mode, the same landing `/files` uses — "the
-/// cursor is in the editor" means the surface no longer owns the keyboard.
+/// cursor is in the editor" means the editor owns the keyboard after handoff.
 fn hand_off_to_editor(app: &mut App) {
     if app.focus_manager.active_dialog_type() == DialogType::Agents {
         app.close_dialog();

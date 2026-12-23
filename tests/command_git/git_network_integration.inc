@@ -734,10 +734,9 @@ async fn clean_broad_ignored_request_is_rejected_by_policy() {
     );
 }
 
-// ── Corrective security closure: credential leak + env hardening ────
+// ── Credential redaction and environment hardening ──────────────────
 //
-// These tests pin the boundary added by the corrective security closure
-// plan for Phase F findings:
+// These tests pin the security boundary for these Git execution paths:
 //   1. remote_set_url credential leakage via un-redacted URL path
 //   2. raw/compat Git fallback missing hardened env policy
 

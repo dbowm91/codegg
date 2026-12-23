@@ -187,8 +187,8 @@ pub fn build_task_rows(
         }));
     }
 
-    // Only live subagents: a finished one is no longer something the session
-    // is waiting on, and the overlay is a status view, not a history log.
+    // Only live subagents appear because the overlay reports active waits,
+    // not completed runs.
     let live_subagents: Vec<&SubagentRow> =
         subagents.iter().filter(|row| row.is_running()).collect();
     if !live_subagents.is_empty() {
@@ -265,7 +265,7 @@ pub fn is_live_state(state: &str) -> bool {
     true
 }
 
-/// Job states that mean the job is no longer being waited on.
+/// Job states that end the wait.
 ///
 /// Checked before falling through to "assume live", so adding a new terminal
 /// state is a one-line change here rather than a behavioural edit to the
@@ -547,13 +547,8 @@ mod tests {
         assert_eq!(activatable_target(body), Some("child-1"));
     }
 
-    /// Both the overlay and the sessions dialog filter through
-    /// SubagentRow::is_running, which now reads the producer's whole live
-    /// vocabulary. A child that has been dispatched but not started is the
-    /// case that used to vanish exactly when the user opened Ctrl+T.
-    /// Ctrl+T must not deny work the Session panel is still showing just
-    /// because the projection stream has not spoken this frame. A missing
-    /// snapshot used to become an empty vector.
+    /// Keep adopted rows visible when no fresh snapshot is available; both
+    /// surfaces use the shared producer-state predicate.
     #[test]
     fn the_overlay_keeps_adopted_rows_when_no_snapshot_is_available() {
         use crate::app::App;

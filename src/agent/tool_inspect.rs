@@ -483,8 +483,8 @@ mod tests {
 
     #[test]
     fn test_is_test_command_rejects_prefix_collisions() {
-        // Regression guard: the legacy `cmd.starts_with(pattern)` detector
-        // accepted these. The strict argv-token allowlist must reject them
+        // A prefix-matching `cmd.starts_with(pattern)` detector
+        // would accept these; the strict argv-token allowlist rejects them
         // so they don't pollute test-run history.
         assert!(!is_test_command("pytestevil"));
         assert!(!is_test_command("cargo testify"));

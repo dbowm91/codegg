@@ -247,7 +247,7 @@ impl super::LspOperations {
         preview_workspace_edit("rename symbol", ws_edit, allowed_root)
     }
 
-    // ── Phase 4 Pass 6: typed rename surface ─────────────────────────
+    // ── Typed rename surface ─────────────────────────
 
     /// Read-only `textDocument/prepareRename` returning a typed
     /// [`PrepareRenameResult`]. Capability-gated: returns
@@ -368,15 +368,8 @@ impl super::LspOperations {
             .await
     }
 
-    /// [`rename_preview_typed`](Self::rename_preview_typed) against an
-    /// already-warm client key.
-    ///
-    /// Warm-only by construction, and this is the flow where it mattered
-    /// most: rename consults *two* capability decisions, syncs the document
-    /// from disk, and stamps the server generation, and every one of those
-    /// used to resolve its own client. Two gates answering about different
-    /// servers would let a preview describe edits from a client other than
-    /// the one the caller asked.
+    /// Run [`rename_preview_typed`](Self::rename_preview_typed) against an already-warm client key.
+    /// Capability checks, document sync, and generation stamping all use that same client.
     pub async fn rename_preview_for_warm_client(
         &self,
         key: &str,
@@ -957,7 +950,7 @@ mod tests {
         assert_eq!(evidence.len(), 2);
     }
 
-    // ── Pass 1: capability decision flow tests ─────────────────────
+    // ── Capability decision tests ─────────────────────
 
     /// Build a snapshot where the server advertises `renameProvider`
     /// but NOT `prepareProvider`. The `renameProvider` is set with
@@ -993,7 +986,7 @@ mod tests {
 
     #[test]
     fn rename_supported_prepare_unsupported_decision_is_distinct() {
-        // Pass 1 — when rename is supported but prepare-rename is
+        // when rename is supported but prepare-rename is
         // not, the typed surface must distinguish the two states
         // and call the rename request directly (with `old_name =
         // None`) instead of stopping with a "not renameable" error.
@@ -1010,7 +1003,7 @@ mod tests {
 
     #[test]
     fn rename_unsupported_decision_is_unsupported() {
-        // Pass 1 — when rename is not advertised, the decision
+        // when rename is not advertised, the decision
         // must be `Unsupported` so the typed surface rejects the
         // request before any protocol call.
         let snap = rename_unsupported_snapshot();
@@ -1025,7 +1018,7 @@ mod tests {
 
     #[test]
     fn rename_and_prepare_supported_both_supported() {
-        // Pass 1 — when both are advertised, both decisions are
+        // when both are advertised, both decisions are
         // `Supported` so the typed surface calls prepare-rename
         // first, then rename.
         let snap = rename_and_prepare_supported_snapshot();
@@ -1043,7 +1036,7 @@ mod tests {
 
     #[test]
     fn prepare_null_response_normalizes_to_not_renameable() {
-        // Pass 1 — when the server returns null from prepareRename
+        // when the server returns null from prepareRename
         // (i.e. the position cannot be renamed), the typed surface
         // must stop before issuing the rename request and return
         // an empty structured preview.
@@ -1054,7 +1047,7 @@ mod tests {
 
     #[test]
     fn prepare_default_behavior_is_renameable_with_no_placeholder() {
-        // Pass 1 — when the server returns `defaultBehavior: true`,
+        // when the server returns `defaultBehavior: true`,
         // the typed surface must continue to the rename step and
         // pass `old_name = None` (no placeholder available).
         let prepared: PrepareRenameResult =
@@ -1069,7 +1062,7 @@ mod tests {
 
     #[test]
     fn prepare_unavailable_is_not_renameable() {
-        // Pass 1 — when the server does not advertise prepare-rename,
+        // when the server does not advertise prepare-rename,
         // the typed surface must NOT collapse this into a
         // `NotRenameable` for the position; the rename pipeline
         // branches on this case and issues the rename request

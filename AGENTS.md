@@ -72,6 +72,7 @@ A skill must be loadable when needed and verifiable against source:
 | `context` | `architecture/context-ledger.md`, `compaction.md` | `session-storage` | `architecture/session.md`, `storage.md` |
 | `core` | `architecture/core.md` | `skills` | `architecture/skills.md` |
 | `documentation` | `architecture/overview.md`, `docs/` | `tool-program-harness` | `architecture/tool_programs.md` |
+| `code-comments` | `architecture/code_comments.md` | | |
 | `git` | `architecture/git.md` | `testing-ci` | `scripts/verify.sh`, `architecture/testing.md` |
 | `human-shell` | `architecture/human_shell.md` | `tool-execution` | `architecture/agent.md`, `jobs.md`, `scheduler.md` |
 | `jobs` | `architecture/jobs.md` | `security-hardening` | `architecture/security.md`, `permission.md`, `approval_reviewer.md` |
@@ -96,8 +97,7 @@ scripts/verify.sh scoped  # quick's guard tier + only the affected tests
 cargo fmt                 # rustfmt: max_width 100, 4-space; non-Rust files 2-space
 ```
 
-The guard list is not written out here: it lives in `scripts/verify.sh`
-(`run_guards()`), so it cannot drift from what runs. `ls scripts/check_*` names
+The guard list lives in `scripts/verify.sh` (`run_guards()`), so it cannot drift. `ls scripts/check_*` names
 the current set. Both verify modes cap build jobs (`CARGO_BUILD_JOBS=2`); broad
 test execution runs under nextest profile `ci` (one process per test — env
 mutation in tests is process-global — up to 4 concurrent). `dbg!`/`println!` are
@@ -215,7 +215,7 @@ undercounts `tests/` badly. Every guard that reads Rust source uses it.
 | `check_command_catalog_ownership.py`, `check_frontend_action_set.py` | The daemon owns one command catalog; the frontend's action set is declared and non-mutating. |
 | `check_toast_disposition.py`, `docs/toast-disposition.toml` | Every toast has a recorded disposition, and a stale entry fails too. |
 | `check_no_session_named_refusals.py`, `docs/refusal-disposition.toml` | Refusals name data, permission or transport; stale entries fail. |
-| `check_comment_budget.py` | Comment mass is a ratchet, references resolve, and no comment cites a milestone, closure or section symbol. |
+| `check_comment_budget.py` | Comment mass is a ratchet, references resolve, and comments cite no milestone, closure, section symbol or `plans/` path. |
 | `check_doc_budget.py` | `AGENTS.md` fits the runtime byte budget and its Skills index is complete. |
 | `audit_legibility.py` | The legibility baseline is reproducible and may only fall. |
 | `check_first_party_skills.py` | Skill frontmatter, names, links, index rows and citation roots. |
@@ -251,9 +251,9 @@ Rules that are easy to get wrong:
 
 ## Gotchas
 
-> Working set of traps: each bullet's rule lives in the `architecture/` doc
-> it names; load that skill rather than re-reading this file. Local harness
-> probes go in `agentfindings.md` (git-ignored): scope, repro, fix.
+> Each bullet's rule lives in the `architecture/` doc it names; load that
+> skill rather than re-reading this file. Local probes go in `agentfindings.md`
+> (git-ignored): scope, repro, fix.
 
 - **A relative tool path is relative to the session's `workspace_root`**, never the
   process cwd. Turns run in a daemon whose cwd is wherever it launched; resolving

@@ -525,8 +525,8 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
     };
     // Command ids are folded into families whose forms mix inspection and
     // mutation. Match each folded id on its **form** so a family cannot widen
-    // observer authority: only previously allowed forms remain allowed, and
-    // bare or undeclared forms stay blocked.
+    // observer authority: only explicitly allowed forms pass, and bare or
+    // undeclared forms stay blocked.
     //
     // `/lsp` folded seventeen ids; the allowlist follows the full declared
     // path so a read-only group sibling cannot widen observer authority.

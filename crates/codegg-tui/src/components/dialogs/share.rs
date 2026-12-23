@@ -136,24 +136,19 @@ impl ShareDialog {
         lines
     }
 
-    /// The verbs this box dispatches, painted on the box's bottom edge.
-    ///
-    /// `handle_key` answers both in either render path, so both paths paint
-    /// the same row — the frame owns it, and it is never a body line.
+    /// The box's bottom-edge hint row; both render paths paint it via the frame.
     fn hint(&self) -> HintLine {
         HintLine::from_items(&[("Esc", "close"), ("Enter", "copy")])
     }
 
-    /// The body rows this box asks for: the fixed block plus the QR block,
-    /// which is as tall as the URL's code (or the one-line notice when none
-    /// could be built).
+    /// Body height: fixed block plus QR block (or the one-line notice when no QR).
     fn body_rows(&self) -> u16 {
         let qr_rows = self.qr_code.as_ref().map_or(1, |qr| qr.lines().count());
         u16::try_from(9 + qr_rows).unwrap_or(u16::MAX)
     }
 
     fn paragraph(&self, theme: &Theme) -> Paragraph<'static> {
-        // The frame is drawn by `Section` in `render`; this is the body alone.
+        // The frame is drawn by `Section`; this is the body alone.
         Paragraph::new(self.build_lines(theme)).wrap(Wrap { trim: true })
     }
 }
@@ -207,8 +202,7 @@ impl Component for ShareDialog {
         self.paragraph(theme).render(inner, frame.buffer_mut());
     }
 
-    /// The body is the fixed block plus the URL's QR code, so the box states
-    /// its own height rather than taking the legacy 60x50 popup around it.
+    /// Body is fixed block plus QR code; the box states its own height.
     fn preferred_area(&self, available: Rect) -> Rect {
         crate::components::dialog_size::preferred_rows(
             available,

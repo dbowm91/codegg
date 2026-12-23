@@ -1,9 +1,4 @@
 //! Daemon-owned Git revert and diff operations.
-//!
-//! Revert validates paths against the durable checkout binding, executes typed
-//! `GitOperation::Checkout`, and uses the writer fence (plus a permit for shared
-//! checkouts). It records `git.write` authorization and the file mutation. Diff
-//! reads the daemon-bound checkout without mutation or a permit.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,30 +17,18 @@ use crate::tool::writer_fence::{
     WriterFenceRequest, WriterScopeRequest,
 };
 
-/// The daemon refuses the revert when the checkout cannot be resolved.
 const REFUSAL_REVERT_UNAVAILABLE: &str = "git_revert_unavailable";
-/// The daemon refuses the revert when the request names no path.
 const REFUSAL_REVERT_NO_PATH: &str = "git_revert_no_path";
-/// The daemon refuses the revert when a path leaves the checkout.
 const REFUSAL_REVERT_OUTSIDE_CHECKOUT: &str = "git_revert_outside_checkout";
-/// The daemon refuses the revert when the writer fence refuses it.
 const REFUSAL_REVERT_FENCED: &str = "git_revert_fenced";
-/// The daemon refuses the revert when git itself refuses the operation.
 const REFUSAL_REVERT_FAILED: &str = "git_revert_failed";
 
-/// The daemon refuses the diff when the checkout cannot be resolved.
 const REFUSAL_DIFF_UNAVAILABLE: &str = "git_diff_unavailable";
-/// The daemon refuses the diff when a path leaves the checkout.
 const REFUSAL_DIFF_OUTSIDE_CHECKOUT: &str = "git_diff_outside_checkout";
-/// The daemon refuses the diff when git itself refuses the read.
 const REFUSAL_DIFF_FAILED: &str = "git_diff_failed";
-/// The daemon refuses an invalid diff source (both staged and commit, or bad OID).
 const REFUSAL_DIFF_INVALID_SOURCE: &str = "git_diff_invalid_source";
 
 /// Serve the git family.
-///
-/// The read half is served by the read-only git fact layer; the write half
-/// is this module's own revert.
 pub(crate) async fn handle_git_family_request(
     daemon: &crate::core::daemon::CoreDaemon,
     request: CoreRequest,
@@ -75,17 +58,9 @@ pub(crate) async fn handle_git_family_request(
     }
 }
 
-/// The daemon's `/review-change patch` read.
-///
-/// The two branches stay mutually exclusive, exactly as the frontend's own
-/// read was. The `patch <path>` branch reads **one** file's bytes at `HEAD`
-/// and **one** file's bytes from the working tree; the bare `patch` form
-/// reads the **one** whole-tree diff and no file. Neither branch writes, so
-/// neither takes a writer permit nor a fence.
-///
-/// The bytes come from the **read-only** fact layer — the same
-/// `GitEnvPolicy` the frontend's own path used — so the daemon reads the
-/// same tree the same way. The typed mutating crate is not involved.
+/// `/review-change patch` read: read-only, no writer permit or fence.
+/// `patch <path>` reads one file at `HEAD` and in the working tree; bare
+/// `patch` reads the whole-tree diff through the read-only fact layer.
 async fn handle_git_diff(
     daemon: &crate::core::daemon::CoreDaemon,
     request: GitDiffRequestDto,
@@ -302,23 +277,12 @@ async fn read_git_blob(argv: &[String], git_root: &Path) -> Result<String, CoreR
     }
 }
 
-/// Aggregate bound: the most files one bare diff answer carries.
 const MAX_DIFF_FILES: usize = 200;
-/// Aggregate bound: the most patch bytes one file may carry.
 const MAX_DIFF_FILE_BYTES: usize = 256 * 1024;
-/// Aggregate bound: the most patch bytes the whole answer may carry.
 const MAX_DIFF_TOTAL_BYTES: usize = 1024 * 1024;
 
-/// Split one unified working-tree patch into per-file sections.
-///
-/// The bare `/`diff` branch already runs exactly one `git diff`; this is a
-/// parse of that one answer, not an N+1 read. A section starts at git's own
-/// `diff --git` header, so no path is guessed and a file the parser cannot
-/// name is still shown under its header text rather than dropped.
-///
-/// Bounds are explicit because the answer travels over the wire: file count,
-/// per-file bytes and total bytes, each reported through `truncated` so the
-/// reader is never shown a silently partial list.
+/// Split one `git diff` answer into per-file sections, bounded for the wire;
+/// truncation is reported through `truncated`, never silently partial.
 fn split_unified_diff(patch: &str) -> (Vec<GitDiffFileDto>, bool) {
     /// Cut at a UTF-8 boundary and report that the section was shortened.
     fn cut(text: &str, max: usize) -> (String, bool) {
@@ -332,11 +296,7 @@ fn split_unified_diff(patch: &str) -> (Vec<GitDiffFileDto>, bool) {
         (text[..end].to_string(), true)
     }
 
-    /// The repository-relative path of a `diff --git` header.
-    ///
-    /// The `b/` side is the path after the change, which is what a reader
-    /// navigates to. Both plain and quoted headers are accepted; a header the
-    /// parser cannot name keeps its own text.
+    /// The `b/` path of a `diff --git` header; an unnameable header keeps its text.
     fn header_path(line: &str) -> String {
         let tokens: Vec<&str> = line.split_whitespace().collect();
         if let Some(token) = tokens.iter().rev().find(|token| token.starts_with("b/")) {
@@ -395,10 +355,7 @@ fn split_unified_diff(patch: &str) -> (Vec<GitDiffFileDto>, bool) {
     (files, truncated)
 }
 
-/// The repository-relative form of a caller-supplied path.
-///
-/// The path is normalized against the checkout and refused when it would
-/// leave it, so the daemon never reads a tree it does not own.
+/// Normalize a caller path against the checkout; refuse anything that leaves it.
 fn repo_relative_path(path: &str) -> Result<String, String> {
     let candidate = Path::new(path);
     if candidate.is_absolute() {
@@ -420,10 +377,6 @@ fn repo_relative_path(path: &str) -> Result<String, String> {
 }
 
 /// Run one read-only git invocation under the read-only fact layer.
-///
-/// The read is a **read**: the policy is the same one the frontend's own
-/// read used, so the object-reading allowlist and `GIT_OPTIONAL_LOCKS=0`
-/// apply unchanged.
 async fn run_git_read(argv: &[String], git_root: &Path) -> Result<std::process::Output, String> {
     let argv = argv.to_vec();
     let git_root = git_root.to_path_buf();
@@ -438,7 +391,6 @@ async fn run_git_read(argv: &[String], git_root: &Path) -> Result<std::process::
     .map_err(|error| format!("the git read could not be run: {error}"))?
 }
 
-/// The daemon's `/revert`.
 async fn handle_git_revert(
     daemon: &crate::core::daemon::CoreDaemon,
     request: GitRevertRequestDto,
@@ -451,8 +403,7 @@ async fn handle_git_revert(
         ));
     }
 
-    // The checkout comes from the daemon's own durable binding. The caller
-    // names a project, never a directory.
+    // Checkout comes from the daemon's durable binding, not a caller-supplied directory.
     let root = match daemon
         .resolve_project_repository_root(&request.project_id)
         .await
@@ -470,8 +421,7 @@ async fn handle_git_revert(
         Err(message) => return Ok(revert_error(REFUSAL_REVERT_UNAVAILABLE, &message)),
     };
 
-    // Containment: every path is validated against the checkout before the
-    // fence is consulted, so an escaping path never reaches git at all.
+    // Validate every path against the checkout before consulting the fence.
     let mut repo_paths: Vec<RepoPath> = Vec::with_capacity(request.paths.len());
     for path in &request.paths {
         match RepoPath::new(&repo_root, path) {
@@ -490,10 +440,8 @@ async fn handle_git_revert(
         .map(|path| repo_root.as_path().join(path.as_str()))
         .collect();
 
-    // The fence's scope is the acting session's own run, resolved from
-    // durable state. A session with no run holds no managed checkout, so
-    // there is no fence to take — the same shape the model's typed git
-    // tool has when its execution carries no fence.
+    // The fence's scope is the acting session's own run from durable state. A
+    // session with no run holds no managed checkout and takes no fence.
     let permit = match acquire_revert_writer_permit(daemon, &request, &targets, authority).await {
         Ok(permit) => permit,
         Err(message) => return Ok(revert_error(REFUSAL_REVERT_FENCED, &message)),
@@ -1018,11 +966,7 @@ async fn handle_git_push(
     })
 }
 
-/// The repository root the checkout is written in.
-///
-/// The durable binding names the repository's own root; a binding that names
-/// a directory inside one is walked up to the repository, exactly as the
-/// frontend's own `git` invocation did.
+/// The repository root for a checkout; a binding inside one is walked up to its root.
 fn git_root(root: &Path) -> Result<RepoRoot, String> {
     if root.as_os_str().is_empty() {
         return Err("the project's checkout could not be resolved".to_string());
@@ -1034,10 +978,7 @@ fn git_root(root: &Path) -> Result<RepoRoot, String> {
     RepoRoot::new(repo_root).map_err(|error| format!("the checkout is unusable: {error}"))
 }
 
-/// Take the checkout's writer permit for the revert.
-///
-/// The permit is taken before the first effect and settled after it. A
-/// refusal is a refusal: the daemon does not write without the permit.
+/// Take the checkout's writer permit before the first effect and settle it after.
 async fn acquire_revert_writer_permit(
     daemon: &crate::core::daemon::CoreDaemon,
     request: &GitRevertRequestDto,
@@ -1080,8 +1021,7 @@ async fn acquire_revert_writer_permit(
         targets: targets.to_vec(),
         idempotency_key: crate::tool::writer_fence::writer_fence_key("git_revert", targets, None),
         granted_roots: Vec::new(),
-        // The actor is the transport-bound principal of the request that
-        // reached the daemon. It is never synthesized here.
+        // The actor is the transport-bound principal of the request; never synthesized here.
         principal: Some(authority.principal().clone()),
     };
     fence
@@ -1090,10 +1030,7 @@ async fn acquire_revert_writer_permit(
         .map_err(|error| format!("the checkout refused the write: {error}"))
 }
 
-/// The session's own run, when it has one.
-///
-/// The run is the authority for the checkout the session holds. A session
-/// with no run holds no managed checkout.
+/// The session's own run; a session with no run holds no managed checkout.
 async fn revert_run_id(
     daemon: &crate::core::daemon::CoreDaemon,
     session_id: &str,
@@ -1120,7 +1057,6 @@ async fn settle(permit: Option<WriterFencePermit>, outcome: WriterFenceOutcome) 
     }
 }
 
-/// A typed refusal, in the shape the frontend renders.
 fn revert_error(code: &str, message: &str) -> CoreResponse {
     CoreResponse::Error {
         code: code.to_string(),
@@ -1128,7 +1064,6 @@ fn revert_error(code: &str, message: &str) -> CoreResponse {
     }
 }
 
-/// A typed refusal for the diff read, in the shape the frontend renders.
 fn diff_error(code: &str, message: &str) -> CoreResponse {
     CoreResponse::Error {
         code: code.to_string(),
@@ -1157,7 +1092,6 @@ index 3333333..4444444 100644
 +new b
 ";
 
-    /// One git answer, two file sections, no second read.
     #[test]
     fn splits_one_patch_into_named_file_sections() {
         let (files, truncated) = split_unified_diff(TWO_FILES);
@@ -1170,7 +1104,6 @@ index 3333333..4444444 100644
         assert!(!files[0].binary);
     }
 
-    /// A binary section is announced, never decoded as text.
     #[test]
     fn marks_a_binary_section() {
         let patch = "\
@@ -1184,7 +1117,6 @@ Binary files a/img.png and b/img.png differ
         assert!(files[0].binary);
     }
 
-    /// An empty or preamble-only answer is not a file list.
     #[test]
     fn empty_patch_has_no_files() {
         let (files, truncated) = split_unified_diff("");

@@ -22,12 +22,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Classify one MCP `tools/call` response into a tool outcome.
-///
-/// The transport returning `Ok` only means the protocol reply arrived; the
-/// server's own `isError` says the *tool* failed. The text-only `call_tool`
-/// projection dropped that flag, so the batch recorded a failed call as a
-/// successful result and the model continued from a bare success.
+/// Classify one MCP `tools/call` response into a tool outcome: the transport's
+/// `Ok` only means the reply arrived; the server's `isError` says the tool failed.
 fn mcp_attachment_kind(media_type: &str) -> Option<crate::provider::MediaKind> {
     if media_type.starts_with("image/") {
         Some(crate::provider::MediaKind::Image)
@@ -125,14 +121,8 @@ pub(super) fn mcp_tool_outcome(
     }
 }
 
-/// Wait for each registered question's own answer.
-///
-/// One receiver per question, waited concurrently under the existing
-/// 300-second bound, so the wall clock stays bounded by the batch rather than
-/// by the number of questions. Cleanup is scoped to the owning session and the
-/// question's own id: the previous cleanup passed the *session id* to
-/// `unregister`, which removed nothing and left every question parked until the
-/// registry's opportunistic expiry.
+/// Wait for each registered question's own answer concurrently under one existing
+/// bound; cleanup is scoped to the owning session and the question's own id.
 pub(super) async fn resolve_pending_question_answers(
     session_id: &str,
     pending: Vec<(String, String, tokio::sync::oneshot::Receiver<String>)>,
@@ -187,35 +177,19 @@ struct CheckpointContext {
     batch_seq: i64,
 }
 
-/// Longest tool call the model may request for itself.
-///
-/// Matches the ceiling the config validator already enforces on
-/// `server.tool_timeout_seconds` (see `schema.rs`), so an operator-set
-/// default and a model-requested maximum express the same policy: a turn
-/// never occupies a slot for longer than an hour.
+/// Longest tool call the model may request; matches the config validator's ceiling
+/// so an operator default and a model maximum express the same policy.
 pub(super) const MAX_MODEL_TOOL_TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// Head start the batch wrapper gives a tool's own timeout.
-///
-/// The tool kills its child, drains the pipes, and returns the collected
-/// output; the wrapper must not expire first and throw that away. This
-/// window covers that teardown, and still bounds a tool that never
-/// finishes tearing down.
+/// Head start the batch wrapper gives a tool's own timeout so teardown completes;
+/// still bounds a tool that never finishes tearing down.
 pub(super) const TOOL_TIMEOUT_GRACE: Duration = Duration::from_secs(5);
 
-/// Batch-local queue wait is independently bounded from a tool's execution
-/// deadline. A long-running first call must not consume the next call's run
-/// budget while it is still waiting for a permit.
+/// Batch-local queue wait is bounded independently of a tool's execution deadline.
 const TOOL_BATCH_ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// P3: dynamic batch admission bound.
-///
-/// A fixed 30s admission timeout drops siblings behind a slow head. The
-/// bound scales with the batch: `ceil(batch_len / effective_parallelism)`
-/// waves of the slowest tool plus 5s slack, floored at 30s. The per-tool
-/// timeout comes from `resolve_tool_timeout` (model request clamped into
-/// `[1s, MAX]` over the per-tool default), so a batch of long builds
-/// waits long enough for its waves to start.
+/// Dynamic batch admission bound: `ceil(batch_len / effective_parallelism)` waves of
+/// the slowest tool plus 5s slack, floored at 30s.
 fn compute_batch_admission_timeout(
     batch_len: usize,
     effective_parallelism: usize,
@@ -308,44 +282,17 @@ async fn acquire_batch_permit(
     Ok(permit)
 }
 
-/// Deadline handed to the broker watchdog for a tool whose own deadline is
-/// `tool_timeout_ms`.
-///
-/// The broker re-arms a `tokio::time::timeout` from `BrokerContext::timeout_ms`
-/// around the tool invocation, so it must expire strictly after the tool's
-/// internal deadline or it preempts the tool before it can return the output
-/// it collected while being killed. Expressed in milliseconds because that is
-/// the unit `BrokerContext::timeout_ms` uses.
-///
-/// Must be strictly greater than `tool_timeout_ms`. The broker arms
-/// `tokio::time::timeout` around the whole invocation, so a watchdog sharing
-/// the tool's deadline always fires first (its clock starts microseconds
-/// earlier) and replaces the tool's detailed timeout error — which carries the
-/// partial output collected during teardown — with a bare generic one.
-///
-/// Returning `None` for a `None` input leaves the broker on its own configured
-/// `default_timeout_ms`, which is an independent value.
-/// Resolved timeout for one tool call plus how it was arrived at.
-///
-/// [`clamped`](Self::clamped) lets the timeout message tell the model its
-/// request was reduced rather than silently running for a different time
-/// than it asked for.
+/// Resolved timeout for one tool call plus how it was arrived at; `clamped` lets the
+/// timeout message tell the model its request was reduced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct EffectiveToolTimeout {
-    /// The duration both the batch wrapper and the tool will use.
     pub(super) effective: Duration,
-    /// What the model asked for, if it asked at all.
     pub(super) requested: Option<Duration>,
-    /// Whether `requested` was reduced to fit the ceiling.
     pub(super) clamped: bool,
 }
 
-/// Apply the model's request, if any, on top of the per-tool default.
-///
-/// A model may shorten a call or raise it up to
-/// [`MAX_MODEL_TOOL_TIMEOUT`]; it may not exceed the ceiling. A malformed
-/// or zero value falls back to the default rather than inventing a
-/// duration.
+/// Apply the model's request over the per-tool default, clamped into `[1s, MAX]`.
+/// Malformed or zero values fall back to the default.
 pub(super) fn resolve_tool_timeout(
     default: Duration,
     arguments: &serde_json::Value,
@@ -365,17 +312,8 @@ pub(super) fn resolve_tool_timeout(
     }
 }
 
-/// Read a model-supplied per-call timeout from tool-call arguments.
-///
-/// Two spellings are accepted because the codebase already uses both:
-/// `timeout` in seconds (bash, test, terminal, git, verify) and
-/// `timeout_ms` in milliseconds (tool_program). `timeout_ms` wins when both
-/// are present, matching the more precise unit.
-///
-/// A non-numeric, zero, or negative value yields `None` so the per-tool
-/// default applies; those tools already report a format error for a
-/// malformed value on their own path, and the wrapper must not silently
-/// invent a duration here.
+/// Read a model-supplied per-call timeout: `timeout` seconds or `timeout_ms` ms
+/// (`timeout_ms` wins). Non-numeric, zero, or negative yields `None`.
 fn requested_timeout(arguments: &serde_json::Value) -> Option<Duration> {
     if let Some(ms) = arguments
         .get("timeout_ms")
@@ -392,11 +330,7 @@ fn requested_timeout(arguments: &serde_json::Value) -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs))
 }
 
-/// Render the model-facing message for a tool call that hit its timeout.
-///
-/// Names the ceiling when the request was clamped, so a model that asked
-/// for more learns both what it got and what the maximum is instead of
-/// retrying the same over-large value.
+/// Render the model-facing timeout message; names the ceiling when the request was clamped.
 fn timeout_notice(tool: &str, timeout: Duration, resolved: EffectiveToolTimeout) -> String {
     let max = MAX_MODEL_TOOL_TIMEOUT.as_secs();
     let mut msg = format!("Tool '{tool}' was terminated after {timeout:?}.");
@@ -426,18 +360,9 @@ fn is_affirmatively_read_only_name(name: &str, input: &serde_json::Value) -> boo
     )
 }
 
-/// Whether this call is a bounded blocking wait that must never hold a batch
-/// execution permit.
-///
-/// `task` `wait`/`wait_group` and `job` `wait` long-poll up to their own
-/// `timeout_ms` while occupying the future that holds the permit. At
-/// `effective_parallelism == 1` that single held permit head-of-line-blocks
-/// every sibling behind the 30s admission deadline — the exact wedge in
-/// `agentfindings.md`, where one 60s `task wait` timed out seven
-/// siblings that never started executing. Kept narrow on purpose: only the
-/// two wait actions that block are matched, on the exact tool names the
-/// registry serves (`task`, `job`); every other action on those tools
-/// (`status`, `get`, `cancel`, `output`, …) still takes the normal permit.
+/// Whether this call is a bounded blocking wait that must never hold a batch execution
+/// permit: `task` `wait`/`wait_group` and `job` `wait` only, on those exact tool names.
+/// Other actions on those tools still take the normal permit.
 fn is_blocking_wait_call(tc: &ToolCall) -> bool {
     let action = tc.arguments.get("action").and_then(|value| value.as_str());
     matches!(
@@ -446,24 +371,15 @@ fn is_blocking_wait_call(tc: &ToolCall) -> bool {
     )
 }
 
-/// Model-facing rejection for a blocking wait that shared a batch with other
-/// work. Deterministic: names the tool and action, states how many siblings
-/// it was batched with, and tells the model the one recovery step —
-/// re-issue the wait on its own. Mirrors the admission-timeout message style
-/// (what happened, what did not happen, what to do next).
+/// Deterministic rejection for a blocking wait batched with other work; tells the model to re-issue solo.
 fn mixed_batch_wait_rejection(tool_name: &str, action: &str, work_count: usize) -> String {
     format!(
         "tool '{tool_name}' action '{action}' is a blocking wait and cannot share a batch with {work_count} other call(s): the wait was not started — re-issue it on its own after this batch completes. Blocking waits hold no batch execution slot but are still bounded by their own timeout_ms."
     )
 }
 
-/// Whether a `question` call is a dry-run echo.
-///
-/// A dry-run validates and returns the question shape without blocking on a
-/// human, so the permission layer must let it through to
-/// `QuestionTool::execute` without touching `QuestionRegistry`. The tool
-/// itself remains the echo authority; this predicate only decides the
-/// permission path.
+/// Whether a `question` call is a dry-run echo; permission lets it through to
+/// `QuestionTool::execute` without touching `QuestionRegistry`.
 pub(crate) fn is_question_dry_run(tc: &ToolCall) -> bool {
     tc.name.as_str() == "question"
         && tc
@@ -473,15 +389,8 @@ pub(crate) fn is_question_dry_run(tc: &ToolCall) -> bool {
             .unwrap_or(false)
 }
 
-/// Whether a wired command preflight should force a human decision.
-///
-/// Preflight is advisory and carries authority only when it returns an explicit
-/// escalation finding. Testing whether the preflight *ran*, or whether it
-/// merely produced a summary, escalated every `bash` call — the service is
-/// wired by default, so `command_preflight` is always `Some` — and because
-/// that arm is reached from `PermissionResult::Allow` as well as `Ask`, it
-/// also discarded a stored `AlwaysAllow` grant. An advisory with nothing to
-/// say must never outrank the operator.
+/// Whether a wired command preflight should force a human decision: only an explicit
+/// escalation finding does; an advisory with nothing to say must never outrank the operator.
 fn preflight_requires_escalation(
     command_preflight: Option<&crate::tool::authorization::CommandPreflightResult>,
 ) -> bool {
@@ -491,12 +400,8 @@ fn preflight_requires_escalation(
 fn preflight_policy_denies_execution(
     command_preflight: Option<&crate::tool::authorization::CommandPreflightResult>,
 ) -> bool {
-    // F4: the adapter's new vocabulary is `advisory-block` with
-    // `enforcement: advisory_only`. Those strings are advisory-only and
-    // never deny, as is `would_block`. Only a real `Block` (blocked==true
-    // with none of the advisory markers) denies. The real-Block arm stays
-    // reachable; advisory strings force non-blocking even if `blocked`
-    // were set.
+    // `advisory-block` (`enforcement: advisory_only`) and `would_block` are advisory-only
+    // and never deny; only a real `Block` (blocked==true with no advisory marker) denies.
     let Some(result) = command_preflight else {
         return false;
     };
@@ -535,22 +440,11 @@ impl<'a> ToolBatchExecutor<'a> {
 }
 
 impl AgentLoop {
-    /// The registry age bound armed alongside every approval router.
-    ///
-    /// Always `Some`. Returning `None` here disables age-based eviction
-    /// entirely, which is what left a waiter whose response was lost parked
-    /// forever on "waiting for command/tool output..." — `respond_scoped`
-    /// silently drops a response whose `session_id` does not match, and with
-    /// no eviction nothing else can wake that task.
-    ///
-    /// When the operator configured an approval timeout the guard sits one
-    /// grace period above it, so the router's own deadline fires first and the
-    /// waiter unregisters itself cleanly rather than being evicted mid-wait.
-    /// Otherwise the guard is long enough never to fire against a user who is
-    /// still deciding.
+    /// Registry age bound armed alongside every approval router; always `Some`, because
+    /// `None` disables eviction and strands a waiter whose response was lost. When an
+    /// approval timeout is configured the guard sits one grace period above it.
     fn orphan_guard_ttl(approval_timeout: Option<Duration>) -> Option<Duration> {
         const REGISTRY_GRACE: Duration = Duration::from_secs(60);
-        /// Ceiling when no approval timeout is configured.
         const ORPHAN_GUARD: Duration = Duration::from_secs(24 * 60 * 60);
 
         Some(
@@ -560,24 +454,9 @@ impl AgentLoop {
         )
     }
 
-    /// Build the router for one tool batch, carrying the operator's
-    /// human-wait bound.
-    ///
-    /// `permission.approval_timeout_secs` is absent by default, and an absent
-    /// value means *wait indefinitely* — the approval dialog stays up and the
-    /// turn stays parked until the user decides. That wait is intentional and
-    /// is NOT bounded here.
-    ///
-    /// The registry's leak guard is separate and is always armed. It is a
-    /// backstop for a waiter that can never be woken (a lost response whose
-    /// channel was dropped out from under it, a responder that returned
-    /// `false`, or a waiter dropped mid-await). Evicting an entry drops its
-    /// sender, which the awaiting task observes as `CHANNEL_CLOSED_DENY` — a
-    /// typed deny that reaches the model — rather than an unbounded park that
-    /// leaves the turn spinning on "waiting for command/tool output..." with
-    /// no error. When a timeout *is* configured the guard sits one grace period
-    /// above it, so the router's own deadline wins and the waiter unregisters
-    /// itself cleanly.
+    /// Build the router for one tool batch, carrying the operator's human-wait bound.
+    /// An absent `permission.approval_timeout_secs` means wait indefinitely (not bounded here).
+    /// The registry age guard is always armed: evicting drops the sender and yields a typed deny.
     fn new_approval_router(&self, snapshot: ExecutionPolicySnapshot) -> ApprovalRouter {
         let timeout = self
             .services
@@ -640,26 +519,10 @@ impl AgentLoop {
             .unwrap_or(default)
     }
 
-    /// The single effective timeout for one tool call, and whether the
-    /// model's request had to be clamped.
-    ///
-    /// The batch wrapper and the tool implementation must agree: two
-    /// independent sources of truth means the inner process runs for one
-    /// duration while the outer `tokio::time::timeout` kills the future at
-    /// another. This resolves one value and threads it through
-    /// [`ToolExecutionContext::timeout_ms`](crate::tool::backend::ToolExecutionContext::timeout_ms),
-    /// so both sides read the same number.
-    ///
-    /// Precedence:
-    /// 1. the model's own `timeout` / `timeout_ms` argument, clamped into
-    ///    `[1s, MAX_MODEL_TOOL_TIMEOUT]` — this is the escape hatch that lets
-    ///    an agent legitimately run a long build instead of watching the
-    ///    default kill it;
-    /// 2. otherwise the per-tool default from [`ToolTimeoutConfig`],
-    ///    overridable by `server.tool_timeout_seconds`.
-    ///
-    /// A model may shorten a call but never exceed the ceiling, so a
-    /// hallucinated or hostile value cannot pin a slot open indefinitely.
+    /// The single effective timeout for one tool call, and whether the model's request was clamped.
+    /// Both the batch wrapper and the tool read this value through `ToolExecutionContext`. Precedence:
+    /// the model's `timeout`/`timeout_ms` clamped into `[1s, MAX_MODEL_TOOL_TIMEOUT]`, else the per-tool
+    /// default from `ToolTimeoutConfig` (`server.tool_timeout_seconds`).
     pub(super) fn effective_tool_timeout(
         &self,
         tool_name: &str,
@@ -668,32 +531,14 @@ impl AgentLoop {
         resolve_tool_timeout(self.get_tool_timeout(tool_name), arguments)
     }
 
-    /// Restore the transport-bound principal for this
-    /// turn's writes.
-    ///
-    /// The daemon records the request's transport-bound principal as a
-    /// durable turn-scope origin attribution at the admission boundary
-    /// (`OriginAttribution::from_authority`, from the request's transport
-    /// authority and its authorization decision). Restoring that row here is
-    /// lossless restoration of already-admitted durable attribution — the
-    /// principal never comes from the model, from a tool argument, or from
-    /// anything the model can influence.
-    ///
-    /// `None` means this run has no attributed transport principal: an
-    /// in-process run, a delegated child whose dispatching turn was never
-    /// admitted through the daemon, or a turn with no recorded attribution.
-    /// The write then stays unattributed, which the shared-checkout fence
-    /// refuses on a daemon with a team policy.
-    ///
-    /// A delegated child is the one case that resolves an actor without a
-    /// turn of its own: it inherits the dispatching turn's attribution, which
-    /// the dispatch site carried in.
+    /// Restore the transport-bound principal for this turn's writes from durable turn-scope
+    /// origin attribution; the principal never comes from the model or tool arguments.
+    /// `None` means no attributed transport principal; a delegated child inherits the
+    /// dispatching turn's attribution carried in by the dispatch site.
     async fn resolve_transport_execution_audit(
         &self,
     ) -> Option<codegg_core::audit_instrumentation::TrustedExecutionAuditContext> {
-        // A delegated child has no turn of its own. The actor that admitted
-        // the dispatching turn is the actor its writes run on behalf of, and
-        // the dispatch site carried that already-admitted attribution in.
+        // A delegated child has no turn of its own; it inherits the dispatching turn's attribution.
         if self.turn_id.is_none() {
             if let Some(inherited) = self.inherited_execution_audit.as_ref() {
                 return Some(inherited.clone());
@@ -748,24 +593,17 @@ impl AgentLoop {
             .as_ref()
             .map(|policy| policy.authority_fingerprint());
         crate::tool::backend::ToolExecutionContext {
-            // The loop's checkout writer fence travels with every
-            // execution context, so a native writer can ask the daemon
-            // whether it may touch the checkout.
+            // The loop's checkout writer fence travels with every execution context.
             writer_fence: self.services.writer_fence.clone(),
-            // The loop's process admission policy, so every
-            // process-capable tool's own pre-spawn check sees the same
-            // authority the broker consults.
+            // The loop's process admission policy so pre-spawn checks match the broker.
             process_admission: self.services.process_admission.clone(),
             backend,
             session_id: Some(self.session_id.clone()),
-            // Several tools use cwd as their authorization ceiling, so keep
-            // this workspace-root value and configure defaults separately.
+            // Several tools use cwd as their authorization ceiling; configure defaults separately.
             cwd: self.workspace_root.clone(),
-            // Durable approval mode from the captured batch snapshot,
-            // never `None` on production construction paths.
+            // Durable approval mode from the captured batch snapshot.
             permission_mode: Some(snapshot.approval_mode().as_str().to_owned()),
-            // Parent sandbox ceiling for subagent construction.
-            // Approval mode never mutates this value.
+            // Parent sandbox ceiling for subagent construction; approval mode never mutates it.
             sandbox_profile: Some(snapshot.sandbox_profile().as_str().to_owned()),
             execution_authorization: Some(
                 crate::tool::authorization::ExecutionAuthorizationContext {
@@ -783,23 +621,14 @@ impl AgentLoop {
             parent_attempt_id: None,
             provider_name: Some(self.services.provider.name().to_string()),
             backend_policy: Some("native_only".into()),
-            // A6: session-model threading point. The loop's turn model (the
-            // durable session selection the daemon bound for this turn) is
-            // not yet plumbed here, so this stays `None` and tools fall back
-            // to config — the same `None` means "no session model" contract
-            // as `session_id: None` for legacy callers.
+            // Session-model threading point: `None` means no session model, falling back to config.
             session_model: None,
             cancellation: Some(self.tool_cancellation.clone()),
             deadline: None,
-            // Populate the real accepted decision fields.
-            // These are the actual permission/path-policy decision
-            // values, not synthesized from identity strings.
+            // Real accepted decision fields, not synthesized from identity strings.
             decision_id: Some(receipt.decision_id.clone()),
-            // Tool Program's durable authority contract distinguishes an
-            // accepted decision as `allowed`; PermissionLevel's display
-            // vocabulary is `allow`. Normalize the trusted receipt here so
-            // the native Tool Program path consumes the same accepted
-            // decision without weakening its fail-closed validation.
+            // Normalize accepted decision `allowed` to `allow` so Tool Program's fail-closed
+            // validation and PermissionLevel consume the same trusted receipt.
             decision_outcome: Some(
                 match &receipt.outcome {
                     crate::permission::PermissionLevel::Allow => "allowed",
@@ -814,11 +643,9 @@ impl AgentLoop {
                 .policy_revision
                 .clone()
                 .or_else(|| snapshot.policy_revision().map(str::to_owned)),
-            // The resolved agent identity is host-owned turn state. It is
-            // never copied from tool arguments or provider output.
+            // Resolved agent identity is host-owned turn state, never copied from arguments or provider output.
             principal_identity: Some(agent_id),
-            // Origin: stamped by the agent loop via `apply_origin`
-            // once turn attribution is threaded through.
+            // Origin is stamped by the agent loop via `apply_origin` once attribution is threaded.
             origin_principal: None,
             origin_auth_method: None,
             origin_decision_id: None,
@@ -848,21 +675,12 @@ impl AgentLoop {
             } else {
                 None
             },
-            // Daemon-threaded trusted audit context travels here
-            // when the turn boundary supplies one; never synthesized
-            // from principal strings or tool payloads.
-            //
-            // The loop resolves the transport-bound
-            // principal from the turn's durable origin attribution, so a
-            // write that reaches the shared-checkout fence names the
-            // principal that actually dispatched it.
+            // Daemon-threaded trusted audit context, never synthesized from principal strings or
+            // payloads; the loop resolves the transport-bound principal from durable attribution.
             execution_audit,
-            // Shared bounded emitter travels with the trusted
-            // context; tools emit only when both are present.
+            // Shared bounded emitter travels with the trusted context; tools emit only when both are present.
             audit_emitter: None,
-            // P2: plan-mode flag threaded from `is_plan_mode()` at the
-            // tool-batch boundary; the execution gate refuses mutating
-            // tools when true.
+            // Plan-mode flag threaded from `is_plan_mode()`; the execution gate refuses mutating tools.
             plan_mode: self.is_plan_mode(),
         }
     }
@@ -874,8 +692,7 @@ impl AgentLoop {
         use crate::config::schema::SearchBackendConfig;
         use crate::tool::backend::ToolBackendKind;
         if matches!(tool_name, "websearch" | "webfetch") {
-            // Explicit loop-owned search context: no
-            // process-global lookup at execution time.
+            // Explicit loop-owned search context: no process-global lookup at execution time.
             match self.services.search_runtime.backend() {
                 SearchBackendConfig::Eggsearch => ToolBackendKind::Mcp,
                 SearchBackendConfig::Disabled => ToolBackendKind::Native,
@@ -890,16 +707,11 @@ impl AgentLoop {
         source: &str,
         snapshot: &ExecutionPolicySnapshot,
     ) -> PermissionDecisionReceipt {
-        // The receipt names the exact snapshot revision the decision was
-        // evaluated under, so the accepted execution authorization stays
-        // internally consistent whether the revision is the configured
-        // permission fingerprint or a live runtime policy revision.
+        // The receipt names the exact snapshot revision the decision was evaluated under.
         PermissionDecisionReceipt::allowed(source, snapshot.policy_revision().map(str::to_owned))
     }
 
-    /// Snapshot an acceptance should carry. With a live policy handle the
-    /// decision reads the current revision; without one the caller's
-    /// snapshot remains the immutable decision boundary.
+    /// Snapshot an acceptance should carry: live policy revision when available, else the caller's.
     fn accepted_snapshot_for(&self, fallback: &ExecutionPolicySnapshot) -> ExecutionPolicySnapshot {
         if self.services.live_policy.is_some() && self.services.policy_principal_id.is_some() {
             self.capture_execution_snapshot()
@@ -920,19 +732,14 @@ impl AgentLoop {
 
     #[allow(dead_code)]
     pub(super) async fn check_tool_permission(&mut self, tc: &ToolCall) -> ToolPermissionOutcome {
-        // Capture the immutable batch snapshot at evaluation entry so a
-        // concurrent mode toggle cannot retroactively bless this pending
-        // action. Batch-level callers capture once per batch and use the
-        // `_with_snapshot` entrypoint directly.
+        // Capture the immutable batch snapshot at evaluation entry so a mode toggle cannot bless a pending action.
         let snapshot = self.capture_execution_snapshot();
         self.check_tool_permission_with_snapshot(tc, &snapshot)
             .await
     }
 
-    /// Single production escalation owner. All deterministic
-    /// `Ask`/security/sensitive branches normalize into one
-    /// [`ApprovalRouter`] decision; no call site registers
-    /// `PermissionPending` directly (see `scripts/check_approval_router.py`).
+    /// Single production escalation owner: every deterministic `Ask`/security/sensitive branch
+    /// normalizes through one `ApprovalRouter` (see `scripts/check_approval_router.py`).
     pub(super) async fn check_tool_permission_with_snapshot(
         &mut self,
         tc: &ToolCall,
@@ -946,9 +753,7 @@ impl AgentLoop {
         }
 
         if &*tc.name == "question" {
-            // Dry-run echoes the validated shape without blocking: it must
-            // never touch the QuestionRegistry. `QuestionTool::execute`
-            // remains the echo authority; permission only lets it through.
+            // Dry-run echoes the validated shape without touching QuestionRegistry.
             if is_question_dry_run(tc) {
                 return ToolPermissionOutcome::Allowed {
                     tool_call: tc.clone(),
@@ -976,9 +781,7 @@ impl AgentLoop {
                     turn_id: None,
                     questions: questions_json,
                 });
-                // Retain the id with its own receiver. Dropping it into the
-                // single `question_rx` slot replaced any earlier question's
-                // receiver and made every pending result share one answer.
+                // Retain each id with its own receiver; a single slot would share one answer across questions.
                 self.pending_questions
                     .push((question_id, tc.id.to_string(), rx));
                 return ToolPermissionOutcome::QuestionTool;
@@ -989,18 +792,14 @@ impl AgentLoop {
         let bash_command = extract_bash_command(tc);
         let git_subcommand = extract_git_subcommand(tc);
         let git_invocation = extract_git_invocation(tc);
-        // The registered tool's declared category is the classification
-        // authority; the name map is only the fallback for an unknown tool.
+        // The registered tool's category is the classification authority; the name map is fallback.
         let declared_category = self
             .services
             .tool_registry
             .get(tc.name.as_str())
             .map(|tool| tool.category());
 
-        // The trusted roots for this call: the session workspace, the
-        // session's private scratch, and any granted shared scratch. The
-        // permission check and the temp-root redirect offer must see exactly
-        // the same roots, so they are resolved once, here.
+        // Resolve the trusted roots once so permission and temp-root redirect see the same set.
         let session_scratch = if self.scratch_scope.is_none() {
             crate::scratch::session_scratch_dir(&self.session_id).ok()
         } else {
@@ -1114,8 +913,7 @@ impl AgentLoop {
         if let Some(ref finding) = security_hint.finding {
             self.recent_findings.push(finding.clone());
         }
-        // Sensitive paths escalate regardless of permission level, but never
-        // override an explicit deny (deny is normalized first below).
+        // Sensitive paths escalate regardless of permission level, never overriding an explicit deny.
         let sensitive_match = self.services.config.security.as_ref().and_then(|sec| {
             crate::security::matches_sensitive_path(path.as_deref(), &sec.sensitive_paths)
         });
@@ -1126,9 +924,7 @@ impl AgentLoop {
             .or_else(|| Some(format!("config:{:016x}", self.permission_version())));
         let router = self.new_approval_router(snapshot.clone());
 
-        // ── Normalize deterministic policy + security into one verdict ──
-        // Hard deny and authority ceilings precede routing: Deny never
-        // becomes Escalate/Yolo Allow.
+        // Normalize deterministic policy + security into one verdict; hard deny precedes routing.
         let verdict = match perm_result {
             PermissionResult::DenyWithReason(reason) => DeterministicVerdict::Deny {
                 reason,
@@ -1193,15 +989,8 @@ impl AgentLoop {
                         self.turn_id.clone(),
                     );
                     DeterministicVerdict::Escalate { request }
-                // Escalate on preflight **findings**, not on preflight having
-                // run. `command_preflight` is `Some` whenever the preflight
-                // service is wired, which it is by default, so testing
-                // `.is_some()` escalated *every* `bash` call — including
-                // clean ones — and, because this arm is reached from
-                // `PermissionResult::Allow` as well as `Ask`, it discarded a
-                // stored `AlwaysAllow` grant entirely. The operator's prior
-                // approval was silently outranked by an advisory scan that had
-                // nothing to say.
+                // Escalate on preflight findings, not on preflight having run: an always-wired advisory
+                // with nothing to say must not outrank a stored AlwaysAllow grant.
                 } else if preflight_requires_escalation(command_preflight.as_ref())
                     || matches!(
                         security_hint.action,
@@ -1236,14 +1025,8 @@ impl AgentLoop {
                     );
                     DeterministicVerdict::Escalate { request }
                 } else if let PermissionResult::Ask(req) = perm_result {
-                    // A structured write of a recognized host temp root that
-                    // is not authorized is answered by the *model* first: it
-                    // is told the actionable scratch path, so a model that
-                    // follows the suggestion never needs a human. The offer
-                    // grants nothing and rewrites nothing — the restricted
-                    // path is still refused. A model that insists on the
-                    // same path is not offered again and reaches the human
-                    // below.
+                    // Unauthorized structured write of a host temp root: offer the scratch path to the model
+                    // first (grants nothing); a repeat reaches the human.
                     if let Some(guidance) = self
                         .services
                         .permission_checker
@@ -1273,10 +1056,8 @@ impl AgentLoop {
                         self.session_id.clone(),
                         self.turn_id.clone(),
                     );
-                    // Stash the original dialog payload alongside the
-                    // normalized request via the escalation path below.
-                    // The router carries only the bounded summary; the
-                    // human dialog below uses the original args.
+                    // Stash the original dialog payload for the human path; the router carries only the
+                    // bounded summary.
                     return self
                         .resolve_general_ask_via_human(tc, &request, dialog_args, &router, snapshot)
                         .await
@@ -1296,7 +1077,6 @@ impl AgentLoop {
             }
         };
 
-        // ── Route through the single ApprovalRouter ──
         match verdict {
             DeterministicVerdict::Allow => {
                 let accepted = self.accepted_snapshot_for(snapshot);
@@ -1317,8 +1097,7 @@ impl AgentLoop {
             DeterministicVerdict::Escalate { request } => {
                 match router.approval_mode() {
                     ApprovalMode::Yolo => {
-                        // Yolo auto-allows only Escalate within the already
-                        // resolved ceiling; Deny never reaches here.
+                        // Yolo auto-allows only Escalate within the resolved ceiling; Deny never reaches here.
                         let accepted =
                             self.accepted_snapshot_for(&self.capture_execution_snapshot());
                         ToolPermissionOutcome::Allowed {
@@ -1330,10 +1109,7 @@ impl AgentLoop {
                         }
                     }
                     ApprovalMode::Automatic => {
-                        // Resolve through the bounded read-only
-                        // reviewer when configured; otherwise safely defer
-                        // to the human. Never
-                        // auto-allow without a reviewer verdict.
+                        // Resolve through the bounded read-only reviewer when configured, else defer to the human; never auto-allow without a verdict.
                         let accepted = self.accepted_snapshot_for(snapshot);
                         self.resolve_automatic_escalation(tc, &request, &router, &accepted, None)
                             .await
@@ -1365,10 +1141,8 @@ impl AgentLoop {
         }
     }
 
-    /// Single human-wait path for Interactive and Automatic-fallback
-    /// escalations. Preserves reason metadata in the dialog payload,
-    /// persists `Always` choices with visible failure diagnostics, and
-    /// records timeout distinctly from explicit deny.
+    /// Single human-wait path for Interactive and Automatic-fallback escalations; preserves
+    /// reason metadata, persists Always choices with diagnostics, and records timeout distinctly.
     async fn resolve_escalation_via_human(
         &mut self,
         tc: &ToolCall,
@@ -1381,8 +1155,7 @@ impl AgentLoop {
             return self.deny_without_human_approval_channel(tc);
         }
         let perm_id = format!("{}-{}", tc.id, tc.name);
-        // Rebuild the dialog args with escalation reasons preserved. Raw
-        // sensitive args stay out; only bounded summaries cross the bus.
+        // Rebuild dialog args with escalation reasons; raw sensitive args stay out, only bounded summaries cross the bus.
         let args = serde_json::json!({
             "command": request.args_summary.clone().unwrap_or_default(),
             "escalation_reasons": request.escalation_reasons,
@@ -1401,9 +1174,7 @@ impl AgentLoop {
             .await
     }
 
-    /// Human-wait path for general policy `Ask` that preserves the
-    /// original dialog args payload (bounded by the checker) alongside the
-    /// normalized redacted summary.
+    /// Human-wait path for general policy `Ask`, preserving the original bounded dialog args.
     async fn resolve_general_ask_via_human(
         &mut self,
         tc: &ToolCall,
@@ -1415,9 +1186,7 @@ impl AgentLoop {
         match router.approval_mode() {
             ApprovalMode::Yolo => return self.allow_under_yolo(tc),
             ApprovalMode::Automatic => {
-                // Reviewer first (preserving the original dialog
-                // payload for the human fallback); unconfigured reviewer
-                // falls back to the human, never auto-allows.
+                // Reviewer first with original payload; unconfigured reviewer falls back to human, never auto-allows.
                 let accepted = self.accepted_snapshot_for(snapshot);
                 return self
                     .resolve_automatic_escalation(tc, request, router, &accepted, Some(dialog_args))
@@ -1456,10 +1225,8 @@ impl AgentLoop {
         .await
     }
 
-    /// Re-evaluate a pending escalation after a live policy change selected a
-    /// different owner. YOLO resolves an eligible escalation within its
-    /// ceiling; Automatic runs the bounded reviewer with a fresh snapshot;
-    /// Interactive waits for the human once more.
+    /// Re-evaluate a pending escalation after a live policy change selected a different owner:
+    /// YOLO resolves in-ceiling, Automatic runs the reviewer with a fresh snapshot, Interactive waits.
     async fn reroute_after_live_policy_change(
         &mut self,
         tc: &ToolCall,
@@ -1507,9 +1274,7 @@ impl AgentLoop {
         }
     }
 
-    /// Apply one human verdict: persist `Always` choices with visible
-    /// diagnostics, map timeout vs explicit deny, and preserve
-    /// sensitive/security denial messages.
+    /// Apply one human verdict: persist Always with diagnostics, map timeout vs deny, preserve denial messages.
     async fn apply_human_outcome(
         &mut self,
         tc: &ToolCall,
@@ -1531,22 +1296,15 @@ impl AgentLoop {
         } else {
             snapshot.clone()
         };
-        // Persist explicit `Always` choices. In-memory decision applies
-        // regardless; failure is logged and surfaced via the receipt
-        // source, never silent.
+        // Persist explicit Always choices; in-memory applies regardless and failure is logged and surfaced.
         let mut receipt_source = if yolo {
             approval_source::YOLO.to_owned()
         } else {
             success_source.to_owned()
         };
         if persist {
-            // Narrow the remembered grant toward the deterministic
-            // command family (for example `cmd:cargo`) where the tool
-            // call carries structured command/effect data. A compound command
-            // contributes one scope per segment, so remembering `a && b`
-            // remembers `a` and `b` separately and later variations of each
-            // stop re-prompting. `None` keeps the legacy broad shape; legacy
-            // rows stay readable.
+            // Narrow remembered grants toward the deterministic command family where structured data
+            // exists; a compound command contributes one scope per segment.
             let scopes =
                 crate::permission::decision_scopes_for_tool_call(&tc.name, Some(&tc.arguments));
             let persisted_source = self
@@ -1558,8 +1316,7 @@ impl AgentLoop {
                     allow,
                 )
                 .await;
-            // Preserve the mode-specific success source when persistence
-            // succeeded; surface the unpersisted diagnostic otherwise.
+            // Preserve mode-specific success source when persisted; surface diagnostics otherwise.
             if persisted_source == approval_source::USER_CHOICE_UNPERSISTED
                 || success_source == approval_source::USER_CHOICE
             {
@@ -1575,9 +1332,7 @@ impl AgentLoop {
                 snapshot: accepted_snapshot,
             },
             ApprovalDecision::Deny { source, .. } => {
-                // Human timeout vs explicit deny vs abandoned request are
-                // distinguished by the router source; reason text is not a
-                // stable outcome tag.
+                // Router source distinguishes timeout, explicit deny, and abandoned request; reason text is not an outcome tag.
                 let deny_kind = classify_human_approval_deny_source(&source);
                 if deny_kind == HumanApprovalDenyKind::TimedOut {
                     ToolPermissionOutcome::Denied {
@@ -1614,9 +1369,7 @@ impl AgentLoop {
                         message: format!("Tool '{}' denied by user (security escalation)", tc.name),
                     }
                 } else if deny_kind == HumanApprovalDenyKind::ChannelClosed {
-                    // Nobody decided. Say so rather than blaming the user for
-                    // a request that was abandoned (dropped responder) — the
-                    // ambiguity is what made these denials look arbitrary.
+                    // Nobody decided: say so rather than blaming the user for an abandoned request.
                     ToolPermissionOutcome::Denied {
                         tool_id: tc.id.to_string(),
                         message: format!(
@@ -1638,22 +1391,10 @@ impl AgentLoop {
         }
     }
 
-    /// Resolve one `Automatic` escalation through the bounded
-    /// read-only reviewer, with safe human fallback.
-    ///
-    /// - Deterministic `Deny` never reaches here (normalized above); only
-    ///   `Escalate` is reviewed.
-    /// - Unconfigured/unknown reviewer model → human fallback (interactive)
-    ///   or explicit deny (configured headless mode). Never fail-open.
-    /// - Reviewer `Allow` applies only when policy/sandbox still match the
-    ///   captured snapshot; a mid-review change discards the verdict.
-    /// - Reviewer `Deny` returns bounded feedback to the primary model and
-    ///   records the equivalent-denial backstop.
-    /// - Reviewer `Defer`/failure → human fallback (interactive) or deny
-    ///   (headless). Cancellation never falls back to a human wait.
-    /// - `general_ask_dialog_args`: `Some` preserves the original dialog
-    ///   payload for the general-`Ask` human fallback; `None` uses the
-    ///   escalation-path payload.
+    /// Resolve one `Automatic` escalation through the bounded read-only reviewer, with safe human
+    /// fallback. Deterministic Deny never reaches here. Unconfigured/Defer/failure → human fallback
+    /// (interactive) or deny (headless), never fail-open. Reviewer Allow applies only if policy/
+    /// sandbox still match the snapshot; cancellation never falls back to a human wait.
     async fn resolve_automatic_escalation(
         &mut self,
         tc: &ToolCall,
@@ -1692,9 +1433,7 @@ impl AgentLoop {
                 .await;
         }
 
-        // Reviewer availability: a configured, registry-validated model id.
-        // Absent/unknown → documented defer behavior (human or headless
-        // deny), never a silent provider switch or auto-allow.
+        // Reviewer availability: configured, registry-validated model id; otherwise documented defer behavior.
         let model_id = match reviewer_config.resolve_model(&self.services.provider_registry) {
             Ok(model) => model,
             Err(_) => {
@@ -1759,8 +1498,7 @@ impl AgentLoop {
             .await
         };
 
-        // Cancellation of the primary turn cancels the reviewer: never fall
-        // back to a human wait after cancel.
+        // Cancellation cancels the reviewer; never fall back to a human wait after cancel.
         if self
             .cancel_rx
             .as_ref()
@@ -1773,17 +1511,14 @@ impl AgentLoop {
             };
         }
 
-        // A live switch to YOLO while review was pending resolves the
-        // escalation under the new policy; the review verdict is no longer
-        // the owner of this decision.
+        // A live switch to YOLO during review transfers ownership of the decision to the new policy.
         if router.approval_mode() == ApprovalMode::Yolo
             && snapshot_before.approval_mode() != ApprovalMode::Yolo
         {
             return self.allow_under_yolo(tc);
         }
 
-        // A policy/sandbox change during review invalidates a stale Allow:
-        // discard and defer/re-review rather than apply it.
+        // Policy/sandbox change during review invalidates a stale Allow.
         if outcome.decision.allowed() {
             let fresh = self.capture_execution_snapshot();
             let changed = fresh.approval_mode() != snapshot_before.approval_mode()
@@ -1814,8 +1549,7 @@ impl AgentLoop {
             };
         }
 
-        // Reviewer deny: record the backstop and return bounded feedback to
-        // the primary model so it can choose a safer alternative.
+        // Reviewer deny records the backstop and returns bounded feedback to the primary model.
         if outcome.decision.source() == approval_source::REVIEWER_DENY {
             let entry = self.reviewer_denial_counts.entry(denial_key).or_insert(0);
             *entry = entry.saturating_add(1);
@@ -1832,8 +1566,7 @@ impl AgentLoop {
             };
         }
 
-        // Defer or fail-closed error: human fallback (interactive) or deny
-        // (headless). `fall_back_to_human` is false only in headless mode.
+        // Defer or fail-closed: human fallback (interactive) or deny (headless).
         if outcome.fall_back_to_human {
             return self
                 .automatic_human_fallback(
@@ -1851,9 +1584,7 @@ impl AgentLoop {
         }
     }
 
-    /// Human fallback for `Automatic` when the reviewer defers, is
-    /// unavailable, or hits the equivalent-denial backstop. Preserves the
-    /// `Automatic_defer` receipt source.
+    /// Human fallback for Automatic when the reviewer defers, is unavailable, or hits the backstop.
     async fn automatic_human_fallback(
         &mut self,
         tc: &ToolCall,
@@ -1906,10 +1637,8 @@ impl AgentLoop {
         }
     }
 
-    /// Persist an explicit `Always` human choice with visible diagnostics.
-    /// Returns the receipt source to record (`user_choice` vs
-    /// `user_choice_unpersisted`). In-memory decision applies regardless;
-    /// `false` persistence is logged and surfaced, never silent.
+    /// Persist an explicit Always human choice with visible diagnostics; returns the receipt source.
+    /// In-memory decision applies regardless; failed persistence is logged and surfaced.
     async fn persist_always_choice(
         &self,
         tool: &str,
@@ -1918,9 +1647,7 @@ impl AgentLoop {
         session_id: &str,
         allow: bool,
     ) -> &'static str {
-        // An empty scope list means the tool carries no scopeable structure;
-        // fall back to the legacy broad row so the operator's decision still
-        // sticks.
+        // Empty scope list means the tool carries no scopeable structure; fall back to the legacy broad row.
         let scoped: Vec<Option<&str>> = if scopes.is_empty() {
             vec![None]
         } else {
@@ -2159,24 +1886,19 @@ impl AgentLoop {
             ));
         }
 
-        // Per-tool decision snapshots: a live /approval change applies to the
-        // next permission decision in this turn, never retroactively to a
-        // call that already completed. The map keeps the exact snapshot each
-        // accepted call was decided under so its execution context matches
-        // its receipt even if a later tool changes the policy.
+        // Per-tool decision snapshots: a policy change applies to the next decision, never
+        // retroactively to a completed call.
         let mut decision_snapshots: std::collections::HashMap<String, ExecutionPolicySnapshot> =
             std::collections::HashMap::new();
-        // P2: plan-mode snapshot for this batch. The execution gate below
-        // refuses mutating tools; the sibling gate lives in the broker's
-        // `validate_pre_execution`. Both reuse `ToolError::Permission` and
-        // name `plan_exit`.
+        // Plan-mode snapshot for this batch; the broker's `validate_pre_execution` is the sibling
+        // gate, both reporting `ToolError::Permission` with `plan_exit`.
         let batch_plan_mode = self.is_plan_mode();
         let mut allowed_tools = Vec::with_capacity(tool_calls.len());
         for (idx, tc) in tool_calls.iter().enumerate() {
             if tc.name.as_str() == crate::advisor::ADVISOR_TOOL_NAME {
                 continue;
             }
-            // P2: plan-mode execution gate — one of two (broker is the other).
+            // Plan-mode execution gate — one of two (broker is the other).
             if batch_plan_mode && !crate::tool::disclosure::plan_allowed(tc.name.as_str()) {
                 tool_results.push((
                     idx,
@@ -2233,9 +1955,7 @@ impl AgentLoop {
             }
         }
 
-        // --- Edit checkpoint: derive affected paths and capture pre-state ---
-        // Durable checkpoint capture is scoped to workspace/session/turn/batch and
-        // does not depend on unscoped global FileChanged draining.
+        // Edit checkpoint: derive affected paths and capture pre-state; scoped to workspace/session/turn/batch.
         let mut checkpoint_ctx: Option<CheckpointContext> = None;
         let mut checkpoint_guard = None;
         let mut checkpoint_serialize = false;
@@ -2274,22 +1994,9 @@ impl AgentLoop {
                                         raw_len,
                                         normalized.len(),
                                     );
-                                // Hold the canonical per-repository authority from
-                                // the first pre-state read through native execution,
-                                // post-state capture, and durable persistence. The
-                                // workspace service lease keeps this lock table from
-                                // being evicted and replaced while the detached loop
-                                // runs.
-                                // The per-repository checkpoint lease is a plain
-                                // `lock_owned().await` with no timeout of its own, and it
-                                // is taken here — before the per-tool `timeout` wrapper
-                                // further down, which therefore cannot cover it. If a
-                                // prior batch took the lease and died without releasing
-                                // it, every later batch waits here forever with no tool
-                                // ever reported as running. Bound the wait and continue
-                                // without checkpoint authority, which is the same
-                                // degradation the surrounding code already treats as
-                                // recoverable ("batch non-restorable") rather than fatal.
+                                // Hold canonical per-repository authority from first pre-state read through persistence.
+                                // The per-repository lease has no timeout and is taken before the per-tool timeout wrapper,
+                                // so bound the wait and continue without checkpoint authority (same batch non-restorable degradation).
                                 let lease_timeout = Duration::from_secs(self.tool_timeout());
                                 match tokio::time::timeout(
                                     lease_timeout,
@@ -2351,8 +2058,7 @@ impl AgentLoop {
                 "checkpoint batch contains unknown side effects or lacks workspace authority; batch non-restorable"
             );
         }
-        // Clear stale FileChanged events for hygiene but do not use for durability.
-        // drain returns drained events (Vec); dropped count logged for watch-lag visibility.
+        // Clear stale FileChanged events for hygiene; they are not durable state.
         let drained = self.drain_file_change_events();
         if !drained.is_empty() {
             tracing::debug!("drained {} stale file-change events", drained.len());
@@ -2368,15 +2074,8 @@ impl AgentLoop {
         if checkpoint_serialize {
             effective_max = 1;
         }
-        // A zero-permit semaphore can never be satisfied, and the permit
-        // wait below is not covered by the per-tool `timeout` (the timeout
-        // wraps `exec_fut`, which is only *constructed* after a permit is
-        // held). A zero here therefore stalls every tool in the batch
-        // forever, with no timeout, no error, and no TUI signal. Config
-        // validation rejects `server.max_parallel_tools == 0`, but a
-        // profile-supplied value reaches `effective_max` through
-        // `ExecutionPolicy::from_profile` without that guard, so clamp here
-        // as the last point before the semaphore exists.
+        // Zero permits would stall every tool forever (permit wait is outside the timeout wrapper);
+        // clamp to 1 as the last guard before the semaphore exists.
         if effective_max == 0 {
             tracing::warn!(
                 max_parallel,
@@ -2398,10 +2097,7 @@ impl AgentLoop {
                 }
             })
             .collect();
-        // P3: dynamic admission bound from the batch's own timeouts.
-        // `resolve_tool_timeout` honors the model's per-call request (clamped)
-        // over the per-tool default, so a batch of long builds admits waves
-        // of the slowest tool plus slack instead of a fixed 30s.
+        // Dynamic admission bound from the batch's own resolved timeouts.
         let max_tool_timeout = regular_tools
             .iter()
             .map(|(_, tc, _, _)| {
@@ -2430,11 +2126,7 @@ impl AgentLoop {
                             }
                             match mcp_arc.try_read() {
                                 Ok(mcp) => {
-                                    // Keep the protocol-level flag: a
-                                    // `tools/call` that reports `isError` is
-                                    // an `Ok` transport response carrying a
-                                    // failed tool result, and the text-only
-                                    // `call_tool` projection dropped it.
+                                    // Keep the protocol-level `isError` flag; transport Ok still means the tool failed.
                                     let call_result = tokio::time::timeout(
                                         mcp_timeout,
                                         mcp.call_tool_structured(server, tool, tc.arguments.clone()),
@@ -2521,15 +2213,8 @@ impl AgentLoop {
             tool_results.push(result);
         }
 
-        // Fix 3.3 guardrail: a blocking wait batched with other work must not
-        // run in that batch. Waits bypass the execution semaphore below, so a
-        // mixed batch would no longer wedge — but the model still issued a
-        // shape that used to wedge seven siblings at effective_parallelism 1,
-        // so reject the wait deterministically and tell it to re-issue solo
-        // while the real work proceeds. Only the semaphore-bound lane counts
-        // as work here: `mcp__` calls never take an execution permit, so a
-        // wait batched with MCP-only calls cannot head-of-line-block anyone
-        // and is left alone. The MCP lane above is unchanged.
+        // A blocking wait batched with semaphore-bound work is rejected deterministically;
+        // a batch with MCP-only calls has no execution permit to wedge and is left alone.
         let regular_tools = {
             let has_wait = regular_tools
                 .iter()
@@ -2588,15 +2273,10 @@ impl AgentLoop {
         let tool_broker = Arc::clone(&self.services.tool_broker);
         let agent_workspace_id = self.workspace_id.as_ref().map(ToString::to_string);
         let agent_id = self.state.current_agent.clone();
-        // Resolve the turn's transport-bound principal
-        // once per batch, so every tool in the batch carries the same
-        // attributed actor into the shared-checkout writer fence.
+        // Resolve the turn's transport-bound principal once per batch for the shared-checkout fence.
         let transport_execution_audit = self.resolve_transport_execution_audit().await;
         for (orig_idx, tc, receipt, command_preflight) in regular_tools {
-            // Build the structured-execution context here (before
-            // `tc` is moved into an Arc) so the helper, which takes
-            // `&self`, can read live state without forcing the
-            // `async move` closure to capture `self` by move.
+            // Build the execution context before `tc` moves into an Arc so the helper can read live state.
             let tool_name_for_ctx = tc.name.clone();
             let resolved = self.effective_tool_timeout(&tool_name_for_ctx, &tc.arguments);
             let timeout = resolved.effective;
@@ -2636,19 +2316,9 @@ impl AgentLoop {
             let event_store = event_store.clone();
             let tool_broker = Arc::clone(&tool_broker);
             futures.push(async move {
-                // Admission and execution have separate clocks. Cancellation
-                // of the owning batch drops this future and the guard, so a
-                // queued call cannot acquire a later permit after cancellation.
-                //
-                // Fix 3.3: blocking waits never take an execution permit, so a
-                // long-polling `task`/`job` wait cannot head-of-line-block
-                // siblings at effective_parallelism 1. The `Option` holds the
-                // permit for work calls and is `None` for waits; every
-                // `drop(permit)` below (plugin Deny/Blocked early drops and
-                // the terminal drop) releases `Some` and no-ops on `None`, so
-                // the wait lane needs no special casing at any drop site.
-                // Waits stay bounded by their own timeout plus the per-tool
-                // timeout wrapper further down.
+                // Admission and execution have separate clocks; cancellation drops the future and guard,
+                // so a queued call cannot acquire a later permit. Blocking waits hold no permit (`Option`),
+                // so a long-polling task/job wait cannot head-of-line-block siblings; they stay timeout-bounded.
                 let permit: Option<tokio::sync::OwnedSemaphorePermit> = if is_wait_lane {
                     None
                 } else {
@@ -2828,9 +2498,7 @@ impl AgentLoop {
                             let agent_workspace_id = agent_workspace_id.clone();
                             let agent_id = agent_id.clone();
                             let exec_fut = async move {
-                                // Build manifest digest from the tool name.
-                                // For AgentLoop direct calls, the manifest is the
-                                // single tool being invoked.
+                                // Build the manifest digest from the tool name (direct loop calls invoke one tool).
                                 let manifest_digest = {
                                     use sha2::Digest;
                                     format!(
@@ -2838,9 +2506,7 @@ impl AgentLoop {
                                         sha2::Sha256::digest(tool_name_clone.as_bytes())
                                     )
                                 };
-                                // Use the real decision fields from the
-                                // execution context rather than synthesizing
-                                // authority from identity strings.
+                                // Use the real decision fields from the execution context.
                                 let principal_ref = exec_ctx
                                     .principal_identity
                                     .clone()
@@ -2924,38 +2590,18 @@ impl AgentLoop {
                                     job_id: None,
                                     attempt_id: None,
                                     permission_mode: exec_ctx.permission_mode.clone(),
-                                    // The broker watchdog must NOT share the
-                                    // tool's own deadline. `BrokerContext`
-                                    // resolved `effective_timeout_ms` from this
-                                    // field and, with no `deadline`, returned it
-                                    // unmodified — so the broker armed a
-                                    // `tokio::time::timeout` for exactly the
-                                    // same instant the tool arms its own, a few
-                                    // microseconds later. The broker always won,
-                                    // converting the tool's detailed
-                                    // `ToolError::Timeout` carrying
-                                    // `partial_timeout_report()` output into a
-                                    // bare "broker invocation timed out", which
-                                    // made `TOOL_TIMEOUT_GRACE`,
-                                    // `timeout_notice()`, `tail_bounded()` and
-                                    // `TIMEOUT_OUTPUT_BYTES` unreachable on the
-                                    // bash path. Give the broker the grace window
-                                    // so it acts as the backstop it was meant to
-                                    // be: the tool still times out first and its
-                                    // collected output survives.
+                                    // The broker watchdog must expire strictly after the tool's own deadline; otherwise it
+                                    // preempts teardown and replaces the tool's detailed timeout error and partial output with
+                                    // a generic broker timeout. Give it the grace window as a backstop.
                                     timeout_ms: exec_ctx.timeout_ms,
-                                    // Preserve the accepted model tool-call
-                                    // identity through the broker into
-                                    // structured tools such as TaskTool.
+                                    // Preserve the accepted model tool-call identity into structured tools such as TaskTool.
                                     submission_key: exec_ctx.invocation_key.clone(),
                                     authority: crate::tool::broker::BrokerAuthority::from_grant(
                                         grant,
                                     ),
                                     cancellation: exec_ctx.cancellation.clone(),
                                     deadline: exec_ctx.deadline,
-                                    // Bind the broker context to the same
-                                    // principal used to issue the grant. The
-                                    // decision identity is not a principal.
+                                    // Bind the broker context to the same principal that issued the grant.
                                     principal_ref: Some(principal_ref.clone()),
                                     workspace_path_policy_id: Some(workspace_path_policy_id),
                                     workspace_path_policy_revision: Some(
@@ -2963,15 +2609,9 @@ impl AgentLoop {
                                     ),
                                     allowed_tools: None,
                                     current_policy_revision: Some(policy_revision_for_ctx),
-                                    // Preserve daemon-threaded trusted
-                                    // audit context when the execution
-                                    // context carries one; never synthesize
-                                    // from principal_ref or grant strings.
+                                    // Preserve daemon-threaded trusted audit context; never synthesize from principal_ref or grant.
                                     execution_audit: exec_ctx.execution_audit.clone(),
-                                    // Thread the shared bounded
-                                    // emitter alongside the trusted
-                                    // context so canonical tool owners
-                                    // can emit structural events.
+                                    // Thread the shared bounded emitter so canonical tool owners can emit structural events.
                                     audit_emitter: exec_ctx.audit_emitter.clone(),
                                     execution_authorization: exec_ctx
                                         .execution_authorization
@@ -3012,11 +2652,7 @@ impl AgentLoop {
                                             "authority error for tool {}: {}",
                                             tool, reason
                                         )),
-                                        // A process surface was
-                                        // refused by the restricted shared
-                                        // profile. It is a typed refusal,
-                                        // not a permission failure, so it
-                                        // keeps its own error kind.
+                                        // Restricted shared-profile process refusal: a typed refusal with its own error kind.
                                         crate::tool::broker::BrokerError::ProcessDenied {
                                             tool,
                                             reason,
@@ -3067,14 +2703,8 @@ impl AgentLoop {
                                     }
                                 }
                             };
-                            // The tool enforces its own deadline and returns a result carrying the
-                            // output it collected before being killed, so this wrapper must
-                            // not fire first and discard it. Broker and wrapper watchdog grace
-                            // layers sit above the tool's deadline and must stay strictly ordered:
-                            //
-                            // The broker now adds its own grace internally while the tool
-                            // keeps the original execution budget. This outer timeout remains
-                            // the final bounded backstop.
+                            // The tool's own deadline returns collected output, so this wrapper must not fire first;
+                            // broker and wrapper grace layers stay ordered above it, wrapper as the final backstop.
                             match tokio::time::timeout(
                                 timeout + TOOL_TIMEOUT_GRACE + TOOL_TIMEOUT_GRACE,
                                 exec_fut,
@@ -3106,12 +2736,7 @@ impl AgentLoop {
                                     }
                                 },
                                 Err(_) => {
-                                    // Tell the model what happened and
-                                    // what to do about it. A bare
-                                    // "timed out" leaves it to guess
-                                    // between retrying a hung
-                                    // command and re-issuing a long
-                                    // one with the same budget.
+                                    // Tell the model what happened and the recovery step instead of a bare "timed out".
                                     last_result = Err(ToolError::Timeout(timeout_notice(
                                         &tc_inner.name,
                                         timeout,
@@ -3224,7 +2849,6 @@ impl AgentLoop {
                         });
                     }
 
-                    // Emit test run events for test commands
                     if *tool_name == *"bash" {
                         if let Some(cmd) = tc_arc.arguments.get("command").and_then(|v| v.as_str())
                         {
@@ -3308,9 +2932,7 @@ impl AgentLoop {
                 Err(error) => ToolExecutionOutcome::from_tool_error(error),
             };
             outcome.attachments = attachments;
-            // A8: single marker per payload (see
-            // `strip_projection_inline_footer`): the projection inline footer
-            // would claim a full payload alongside the truncation marker.
+            // Single truncation marker per payload: strip the projection inline footer first.
             let output_owned = strip_projection_inline_footer(&outcome.model_text);
             if output_owned.len() > max_tool_result_bytes {
                 let safe_end = output_owned
@@ -3332,7 +2954,6 @@ impl AgentLoop {
             tool_results.push((idx, id.to_string(), outcome));
         }
 
-        // --- Edit checkpoint: capture post-state and persist ---
         if let Some(CheckpointContext {
             paths: normalized,
             pre_states,
@@ -3365,9 +2986,7 @@ impl AgentLoop {
                                 post,
                             });
                         }
-                        // Persist only when the batch meaningfully represents a mutation
-                        // and does not exceed existing snapshot bounds. Oversized or
-                        // unsafe post-states would have already errored during capture.
+                        // Persist only a meaningful mutation within snapshot bounds; unsafe post-states already errored.
                         if has_change && !files.is_empty() {
                             let checkpoint = crate::snapshot::checkpoint::EditCheckpoint {
                                 id: uuid::Uuid::new_v4().to_string(),
@@ -3404,24 +3023,18 @@ impl AgentLoop {
             }
         }
 
-        // Do not hold a workspace mutation guard while waiting for a question
-        // response or performing any later turn bookkeeping.
+        // Do not hold a workspace mutation guard while awaiting a question or doing later bookkeeping.
         drop(checkpoint_guard);
 
         if has_pending_question {
             use crate::agent::progress_recovery::ToolExecutionStatus;
-            // Each registered question owns exactly one receiver. Waiting on
-            // them concurrently keeps the wall clock at the existing
-            // 300-second bound for the batch instead of the bound times the
-            // number of questions, and an early answer for one question is not
-            // discarded when a sibling never answers.
+            // Each registered question owns one receiver; waiting concurrently keeps the wall clock at
+            // the existing 300s bound and does not discard an early answer when a sibling never answers.
             let pending = std::mem::take(&mut self.pending_questions);
             let mut resolved = resolve_pending_question_answers(&self.session_id, pending).await;
             if resolved.is_empty() {
                 if let Some(rx) = self.question_rx.take() {
-                    // Legacy single-channel path (exec mode's direct channel).
-                    // It owns no registered question, so nothing here is
-                    // unregistered.
+                    // Legacy single-channel path owns no registered question, so nothing is unregistered.
                     let answer = tokio::time::timeout(Duration::from_secs(300), rx).await;
                     let outcome = match answer {
                         Ok(Ok(answers)) => (
@@ -3494,8 +3107,7 @@ fn invocation_key_for(
     )
 }
 
-/// Bounded redacted summary for audit/bus payloads. Callers must not pass
-/// raw secrets; this truncates and strips NULs as a second bound.
+/// Bounded redacted summary for audit/bus payloads; truncates and strips NULs.
 fn truncate_for_audit(value: &str) -> String {
     const MAX: usize = 512;
     let mut out = value.to_owned();
@@ -3505,14 +3117,8 @@ fn truncate_for_audit(value: &str) -> String {
     out.replace('\0', "")
 }
 
-/// A8: strip the projection inline footer so the byte-cap layer emits a
-/// single marker per payload.
-///
-/// The projection layer (`context::projection`) appends
-/// `[Full output inline; do not re-fetch via context_read.]` when a payload
-/// fit its budget. When this byte-cap layer then truncates, that footer would
-/// claim a full inline payload alongside the truncation marker — so it is
-/// removed before cutting (collapsing the leftover blank line).
+/// Strip the projection inline footer before byte-cap cutting so one truncation marker
+/// remains per payload.
 pub(crate) fn strip_projection_inline_footer(text: &str) -> String {
     const INLINE_FULL_FOOTER: &str = "[Full output inline; do not re-fetch via context_read.]";
     if !text.contains(INLINE_FULL_FOOTER) {
@@ -3562,8 +3168,7 @@ mod invocation_tests {
     use codegg_core::identity::AgentRunId;
     use serde_json::json;
 
-    /// A8: the projection inline footer strips so a later byte-cap cut leaves
-    /// a single truncation marker per payload.
+    /// The projection inline footer is stripped so a later byte-cap cut leaves one marker.
     #[test]
     fn projection_inline_footer_strips_to_single_marker_basis() {
         let with_footer = "body\n[Full output inline; do not re-fetch via context_read.]";
@@ -3586,10 +3191,7 @@ mod invocation_tests {
             is_question_dry_run(&dry),
             "dry_run:true must take the echo path"
         );
-        // The predicate is pure, and the entry point must not register. Query
-        // by this loop's own unique session instead of comparing global
-        // membership: the registry is process-global, so a sibling test's
-        // registration is not this test's evidence.
+        // Query by this test's own session: the registry is process-global.
         let workspace = tempfile::tempdir().expect("temporary workspace");
         let session_id = format!("question-dry-run-{}", uuid::Uuid::new_v4().simple());
         let mut agent_loop = super::AgentLoop::new(
@@ -3642,9 +3244,7 @@ mod invocation_tests {
 
     #[test]
     fn a_clean_command_preflight_does_not_force_a_human_decision() {
-        // Preflight ran and had nothing to report. It is advisory, so it must
-        // not escalate — this was the condition that made every `bash` call
-        // prompt and silently outrank a stored `AlwaysAllow` grant.
+        // Preflight with no escalation finding is advisory and must not escalate or outrank a stored decision.
         assert!(!preflight_requires_escalation(None));
         assert!(!preflight_requires_escalation(Some(
             &CommandPreflightResult {
@@ -3665,8 +3265,7 @@ mod invocation_tests {
 
     #[test]
     fn an_annotate_only_advisory_never_escalates() {
-        // A summary without a typed escalation finding is informational: it
-        // must not create an approval request or outrank a stored decision.
+        // A summary without a typed escalation finding is informational, never an approval request.
         let advisory = CommandPreflightResult {
             blocked: false,
             summary: Some("informational note".to_string()),
@@ -3705,10 +3304,7 @@ mod invocation_tests {
 
     #[test]
     fn advisory_block_vocabulary_never_denies_execution() {
-        // F4: the adapter emits `advisory-block` + `enforcement:
-        // advisory_only`; the deny arm must treat those (and `would_block`)
-        // as non-blocking even if `blocked` were set. Real `Block` stays
-        // reachable (covered above).
+        // `advisory-block`/`advisory_only`/`would_block` are non-blocking even if `blocked`; real `Block` still denies.
         for summary in [
             "verdict: advisory-block enforcement: advisory_only",
             "verdict: advisory-block",
@@ -3794,9 +3390,7 @@ mod timeout_resolution_tests {
 
     const DEFAULT: Duration = Duration::from_secs(120);
 
-    /// The regression this whole change exists for: a model asking for a
-    /// long build must not be cut back to the per-tool default, which is
-    /// what the outer batch timeout used to impose unconditionally.
+    /// A model asking for a long build is not cut back to the per-tool default.
     #[test]
     fn a_model_can_raise_the_timeout_for_a_long_build() {
         let r = resolve_tool_timeout(DEFAULT, &json!({"timeout": 1800}));
@@ -3830,9 +3424,7 @@ mod timeout_resolution_tests {
 
     #[test]
     fn a_sub_second_request_is_raised_to_one_second_not_zero() {
-        // A zero timeout must never resolve to an immediately-expired
-        // call: the outer `tokio::time::timeout` would fire before the
-        // tool is even dispatched.
+        // A zero timeout must never resolve to an immediately-expired call.
         let r = resolve_tool_timeout(DEFAULT, &json!({"timeout_ms": 0}));
         assert_eq!(r.effective, DEFAULT, "zero means 'unset', not 'expire now'");
         assert_eq!(r.requested, None);
@@ -3880,9 +3472,7 @@ mod timeout_resolution_tests {
         assert!(!msg.contains("clamped"), "nothing was clamped here: {msg}");
     }
 
-    /// The wrapper must not be the thing that fires first: the tool's own
-    /// timeout is what preserves the output it collected, so the wrapper
-    /// needs a grace window to let that result through.
+    /// The wrapper needs a grace window so the tool's own timeout preserves collected output.
     #[test]
     fn the_outer_wrapper_outlasts_the_tool_it_wraps() {
         let r = resolve_tool_timeout(DEFAULT, &json!({"timeout": 1800}));
@@ -3894,14 +3484,8 @@ mod timeout_resolution_tests {
     }
 }
 
-/// Regression coverage for the broker/tool timeout precedence inversion.
-///
-/// `ToolBatchExecutor` arms three deadlines around one tool call. If the
-/// broker watchdog is not strictly later than the tool's own deadline, the
-/// watchdog preempts the tool mid-teardown and the collected partial output
-/// (`partial_timeout_report`, `tail_bounded`, `TIMEOUT_OUTPUT_BYTES`) is lost
-/// behind a generic "broker invocation timed out". That is what made a trivial
-/// `bash ls … | grep …` report as an opaque timeout.
+/// Broker/tool timeout precedence: the broker watchdog must be strictly later than the
+/// tool deadline so collected partial output survives.
 #[cfg(test)]
 mod broker_watchdog_ordering_tests {
     use super::*;
@@ -3941,8 +3525,7 @@ mod broker_watchdog_ordering_tests {
 
     #[test]
     fn absent_tool_deadline_defers_to_the_broker_default() {
-        // An absent tool timeout leaves the broker's configured default
-        // intact, and that default still receives the same watchdog grace.
+        // An absent tool timeout leaves the broker default intact with the same watchdog grace.
         let configured_default = 120_000u64;
         let broker =
             configured_default.saturating_add(crate::tool::broker::BROKER_WATCHDOG_GRACE_MS);
@@ -3951,8 +3534,7 @@ mod broker_watchdog_ordering_tests {
 
     #[test]
     fn batch_wrapper_outlives_the_broker_watchdog() {
-        // Ordering must be tool < broker < wrapper, or the wrapper reintroduces
-        // the same inversion one level out.
+        // Ordering: tool < broker < wrapper, or the inversion returns one level out.
         let tool_ms = 120_000u64;
         let broker = tool_ms.saturating_add(crate::tool::broker::BROKER_WATCHDOG_GRACE_MS);
         let wrapper_ms = tool_ms + 2 * TOOL_TIMEOUT_GRACE.as_millis() as u64;
@@ -3972,9 +3554,8 @@ mod orphan_guard_tests {
     use super::*;
     use std::time::Duration;
 
-    /// The human wait is intentionally unbounded by default, but the registry
-    /// age bound must never be `None`: that disables age-based eviction and
-    /// leaves a waiter whose response was lost parked forever.
+    /// The human wait is unbounded by default, but the registry age bound is never `None`;
+    /// `None` disables eviction and strands a lost-response waiter forever.
     #[test]
     fn orphan_guard_is_always_armed() {
         assert!(
@@ -3987,9 +3568,7 @@ mod orphan_guard_tests {
         );
     }
 
-    /// With a configured approval timeout the guard must sit above it, so the
-    /// router's own deadline wins and the waiter unregisters cleanly instead
-    /// of being evicted mid-wait.
+    /// With a configured approval timeout the guard sits above it so the router deadline wins.
     #[test]
     fn guard_outranks_the_router_deadline() {
         let timeout = Duration::from_secs(300);
@@ -4001,9 +3580,7 @@ mod orphan_guard_tests {
         assert_eq!(guard, timeout + Duration::from_secs(60));
     }
 
-    /// Without a configured timeout the guard is a long ceiling: long enough
-    /// that it never fires against a user still deciding, short enough that a
-    /// stranded waiter is eventually released.
+    /// Without one, the guard is a long ceiling that releases a stranded waiter eventually.
     #[test]
     fn unbounded_wait_uses_a_long_but_finite_guard() {
         let guard = AgentLoop::orphan_guard_ttl(None).expect("armed");
@@ -4063,7 +3640,6 @@ mod batch_admission_tests {
         let error = result.unwrap_err().to_string();
         assert!(error.contains("did not start executing"));
         assert!(error.contains("effective parallelism 1"));
-        // P3: the message reports the computed admission bound.
         assert!(error.contains("admission limit 10ms"));
         assert_eq!(queue_depth.load(Ordering::Acquire), 0);
         drop(held);
@@ -4071,17 +3647,14 @@ mod batch_admission_tests {
 
     #[test]
     fn dynamic_admission_timeout_scales_with_batch_waves() {
-        // Floor at 30s for small batches.
         assert_eq!(
             compute_batch_admission_timeout(1, 4, Duration::from_secs(60)),
             Duration::from_secs(65)
         );
-        // Ceil(batch_len/parallelism) waves of the slowest tool + 5s slack.
         assert_eq!(
             compute_batch_admission_timeout(4, 1, Duration::from_secs(60)),
             Duration::from_secs(245)
         );
-        // Never below the 30s floor.
         assert_eq!(
             compute_batch_admission_timeout(1, 100, Duration::from_secs(1)),
             Duration::from_secs(30)
@@ -4212,15 +3785,12 @@ mod batch_admission_tests {
         let queue_depth = Arc::new(AtomicUsize::new(0));
         let wait_call = blocking_wait_call("task", Some("wait"));
         let work_call = blocking_wait_call("read", None);
-        // Dispatch skips `acquire_batch_permit` for wait-lane calls, so the
-        // held permit gates nothing on that lane: queue accounting is never
-        // touched and the semaphore stays fully held.
+        // Wait-lane calls skip the batch permit, so queue accounting is untouched and the semaphore stays held.
         assert!(is_blocking_wait_call(&wait_call));
         assert!(!is_blocking_wait_call(&work_call));
         assert_eq!(queue_depth.load(Ordering::Acquire), 0);
         assert_eq!(semaphore.available_permits(), 0);
-        // Work on the same full semaphore still contends and reports the
-        // admission timeout without starting, exactly as before the fix.
+        // Work on the same full semaphore still contends and reports the admission timeout.
         let work = acquire_batch_permit(
             Arc::clone(&semaphore),
             Arc::clone(&queue_depth),
@@ -4252,9 +3822,7 @@ mod batch_admission_tests {
         assert_eq!(queue_depth.load(Ordering::Acquire), 0);
     }
 
-    /// F15: the solo-wait rule lives in the `task`/`job` descriptions, not
-    /// just in the rejection text — a wait batched with siblings is rejected
-    /// and must be re-issued alone, and a solo wait holds no batch slot.
+    /// The solo-wait rule lives in task/job descriptions too: a batched wait is rejected and re-issued alone.
     #[test]
     fn task_and_job_descriptions_state_the_solo_wait_rule() {
         use crate::tool::Tool;
@@ -4273,9 +3841,7 @@ mod batch_admission_tests {
         }
     }
 
-    /// F19: `task` (subagent runs) and `job` (background shell jobs) share
-    /// the words wait/status/output — each description names the other so
-    /// the model picks the right surface.
+    /// The task and job descriptions cross-reference their wait/status/output surfaces.
     #[test]
     fn task_and_job_descriptions_cross_link_each_other() {
         use crate::tool::Tool;
@@ -4493,9 +4059,7 @@ mod completion_reliability_tests {
             "the second result must not receive the first answer: {second_text}"
         );
 
-        // Cleanup is scoped by the question id. If it had passed the session
-        // id to unregister (the baseline defect), nothing would have been
-        // removed and both ids would still be registered here.
+        // Cleanup is scoped by question id; a session-id unregister would remove nothing.
         assert!(!QuestionRegistry::is_registered_scoped(&session, &first));
         assert!(!QuestionRegistry::is_registered_scoped(&session, &second));
         assert!(
@@ -5004,8 +4568,7 @@ mod advisor_interception_tests {
             1,
             "dormant advisor sends one provider request"
         );
-        // ChatRequest has no common wire serializer: provider adapters own that boundary.
-        // Its Debug form includes every field, so compare all provider-visible state.
+        // ChatRequest has no common wire serializer; compare all provider-visible Debug fields.
         assert_eq!(dormant[0], baseline[0]);
     }
 

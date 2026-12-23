@@ -149,7 +149,7 @@ impl PlannedBackend {
 
 /// The actual backend that executed the command.
 ///
-/// This is what was REALLY used to run the command. It can differ from
+/// It can differ from
 /// `PlannedBackend` when an active dispatch fails and falls back to raw
 /// shell, or when a planned structured backend owns its own record.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2658,11 +2658,7 @@ mod tests {
         assert_eq!(runs[0].status, RunStatus::Complete);
     }
 
-    /// Regression for the workstream-A deadlock: `complete_run` previously
-    /// acquired `self.lock` and then called `rewrite_index`, which tried to
-    /// acquire the same non-reentrant `tokio::sync::Mutex` from the same
-    /// task. The second `.await` would never resolve. Running the lifecycle
-    /// repeatedly exercises the path.
+    /// Repeated completion updates the run index without deadlocking.
     #[tokio::test]
     async fn fs_store_complete_updates_index_repeated() {
         for i in 0..25 {

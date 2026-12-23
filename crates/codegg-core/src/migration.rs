@@ -33,7 +33,7 @@ use crate::workspace::{WorkspaceRecord, WorkspaceRegistry};
 pub enum MigrationOutcome {
     /// Sessions and messages were imported into the catalog.
     Imported { sessions: usize, messages: usize },
-    /// The source path was already imported previously.
+    /// The source path has an existing migration record.
     AlreadyMigrated,
     /// The source database does not exist; nothing to do.
     SourceMissing,
@@ -83,8 +83,8 @@ pub async fn ensure_migration_marker_table(pool: &SqlitePool) -> Result<(), Stor
     Ok(())
 }
 
-/// Look up a previously-recorded migration for `source_path`. Returns
-/// `Some(record)` if a row exists.
+/// Look up the migration record for `source_path`; returns `Some(record)`
+/// when a row exists.
 pub async fn fetch_marker(
     pool: &SqlitePool,
     source_path: &str,
@@ -279,7 +279,7 @@ pub async fn migrate_legacy_project_database(
     })
 }
 
-/// Discover all migration markers previously recorded in the catalog.
+/// List all migration markers in the catalog.
 pub async fn list_migration_markers(
     catalog_pool: &SqlitePool,
 ) -> Result<Vec<MigrationMarker>, StorageError> {

@@ -581,7 +581,7 @@ mod tests {
             );
             assert_eq!(err.retry_disposition(), RetryDisposition::Transient);
         }
-        // Auth is permanent even though it used to be retryable.
+        // Authentication errors are permanent and are not retried.
         let auth = ProviderError::Auth("bad".to_string());
         assert_eq!(auth.error_class(), "auth");
         assert_eq!(auth.retry_disposition(), RetryDisposition::Permanent);

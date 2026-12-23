@@ -212,10 +212,8 @@ fn the_composer_badge_shows_select_while_it_is_selecting() {
 
 /// The badge describes the surface that holds the keyboard, from both sides.
 ///
-/// With the **editor** in select mode and the **composer** holding the
-/// keyboard, the badge reads the composer's mode. It used to read the
-/// editor's, so an editor in select mode showed `[SEL]` above a composer
-/// that was in Normal mode.
+/// With the editor in Select mode and the composer holding the keyboard, the
+/// badge reads the composer's mode.
 #[test]
 fn the_composer_badge_describes_the_surface_that_holds_the_keyboard() {
     let mut app = test_app();

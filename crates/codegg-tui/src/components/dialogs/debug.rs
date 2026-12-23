@@ -1,11 +1,7 @@
-//! The hosted Debug panel and its matching dialog.
-//!
-//! One widget serves both the modal box and the docked side panel. It adopts
-//! bounded snapshots from the app-owned DebugPanelState each frame and never
-//! spawns an adapter or synthesizes debuggee facts. The daemon owns sessions,
-//! breakpoints, threads, frames, scopes, variables and console output; the
-//! dialog keeps only its local cursor, focus section, picker flag and bounded
-//! text prompts.
+//! The hosted Debug panel and its matching dialog: one widget for the modal box
+//! and docked side panel. It adopts bounded snapshots from the app-owned
+//! `DebugPanelState` and never spawns an adapter or synthesizes debuggee facts;
+//! the daemon owns sessions and debuggee state, the dialog holds only local UI state.
 
 use std::sync::Arc;
 

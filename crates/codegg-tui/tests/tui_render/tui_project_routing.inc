@@ -1,19 +1,4 @@
-//! Targeted tests for the routing/lifecycle contracts introduced by
-//! Multi-Project TUI Milestone 003 (project-correct event routing
-//! and lifecycle).
-//!
-//! These tests verify:
-//!
-//! - Routing tokens reject stale tab/project/workspace/session ids
-//!   and active-view epochs.
-//! - The pure classifier routes session events to the active view,
-//!   to an inactive summary, or to a diagnostic drop based on the
-//!   session_index in the routing registry.
-//! - The TuiTaskRegistry's `cancel_for_tab`,
-//!   `cancel_for_session`, and `cancel_for_stale_epoch` helpers
-//!   release exactly the tasks in the given scope.
-//! - The ViewSwitchCoordinator exposes begin/commit/suspend/replace
-//!   transitions that respect the active-view epoch.
+//! Routing tests reject stale identifiers and epochs, classify session events, cancel tasks by scope, and preserve view-switch epochs.
 //! - Inactive summaries are bounded (unread saturation, status
 //!   truncation, health summary cap).
 

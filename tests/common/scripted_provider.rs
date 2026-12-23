@@ -25,10 +25,8 @@ use tokio::sync::{Barrier, Mutex};
 
 /// What the provider does when the scripted turns run out.
 ///
-/// The suite that wants an immediate answer — the agent-loop harness and the
-/// Race — is the reason the default is [`Exhaustion::Finish`]: a script
-/// that ran one turn short used to end the turn quietly, and changing that
-/// would change what those suites measure.
+/// The agent-loop harness and Race use [`Exhaustion::Finish`] when an extra
+/// request should receive an empty completed turn.
 ///
 /// The replay tier needs the opposite. A recorded scenario declares exactly
 /// the turns it expects, so a loop that asks for one more has left the

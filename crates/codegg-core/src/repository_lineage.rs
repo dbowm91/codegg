@@ -24,7 +24,7 @@ pub struct NormalizedRemote {
 }
 
 impl NormalizedRemote {
-    /// Returns the path-independent key used to compare repository lineage.
+    /// Returns the repository lineage key independent of local path.
     pub fn equality_key(&self) -> String {
         format!("git:{}/{}", self.host, self.path)
     }
@@ -60,7 +60,7 @@ pub enum InsufficientReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "classification", rename_all = "snake_case")]
 pub enum RepositoryLineageEvidence {
-    /// The registered workspace locator no longer exists or is not a directory.
+    /// The registered workspace locator is missing or is not a directory.
     StaleLocator,
     /// The supplied path is not a Git repository.
     NotRepository,

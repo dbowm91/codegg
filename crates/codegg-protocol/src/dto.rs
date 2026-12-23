@@ -788,20 +788,20 @@ pub struct Session {
     pub permission: Option<serde_json::Value>,
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Provider Connections Milestone 3: stable daemon-owned connection
+    /// stable daemon-owned connection
     /// identity for this session. `None` for sessions that still use the
     /// legacy `agent`/`model` compatibility adapter.
     #[serde(default)]
     pub provider_connection_id: Option<String>,
-    /// Provider Connections Milestone 3: revision of the selected connection
+    /// revision of the selected connection
     /// at the time of selection. Stale revisions are rejected on update.
     #[serde(default)]
     pub provider_connection_revision: Option<u64>,
-    /// Provider Connections Milestone 3: revision of the model catalog that
+    /// revision of the model catalog that
     /// contained the selected model ID.
     #[serde(default)]
     pub model_catalog_revision: Option<String>,
-    /// Provider Connections Milestone 3: model ID selected for this session.
+    /// model ID selected for this session.
     #[serde(default)]
     pub selected_model_id: Option<String>,
     /// Legacy agent name. Retained for compatibility only.
@@ -1502,10 +1502,7 @@ fn default_workspace_target_kind() -> String {
 
 /// Wire-format snapshot of a registered workspace.
 ///
-/// Phase 2 of the single-daemon plan adds this as a first-class peer of
-/// `SessionSnapshot`. Phase 3 adds optional service-health fields so
-/// remote clients can show whether a workspace has an active service
-/// bundle and what its current lease accounting looks like.
+/// Carries workspace identity, execution target, session count, and optional service-health and lease-accounting fields for remote clients.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceSnapshot {
     pub workspace_id: String,
@@ -1526,21 +1523,21 @@ pub struct WorkspaceSnapshot {
     #[serde(default)]
     pub archived_at: Option<i64>,
     pub active_sessions: usize,
-    /// Phase 3: true when a workspace service bundle is currently
+    /// true when a workspace service bundle is currently
     /// active in the daemon. False when only the registry row exists.
     #[serde(default)]
     pub services_active: bool,
-    /// Phase 3: active-lease count for the workspace service bundle.
+    /// active-lease count for the workspace service bundle.
     #[serde(default)]
     pub active_leases: usize,
-    /// Phase 3: configuration snapshot revision.
+    /// configuration snapshot revision.
     #[serde(default)]
     pub config_revision: u64,
 }
 
 /// Wire-format health snapshot for a workspace service bundle.
 ///
-/// Phase 3: a single, redacted view of an active workspace service's
+/// a single, redacted view of an active workspace service's
 /// state. Includes the workspace id, the canonical root, the current
 /// config revision, and active-lease accounting. Remote clients can
 /// render this in their status bar without ever asking the daemon for
@@ -1638,7 +1635,7 @@ pub struct RunArtifactSummaryDto {
     pub sha256: Option<String>,
 }
 
-// ── Phase 4: Durable Jobs and Schedules DTOs ────────────────────────
+// ── Durable Jobs and Schedules DTOs ────────────────────────────────
 
 /// Compact job summary for `JobList`.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1471,10 +1471,7 @@ connections:
         ));
     }
 
-    /// Every section a user can write must survive a merge. This used to need
-    /// two layers to fail; `merge_configs` is the only path from file to
-    /// `Config`, so a section with no arm is discarded even for a single
-    /// layer and the setting silently does nothing.
+    /// Every user-writable section must survive the merge, including a single-layer config.
     #[test]
     fn test_merge_configs_preserves_single_layer_sections() {
         let raw = r#"{

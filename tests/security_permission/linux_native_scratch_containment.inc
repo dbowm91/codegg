@@ -1,6 +1,6 @@
 //! Native Linux scratch containment qualification.
 //!
-//! Scope: `plans/implementation/managed-agent-scratch-native-qualification-corrective/001-linux-native-scratch-containment-qualification.md`.
+//! Scope: native Linux scratch containment qualification.
 //!
 //! This file is the **native Linux** half of the managed-scratch
 //! qualification gap. It is a whole-file `cfg(target_os = "linux")`

@@ -9,8 +9,7 @@
 //!
 //! The second half was missing: a footer written as `"↑/↓ navigate  |  Enter
 //! select  |  Esc close"` inside a `Paragraph` is invisible to a scan that reads
-//! declarations, which is how two dialects survived a milestone named "one hint
-//! vocabulary". The painted read comes from the rendered frame, not the source —
+//! declarations, so it missed differences between rendered dialects. The painted read comes from the rendered frame, not the source —
 //! a regex over Rust strings misreads the language, and a row that is not
 //! painted cannot be reported.
 
@@ -288,7 +287,7 @@ fn rendered_hints() -> Vec<(&'static str, String)> {
 ///
 /// This is the half the scan was missing: `/tree` declared `j/k move · e expand
 /// · f fork · enter select` and painted a pipe-separated row underneath it, and
-/// both the milestone and its corrective read green.
+/// both the declaration and rendered read green.
 fn painted_hints() -> Vec<(&'static str, String)> {
     let theme = Arc::new(Theme::dark());
     // The size the invariant harness measures every other property at, so a
@@ -308,14 +307,9 @@ fn painted_hints() -> Vec<(&'static str, String)> {
 
 /// The side panels' hint rows, each with whether it is rendered under a budget.
 ///
-/// These are the surfaces a reader spends the most time in, and until now the
-/// vocabulary check could not see them: it scanned `fixtures::dialogs()` only,
-/// so a panel that hand-formatted `j/k move | enter select` was caught by
-/// nothing. The panels render **unbounded** (`HintLine::render(0)`) because
-/// their row is given the column's width by the frame. The composer row this
-/// scan used to read was removed with the hint row (ADR-0100); the composer's
-/// discovery surface is the contextual space menu, whose entries are built
-/// from `composer_verb_entries` rather than a painted hint line.
+/// The vocabulary check covers panel hints and the composer's contextual
+/// space-menu entries. Panels render unbounded hints because the frame supplies
+/// the row width; composer entries come from `composer_verb_entries`.
 fn panel_hints() -> Vec<(&'static str, String, bool)> {
     let hints = PanelHints {
         focused: true,

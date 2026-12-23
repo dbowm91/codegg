@@ -65,7 +65,6 @@ struct SessionEntry {
     workspace_id: String,
     root: PathBuf,
     owner_client_id: String,
-    process_id: Option<u32>,
     dap: Arc<DapClient>,
     kill_tx: mpsc::Sender<()>,
     exited: AtomicBool,
@@ -372,7 +371,6 @@ impl DebugSessionManager {
             ));
         }
         let child = spawn_adapter(def, &root)?;
-        let process_id = child.child.id();
         let session_id = uuid::Uuid::new_v4().to_string();
         let (dap, events) = DapClient::new(child.stdin, child.stdout);
         let (kill_tx, kill_rx) = mpsc::channel(1);
@@ -396,7 +394,6 @@ impl DebugSessionManager {
             workspace_id: workspace_id.to_owned(),
             root: root.clone(),
             owner_client_id: client_id.to_owned(),
-            process_id,
             dap: dap.clone(),
             kill_tx,
             exited: AtomicBool::new(false),
@@ -962,7 +959,7 @@ impl DebugSessionManager {
                 ))
             }
         };
-        if lines.len() > MAX_DEBUG_BREAKPOINTS_PER_SOURCE || lines.iter().any(|line| *line == 0) {
+        if lines.len() > MAX_DEBUG_BREAKPOINTS_PER_SOURCE || lines.contains(&0) {
             return error_result(DebugError::new(
                 "debug_breakpoint_limit",
                 "breakpoint count or line is invalid",

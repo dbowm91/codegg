@@ -269,7 +269,7 @@ pub struct InteractiveOutputChunk {
     pub data_b64: String,
 }
 
-/// Why a cursor can no longer be resumed incrementally.
+/// Reason an incremental resume cannot continue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InteractiveResyncReason {

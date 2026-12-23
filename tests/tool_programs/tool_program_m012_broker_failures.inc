@@ -1,6 +1,6 @@
 //! Broker failure semantics tests.
 //!
-//! Covers closure criteria C-05 and C-06:
+//! Verifies broker failure semantics:
 //! - C-05: Denied, failed, cancelled, timed-out, and schema-invalid nested calls
 //!   cannot become successful CompletedCall records.
 //! - C-06: Only successful Broker terminal status increments completed-call counters.

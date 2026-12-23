@@ -1643,13 +1643,9 @@ async fn live_node_without_a_provider_reports_no_observation() {
 /// `isolation.landlock.workspace-rw.v1`, and the executor then refuses every
 /// required-isolation run.
 ///
-/// Cargo installs that helper with the process umask, so a host with a
-/// permissive umask used to produce a group-writable helper inside a
-/// group-writable target directory. The node refused it, five live
-/// qualifications failed on an otherwise identical tree, and the outcome
-/// followed the operator's umask instead of the product. Staging must make
-/// the trust chain independent of both the umask and the build tree's own
-/// directory modes.
+/// Cargo installs the helper with the process umask. Staging enforces a
+/// trusted helper mode regardless of the umask or build-tree directory modes,
+/// so the node can accept required-isolation runs consistently.
 #[test]
 fn a_staged_sandbox_helper_is_trusted_whatever_the_umask() {
     use std::os::unix::fs::PermissionsExt;

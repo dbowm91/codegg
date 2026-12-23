@@ -443,7 +443,7 @@ pub struct DiagnosticCacheEntry {
     /// Server generation that produced these diagnostics.
     ///
     /// `0` is the sentinel for "never assigned" (entries from the
-    /// pre-Phase-3 era or unit tests that bypass the service). After
+    /// unassigned entries or unit tests that bypass the service). After
     /// a server restart, the restart coordinator re-keys retained
     /// diagnostics to `current - 1` so the freshness classifier
     /// returns [`LspDiagnosticFreshness::Stale`] until new
@@ -558,12 +558,9 @@ pub struct LspClient {
     /// `0` (never assigned) and is bumped by the restart coordinator
     /// after a successful reinit.
     pub(crate) server_generation: Arc<AtomicU64>,
-    /// Set to true when a `publishDiagnostics` notification is
-    /// actually received from the server. Used to augment the
-    /// normalized capability snapshot so `supports_diagnostics`
-    /// reflects observed behavior, not text_sync derivation.
+    /// Set on the first `publishDiagnostics` notification; augments `supports_diagnostics` with observed behavior.
     pub(crate) observed_push_diagnostics: Arc<AtomicBool>,
-    /// Pass 7 — Negotiated position encoding from the LSP
+    /// Negotiated position encoding from the LSP
     /// `initialize` response. Defaults to UTF-16 because the
     /// LSP specification defaults to UTF-16 when the server
     /// omits `position_encoding` from its `ServerCapabilities`.
@@ -781,7 +778,7 @@ impl LspClient {
             Arc::new(Mutex::new(ProgressState::default()));
         let server_generation: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
         let observed_push_diagnostics: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
-        // Pass 7 — Default to UTF-16 because the LSP spec
+        // Default to UTF-16 because the LSP spec
         // defaults to UTF-16 when the server omits
         // `position_encoding`. `initialize` updates this via
         // `set_position_encoding` once the response is parsed.
@@ -1210,7 +1207,7 @@ impl LspClient {
 
         let result = self.send_request("initialize", params).await?;
         let caps: InitializeResult = serde_json::from_value(result)?;
-        // Pass 7 — Capture the negotiated position encoding
+        // Capture the negotiated position encoding
         // from the server's `ServerCapabilities`. The LSP spec
         // defaults to UTF-16 when the server omits the field,
         // which is the `PositionEncoding::default()` value.
@@ -1260,7 +1257,7 @@ impl LspClient {
         self.observed_push_diagnostics.load(Ordering::Relaxed)
     }
 
-    /// Pass 7 — Record the negotiated position encoding.
+    /// Record the negotiated position encoding.
     /// Called from `initialize` after parsing the server's
     /// `ServerCapabilities`. Public so test fixtures can
     /// override the negotiated value without spinning up a
@@ -1269,7 +1266,7 @@ impl LspClient {
         *self.position_encoding.write().unwrap() = encoding;
     }
 
-    /// Pass 7 — Return the live negotiated position encoding.
+    /// Return the live negotiated position encoding.
     /// Defaults to [`PositionEncoding::Utf16`] (the LSP spec
     /// default) until the `initialize` response updates it.
     pub fn position_encoding(&self) -> crate::position::PositionEncoding {
@@ -1842,7 +1839,7 @@ impl LspClient {
         guard.take()
     }
 
-    /// Pass 9 — Take the child handle from the client. Used by
+    /// Take the child handle from the client. Used by
     /// real-server smoke tests to spawn a `LspProcessRuntime`
     /// so the compatibility report can capture stderr output.
     /// Returns `None` for test stubs.
@@ -1851,7 +1848,7 @@ impl LspClient {
         guard.take()
     }
 
-    /// Pass 9 — Take the stderr handle from the client. Used
+    /// Take the stderr handle from the client. Used
     /// by real-server smoke tests to wire the stderr ring
     /// buffer into a `LspProcessRuntime`. Returns `None` for
     /// test stubs.
@@ -2103,7 +2100,7 @@ impl LspClient {
     /// Re-key every diagnostic cache entry to a new `server_generation`
     /// and `post_restart` flag.
     ///
-    /// Used by the restart coordinator (Pass 5 / Phase 17) right
+    /// The restart coordinator uses this right
     /// after a fresh client is published and BEFORE document replay
     /// so the freshness classifier returns
     /// [`LspDiagnosticFreshness::Stale`] for any retained diagnostic
@@ -2579,7 +2576,7 @@ mod tests {
         );
     }
 
-    /// Pass 9 — `take_child_for_runtime` and
+    /// `take_child_for_runtime` and
     /// `take_stderr_for_runtime` are idempotent and
     /// returnable. The first call returns the handle; the
     /// second returns `None` (already taken). The real-server
@@ -3225,7 +3222,7 @@ mod tests {
         assert_eq!(freshness, LspDiagnosticFreshness::Fresh);
     }
 
-    // ── Pass 5 tests: DiagnosticCacheEntry generation metadata ──────
+    // ── DiagnosticCacheEntry generation metadata ───────────────────
 
     #[test]
     fn cache_entry_default_generation_is_zero() {
@@ -3345,7 +3342,7 @@ mod tests {
         }
     }
 
-    // ── Phase 3 classifier hardening tests ──────────────────────────
+    // ── Diagnostic freshness classification tests ─────────────────
 
     #[test]
     fn classify_id_only_object_is_unknown() {
@@ -3468,7 +3465,7 @@ mod tests {
         }
     }
 
-    // ── Phase 1 classifier tests ────────────────────────────────────
+    // ── Error classification tests ────────────────────────────────
 
     #[test]
     fn classify_server_request_with_id_and_method() {
@@ -3832,7 +3829,7 @@ mod tests {
         assert!(pending.lock().await.is_empty());
     }
 
-    // ── Phase 7 transport-state tests ─────────────────────────────
+    // ── Transport-state tests ────────────────────────────────────
 
     #[tokio::test]
     async fn transport_state_starts_running() {
@@ -3894,7 +3891,7 @@ mod tests {
         ));
     }
 
-    // ── Phase 8: timeout/cancel leak-free tests ─────────────────────
+    // ── Timeout and cancellation tests ───────────────────────────
 
     #[tokio::test]
     async fn timeout_cleans_pending_entry() {
@@ -4124,7 +4121,7 @@ mod tests {
         assert!(rx.await.is_ok());
     }
 
-    // ── Phase 7: is_structural_error validation tests ───────────────
+    // ── Structural error validation tests ────────────────────────
 
     #[test]
     fn structural_error_rejects_fractional_code() {
@@ -4349,7 +4346,7 @@ mod tests {
         assert!(result, "should succeed once all tokens are ended");
     }
 
-    /// Pass 7 — An empty active-token set is NOT sufficient on
+    /// An empty active-token set is NOT sufficient on
     /// its own. A fresh client that has never observed any
     /// `$/progress` notification must not pass
     /// `wait_for_progress_end`, even with a generous timeout.
@@ -4378,7 +4375,7 @@ mod tests {
         );
     }
 
-    /// Pass 7 — A progress report without a prior begin
+    /// A progress report without a prior begin
     /// (i.e., a `$/progress` notification with `kind = "end"`
     /// but no matching `begin`) does NOT complete the cycle.
     /// The `completed_cycle` flag only flips to true when
@@ -4413,7 +4410,7 @@ mod tests {
         assert!(!result, "report without begin must NOT complete the cycle");
     }
 
-    /// Pass 7 — A complete begin/end cycle completes the
+    /// A complete begin/end cycle completes the
     /// cycle and `wait_for_progress_end` succeeds.
     #[tokio::test]
     async fn progress_wait_succeeds_after_begin_end() {

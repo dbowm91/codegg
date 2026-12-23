@@ -1,6 +1,6 @@
-//! Process-level closure harness tests.
+//! Process-level tests for durable execution behavior.
 //!
-//! Covers closure criteria related to F09 / J1-J4:
+//! Verifies the durable process-recovery properties listed below:
 //! - J1: Durable storage boundaries survive simulated restart (SQLite close/reopen).
 //! - J2: Notification, ledger, result, and job stores are durable across independent instances.
 //! - J3: Notification concurrency uses independent service instances and connections.

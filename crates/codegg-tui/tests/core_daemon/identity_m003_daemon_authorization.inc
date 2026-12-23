@@ -1434,7 +1434,7 @@ fn user_prompt_queue_mutation_descriptors_use_agent_invoke_and_the_read_keeps_se
     let queue_transfer = &mutations[5];
     assert_eq!(queue_transfer.capability, transfer.capability);
 
-    // The read is unchanged by this milestone.
+    // Read operations remain unchanged.
     let read = operation_descriptor(&CoreRequest::UserPromptQueueList {
         session_id: "s".to_owned(),
     });
@@ -1761,8 +1761,7 @@ async fn user_prompt_queue_advance_attempts_a_due_entry_on_an_idle_session() {
         "a future entry starts pending, not delivering"
     );
 
-    // Zero the add's `updated_at_ms`: the sweep must advance it, so the sentinel
-    // states the fact a sleep used to infer.
+    // Zeroing `updated_at_ms` lets the assertion verify that the sweep advances it.
     sqlx::query("UPDATE user_prompt_queue_entry SET updated_at_ms = 0 WHERE id = 'due-soon'")
         .execute(&pool)
         .await

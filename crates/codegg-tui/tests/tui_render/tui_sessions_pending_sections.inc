@@ -264,9 +264,7 @@ fn selecting_another_session_clears_rows_and_marks_its_work_unavailable() {
     assert!(text.contains("live work: unavailable"), "{text}");
 }
 
-/// The regression for the historical empty-dialog bug, restated for the new
-/// sections. Asserting on `dialog_state.session_dialog` alone would pass with
-/// the painted clone empty — which is exactly what used to happen.
+/// Both the dialog state and its painted clone receive the live-work sections.
 #[test]
 fn both_instances_receive_the_sections() {
     let mut app = test_app();
@@ -411,8 +409,8 @@ fn enter_on_a_subagent_row_opens_the_same_tab_the_sidebar_opens() {
     );
 }
 
-/// `Enter` on a job row does nothing at all: no destination exists to invent,
-/// and the dialog must not close as if something had been selected.
+/// `Enter` on a job row does nothing: no destination exists, and the dialog
+/// remains open.
 #[test]
 fn enter_on_a_job_row_changes_nothing() {
     let mut app = open_with_live_work();

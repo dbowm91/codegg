@@ -291,9 +291,7 @@ async fn a_subagent_job_without_allowed_paths_resolves_the_jobs_workspace_root()
     let marker_body = "resolved-against-the-job-workspace-root";
     std::fs::write(workspace.path().join(marker_name), marker_body).expect("seed marker");
 
-    // Premise: the marker is reachable *only* from the job's workspace. If it
-    // were visible to the process cwd this test could pass for the wrong
-    // reason, which is the failure mode the whole milestone exists to catch.
+    // The marker exists only in the job workspace, so a process-cwd lookup cannot pass accidentally.
     assert!(
         !std::path::Path::new(marker_name).exists(),
         "marker {marker_name} must not be visible from the process cwd \
@@ -568,11 +566,9 @@ async fn explicit_read_only_isolated_new_refuses_a_repositoryless_workspace() {
     assert!(worktrees.list(Default::default()).await.unwrap().is_empty());
 }
 
-/// A001 strict-success regression: explicit read-only placement must produce
-/// a real, distinct checkout through the production contained creator before
-/// the read-only child runs. The test is intentionally host-qualified: if the
-/// platform cannot obtain filesystem containment, a successful in-place child
-/// would be a security regression and the executor must fail closed.
+/// Explicit read-only placement creates a distinct checkout through the
+/// production contained creator before the child runs. The host-qualified test
+/// fails closed when filesystem containment is unavailable.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn explicit_read_only_isolated_new_uses_two_distinct_contained_checkouts() {

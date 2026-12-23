@@ -21,10 +21,10 @@ const MACOS_SYSTEM_ALIASES: &[&str] = &[
 /// Sentinel `allowed_root` for a workspace-scoped tool that was constructed
 /// without a resolved workspace root.
 ///
-/// It replaces what used to be `std::env::current_dir()` in the tool
-/// `Default` constructors. Reading the process directory there was wrong twice
-/// over: the daemon's cwd is wherever the user launched it, and a failing
-/// `current_dir()` used to degrade to `"."`.
+/// It keeps tool `Default` constructors off `std::env::current_dir()`.
+/// Reading the process directory there is wrong twice over: the daemon's cwd
+/// is wherever the user launched it, and a failing `current_dir()` degrades
+/// to `"."`.
 ///
 /// This value is deliberately not a usable path. [`validate_path`] and
 /// [`validate_target_path`] recognise it and fail with
@@ -522,10 +522,10 @@ where
 mod tests {
     use super::*;
 
-    /// Regression: `max_files: 500.0` used to fail the whole call with
-    /// "invalid type: floating point `500.0`, expected usize". The value was
-    /// never malformed — a schema reading `"type": "number"` is exactly what
-    /// makes a model emit the `.0`.
+    /// `max_files: 500.0` parses as an integer instead of failing the whole
+    /// call with "invalid type: floating point `500.0`, expected usize". The
+    /// value is not malformed — a schema reading `"type": "number"` is
+    /// exactly what makes a model emit the `.0`.
     #[test]
     fn a_whole_valued_float_is_an_integer() {
         assert_eq!(json_usize(&serde_json::json!(500.0)), Some(500));

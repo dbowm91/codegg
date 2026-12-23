@@ -157,8 +157,8 @@ pub(crate) fn start(app: &mut App) {
     if matches!(app.session_state.session_status, SessionStatus::Working) {
         return;
     }
-    // The stopped turn can no longer be cancelled, and the next turn must not
-    // inherit that badge.
+    // A stopped turn cannot be cancelled, and the next turn must not inherit
+    // that badge.
     app.session_state.stopped_turn = false;
     clear_pending_stop_armed(app);
 

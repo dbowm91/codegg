@@ -60,10 +60,7 @@ pub struct RunDetailDialog {
 }
 
 impl RunDetailDialog {
-    /// Takes no theme: `render` receives the live one from the `Component` seam
-    /// and every helper below resolves against that. The dialog used to cache an
-    /// `Arc<Theme>` set once at open, so the whole run-detail view — seven tabs —
-    /// painted one theme's colours regardless of which was active.
+    /// Rendering uses the live theme from the `Component` seam.
     pub fn new(detail: RunDetailView) -> Self {
         Self {
             detail,

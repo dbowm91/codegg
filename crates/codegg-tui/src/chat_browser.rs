@@ -1,14 +1,8 @@
 //! Shared chat-browser behavior for the dialog and side panel.
 //!
-//! Owns the cursor, channel highlight, redact selection, keymap, row rendering,
-//! viewport anchor, and key hints. Both surfaces route text entry through the
-//! host-owned composer; only caret ownership differs.
-//!
-//! ## Authority
-//!
-//! Browser state is view-only. Mutations become [`TuiMsg`]s routed by
-//! `App::process_msg` through the chat command seams, preserving daemon
-//! authorization, idempotency, and stale-response guards.
+//! Owns view-only state: cursor, channel highlight, redact selection, keymap,
+//! row rendering, viewport anchor, and key hints. Mutations become `TuiMsg`s
+//! routed through `App::process_msg` via the chat command seams.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -27,28 +21,21 @@ use crate::theme::Theme;
 use crate::wrap::wrap_to_strings;
 use codegg::protocol::core::{ChatChannelDto, ChatMessageDto};
 
-/// Rows one page key moves the cursor.
-///
-/// Key handling runs before render and has no frame, so this is a fixed step
-/// rather than the true viewport height. Render re-anchors on the cursor, so a
-/// mis-sized page still lands on a visible row.
+/// Rows one page key moves the cursor; key handling has no frame, so this is a
+/// fixed step, and render re-anchors on the cursor.
 pub const PAGE_STEP: usize = 10;
 
-/// A request to open a text editor, produced by a Normal-mode verb.
-///
-/// The browser cannot satisfy this itself — it holds no text. `i`/`r`/`e`
-/// all land here and the host decides where the caret goes.
+/// A request to open a text editor produced by a Normal-mode verb; the host
+/// decides where the caret goes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChatComposeSeed {
-    /// Text to place in the editor. `None` leaves whatever the host's
-    /// editor already holds, which is what plain `i` means: keep my draft.
+    /// Text to place in the editor; `None` keeps the host editor's current draft.
     pub prefill: Option<String>,
     /// Message this send replies to.
     pub reply_to: Option<String>,
     /// Message this send replaces.
     pub edit_target: Option<String>,
-    /// Revision captured when the edit began, so conflict detection stays
-    /// daemon-side rather than becoming a client-side guess.
+    /// Revision captured when the edit began, so conflict detection stays daemon-side.
     pub edit_revision: u64,
 }
 
@@ -85,9 +72,8 @@ impl ChatComposeSeed {
         }
     }
 
-    /// Whether this seed carries enough context to warrant showing it in the
-    /// composer badge. A bare `i` keeps the existing draft and needs no
-    /// decoration.
+    /// Whether this seed warrants a composer badge; a bare `i` keeps the draft
+    /// undecorated.
     pub fn is_contextual(&self) -> bool {
         self.reply_to.is_some() || self.edit_target.is_some()
     }
@@ -98,9 +84,8 @@ impl ChatComposeSeed {
 pub enum ChatKeyAction {
     /// Swallowed. Navigation and toggles resolve here.
     Consumed,
-    /// The surface's own exit gesture (`Esc` and `q`). The browser declines to
-    /// decide what it means: for the dialog it closes the window, for a panel
-    /// it backs out of the armed compose context and never the focus.
+    /// The surface's own exit gesture (`Esc`/`q`); the host decides whether
+    /// that closes, backs out of a compose context, or changes focus.
     Exit,
     /// A daemon-bound mutation to route through `App::process_msg`.
     Intent(TuiMsg),
@@ -108,17 +93,11 @@ pub enum ChatKeyAction {
     Compose(ChatComposeSeed),
 }
 
-/// The projection a browser renders and navigates, in one value.
-///
-/// Both surfaces already hold this data in different shapes — the dialog as a
-/// pushed [`ChatSnapshot`](crate::components::dialogs::chat::ChatSnapshot),
-/// the panel reading `ChatState` live. This is the common denominator.
+/// Common view of chat messages shared by the dialog's snapshot and the
+/// panel's live state.
 #[derive(Debug, Clone, Copy)]
 pub struct ChatView<'a> {
-    /// The window to browse. A `VecDeque` because that is what the reducer
-    /// retains and what the side panel borrows directly; `VecDeque` does not
-    /// deref to a slice, so the shared view would otherwise force the panel
-    /// to copy the window on every frame just to hand it to the browser.
+    /// The window to browse; `VecDeque` avoids forcing the panel to copy it each frame.
     pub messages: &'a VecDeque<ChatMessageDto>,
     pub channels: &'a [ChatChannelDto],
     pub active_channel_id: Option<&'a str>,
@@ -129,9 +108,7 @@ pub struct ChatView<'a> {
 }
 
 impl<'a> ChatView<'a> {
-    /// True when the daemon authorized enough state for a mutation. Sending
-    /// into an unavailable project would only produce a guaranteed
-    /// `project_not_found`, so the verbs stay closed.
+    /// True when the daemon authorized mutations; otherwise the verbs stay closed.
     pub fn interactive(&self) -> bool {
         matches!(self.status, ChatStatus::Ready | ChatStatus::Error)
     }
@@ -154,31 +131,19 @@ impl<'a> ChatView<'a> {
     }
 }
 
-/// Chat view state: which message is selected, which channel is highlighted,
-/// and which destructive action is armed.
-///
-/// Nothing here survives a project change, and nothing here is chat truth —
-/// the messages live in `ChatState`.
+/// Chat view state: cursor, channel highlight, armed destructive action, and
+/// row cache. Nothing here is chat truth; messages live in `ChatState`.
 #[derive(Debug, Clone)]
 pub struct ChatBrowser {
     cursor: usize,
     channel_cursor: usize,
     redact_armed: Option<String>,
     show_help: bool,
-    /// Whether the cursor tracks the newest message as it arrives.
-    ///
-    /// Without it the cursor started at index 0 and the viewport showed the
-    /// *oldest* messages — a live channel looked empty because the only rows
-    /// on screen were from before the user arrived.
+    /// Whether the cursor tracks the newest message as it arrives; a live
+    /// channel opens at the tail.
     follow_tail: bool,
-    /// The wrapped row model, built once per key and read by the surface.
-    ///
-    /// The browser owns it because the browser owns row rendering: both
-    /// surfaces ask this one place, so neither can build `ChatRow`s beside
-    /// it. The cache is **per surface** because the browser is: the panel's
-    /// cursor and the window's cursor are different, and the key carries the
-    /// cursor, so a shared cache would serve one surface's selection to the
-    /// other.
+    /// The wrapped row model cache, keyed per surface because the key carries
+    /// the cursor.
     rows: ChatRowCache,
 }
 
@@ -212,29 +177,19 @@ impl ChatBrowser {
         self.redact_armed.as_deref()
     }
 
-    /// Disarm a pending destructive action without touching the cursor.
-    ///
-    /// Used when the panel loses focus: leaving must not strand an armed
-    /// redact on a row the user can no longer see.
+    /// Disarm a pending destructive action without touching the cursor; called
+    /// when the panel loses focus.
     pub fn clear_redact(&mut self) {
         self.redact_armed = None;
     }
 
-    /// Drop every piece of per-view state.
-    ///
-    /// Called on project change and revocation so nothing composed against one
-    /// projection survives into another. The cached row model goes with it:
-    /// the cache holds message bodies, so it may not outlive the projection
-    /// that produced them.
+    /// Drop per-view state and the cached rows, which hold message bodies.
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 
-    /// Reconcile the cursor with a freshly applied window.
-    ///
-    /// Called on every snapshot/live event rather than only on navigation, so
-    /// a message arriving while the user is pinned to the newest one keeps
-    /// them on it.
+    /// Reconcile the cursor with a freshly applied window, keeping tail-follow
+    /// pinned on new messages.
     pub fn sync(&mut self, view: &ChatView<'_>) {
         let count = view.message_count();
         if self.follow_tail {
@@ -242,9 +197,7 @@ impl ChatBrowser {
         } else {
             self.cursor = self.cursor.min(count.saturating_sub(1));
         }
-        // The highlight follows the channel the reducer reports as active, so
-        // a completed switch lands where the user aimed and the next press
-        // continues from there.
+        // Highlight follows the channel the reducer reports as active.
         self.channel_cursor = view
             .channels
             .iter()
@@ -258,14 +211,9 @@ impl ChatBrowser {
         view.messages.get(self.cursor)
     }
 
-    /// Route one key in Normal mode.
-    ///
-    /// Callers gate on Normal mode themselves: a panel only reaches the
-    /// browser outside Insert, and the dialog dispatches its own composer
-    /// keys before getting here.
+    /// Route one key in Normal mode; callers gate modes before calling.
     pub fn handle_key(&mut self, key: KeyEvent, view: &ChatView<'_>) -> ChatKeyAction {
-        // Ctrl-based paging works in every browser mode so a long history
-        // stays reachable without leaving an editor first.
+        // Ctrl paging works in every browser mode.
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('d') => {
@@ -280,16 +228,8 @@ impl ChatBrowser {
             }
         }
 
-        // The directional gesture is resolved by the shared matcher, not by a
-        // `KeyCode` arm below, because its meaning depends on the modifier
-        // and because every box has to agree on what `Shift+L` means. It is
-        // checked before the match so it cannot be shadowed by a bare `H`,
-        // `J`, `K` or `L` verb, and after the Ctrl paging block because a
-        // chord is a different gesture.
-        //
-        // A box is why this browser has the keyboard, so the gesture always
-        // means "dock" here; the pane-selection branch of the same
-        // dispatcher is unreachable from this path by construction.
+        // Shared directional matcher: checked before the KeyCode arm so a
+        // chord is not shadowed by a bare verb, and after Ctrl paging.
         if let Some(dir) = crate::panels::direction_of(key) {
             return ChatKeyAction::Intent(TuiMsg::MoveDirection(dir));
         }
@@ -298,9 +238,7 @@ impl ChatBrowser {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => ChatKeyAction::Exit,
             KeyCode::Char('j') | KeyCode::Down => {
-                // Pressing `j` at the newest message keeps the tail pinned
-                // instead of dropping it, so holding `j` behaves like a
-                // "jump to live" key rather than silently freezing.
+                // `j` at the newest message keeps the tail pinned.
                 if self.cursor >= last {
                     self.follow_tail = true;
                 } else {
@@ -345,8 +283,7 @@ impl ChatBrowser {
             KeyCode::Char('u') => ChatKeyAction::Intent(if view.backward_paging {
                 TuiMsg::ChatLoadOlder
             } else {
-                // The daemon cannot serve backward paging. Say so rather than
-                // letting the key look broken.
+                // Backward paging unsupported by the daemon; report rather than no-op.
                 TuiMsg::ChatPagingUnsupported
             }),
             KeyCode::Char('R') => ChatKeyAction::Intent(TuiMsg::ChatRefresh),
@@ -356,8 +293,7 @@ impl ChatBrowser {
                 self.show_help = !self.show_help;
                 ChatKeyAction::Consumed
             }
-            // Everything else is swallowed. A leaked `j` would submit a turn;
-            // a leaked `/` would open command mode in the middle of browsing.
+            // Swallow remaining keys; a leaked `j` would submit a turn.
             _ => ChatKeyAction::Consumed,
         }
     }
@@ -365,8 +301,7 @@ impl ChatBrowser {
     fn page_down(&mut self, view: &ChatView<'_>) {
         let last = view.message_count().saturating_sub(1);
         let next = self.cursor.saturating_add(PAGE_STEP).min(last);
-        // Paging past the newest message re-pins, for the same reason `j`
-        // does: the user asked to go forward and forward ends at live.
+        // Paging forward to the newest message re-pins.
         self.follow_tail = next >= last;
         self.cursor = next;
     }
@@ -399,9 +334,7 @@ impl ChatBrowser {
         if message.redacted {
             return ChatKeyAction::Consumed;
         }
-        // Authorship is the daemon's call, not the client's — the same
-        // principal string is not proof of ownership across transports. The
-        // client does not guess and hide the true error.
+        // Authorship is the daemon's call; the client does not guess.
         let (message_id, revision, body) = (
             message.message_id.clone(),
             message.revision,
@@ -410,9 +343,8 @@ impl ChatBrowser {
         ChatKeyAction::Compose(ChatComposeSeed::edit(message_id, revision, body))
     }
 
-    /// First `X` arms, second on the same message redacts.
-    ///
-    /// Redaction is irreversible daemon-side, so it cannot be a single key.
+    /// First `X` arms, second on the same message redacts; redaction is
+    /// irreversible daemon-side.
     fn arm_or_redact(&mut self, view: &ChatView<'_>) -> ChatKeyAction {
         let Some(message) = view.messages.get(self.cursor) else {
             self.redact_armed = None;
@@ -431,18 +363,12 @@ impl ChatBrowser {
         ChatKeyAction::Consumed
     }
 
-    /// Move the channel highlight one step and emit the switch intent.
-    ///
-    /// Stepping from the highlight rather than the active channel is what
-    /// makes repeated presses before a page lands walk the right way: the
-    /// reducer only adopts a new active channel once its response applies,
-    /// so rebasing on `active_channel_id` would resolve a second press from
-    /// the channel the user is already leaving.
+    /// Move the channel highlight one step; rebasing from the highlight lets
+    /// repeated presses walk the right way before the reducer adopts a channel.
     fn step_channel(&mut self, view: &ChatView<'_>, delta: i8) -> ChatKeyAction {
         let count = view.channel_count();
         if count < 2 {
-            // A single-channel project has nothing to switch to; staying
-            // quiet beats re-fetching the channel the user is already on.
+            // Single-channel project: nothing to switch to.
             return ChatKeyAction::Consumed;
         }
         let next =
@@ -459,8 +385,8 @@ impl ChatBrowser {
 
 // ── Rendering ─────────────────────────────────────────────────────────────
 
-/// One rendered display row, tagged with the message it belongs to so the
-/// cursor highlights a whole message rather than one wrapped row.
+/// One rendered display row, tagged with its message so the cursor highlights
+/// the whole message.
 #[derive(Debug, Clone)]
 pub struct ChatRow {
     pub message_index: usize,
@@ -469,29 +395,17 @@ pub struct ChatRow {
 
 /// What a cached chat row model depends on, as a frame can state it.
 ///
-/// The key is deliberately **coarse**: the whole `Vec<ChatRow>` is cached
-/// against it rather than each message's wrapped chunks. It is bounded,
-/// correct and sufficient — during streaming the cursor does not move, so the
-/// cache hits at frame rate, and a scroll or a channel switch rebuilds at
-/// human speed.
-///
-/// Only the inputs a [`ChatView`] cannot state live here. The message window,
-/// the unread count and the active channel come from the view the model is
-/// built from, so a caller cannot describe one window and draw another; the
-/// cursor lives on the browser for the same reason.
+/// Only inputs a `ChatView` cannot state live here; the message window,
+/// unread count, and active channel come from the view itself.
 #[derive(Debug, Clone, Copy)]
 pub struct ChatRowsRequest<'a> {
-    /// The reducer's own monotonic sequence for the project — the value it
-    /// bumps when it applies a page or a live event. The `/chat` window,
-    /// which is handed a bounded snapshot rather than reading the reducer,
-    /// passes its applied-snapshot revision here instead: both mean "the
-    /// content moved", which is the only thing this key needs to know.
+    /// Reducer sequence for the project (or the `/chat` snapshot revision);
+    /// advances when content moves.
     pub sequence: u64,
     /// The column width the bodies wrap to.
     pub width: u16,
-    /// The theme the rows are styled with. The whole value is the identity —
-    /// a theme whose colours changed while its `id` stayed the same still
-    /// invalidates, and comparing it allocates nothing.
+    /// The theme the rows are styled with; whole-value identity catches
+    /// recolours that keep its `id`.
     pub theme: &'a Arc<Theme>,
 }
 
@@ -500,8 +414,7 @@ pub struct ChatRowsRequest<'a> {
 pub struct ChatRowModel<'a> {
     /// The wrapped display rows.
     pub rows: &'a [ChatRow],
-    /// Last row belonging to the selected message, computed when the model
-    /// was built. The frame reads it rather than reverse-scanning every row.
+    /// Last row belonging to the selected message, computed when the model was built.
     pub selected_end: usize,
 }
 
@@ -526,15 +439,8 @@ struct ChatRowsKey {
 }
 
 impl ChatRowsKey {
-    /// Whether this key already describes the requested frame.
-    ///
-    /// Written as an explicit comparison rather than a derived `PartialEq` so
-    /// the channel is compared as a `&str` — the view borrows it — and so
-    /// every input of the row model is named in one place. Dropping any one
-    /// of them serves a stale model: without `sequence` a redaction or an
-    /// edit applies to the messages and never reaches the screen, without
-    /// `unread` the divider stays where the old marker put it, and without
-    /// `channel_id` one channel's rows are drawn under another's name.
+    /// Whether this key describes the requested frame; explicit so every
+    /// row-model input, including the borrowed channel and `sequence`, is compared.
     fn covers(&self, request: &ChatRowsRequest<'_>, view: &ChatView<'_>, cursor: usize) -> bool {
         self.sequence == request.sequence
             && self.unread == view.unread
@@ -546,12 +452,8 @@ impl ChatRowsKey {
 }
 
 impl ChatBrowser {
-    /// The row model for `view`, rebuilt only when its key moved.
-    ///
-    /// This is the **only** producer of `ChatRow`s: both surfaces call it and
-    /// draw what it returns. A hit costs a key comparison and no allocation;
-    /// a miss wraps every retained body once and derives the viewport anchor,
-    /// which is the work the frame used to do unconditionally.
+    /// The row model for `view`, rebuilt only when its key moved; the only
+    /// producer of `ChatRow`s.
     pub fn rows<'a>(
         &'a mut self,
         view: &ChatView<'_>,
@@ -584,14 +486,7 @@ impl ChatBrowser {
     }
 }
 
-/// The `range` rows of a cached model, as lines that **borrow** them.
-///
-/// `ratatui`'s `Paragraph` needs an owned `Vec<Line>`, so a draw materializes
-/// the visible window. What it must not do is clone every row's `String`
-/// content as well: the window is contiguous and the cache outlives the
-/// frame, so each span borrows the cached text and a draw allocates only the
-/// per-row span vectors. That is the difference between one viewport-bounded
-/// copy and a full rebuild plus a copy.
+/// The `range` rows of a cached model, as lines that borrow the cached strings.
 pub fn window_lines(rows: &[ChatRow], range: std::ops::Range<usize>) -> Vec<Line<'_>> {
     range
         .map(|index| {
@@ -607,10 +502,8 @@ pub fn window_lines(rows: &[ChatRow], range: std::ops::Range<usize>) -> Vec<Line
         .collect()
 }
 
-/// Flatten the message window into wrapped display rows.
-///
-/// Private on purpose: [`ChatBrowser::rows`] is the producer, and a second
-/// caller here would be a second producer of the row model.
+/// Flatten the message window into wrapped display rows; private so
+/// `ChatBrowser::rows` stays the only producer.
 fn build_rows(view: &ChatView<'_>, cursor: usize, width: u16, theme: &Theme) -> Vec<ChatRow> {
     let width = width.max(12);
     let mut out: Vec<ChatRow> = Vec::new();
@@ -626,17 +519,10 @@ fn build_rows(view: &ChatView<'_>, cursor: usize, width: u16, theme: &Theme) -> 
                 .fg(theme.primary)
                 .add_modifier(Modifier::BOLD)
         };
-        // Two columns go to the cursor marker and one space separates the
-        // author from the body, so continuation lines are indented under the
-        // first body column instead of the marker column.
+        // Two columns for the cursor marker plus one space before the author.
         let prefix_cols = 2 + display_width(&message.author_principal);
         let available = width.saturating_sub(u16::try_from(prefix_cols).unwrap_or(u16::MAX));
-        // The revision marker is appended to the message's **last** row, so that
-        // row has to leave room for it. A row already at `available` pushed the
-        // marker past the drawn columns and ratatui clipped it, which left an
-        // edited message looking unedited in the side panel. Narrowing the whole
-        // message is the cost of always showing it, and only a revised message
-        // pays it.
+        // A revised message reserves columns on its last row for the marker.
         let revision_marker = (message.revision > 1).then(|| format!(" (r{})", message.revision));
         let body_width = match revision_marker.as_deref() {
             Some(revision_marker) => available
@@ -672,14 +558,8 @@ fn build_rows(view: &ChatView<'_>, cursor: usize, width: u16, theme: &Theme) -> 
             } else {
                 vec![Span::styled(format!("  {chunk}"), style)]
             };
-            // Pad the final row out to the viewport so the selection reads as
-            // a full-width bar rather than a highlight that stops mid-sentence.
-            //
-            // The revision marker is appended **after** the padding, so the row
-            // it lands on has to reserve its columns. Without that the padded
-            // row filled the width and pushed the marker past the drawn columns,
-            // where ratatui clipped it — the marker disappeared on exactly the
-            // rows a reader was looking at.
+            // Pad the selected message's final row so the highlight reads
+            // full-width; the revision marker is appended after the padding.
             if selected {
                 let used: usize = spans
                     .iter()
@@ -718,13 +598,8 @@ fn build_rows(view: &ChatView<'_>, cursor: usize, width: u16, theme: &Theme) -> 
     out
 }
 
-/// Index of the first unread message, or `None` when nothing is unread.
-///
-/// The unread *count* is authoritative — the reducer fails closed when the
-/// read marker is unknown — so the boundary is derived by counting back from
-/// the newest message rather than by trusting a stored seq. A count larger
-/// than the held window (which a stale marker can produce) resolves to the
-/// oldest row rather than indexing out of bounds.
+/// Index of the first unread message, or `None` when nothing is unread; derived
+/// by counting back from the newest, and a count beyond the window clamps to 0.
 fn unread_boundary(view: &ChatView<'_>) -> Option<usize> {
     if view.unread == 0 {
         return None;
@@ -737,10 +612,7 @@ fn unread_boundary(view: &ChatView<'_>) -> Option<usize> {
     )
 }
 
-/// That field is a *background* — every other selected surface in the TUI
-/// pairs it with a foreground (`bg(selection).fg(primary)`). Used alone it
-/// made the author's name a dark slate on a dark slate: technically styled,
-/// entirely unreadable. Selection is a background, so it is used as one.
+/// Background-only selection style so the author name stays readable.
 fn row_style(selected: bool, theme: &Theme) -> Style {
     if selected {
         Style::default()
@@ -752,27 +624,14 @@ fn row_style(selected: bool, theme: &Theme) -> Style {
     }
 }
 
-/// The `height` rows around the selected message.
-///
-/// The viewport is *centred* on the selection and then clamped to the row
-/// range. It used to end exactly on the selected message's last row, which
-/// made every message after the selection unreachable: scrolling up moved a
-/// full screen of blank rows into view *below* the selection and cut the rest
-/// of the conversation off entirely, so a partially-read history looked
-/// padded rather than scrollable.
-///
-/// Anchoring on the selected message's *last* wrapped row still matters — a
-/// long message can span more rows than the body has, and anchoring on its
-/// first line would scroll it off-screen — but it is now only the centre of
-/// the window, not its lower bound. Clamping at both edges keeps the
-/// tail-follow landing on the newest message exactly as before.
+/// The `height` rows centered on the selected message's last row, clamped to
+/// the row range.
 pub fn window(rows_len: usize, selected_end: usize, height: usize) -> std::ops::Range<usize> {
     if rows_len == 0 || height == 0 {
         return 0..0;
     }
     let selected_end = selected_end.min(rows_len - 1);
-    // A viewport taller than the content shows all of it; without this the
-    // clamp below would underflow on `rows_len - height`.
+    // A viewport taller than the content shows all of it.
     let height = height.min(rows_len);
     if height == rows_len {
         return 0..rows_len;
@@ -789,10 +648,7 @@ pub fn selected_row_end(rows: &[ChatRow], cursor: usize) -> usize {
         .unwrap_or(rows.len().saturating_sub(1))
 }
 
-/// Contextual keys for Normal mode, before the host's own exit hint.
-///
-/// Shared verbatim by both surfaces so the two can never advertise different
-/// verbs for the same keymap.
+/// Contextual keys for Normal mode, shared by both surfaces.
 pub fn normal_hints(show_help: bool) -> HintLine {
     if show_help {
         HintLine::from_items(&[
@@ -835,8 +691,7 @@ pub fn input_hints(seed: &ChatComposeSeed) -> HintLine {
     hint
 }
 
-/// Terminal columns a string occupies. Used to reserve the author prefix so
-/// wrapped bodies align; a char count would under-reserve for CJK/emoji.
+/// Terminal columns a string occupies; char counts under-reserve for CJK/emoji.
 pub fn display_width(s: &str) -> usize {
     use unicode_width::UnicodeWidthStr;
     s.width()
@@ -923,18 +778,15 @@ mod tests {
         browser.sync(&view(&messages, &channels));
         assert_eq!(browser.cursor(), 2);
 
-        // A fourth message arrives while pinned: the cursor follows it.
         messages.push_back(message("m4", 4, "bob", "fourth"));
         browser.sync(&view(&messages, &channels));
         assert_eq!(browser.cursor(), 3);
 
-        // Scrolling up unpins, so later arrivals no longer move the cursor.
         browser.handle_key(key(KeyCode::Char('k')), &view(&messages, &channels));
         assert_eq!(browser.cursor(), 2);
         browser.sync(&view(&messages, &channels));
         assert_eq!(browser.cursor(), 2);
 
-        // `G` re-pins.
         browser.handle_key(key(KeyCode::Char('G')), &view(&messages, &channels));
         assert_eq!(browser.cursor(), 3);
         browser.sync(&view(&messages, &channels));
@@ -977,7 +829,6 @@ mod tests {
         let view = view(&messages, &channels);
         let mut browser = ChatBrowser::default();
         browser.sync(&view);
-        // Newest is m3/alice.
         let action = browser.handle_key(key(KeyCode::Char('r')), &view);
         let ChatKeyAction::Compose(seed) = action else {
             panic!("r must request a composer, got {action:?}");
@@ -1039,7 +890,6 @@ mod tests {
         };
         let mut browser = ChatBrowser::default();
         browser.sync(&view);
-        // Navigation still works — the user must be able to look.
         assert_eq!(
             browser.handle_key(key(KeyCode::Char('k')), &view),
             ChatKeyAction::Consumed
@@ -1165,7 +1015,6 @@ mod tests {
             })
         );
         assert_eq!(browser.channel_cursor(), 1);
-        // Stepping again wraps back to the first.
         assert_eq!(
             browser.handle_key(key(KeyCode::Char(']')), &view),
             ChatKeyAction::Intent(TuiMsg::ChatSwitchChannel {
@@ -1185,8 +1034,6 @@ mod tests {
             .find(|row| row.message_index == 2)
             .expect("selected row");
         let style = selected.line.spans[2].style;
-        // The regression: this used to be `fg(theme.selection)` — a
-        // background colour used as a foreground, i.e. near-invisible text.
         assert_eq!(style.fg, Some(theme.foreground));
         assert_eq!(style.bg, Some(theme.selection));
         assert!(
@@ -1214,8 +1061,6 @@ mod tests {
         let view = view(&messages, &channels);
         let rows = build_rows(&view, 0, 30, &theme);
         let selected = rows.iter().find(|row| row.message_index == 0).expect("row");
-        // Light themes define `selection` as a near-white wash; using it as a
-        // foreground on a light background is the same bug in reverse.
         assert_eq!(selected.line.spans[2].style.fg, Some(theme.foreground));
         assert_eq!(selected.line.spans[2].style.bg, Some(theme.selection));
     }
@@ -1242,9 +1087,6 @@ mod tests {
 
     #[test]
     fn window_shows_context_on_both_sides_of_the_selection() {
-        // Regression: the viewport used to *end* on the selected message, so
-        // scrolling up left blank rows below it and made everything after the
-        // selection unreachable.
         let window = window(100, 50, 20);
         assert!(window.start < 50, "nothing above: {window:?}");
         assert!(window.end > 51, "nothing below: {window:?}");
@@ -1253,8 +1095,6 @@ mod tests {
 
     #[test]
     fn window_clamps_at_both_edges_so_tail_still_lands_at_the_bottom() {
-        // Following the newest message must still leave it at the bottom edge,
-        // or every stream would appear to end one screen early.
         assert_eq!(window(100, 99, 20), 80..100);
         assert_eq!(window(100, 0, 20), 0..20);
     }
@@ -1355,13 +1195,10 @@ mod tests {
         let theme = Theme::dark();
         let (messages, channels) = seed();
         let view = view(&messages, &channels);
-        // A 1-column viewport must not panic or produce an empty window.
         let rows = build_rows(&view, 0, 1, &theme);
         let end = selected_row_end(&rows, 0);
         let _ = window(rows.len(), end, 1);
     }
-
-    // ── The row model is built once per content change ────────────────
 
     /// What one cached read cost, on this thread.
     fn rows_cost(work: impl FnOnce()) -> (u64, u64) {
@@ -1372,12 +1209,6 @@ mod tests {
     }
 
     /// A revised message leaves room on its last row for the marker.
-    ///
-    /// The marker is appended to the message's last row, so a row that already
-    /// filled the width pushed it past the drawn columns and ratatui clipped it
-    /// — an edited message then looked unedited in the side panel. The body now
-    /// wraps at the width minus the marker, which shortens every row of a
-    /// revised message and is the cost of always showing it.
     #[test]
     fn a_revised_message_leaves_room_for_its_marker() {
         const WIDTH: u16 = 26;
@@ -1409,8 +1240,6 @@ mod tests {
             "and the marker is on it: {:?}",
             last.line.spans
         );
-        // The narrowing is paid only by a revised message: the same body at
-        // revision 1 keeps the wider wrap.
         let plain = message("m1", 2, "alice", "a body long enough to wrap at this width");
         let messages = VecDeque::from(vec![plain]);
         let plain_view = view(&messages, &channels);
@@ -1458,8 +1287,7 @@ mod tests {
         assert_eq!(wraps, 0, "an unchanged key wrapped every body again");
     }
 
-    /// A new message moves the reducer's sequence, so the next read rebuilds
-    /// — once — and wraps every retained body.
+    /// A new message moves the reducer's sequence and rebuilds once.
     #[test]
     fn a_new_message_rebuilds_the_rows_once() {
         let theme = Arc::new(Theme::dark());
@@ -1480,8 +1308,7 @@ mod tests {
         );
     }
 
-    /// A read-marker advance moves the unread divider without moving the
-    /// sequence, so the count is part of the key.
+    /// A read-marker advance moves the divider; the unread count is part of the key.
     #[test]
     fn a_read_marker_advance_rebuilds_the_unread_divider() {
         let theme = Arc::new(Theme::dark());
@@ -1498,8 +1325,6 @@ mod tests {
             "the premise: the divider names the unread count, got {before:?}"
         );
 
-        // The marker reached the tail: the same window, the same sequence,
-        // the same cursor — only the count the divider draws moved.
         let advanced = ChatView {
             unread: 0,
             ..view(&messages, &channels)
@@ -1578,21 +1403,12 @@ mod tests {
         );
     }
 
-    /// The load-bearing redaction direction: a body that becomes redacted is
-    /// drawn as `[redacted]` on the next read, never served from the rows the
-    /// previous read produced.
-    ///
-    /// The reducer's `sequence` is what carries this: a redaction applies to
-    /// the window without changing its length, the read marker, the width, the
-    /// cursor or the theme. Dropping `sequence` from `ChatRowsKey::covers`
-    /// makes this test fail; that perturbation is recorded in the milestone's
-    /// evidence and was reverted.
+    /// A body that becomes redacted is drawn as `[redacted]` on the next read,
+    /// never served from prior rows; the reducer's `sequence` carries that change.
     #[test]
     fn a_body_that_becomes_redacted_is_re_rendered_on_the_next_read() {
         let theme = Arc::new(Theme::dark());
         let (mut messages, channels) = seed();
-        // One browser, as a surface has: a second browser would start with an
-        // empty cache and prove nothing about the key.
         let mut browser = ChatBrowser::default();
         {
             let view = view(&messages, &channels);
@@ -1601,8 +1417,6 @@ mod tests {
             assert!(text.contains("second"), "the premise: the body is drawn");
         }
 
-        // Same message, same id, same length, same cursor, same marker — only
-        // the reducer's sequence moved, because a redaction was applied.
         messages[1].redacted = true;
         let view = view(&messages, &channels);
         browser.sync(&view);
@@ -1623,8 +1437,6 @@ mod tests {
     fn an_edited_body_is_re_rendered_on_the_next_read() {
         let theme = Arc::new(Theme::dark());
         let (mut messages, channels) = seed();
-        // One browser: the edit has to be observed *by the cache*, not by a
-        // freshly built one.
         let mut browser = ChatBrowser::default();
         {
             let view = view(&messages, &channels);
@@ -1653,8 +1465,7 @@ mod tests {
         );
     }
 
-    /// One channel's rows are never served to another: the channel is part of
-    /// the key, so even a caller that kept the sequence would rebuild.
+    /// One channel's rows are never served to another; the channel is part of the key.
     #[test]
     fn another_channels_rows_are_never_served_from_the_cache() {
         let theme = Arc::new(Theme::dark());
@@ -1665,9 +1476,6 @@ mod tests {
         let first = model_text(browser.rows(&current, rows_request(7, 40, &theme)));
         assert!(first.contains("third"), "the premise: channel one is drawn");
 
-        // The same window presented as another channel's: the sequence, the
-        // width, the unread count, the cursor and the theme are all unchanged,
-        // so only the channel can force the rebuild.
         let other = ChatView {
             active_channel_id: Some("ch-2"),
             ..view(&messages, &channels)
@@ -1683,8 +1491,7 @@ mod tests {
         );
     }
 
-    /// A reset (project switch, revocation, session teardown) drops the model
-    /// with everything else the browser holds.
+    /// A reset drops the row model with the rest of the browser state.
     #[test]
     fn a_reset_drops_the_cached_rows() {
         let theme = Arc::new(Theme::dark());
@@ -1703,8 +1510,7 @@ mod tests {
         assert_eq!(builds, 1, "a reset must drop the rows it was holding");
     }
 
-    /// The cache is a memo of the builder, not a second producer: for every
-    /// fixture the cached model is exactly what the uncached build produces.
+    /// The cache matches the uncached build for every fixture.
     #[test]
     fn the_cached_rows_are_the_rows_the_builder_produces() {
         let theme = Arc::new(Theme::dark());
@@ -1753,8 +1559,7 @@ mod tests {
         }
     }
 
-    /// The borrowed window draws exactly what cloning each row drew: every
-    /// span's text and style, in order.
+    /// The borrowed window draws the same span text and style as cloning each row.
     #[test]
     fn the_borrowed_window_draws_what_cloning_the_rows_drew() {
         let theme = Theme::dark();

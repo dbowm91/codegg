@@ -339,8 +339,8 @@ pub(crate) fn apply_task_operation_finished(
         app.messages_state.toasts.warning(&err);
         return;
     }
-    // Nothing follows, so the completion is the whole tail: a request this
-    // frontend no longer owns is discarded by finish() returning false.
+    // Nothing follows, so the completion is the whole tail: finish() discards
+    // a request outside this frontend's ownership by returning false.
     let _ = request.finish(request_id);
 }
 

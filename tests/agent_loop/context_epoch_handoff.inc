@@ -126,7 +126,7 @@ fn unsupported_profile() -> codegg_core::model_profile::types::ResolvedModelProf
     infer_builtin_profile("minimax/minimax-2.7")
 }
 
-// ── Work package A: checkpoint WorkPlan provenance ────────────────────────
+// ── Checkpoint WorkPlan provenance ──────────────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn checkpoint_carries_bounded_work_plan_provenance() {
@@ -225,7 +225,7 @@ async fn checkpoint_rejects_stale_work_plan_install() {
     );
 }
 
-// ── Work package B: epoch policy ──────────────────────────────────────────
+// ── Epoch policy ───────────────────────────────────────────────────────
 
 #[test]
 fn epoch_policy_decision_matrix() {
@@ -299,7 +299,7 @@ fn unsupported_profiles_remain_on_normal_compaction() {
     )));
 }
 
-// ── Work package C: fresh-context reconstruction ──────────────────────────
+// ── Fresh-context reconstruction ───────────────────────────────────────
 
 #[test]
 fn fresh_context_single_frame_and_tool_contracts() {
@@ -525,7 +525,7 @@ fn recent_steering_preserved_after_old_checkpoint() {
     assert!(visible.contains("latest steering correction"));
 }
 
-// ── Work package D: restart/diagnostics ────────────────────────────────────
+// ── Restart and diagnostics ────────────────────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn restart_after_fresh_epoch_preserves_lineage() {

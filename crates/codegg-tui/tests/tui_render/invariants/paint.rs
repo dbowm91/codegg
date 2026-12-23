@@ -115,14 +115,12 @@ impl Component for PaintsNothing {
     }
 }
 
-// ── Work package A: the helper carries style ─────────────────────────
+// ── Hosted-cell style preservation ──────────────────────────────────
 
 #[test]
 fn the_capture_helper_returns_one_styled_cell_per_buffer_position() {
     // WP A's acceptance evidence: the count is exactly `width * height`, and a
-    // cell known to carry the host's border style reports that style. Both
-    // halves matter — a helper that returned the right count and dropped the
-    // colour is the helper this milestone replaces.
+    // The helper must preserve the host border style as well as report the correct cell count.
     let theme = theme();
     let area = Rect::new(0, 0, 44, 16);
     let mut dialog = InfoDialog::new(

@@ -515,14 +515,8 @@ mod tests {
         );
     }
 
-    /// A record whose path is
-    /// relative is a corrupt row, and the authority fails closed on it.
-    ///
-    /// The lookup used to canonicalize the record's path against the
-    /// **process's current directory**, so a relative record never matched
-    /// the absolute target and was dropped from the candidate set silently:
-    /// a reserved checkout answered "unreserved", and the gate admitted the
-    /// writer.
+    /// A relative record path is corrupt, so the authority fails closed
+    /// rather than treating the checkout as unreserved.
     #[tokio::test(flavor = "current_thread")]
     async fn a_relative_record_path_is_a_typed_error_rather_than_a_silent_skip() {
         let root = tempfile::TempDir::new().expect("temp dir");

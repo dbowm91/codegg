@@ -166,9 +166,8 @@ impl AgentsDialog {
         self.reveal();
     }
 
-    /// Replace the rows after they changed on disk, cancelling any question: a
-    /// question names a row, and if the roster moved underneath it the answer
-    /// would name a row the reader no longer sees.
+    /// Replace rows after disk changes, cancelling any question that refers to
+    /// a row absent from the refreshed roster.
     pub fn reload_from(&mut self, rows: Vec<AgentRow>) {
         self.ask = None;
         self.unavailable = None;
@@ -785,9 +784,7 @@ mod tests {
         );
     }
 
-    /// `d` states the verb, the subject and the consequence before it acts.
-    /// The complaint it answers: the first press used to arm something no
-    /// frame ever drew, so `d` looked like it had done nothing at all.
+    /// `d` states the verb, subject, and consequence before acting.
     #[test]
     fn d_states_the_delete_before_it_happens() {
         let mut dialog = dialog_with(vec![authored("reviewer")]);
@@ -864,9 +861,7 @@ mod tests {
         assert_eq!(confirm.verb, "Disable");
     }
 
-    /// The scroll bug, pinned: moving down used to keep the selection on the
-    /// top row, so every agent above the cursor was pushed out of view. The
-    /// cursor keeps rows above it visible as it walks down a long roster.
+    /// Moving down keeps rows above the cursor visible through a long roster.
     #[test]
     fn moving_down_keeps_the_rows_above_the_cursor_in_view() {
         let rows: Vec<AgentRow> = (0..30).map(|i| authored(&format!("agent-{i}"))).collect();

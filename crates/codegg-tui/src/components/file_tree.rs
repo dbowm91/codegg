@@ -347,8 +347,7 @@ impl<'a> FileTreeView<'a> {
     /// measurement next to the layout that produced it.
     pub fn render(self, frame: &mut Frame, area: Rect) -> PaneLayout {
         let theme = Arc::clone(&self.theme);
-        // One separator, and only where there is something to separate: an
-        // empty status used to leave a double space.
+        // Add a separator only when status text is present.
         let mut title = format!(" {} ·", self.root_label());
         let status = self.status_label();
         if !status.is_empty() {

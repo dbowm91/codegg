@@ -11,8 +11,7 @@
 //!   call runs the full migration set. Use this when a test asserts on
 //!   the absence of pre-existing data or otherwise needs a clean slate.
 //!
-//! Both helpers avoid the on-disk `tempdir` + `Box::leak` pattern that
-//! previously leaked one `TempDir` per test in some binaries.
+//! Both helpers keep each `TempDir` scoped to its test.
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;

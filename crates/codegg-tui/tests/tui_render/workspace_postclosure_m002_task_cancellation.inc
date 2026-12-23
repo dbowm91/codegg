@@ -1,7 +1,7 @@
 //! Workspace task cancellation ownership.
 //!
-//! Regression for the over-broad `leave_workspace_view` cancellation that
-//! aborted every `TuiTaskKind::Command` task when the user exited the
+//! Leaving the non-modal Workspace view cancels only Workspace-owned
+//! dashboard refresh and expand tasks; shared Command tasks keep running.
 //! non-modal `Route::Workspace` view. `Command` is shared by chat, team
 //! administration, control, provider, project/session, diagnostics, and
 //! WorkOrder flows; only Workspace-owned dashboard refresh/expand work
@@ -151,10 +151,9 @@ fn apply_rows(app: &mut codegg_tui::app::App, rows: Vec<ProjectActivitySummaryDt
 
 // ── Tests ──────────────────────────────────────────────────────────────
 
-/// Core regression: leaving Workspace cancels only Workspace-owned
-/// tasks. Unrelated generic `Command` tasks (team admin, chat, provider,
-/// project/session) keep running and cancellation accounting covers only
-/// the Workspace-owned tasks.
+/// Leaving Workspace cancels only Workspace-owned tasks; unrelated generic
+/// `Command` tasks keep running, and cancellation accounting covers only
+/// Workspace-owned tasks.
 #[tokio::test(flavor = "current_thread")]
 async fn unrelated_command_tasks_survive_workspace_close() {
     let mut app = test_app_with_tabs();
@@ -342,10 +341,8 @@ async fn chat_drafts_survive_workspace_close() {
 
     press_esc(&mut app);
     assert!(app.dialog_state.workspace_dashboard.is_none());
-    // The panel binding no longer resolves through the dashboard selection,
-    // which is closed and gone. Chat is a global side panel, so the binding
-    // falls back to the active tab's explicit execution context — never a
-    // dashboard locator that no longer exists, and never the cwd.
+    // With the dashboard closed, the global chat panel uses the active tab's
+    // explicit execution context, never a dashboard locator or the cwd.
     assert_eq!(
         app.chat_panel_project.as_deref(),
         app.active_project_id(),

@@ -370,7 +370,7 @@ impl ReposState {
         self.snapshot = snapshot;
         self.revision = self.revision.wrapping_add(1);
         self.last_error = None;
-        // Drop options that belong to a repository no longer in the panel.
+        // Drop options for repositories absent from the panel.
         if let Some(project_id) = self.options_project_id.clone() {
             let still_present = self
                 .snapshot

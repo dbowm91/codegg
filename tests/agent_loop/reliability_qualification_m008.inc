@@ -8,7 +8,7 @@
 //! No live providers, no network, no chaos service. Each scenario records
 //! expected attempts, final typed outcome, durable side-effect count, and
 //! effective policy snapshot. Production code is unchanged by this suite
-//! unless a scenario exposes a bounded defect (none found; see closure).
+//! Each scenario checks current production behavior against bounded expectations.
 
 use super::common;
 
@@ -330,7 +330,7 @@ impl FakeMutationBackend {
     }
 }
 
-// ── Work package A — provider/retry fault matrix ───────────────────────
+// ── Provider/retry fault matrix ───────────────────────────────────────
 
 #[test]
 fn m008_transient_faults_are_retryable_within_shared_bound() {
@@ -521,7 +521,7 @@ async fn m008_cancel_during_backoff_stops_retry() {
     assert_eq!(attempts.load(Ordering::SeqCst), 0);
 }
 
-// ── Work package B — side-effect reconciliation matrix ─────────────────
+// ── Side-effect reconciliation matrix ─────────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn m008_idempotent_retry_recovers_with_same_key() {
@@ -630,7 +630,7 @@ fn m008_uncertain_effect_detail_is_bounded_and_secret_safe() {
     assert!(!u.summary().contains(&long));
 }
 
-// ── Work package C — approval/reviewer/sandbox matrix ─────────────────
+// ── Approval/reviewer/sandbox matrix ──────────────────────────────────
 
 #[test]
 fn m008_deterministic_deny_survives_every_approval_mode() {
@@ -918,7 +918,7 @@ fn m008_mode_sandbox_change_races_keep_captured_snapshot() {
     assert!(!decision.allowed());
 }
 
-// ── Work package D — persistence/restart/selection matrix ──────────────
+// ── Persistence/restart/selection matrix ──────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn m008_preference_write_read_restart_round_trip() {
@@ -1272,7 +1272,7 @@ async fn m008_persisted_sandbox_reresolves_after_restart() {
     assert!(!enforcement.is_full_host());
 }
 
-// ── Work package E — child authority, diagnostics, compatibility ───────
+// ── Child authority, diagnostics, compatibility ───────────────────────
 
 #[test]
 fn m008_child_effective_authority_never_exceeds_parent() {

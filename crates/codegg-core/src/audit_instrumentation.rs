@@ -1,42 +1,8 @@
-//! Audit instrumentation and attribution closure.
+//! Canonical audit builders and operation coverage.
 //!
-//! The append-only structural store ([`crate::audit`]) has its own module. This
-//! module owns the executable coverage contract: which Phase-11
-//! actions must emit events, which canonical owner emits each action,
-//! which trusted actor/scope/decision supplies attribution, which
-//! structural metadata keys are allowed, and how correlation and
-//! causation link request -> session/turn -> run/task -> job/tool/Git
-//! chains.
-//!
-//! ## Design notes
-//!
-//! - Instrumentation is emitted by canonical owners, not duplicate
-//!   wrappers. The daemon dispatch arms are the canonical control-plane
-//!   owners; the daemon maps one operation name through
-//!   [`operation_to_audit_action`] to its structural
-//!   [`AuditAction`](crate::audit::AuditAction) at the single
-//!   post-authorization seam. Execution owners (agent/tool/process/file/
-//!   Git/worktree/job) use the typed builders below with stored
-//!   attribution; they never invent principals.
-//! - Actor/correlation derives from trusted context. Every builder takes
-//!   the transport-bound [`AuthenticatedPrincipal`] plus the gate-copied
-//!   [`AuditDecisionProvenance`](crate::audit::AuditDecisionProvenance)
-//!   from the decision bridge. There are no setters for actor,
-//!   decision, policy, or sequence.
-//! - Secrets/body retention rules apply uniformly. Builders accept only
-//!   structural locators, digests, bounded labels, and outcome enums.
-//!   Prompt/file/tool output bodies are never accepted; digests are
-//!   SHA-256 hex. The underlying [`AuditEventBuilder`](crate::audit::AuditEventBuilder)
-//!   still rejects secret-bearing keys/values before any write.
-//! - High-volume paths remain bounded. Daemon emits are best-effort with
-//!   a per-write timeout and no unbounded queue; saturation surfaces
-//!   typed backpressure through [`crate::audit::AuditWriter`] metrics
-//!   plus the process-wide [`emit_counters_snapshot`]. Reads stay
-//!   authorized (`audit.read`) at the gate.
-//! - Chat remains separate. [`AuditAction::ChatTriggeredAction`](crate::audit::AuditAction)
-//!   has a landed builder but no live daemon mapping; structured chat
-//!   actions belong to the collaboration module. Remote/node sequencing is likewise
-//!   out of scope (single-host coordinator sequence).
+//! Canonical owners emit events with transport-bound attribution and structural
+//! metadata only. Bodies and secrets are never accepted. Emission is bounded
+//! and best-effort; audit reads remain authorized at the daemon gate.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -47,16 +13,7 @@ use crate::audit::{
 use crate::identity::{AuditEventId, ProjectId};
 use crate::transport_auth::AuthenticatedPrincipal;
 
-/// One row of the required Phase-11 event-coverage matrix.
-///
-/// `owner` names the canonical code owner that must emit the action
-/// (never a duplicate wrapper). `actor` names the trusted attribution
-/// source. `scope` names the authorization scope kind. `decision`
-/// names the representative daemon operation whose decision
-/// supplies provenance. `metadata` lists the only structural keys the
-/// typed builder for this action may set. `causation` describes how the
-/// event links into the request -> session/turn -> run/task ->
-/// job/tool/process/Git/worktree chain.
+/// Coverage contract for one audit action and its canonical owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditCoverageEntry {
     /// Canonical [`AuditAction`](crate::audit::AuditAction) wire name.
@@ -75,19 +32,11 @@ pub struct AuditCoverageEntry {
     pub causation: &'static str,
     /// Default visibility for this action.
     pub visibility: AuditVisibility,
-    /// `true` when the daemon live-maps this action in this milestone.
-    /// Builders still land for unmapped actions so fixtures prove the
-    /// chain shape; unmapped rows are explicit gaps, not defects.
+    /// Whether the daemon currently emits this action.
     pub live_mapped: bool,
 }
 
-/// Required Phase-11 event-coverage matrix (work package A).
-///
-/// One row per [`AuditAction::ALL`](crate::audit::AuditAction). The daemon
-/// operation mapping ([`operation_to_audit_action`]) emits exactly the
-/// `live_mapped` rows; the remaining rows (remote/node/chat plus deferred
-/// execution hooks) have landed builders and store-level fixtures but no
-/// live single-host emission by design (see plan scope).
+/// Coverage rows for all audit actions; `live_mapped` marks daemon emissions.
 pub const REQUIRED_AUDIT_COVERAGE: &[AuditCoverageEntry] = &[
     AuditCoverageEntry {
         action: "authentication",
@@ -641,11 +590,7 @@ pub fn coverage_for_action(action: &AuditAction) -> Option<&'static AuditCoverag
         .find(|entry| entry.action == name)
 }
 
-/// Daemon operations with a live structural mapping in this milestone.
-///
-/// Each tuple is `(operation, audit_action)`. Operations absent from
-/// both this list and [`UNINSTRUMENTED_OPERATIONS`] fail the coverage
-/// guard when they carry a mutating capability.
+/// Daemon operations with live audit mappings; each tuple is `(operation, audit_action)`.
 pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("initialize", "authentication"),
     ("session_create", "session_create"),
@@ -687,14 +632,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     // was submitted.
     ("session_compact", "session_compact"),
     ("turn_steer", "prompt_submit"),
-    // M002b (ADR-0037): every queue mutation, INCLUDING adoption and transfer,
-    // reuses the `prompt_submit` action ADR-0035 selected.
-    //
-    // This deliberately diverges from `session_control_transfer`, which maps to
-    // `membership_change` below. The divergence is directed by ADR-0037 — queue
-    // authority is queue authority — and is recorded rather than "corrected",
-    // because matching the transfer precedent here would put queue mutations in
-    // the wrong bucket.
+    // Queue operations share PromptSubmit but carry queue metadata, not turn fields (ADR-0037).
     ("user_prompt_queue_add", "prompt_submit"),
     ("user_prompt_queue_deliver", "prompt_submit"),
     ("user_prompt_queue_edit", "prompt_submit"),
@@ -702,12 +640,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("user_prompt_queue_reorder", "prompt_submit"),
     ("user_prompt_queue_adopt", "prompt_submit"),
     ("user_prompt_queue_transfer", "prompt_submit"),
-    // Reaches the running turn, so it is instrumented as a
-    // submission rather than left in the `prompt_edit` bucket with the rest of
-    // the queue-mutation shape. Instrumenting it is what makes a send-now
-    // attributable after the fact, and what records the `accepted_unsettled`
-    // case — the one where the turn holds the prompt but the queue row did not
-    // move.
+    // Send-now submits the queued prompt into a turn and uses prompt-submit attribution.
     ("user_prompt_queue_send_now", "prompt_submit"),
     ("turn_cancel", "job_cancel"),
     ("agent_select", "agent_delegate"),
@@ -910,10 +843,7 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "lsp_preview_read",
     "security_review_read",
     "human_shell_promotions_get",
-    // M002a (ADR-0035): a session-scoped read of inert queued-prompt
-    // metadata, in the same class as the promotion read above. It carries
-    // no shared-state mutation, so it does not earn a dedicated audit
-    // action. Denial *is* audited upstream by `authorize_request`.
+    // Metadata-only queue reads share the uninstrumented read class; denials are audited upstream.
     "user_prompt_queue_list",
     "asset_refresh_capabilities",
     "asset_refresh_status",
@@ -930,20 +860,14 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     // mutates nothing, so like inline generation it has no shared-state audit
     // action. Denial is audited upstream by `authorize_request`.
     "git_commit_message_generate",
-    // Phase 3: a read-only git read. It discloses the repository's own
-    // state — branch, dirtiness, changed file names — through the read-only
-    // git fact layer, and mutates nothing: there is no write path behind it
-    // to audit. Denial *is* audited upstream by `authorize_request`.
+    // Read-only Git facts have no event; denials are audited upstream.
     "git_read",
     // The daemon's own diff read. It discloses the
     // working tree's bytes against `HEAD` through the read-only git fact
     // layer and mutates nothing: there is no write path behind it to audit.
     // Denial *is* audited upstream by `authorize_request`.
     "git_diff",
-    // Phase 3: the skill catalogue. It discloses a project's discoverable
-    // skill metadata — names and descriptions, never bodies, never paths —
-    // and mutates nothing. Denial *is* audited upstream by
-    // `authorize_request`.
+    // Skill catalog reads expose metadata only; denials are audited upstream.
     "skill_catalogue_list",
     "mcp_servers_get",
     // The command catalog read discloses which commands
@@ -1475,11 +1399,7 @@ pub fn prompt_submit_event(
     apply_chain(builder, chain, provenance.project())
 }
 
-/// M002b (ADR-0037): the queue-specific fields of one mutation record.
-///
-/// Grouped rather than passed as six trailing parameters: the shape is a
-/// metadata bundle, and a struct keeps the call site readable and the arity
-/// under the lint.
+/// Structural metadata for one queue mutation event.
 #[derive(Debug, Clone, Copy)]
 pub struct UserPromptQueueAudit<'a> {
     /// Which protocol operation ran (`add`, `edit`, …). Not the descriptor name.
@@ -1494,19 +1414,8 @@ pub struct UserPromptQueueAudit<'a> {
     pub outcome: &'a str,
 }
 
-/// M002b (ADR-0037): one queue mutation.
-///
-/// Emits the [`AuditAction::PromptSubmit`] action ADR-0037 selected, but with
-/// queue-shaped metadata. It is deliberately **not** the `prompt_submit_event`
-/// builder above: that one requires a `turn_id` and a prompt digest, and a
-/// queue mutation has neither. Forcing it would have meant inventing a turn id
-/// or a digest for an entry that is not yet a turn.
-///
-/// **No prompt text, and no digest of it.** Metadata carries entry *identity*,
-/// owner identity, and the byte count — a length is not a content oracle the way
-/// a digest would be. Owner identity is recorded here even though a *refused*
-/// caller must never learn it: this event is emitted on the actor's own
-/// successful action, and refusals are audited upstream by `authorize_request`.
+/// Queue mutations use the prompt-submit action with queue metadata only; prompt text and digests are excluded.
+/// Refusals are audited upstream and never reveal the owner's identity.
 pub fn user_prompt_queue_mutation_event(
     principal: &AuthenticatedPrincipal,
     provenance: &AuditDecisionProvenance,
@@ -1534,21 +1443,8 @@ pub fn user_prompt_queue_mutation_event(
     apply_chain(builder, chain, provenance.project())
 }
 
-/// One queue delivery into an ordinary turn admission.
-///
-/// Emits the same [`AuditAction::PromptSubmit`] action ADR-0037 selected, with
-/// the delivering principal as the actor — which is the point of the record: the
-/// turn ran as the **queue owner**, so `actor_principal` is the owner's id and a
-/// later mid-turn mutation by that owner succeeds against the same lease.
-///
-/// Separate from [`user_prompt_queue_mutation_event`] because a delivery is not
-/// a mutation: there is no queue revision to fence and no client request to
-/// record, and the durable fact worth keeping is which turn an entry became.
-///
-/// `entry_bytes` is a byte count, never text and never a digest of text — the
-/// settled M002b rule, extended here. The prompt itself is already in the turn's
-/// own transcript under its own visibility, so duplicating it into an audit row
-/// would widen nothing and leak into every audit reader.
+/// Queue delivery uses the prompt-submit action and records structural identity and byte count only.
+/// The queue owner is the actor; prompt text and digests are excluded.
 pub fn user_prompt_queue_delivery_event(
     principal: &AuthenticatedPrincipal,
     provenance: &AuditDecisionProvenance,
@@ -2397,11 +2293,7 @@ mod tests {
 
     #[test]
     fn operation_matrix_covers_canonical_policy_descriptor_set() {
-        // Regression for the stale-guard failure: the descriptor
-        // table lives in `authorization/policy.rs`, and the audit tables
-        // must classify every canonical operation. The Python guard pins
-        // the same invariant statically; this test pins it at the type
-        // level so a future move fails here instead of silently passing.
+        // Audit coverage must classify every canonical policy operation.
         let matrix = crate::authorization::operation_capability_matrix();
         assert!(
             matrix.len() >= 130,
@@ -2453,14 +2345,7 @@ mod tests {
         }
     }
 
-    /// The Phase 3 reads are classified, and classified as *uninstrumented*
-    /// reads.
-    ///
-    /// They disclose inert metadata (git state, skill names) and mutate
-    /// nothing, so there is no action to instrument: the audit that matters
-    /// is the denial, and `authorize_request` records that upstream. They
-    /// must not claim an instrumented action either — an instrumented entry
-    /// would claim the operation emits an audit event, which it does not.
+    /// Inert reads remain uninstrumented; authorization denials are audited at the gate.
     #[test]
     fn phase_three_reads_are_classified_as_uninstrumented_reads() {
         let instrumented: std::collections::HashSet<&str> =

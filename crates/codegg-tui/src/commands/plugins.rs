@@ -1373,9 +1373,7 @@ mod tests {
         );
     }
 
-    /// A `PluginResponse` with an `EmitChat` effect (e.g. from a process
-    /// command's text stdout) must visibly render. This is the regression
-    /// test for the "EmitChat disappears into debug logs" bug.
+    /// An `EmitChat` effect from a `PluginResponse` must render visibly.
     #[test]
     fn structured_response_with_emit_chat_renders_visibly() {
         let mut app = make_test_app();
@@ -1424,10 +1422,7 @@ mod tests {
         );
     }
 
-    /// Process commands executed via `execute_via_runtime` produce a
-    /// structured response whose only effect is `EmitChat`. After applying
-    /// that response via `apply_plugin_command_finished`, the content must
-    /// appear visibly. This is the end-to-end regression test.
+    /// Applying a process command's `EmitChat` response renders its content visibly.
     #[tokio::test]
     async fn process_runtime_text_output_becomes_visible_in_tui() {
         use codegg::config::schema::CommandStdoutMode;

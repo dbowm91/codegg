@@ -852,7 +852,7 @@ pub struct ProviderConnectionImportSkipDto {
     pub reason: String,
 }
 
-// ── Provider Connections Milestone 3: session selection ────────────────
+// ── Session selection ────────────────────────────────────────────────
 
 /// Wire-level model descriptor returned alongside a session's selected
 /// connection. Mirrors `ProviderModelDto` plus a `catalog_revision` so

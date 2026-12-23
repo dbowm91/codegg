@@ -160,9 +160,7 @@ pub(crate) fn apply_diff_finished(
 pub(crate) fn dispatch_diff(app: &mut App, argument: &str) {
     let path_arg = argument;
     app.ui_state.command_mode = false;
-    // The daemon owns the read. The TUI
-    // no longer spawns `git` and no longer reads the working
-    // tree for this.
+    // The daemon owns the diff read; the TUI requests and renders its result.
     crate::commands::diff::start_diff(app, path_arg.to_string());
 }
 
@@ -196,9 +194,7 @@ mod tests {
         app
     }
 
-    /// The reported defect: the panel never displays anything. The daemon's
-    /// answer must land in the column the user selected, and the placeholder
-    /// must stop saying a load is in flight.
+    /// A completed daemon read replaces the loading placeholder in the selected panel.
     #[test]
     fn a_waiting_diff_panel_adopts_the_daemon_answer_instead_of_a_modal() {
         let mut app = waiting_panel();
@@ -261,9 +257,7 @@ mod tests {
         assert_eq!(app.ui_state.dialog, crate::Dialog::None);
     }
 
-    /// The daemon's typed refusal belongs where the load was started. The
-    /// panel used to keep its spinner and report the refusal in a toast that
-    /// outlived neither the tick nor the reader's attention.
+    /// Surface the daemon's typed refusal in the panel where the load started.
     #[test]
     fn a_daemon_refusal_is_painted_in_the_panel() {
         let mut app = waiting_panel();

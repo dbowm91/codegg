@@ -139,15 +139,9 @@ pub const PERMISSION_TYPES: &[&str] = &[
     "plan_exit",
 ];
 
-/// Returns the `ToolCategory` for a tool name, by name.
-///
-/// This mirrors the `Tool::category()` override in each tool, but is
-/// accessible without a `Tool` instance. Used by the permission checker
-/// to short-circuit read-only and safe-mutating tools so they never
-/// produce a permission prompt.
+/// Classify a tool name when no `Tool` instance is available.
 pub fn tool_category_for_name(name: &str) -> ToolCategory {
     match name {
-        // Read-only
         "read"
         | "glob"
         | "grep"
@@ -200,17 +194,12 @@ pub fn tool_category_for_name(name: &str) -> ToolCategory {
         | "structured_data_compare"
         | "tool_program" => ToolCategory::ReadOnly,
         "extension_install_request" | "skill_proposal" => ToolCategory::SafeMutating,
-        // Safe-mutating (in-app state only)
         "todowrite" | "question" | "invalid" => ToolCategory::SafeMutating,
-        // Shell
         "bash" | "test" | "python_script" | "job" | "ci_watch" | "verify" => {
             ToolCategory::ShellExec
         }
-        // Explicit checked LSP preview application is a filesystem
-        // mutation; keep the semantic map named and aligned with the tool
-        // contract rather than relying on the conservative fallback.
+        // Checked LSP preview application is a filesystem mutation.
         "lsp_preview_apply" => ToolCategory::Mutating,
-        // Everything else mutates the filesystem or external systems
         _ => ToolCategory::Mutating,
     }
 }
@@ -257,10 +246,8 @@ fn permission_result_for_level(
     }
 }
 
-/// The only tool that can honor a temp-root redirect offer today.
 const TEMP_ROOT_REDIRECT_TOOL: &str = "write";
 
-/// Whether a tool-rule name pattern covers `tool`.
 fn tool_rule_name_matches(pattern: &str, tool: &str) -> bool {
     if pattern == "*" || pattern == tool {
         return true;
@@ -271,8 +258,6 @@ fn tool_rule_name_matches(pattern: &str, tool: &str) -> bool {
     false
 }
 
-/// A stable key for the offer state: the canonical target, or the lexical
-/// form when the target cannot be canonicalized.
 fn canonical_target_key(requested: &Path) -> String {
     crate::tool::util::canonicalize_with_missing_tail(requested)
         .unwrap_or_else(|| requested.to_path_buf())
@@ -280,11 +265,7 @@ fn canonical_target_key(requested: &Path) -> String {
         .to_string()
 }
 
-/// The ephemeral receipt produced when the permission boundary accepts a call.
-///
-/// This deliberately contains only evaluated state.  In particular, callers
-/// must not manufacture policy or workspace revisions from unrelated session
-/// identifiers after permission evaluation has completed.
+/// Evaluated permission state; callers cannot synthesize revisions from session identifiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionDecisionReceipt {
     pub decision_id: String,
@@ -440,12 +421,7 @@ impl Default for PermissionRuleset {
 pub struct PersistentDecision {
     pub tool: String,
     pub path: Option<String>,
-    /// Additive capability scope (for example `cmd:cargo` or
-    /// `git:commit`). `None` is the legacy broad shape: it matches every
-    /// command family for the tool/path. `Some` narrows the grant to one
-    /// deterministic command family; it never matches a request with a
-    /// different scope. Missing in older JSON (`#[serde(default)]`),
-    /// so legacy persisted decisions stay readable.
+    /// `None` preserves legacy broad grants; `Some` narrows to one command family.
     #[serde(default)]
     pub scope: Option<String>,
     pub level: PermissionLevel,
@@ -454,16 +430,11 @@ pub struct PersistentDecision {
     pub session_id: Option<String>,
 }
 
-/// Maximum serialized length of a capability scope. Scopes are short
-/// deterministic fingerprints, never raw command text.
+/// Maximum serialized scope length; scopes never contain raw command text.
 pub const DECISION_SCOPE_MAX_LEN: usize = 80;
 
-/// Normalize a shell command into a reusable permission scope.
-///
-/// A simple, unambiguous command uses `cmd:<argv0>`. Commands whose shell
-/// shape is complex use a digest of the complete invocation, so a saved
-/// family grant cannot authorize a compound command. This is a permission
-/// cache key only; it is not a shell security boundary.
+/// Use `cmd:<argv0>` for simple commands and an exact-invocation digest for complex shapes.
+/// This is a permission cache key, not a shell security boundary.
 pub fn decision_scope_for_shell_command(command: &str) -> Option<String> {
     use crate::command_intent::shell_shape::ShellShape;
 
@@ -548,18 +519,8 @@ fn exact_command_scope(command: &str) -> String {
     format!("cmd:exact:{}", hex::encode(digest))
 }
 
-/// Reasons that stop a command from being split into segments.
-///
-/// The hazard is a construct whose *interior is not statically known*: the
-/// splitter works on literal text outside quotes, so a `;` or `|` inside
-/// `$( … )`, `${ … }` or a heredoc body could be mistaken for a real separator
-/// and leave the tail looking like a clean `cmd:<argv0>` family grant for text
-/// the operator never actually saw. Unbalanced quotes make every split point
-/// untrustworthy for the same reason.
-///
-/// Everything else — pipes, sequencing, redirections, globs, tildes — is
-/// literal, and each resulting segment is still scoped independently, so a
-/// segment that contains any of these resolves to an exact scope of its own.
+/// Substitution, expansion, heredoc, or unbalanced quotes hide segment boundaries and force an exact scope.
+/// Other syntax remains literal and scopes each segment independently.
 fn is_segmentable_reason(
     reason: &crate::command_intent::shell_shape::ShellComplexityReason,
 ) -> bool {
@@ -573,15 +534,7 @@ fn is_segmentable_reason(
     )
 }
 
-/// Split a compound shell command into its top-level segments.
-///
-/// Returns `None` unless the command's only complexity is control operators.
-/// A redirection, substitution, expansion, glob, or heredoc means the
-/// segments are not interchangeable with their simple form, so the caller must
-/// fall back to one exact scope for the entire invocation.
-///
-/// Separators are recognized only outside quotes, so a `;` or `|` that is
-/// argument *data* is never mistaken for a control operator.
+/// Split top-level control operators outside quotes; return `None` when other syntax makes scopes unsafe.
 fn split_top_level_segments(command: &str) -> Option<Vec<String>> {
     use crate::command_intent::shell_shape::{parse_shell_words, ShellShape};
 
@@ -611,8 +564,6 @@ fn split_top_level_segments(command: &str) -> Option<Vec<String>> {
             _ => {}
         }
         if !in_single && !in_double && matches!(ch, ';' | '|' | '&' | '\n' | '\r') {
-            // A separator run (`&&`, `||`, a trailing `;`) contributes no
-            // empty segment; only a real command ends one.
             if !current.trim().is_empty() {
                 segments.push(std::mem::take(&mut current));
             } else {
@@ -623,7 +574,6 @@ fn split_top_level_segments(command: &str) -> Option<Vec<String>> {
         current.push(ch);
     }
     if in_single || in_double {
-        // Unbalanced quotes: the split points are not trustworthy.
         return None;
     }
     if !current.trim().is_empty() {
@@ -637,15 +587,7 @@ fn split_top_level_segments(command: &str) -> Option<Vec<String>> {
     (parts.len() > 1).then_some(parts)
 }
 
-/// Every scope that together authorizes one shell command.
-///
-/// A simple command has exactly one scope. A compound command sequenced with
-/// only control operators (`a | b && c`) gets one scope per segment, so a
-/// saved grant on `git status` also covers `git status && git diff` *without*
-/// granting anything about `git diff` itself: the compound command is allowed
-/// only when every segment independently resolves to an Allow. That is what
-/// makes "Allow always" converge instead of re-prompting on every slightly
-/// different pipeline.
+/// Compound commands require an independent grant for every segment; simple commands use one scope.
 pub fn decision_scopes_for_shell_command(command: &str) -> Vec<String> {
     let segments = split_top_level_segments(command);
     let scopes: Vec<String> = match &segments {
@@ -667,8 +609,6 @@ pub fn decision_scopes_for_shell_command(command: &str) -> Vec<String> {
     scopes
 }
 
-/// Scopes for any tool call, using the multi-segment derivation for shell
-/// tools. See [`decision_scopes_for_shell_command`].
 pub fn decision_scopes_for_tool_call(tool: &str, args: Option<&serde_json::Value>) -> Vec<String> {
     let Some(args) = args else {
         return Vec::new();
@@ -697,9 +637,7 @@ fn is_env_assignment(token: &str) -> bool {
             .is_none_or(|c| c.is_ascii_alphabetic() || c == '_')
 }
 
-/// Normalize a git subcommand into a capability scope (`git:<subcommand>`).
-/// Only the first whitespace-delimited token is used, normalized like a
-/// shell family.
+/// Normalize the first Git subcommand token as `git:<subcommand>`.
 pub fn decision_scope_for_git_subcommand(subcommand: &str) -> Option<String> {
     let first = subcommand.split_whitespace().next()?.trim().to_lowercase();
     let normalized: String = first
@@ -716,18 +654,7 @@ pub fn decision_scope_for_git_subcommand(subcommand: &str) -> Option<String> {
     Some(scope)
 }
 
-/// Capability scope for a tool call from its structured arguments.
-///
-/// - `bash`/`terminal`/`test` (shell execution): `cmd:<argv0>` from the
-///   `command`/`cmd` argument.
-/// - `git`: `git:<subcommand>` from the `subcommand`/`command` argument.
-/// - everything else: `None` (broad legacy behavior unchanged).
-///
-/// `None` means "no deterministic family available": the decision stays
-/// broad rather than inventing a narrower grant from unparseable input.
-/// Extract the command/subcommand text a scope should be derived from.
-///
-/// Accepts either a bare string or the usual tool-argument object.
+/// Derive a deterministic shell or Git family scope from structured arguments; otherwise keep the legacy broad scope.
 fn scope_command_text(args: &serde_json::Value, keys: &[&str]) -> Option<String> {
     if let Some(text) = args.as_str() {
         return Some(text.to_string());
@@ -771,13 +698,11 @@ impl PermissionStore {
         }
     }
 
-    /// Canonical path backing this store, when durable.
     pub fn store_path(&self) -> Option<&std::path::PathBuf> {
         self.store_path.as_ref()
     }
 
-    /// Record a decision; returns `false` when persistence failed so the
-    /// caller can retry/notify (in-memory decision is still applied).
+    /// Record in memory and persist when configured; `false` signals a persistence failure.
     pub fn add_decision(
         &mut self,
         tool: &str,
@@ -788,13 +713,7 @@ impl PermissionStore {
         self.add_decision_scoped(tool, path, None, level, session_id)
     }
 
-    /// Record a capability-scoped decision.
-    ///
-    /// `Some(scope)` narrows the grant to one deterministic command
-    /// family; `None` is the legacy broad shape. A scoped row coexists
-    /// with broad rows for the same tool/path: lookups prefer the exact
-    /// scope and fall back to broad rows, so narrowing never widens and
-    /// legacy grants stay readable.
+    /// Scoped grants coexist with broad legacy rows; exact matches are preferred without widening.
     pub fn add_decision_scoped(
         &mut self,
         tool: &str,
@@ -839,11 +758,7 @@ impl PermissionStore {
         self.get_decision_scoped(tool, path, None, session_id)
     }
 
-    /// Scoped lookup: exact-scope rows first (session, then
-    /// global), then legacy broad rows (session, then global) when the
-    /// request carries a scope. A scoped row never matches a different
-    /// scope; a broad row (scope `None`) still matches every scope, so
-    /// older grants keep working.
+    /// Prefer exact session/global scopes, then legacy broad session/global rows; scoped rows never cross-match.
     pub fn get_decision_scoped(
         &self,
         tool: &str,
@@ -867,10 +782,6 @@ impl PermissionStore {
             return Some(level);
         }
 
-        // Broad fallback: legacy unscoped rows still authorize scoped
-        // requests. Scoped rows never authorize a different scope, and a
-        // scope is never silently dropped to reach further than the
-        // exact pass already did.
         if scope.is_some() {
             let key = get_signature_key();
             if let Some(sid) = session_id {
@@ -976,9 +887,7 @@ impl PermissionStore {
         self.save()
     }
 
-    /// Persist decisions; returns `false` on failure (already logged) so
-    /// callers can surface retry/notify UI. Returns `true` when there is
-    /// nothing to persist or the write succeeded.
+    /// Persist decisions; `false` lets callers surface a retry or notification.
     fn save(&self) -> bool {
         if let Some(ref path) = self.store_path {
             if let Some(parent) = path.parent() {
@@ -994,8 +903,7 @@ impl PermissionStore {
                     return false;
                 }
             };
-            // Atomic temp+rename so a crash mid-write cannot truncate
-            // the persisted decisions.
+            // Atomic replacement prevents a crash from truncating persisted decisions.
             let tmp_path = path.with_extension("json.tmp");
             if let Err(e) =
                 std::fs::write(&tmp_path, json).and_then(|_| std::fs::rename(&tmp_path, path))
@@ -1025,8 +933,6 @@ fn load_decisions(path: Option<&std::path::Path>) -> Vec<PersistentDecision> {
 }
 
 fn canonicalize_tool_rules(rules: &[ToolRule]) -> Vec<CanonicalizedToolRule> {
-    // Cache canonicalizations: the same path string often appears in
-    // multiple rules, and each `canonicalize()` is a syscall chain.
     let mut cache: std::collections::HashMap<&str, Option<PathBuf>> =
         std::collections::HashMap::new();
     rules
@@ -1071,10 +977,7 @@ pub struct PermissionChecker {
     legacy_exec_mode: bool,
     child_git_read_preapproval: bool,
     path_cache: Arc<RwLock<HashMap<String, (PathBuf, Instant)>>>,
-    /// The (tool, canonical target) pairs already answered with a temp-root
-    /// redirect offer in this session. Session-scoped and in-memory: a daemon
-    /// restart clears it, so the next attempt is offered again — the
-    /// conservative direction.
+    /// Session-scoped redirect offers; restart clears them so the next attempt is offered again.
     temp_root_offers: Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
@@ -1144,12 +1047,7 @@ impl PermissionChecker {
         self
     }
 
-    /// Apply any built-in mode declared in `config.mode` as agent-level
-    /// rules. This wires built-in modes (review/debug/docs) into the main
-    /// agent's permission checker. A built-in mode is activated by having
-    /// a key in `config.mode` matching its name (e.g. `[mode.review]` in
-    /// TOML, with the value being the user-customization `ModeConfig`).
-    /// User-defined modes (custom names) are ignored here.
+    /// Apply configured built-in modes as agent-level rules; custom mode names are ignored.
     pub fn with_active_mode(mut self, config: &Config) -> Self {
         if let Some(mode_map) = &config.mode {
             for (mode_name, mode_cfg) in mode_map {
@@ -1167,16 +1065,7 @@ impl PermissionChecker {
         self
     }
 
-    /// Configure for exec mode (CI/CD) where no TUI is available to respond
-    /// to permission requests. All destructive tools are auto-allowed.
-    ///
-    /// Compatibility note: this is the legacy permissive headless
-    /// path, retained so existing CI keeps working. New headless callers
-    /// should prefer the explicit `ApprovalMode`/`SandboxProfile` contract
-    /// (`AgentLoop::set_approval_mode`/`set_sandbox_profile`, or the
-    /// `codegg exec --approval-mode/--sandbox` flags), which keeps
-    /// deterministic denies, security escalations, and sandbox
-    /// enforcement truthful instead of Allow-all.
+    /// Legacy permissive headless mode. New callers should use explicit approval and sandbox settings.
     pub fn with_exec_mode(mut self) -> Self {
         self.legacy_exec_mode = true;
         self.session_rules = PermissionRuleset {
@@ -1229,9 +1118,7 @@ impl PermissionChecker {
             .await
     }
 
-    /// Permission check using the tool's **declared** category from its
-    /// [`crate::tool::Tool`] instance, the single classification authority.
-    /// The name map remains the fallback for callers without a registry.
+    /// Check using the registered tool category, falling back to name classification.
     pub async fn check_with_category(
         &self,
         tool: &str,
@@ -1239,9 +1126,7 @@ impl PermissionChecker {
         path: Option<&str>,
         session_id: Option<&str>,
     ) -> PermissionResult {
-        // Read-only and safe-mutating tools never require permission.
-        // Persistent Deny decisions in the store still take precedence
-        // (so the user can explicitly revoke a previously-allowed tool).
+        // Read-only and safe-mutating tools need no permission unless a stored Deny revokes them.
         if category.is_permission_free() {
             {
                 let store = self.store.read().await;
@@ -1331,14 +1216,7 @@ impl PermissionChecker {
         }
     }
 
-    /// Sandbox-scoped permission decision for a permission-free tool.
-    ///
-    /// A read-only tool auto-allows when its filesystem target is inside the
-    /// allowed roots (or the tool has no filesystem target); SafeMutating
-    /// in-app tools always auto-allow. A read outside the allowed roots stays
-    /// on the ordinary decision path so an explicit stored/operator decision
-    /// wins and an unconfigured request escalates to approval. Stored Deny and
-    /// hard policy denials always win.
+    /// Read-only tools auto-allow only within allowed roots; stored/operator decisions and hard denials retain precedence.
     pub async fn check_sandbox_scoped(
         &self,
         tool: &str,
@@ -1372,8 +1250,6 @@ impl PermissionChecker {
             return PermissionResult::Allow;
         }
 
-        // Outside the sandbox roots: an explicit stored Allow or operator
-        // rule still wins; otherwise the request escalates to approval.
         {
             let store = self.store.read().await;
             if let Some(level) = store.get_decision(tool, Some(requested), session_id) {
@@ -1402,15 +1278,7 @@ impl PermissionChecker {
         }
     }
 
-    /// Resolve a model file mutation addressed to one of the host-authenticated
-    /// writable roots (the session workspace or private scratch). The ordinary
-    /// decision still wins whenever it is Allow or Deny. Only the general
-    /// permission default Ask is relaxed; stored decisions, explicit tool
-    /// rules, path rules, and hard policy denials remain authoritative.
-    ///
-    /// The relaxation requires an effective sandbox profile that permits
-    /// writes. A `ReadOnly` profile refuses the mutation (it is not
-    /// sandbox-abiding) and keeps the ordinary `Ask`.
+    /// Relax only implicit `Ask` for writes inside authenticated roots, and only under a write-enabled sandbox.
     pub async fn check_sandbox_scoped_mutation(
         &self,
         tool: &str,
@@ -1432,8 +1300,7 @@ impl PermissionChecker {
         let requested = Path::new(path);
         let mut canonical_target = None;
         for (index, root) in allowed_roots.iter().enumerate() {
-            // Relative structured file paths resolve from the workspace root;
-            // never reinterpret one under scratch or another secondary root.
+            // Resolve relative paths from the workspace root only.
             if !requested.is_absolute() && index > 0 {
                 continue;
             }
@@ -1492,8 +1359,6 @@ impl PermissionChecker {
         PermissionResult::Allow
     }
 
-    /// Compatibility wrapper: a structured mutation inside the authenticated
-    /// roots with the default `WorkspaceWrite` sandbox profile.
     pub async fn check_trusted_root_mutation(
         &self,
         tool: &str,
@@ -1511,21 +1376,7 @@ impl PermissionChecker {
         .await
     }
 
-    /// The non-authoritative redirect offer for a structured write of a
-    /// recognized host temporary root that is not an authorized root.
-    ///
-    /// The offer exists so the model can be answered *before* the human is
-    /// asked. The model is told the actionable scratch path; a model that
-    /// follows it never involves a human at all. A model that insists on the
-    /// same restricted path is not offered again, so the normal human
-    /// approval path then runs exactly as before.
-    ///
-    /// It is issued only when the pending `Ask` came from the implicit
-    /// default. An operator tool rule, an operator path rule, a stored
-    /// decision, or a hard deny keeps its authority and the human is asked
-    /// directly. The offer grants nothing and rewrites nothing: the
-    /// restricted path is still refused, and the human is still the only
-    /// authority for it.
+    /// Advisory only: a one-time scratch suggestion never grants or rewrites access, and explicit decisions keep precedence.
     pub async fn temp_root_redirect_offer(
         &self,
         tool: &str,
@@ -1534,36 +1385,26 @@ impl PermissionChecker {
         private_scratch: Option<&Path>,
         session_id: Option<&str>,
     ) -> Option<String> {
-        // Only the structured `write` tool can honor the suggestion today:
-        // the edit family is rooted at the workspace and cannot write into a
-        // scratch root, so offering it there would be a broken promise.
+        // Only structured `write` can honor a scratch suggestion; `edit` is workspace-rooted.
         if tool != TEMP_ROOT_REDIRECT_TOOL {
             return None;
         }
         let requested = Path::new(path);
-        // The target must be an absolute path under a known host temp root.
         crate::tool::util::relative_to_known_temp_root(requested)?;
-        // It must be outside every authorized root. A target inside one is
-        // already allowed by the trusted-root relaxation and needs no offer.
         if self.is_under_any_root(requested, allowed_roots) {
             return None;
         }
-        // The suggestion must be actionable, and the operator must not have
-        // spoken about this tool or this path.
         let message = crate::tool::util::temp_root_redirect_message(requested, private_scratch)?;
         if self.operator_spoke_about(tool, requested, session_id).await {
             return None;
         }
-        // One offer per (session, tool, canonical target). The second
-        // identical attempt is the model insisting, and it reaches the human.
+        // One offer per session, tool, and canonical target; repeats reach the human.
         let key = format!(
             "{}\u{1f}{tool}\u{1f}{}",
             session_id.unwrap_or_default(),
             canonical_target_key(requested)
         );
         {
-            // A poisoned lock is not a reason to skip the offer; it is a
-            // reason to let the human decide.
             let Ok(mut offered) = self.temp_root_offers.lock() else {
                 return None;
             };
@@ -1586,12 +1427,7 @@ impl PermissionChecker {
         })
     }
 
-    /// True when an operator decision already speaks about this call.
-    ///
-    /// The built-in default ruleset pre-populates a `write` rule, so it does
-    /// not count here: only the operator's own statements, the agent's and
-    /// the session's rules, a stored decision, and an operator path rule
-    /// make the pending `Ask` an explicit one.
+    /// True when an operator, agent, session, stored, or path rule explicitly covers this call.
     async fn operator_spoke_about(
         &self,
         tool: &str,
@@ -1758,10 +1594,7 @@ impl PermissionChecker {
         args: Option<&str>,
         session_id: Option<&str>,
     ) -> PermissionResult {
-        // A `verify` agent executes only what the read-only classifier places. This runs
-        // before every approval, persistent-decision and policy path, so the answer is a
-        // refusal rather than an `ask`: a convergence verifier has no human attached, and
-        // an `ask` would park on an answer that never arrives.
+        // Verifier commands outside the read-only set refuse before any path can ask for human approval.
         if self.agent_capability == AgentCapability::Verify
             && matches!(tool, "bash" | "terminal")
             && !args.is_some_and(verify_classifies_command_read_only)
@@ -1775,11 +1608,7 @@ impl PermissionChecker {
             return PermissionResult::Deny;
         }
 
-        // Persistent decisions remain reusable after current Deny rules are
-        // honored. Simple commands use a family scope; a compound command
-        // sequenced with only control operators contributes one scope per
-        // segment; anything else uses an exact-invocation digest. Legacy broad
-        // rows remain compatible.
+        // Persistent grants use family scopes, per-segment scopes, or an exact digest; current Deny rules still win.
         let scopes = match tool {
             "bash" | "terminal" | "test" => args
                 .map(decision_scopes_for_shell_command)
@@ -1792,11 +1621,7 @@ impl PermissionChecker {
         };
         {
             let store = self.store.read().await;
-            // Intersection semantics: a compound command is authorized only
-            // when *every* segment has already been granted. One unresolved
-            // segment leaves the whole invocation to the normal decision path,
-            // so segmenting can never widen a grant beyond what the operator
-            // actually approved. Any explicit Deny still wins outright.
+            // Every segment must be granted; explicit Deny still wins.
             let mut unresolved = false;
             for scope in &scopes {
                 match store.get_decision_scoped(tool, path, Some(scope.as_str()), session_id) {
@@ -1864,15 +1689,11 @@ impl PermissionChecker {
             }
         }
 
-        // For shell tools, apply the destructive-pattern fallback. If the
-        // user's ruleset would allow the command but it's destructive, return
-        // Ask so the user is prompted. If the ruleset would ask and the
-        // command is non-destructive, allow it (auto-approve).
+        // Destructive shell patterns escalate Allow to Ask; safe Ask commands auto-allow.
         if matches!(tool_category_for_name(tool), ToolCategory::ShellExec) {
             if let Some(cmd) = args {
                 if let Some(pattern_name) = crate::tool::destructive::destructive_match(cmd) {
-                    // Only escalate to Ask; never downgrade an explicit
-                    // Deny. Persistent Deny/Allow are handled at the top.
+                    // Escalate only to Ask; never downgrade Deny.
                     return PermissionResult::Ask(PermissionRequest {
                         tool: tool.to_string(),
                         path: path.map(|p| p.to_string()),
@@ -1882,19 +1703,11 @@ impl PermissionChecker {
                         })),
                     });
                 }
-                // Advisory escalation signals (pipe-to-shell, redirects to a
-                // block device, inline interpreters, chmod/chown to a system
-                // path, …). These used to be terminal rejections inside the
-                // bash tool, which made them a boundary around the
-                // *invocation* rather than the program — trivially bypassed,
-                // and it only taught callers to reword. They are reviewed
-                // here instead so the operator decides under the configured
-                // approval mode and sandbox. Under ADR-0028 even genuinely
-                // catastrophic shapes are advisory here: the default
-                // blocked-command set is empty by design, so built-in
-                // syntax/risk never implies host safety. Terminal authority
-                // is explicit configured deny/allowlist, obtained permission,
-                // and sandbox enforcement; FullHost leaves host-global risk.
+                // Advisory patterns (pipe-to-shell, device redirects, inline interpreters,
+                // and risky path changes) request operator review, not terminal refusal.
+                // Explicit policy, obtained permission, and the sandbox enforce the boundary;
+                // the default blocked-command set is empty, so syntax alone proves no safety.
+                // FullHost still leaves host-global risk.
                 if let Some(pattern_name) = crate::tool::bash::policy::find_ask_pattern(cmd) {
                     return PermissionResult::Ask(PermissionRequest {
                         tool: tool.to_string(),
@@ -1920,11 +1733,7 @@ impl PermissionChecker {
         }
     }
 
-    /// Record an always-allow decision. Returns `true` when the decision
-    /// was persisted (or when there is no store path and the decision is
-    /// intentionally ephemeral). Returns `false` when persistence failed:
-    /// the in-memory decision still applies for the current run, but the
-    /// caller must surface that it was not persisted.
+    /// Persist Always-Allow when configured; the in-memory decision still applies on failure.
     pub async fn always_allow(
         &self,
         tool: &str,
@@ -1934,9 +1743,7 @@ impl PermissionChecker {
         self.always_allow_scoped(tool, path, None, session_id).await
     }
 
-    /// Record a capability-scoped always-allow decision. `scope`
-    /// comes from [`decision_scope_for_tool_call`] at the persist seam;
-    /// `None` keeps the legacy broad shape.
+    /// Record a scoped Always-Allow; `None` preserves the legacy broad shape.
     pub async fn always_allow_scoped(
         &self,
         tool: &str,
@@ -1957,8 +1764,6 @@ impl PermissionChecker {
         self.always_allow(tool, path, None).await
     }
 
-    /// Record an always-deny decision. See [`Self::always_allow`] for the
-    /// persistence-failure contract.
     pub async fn always_deny(
         &self,
         tool: &str,
@@ -1968,8 +1773,6 @@ impl PermissionChecker {
         self.always_deny_scoped(tool, path, None, session_id).await
     }
 
-    /// Record a capability-scoped always-deny decision. See
-    /// [`Self::always_allow_scoped`].
     pub async fn always_deny_scoped(
         &self,
         tool: &str,
@@ -1990,12 +1793,10 @@ impl PermissionChecker {
         self.always_deny(tool, path, None).await
     }
 
-    /// Canonical store path when durable persistence is configured.
     pub async fn store_path(&self) -> Option<PathBuf> {
         self.store.read().await.store_path().cloned()
     }
 
-    /// `true` when `Always` decisions survive restart on this checker.
     pub async fn is_persistent(&self) -> bool {
         self.store.read().await.store_path().is_some()
     }
@@ -2117,11 +1918,7 @@ impl PermissionChecker {
         &self.config_rules.default
     }
 
-    /// Returns the effective permission level for a tool by checking rules in priority order:
-    /// agent_rules > session_rules > config_rules.
-    ///
-    /// If a tool-specific rule exists with a non-Ask level, it is returned.
-    /// Otherwise returns None, indicating the default or path rules should be used.
+    /// Resolve a tool rule by agent, session, then config precedence.
     async fn effective_tool_rule(&self, tool: &str, path: Option<&str>) -> Option<PermissionLevel> {
         let canonical_path = match path {
             Some(p) => match self.canonicalize_path(p).await {
@@ -2140,7 +1937,6 @@ impl PermissionChecker {
         {
             return Some(level);
         }
-        // If agent default is non-Ask, it overrides lower-level tool rules
         if self.agent_rules.default != PermissionLevel::Ask {
             return Some(self.agent_rules.default.clone());
         }
@@ -2154,7 +1950,6 @@ impl PermissionChecker {
         {
             return Some(level);
         }
-        // If session default is non-Ask, it overrides lower-level tool rules
         if self.session_rules.default != PermissionLevel::Ask {
             return Some(self.session_rules.default.clone());
         }
@@ -2198,7 +1993,6 @@ impl PermissionChecker {
         {
             return Some(level);
         }
-        // If agent default is non-Ask, it overrides lower-level tool rules
         if self.agent_rules.default != PermissionLevel::Ask {
             return Some(self.agent_rules.default.clone());
         }
@@ -2213,7 +2007,6 @@ impl PermissionChecker {
         {
             return Some(level);
         }
-        // If session default is non-Ask, it overrides lower-level tool rules
         if self.session_rules.default != PermissionLevel::Ask {
             return Some(self.session_rules.default.clone());
         }
@@ -2797,10 +2590,9 @@ pub fn default_ruleset() -> PermissionRuleset {
         });
     }
 
-    // Git mutating subcommands require permission. `remote` and `config` are
-    // listed because they mutate repository configuration and were previously
-    // absent; `branch`, `stash`, and `tag` are here because their names are
-    // shared with a read-only form.
+    // Git mutating subcommands require permission. `remote` and `config` mutate
+    // repository configuration; `branch`, `stash`, and `tag` share names with
+    // read-only forms.
     let git_write = [
         "add",
         "commit",
@@ -3383,10 +3175,6 @@ mod tests {
         }
     }
 
-    /// The redirect offer exists so the model can be answered before the
-    /// human is asked. It is issued once per (session, tool, target): the
-    /// second identical attempt is the model insisting, and it reaches the
-    /// human.
     #[tokio::test]
     async fn temp_root_redirect_offer_answers_the_model_before_the_human() {
         let scratch = tempfile::tempdir().unwrap();
@@ -3415,8 +3203,6 @@ mod tests {
             "the offer must name the caller's own private scratch root: {offer}"
         );
 
-        // The same path in the same session is not offered twice: the model
-        // insisting reaches the human.
         assert!(checker
             .temp_root_redirect_offer(
                 "write",
@@ -3428,7 +3214,6 @@ mod tests {
             .await
             .is_none());
 
-        // Another session is offered again: the offer is per session.
         assert!(checker
             .temp_root_redirect_offer(
                 "write",
@@ -3441,8 +3226,6 @@ mod tests {
             .is_some());
     }
 
-    /// The offer replaces the *implicit default* `Ask` only. An
-    /// operator decision keeps its authority and the human is asked directly.
     #[tokio::test]
     async fn temp_root_redirect_offer_requires_the_implicit_default() {
         let scratch = tempfile::tempdir().unwrap();
@@ -3452,7 +3235,6 @@ mod tests {
         let _ = std::fs::remove_file(&target);
         let target_text = target.to_str().unwrap().to_string();
 
-        // An operator tool rule for `write` is an explicit decision.
         let tool_rule_config = crate::config::schema::Config {
             permission: Some(crate::config::schema::PermissionConfig {
                 tools: Some(HashMap::from([("write".to_string(), "ask".to_string())])),
@@ -3471,7 +3253,6 @@ mod tests {
             .await
             .is_none());
 
-        // An operator path rule that matches the target is an explicit decision.
         let canonical_target =
             crate::tool::util::canonicalize_with_missing_tail(&target).expect("canonical target");
         let pattern = format!("{}/*", canonical_target.parent().unwrap().to_string_lossy());
@@ -3494,7 +3275,6 @@ mod tests {
             .await
             .is_none());
 
-        // A stored decision is an explicit decision.
         let store_path = tempfile::tempdir().unwrap().path().join("permissions.json");
         let mut store = PermissionStore::new(Some(store_path.clone()));
         store.add_decision(
@@ -3515,16 +3295,12 @@ mod tests {
             .is_none());
     }
 
-    /// The offer covers exactly one shape — a structured write of a
-    /// recognized host temp root that is outside every authorized root.
     #[tokio::test]
     async fn temp_root_redirect_offer_only_covers_an_unauthorized_temp_root() {
         let scratch = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let checker = PermissionChecker::new(None, None);
 
-        // Inside an authorized root: the call is already allowed, so there is
-        // nothing to offer.
         let inside = workspace.path().join("artifact.txt");
         assert!(checker
             .temp_root_redirect_offer(
@@ -3537,7 +3313,6 @@ mod tests {
             .await
             .is_none());
 
-        // Inside the private scratch root: same.
         let in_scratch = scratch.path().join("artifact.txt");
         assert!(checker
             .temp_root_redirect_offer(
@@ -3550,7 +3325,6 @@ mod tests {
             .await
             .is_none());
 
-        // Not a known host temp root: the human decides.
         let not_temp =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("codegg-m005-probe.txt");
         assert!(checker
@@ -3571,7 +3345,6 @@ mod tests {
         let _ = std::fs::remove_file(&target);
         let target_text = target.to_str().unwrap().to_string();
 
-        // The suggestion is not actionable without a private scratch root.
         assert!(checker
             .temp_root_redirect_offer(
                 "write",
@@ -3583,9 +3356,6 @@ mod tests {
             .await
             .is_none());
 
-        // Only the structured `write` tool is offered: the edit family cannot
-        // write into a scratch root, so a scratch suggestion there would be a
-        // broken promise.
         assert!(checker
             .temp_root_redirect_offer(
                 "edit",
@@ -3710,7 +3480,6 @@ mod tests {
 
     #[test]
     fn tool_category_lookup_is_complete() {
-        // Make sure every name registered in with_defaults has a category.
         for tool in &[
             "read",
             "edit",
@@ -3752,7 +3521,6 @@ mod tests {
             "tool_search",
         ] {
             let cat = tool_category_for_name(tool);
-            // The category is one of the four variants.
             assert!(
                 matches!(
                     cat,
@@ -3801,9 +3569,6 @@ mod tests {
 
     #[test]
     fn codesearch_alias_matches_canonical_category() {
-        // Compatibility parity: retained `codesearch` must map to the
-        // same effective category as canonical `repo_search`, and the other
-        // read-only evidence tools must agree.
         let alias = tool_category_for_name("codesearch");
         assert_eq!(alias, ToolCategory::ReadOnly);
         for tool in &[
@@ -3846,7 +3611,6 @@ mod tests {
     fn builtin_mode_debug_allows_bash() {
         let mode = modes::BuiltinModes::debug();
         let rules = mode.to_ruleset();
-        // debug mode does not block bash
         let bash_rule = rules.tool_rules.iter().find(|r| r.tool == "bash");
         assert!(bash_rule.is_none() || bash_rule.unwrap().level != PermissionLevel::Deny);
     }
@@ -3859,7 +3623,6 @@ mod tests {
             .tool_rules
             .iter()
             .any(|r| r.tool == "write" && r.level == PermissionLevel::Allow));
-        // docs mode does not allow bash
         assert!(rules
             .tool_rules
             .iter()
@@ -3868,8 +3631,6 @@ mod tests {
 
     #[test]
     fn builtin_modes_all_allow_todo_tools() {
-        // The point of plan-mode-aware design is that todos are always
-        // available, even in restrictive modes.
         for mode_fn in [
             modes::BuiltinModes::review,
             modes::BuiltinModes::debug,
@@ -3919,8 +3680,6 @@ mod tests {
             decision_scope_for_shell_command("GIT status"),
             Some("cmd:git".to_string())
         );
-        // Ambiguous input gets an exact-invocation scope, never a broad or
-        // fabricated first-token family.
         assert!(decision_scope_for_shell_command("!!!")
             .unwrap()
             .starts_with("cmd:exact:"));
@@ -3981,8 +3740,6 @@ mod tests {
             decision_scopes_for_shell_command("ls -la && git status"),
             vec!["cmd:git".to_string(), "cmd:ls".to_string()]
         );
-        // A pipeline of ordinary utilities is the common case that used to
-        // collapse into one exact string.
         let piped = decision_scopes_for_shell_command("grep -rn foo src/ | head -20 | wc -l");
         assert_eq!(
             piped,
@@ -3992,12 +3749,10 @@ mod tests {
                 "cmd:wc".to_string()
             ]
         );
-        // A simple command is unchanged: exactly one family scope.
         assert_eq!(
             decision_scopes_for_shell_command("cargo test --all"),
             vec!["cmd:cargo".to_string()]
         );
-        // Duplicates collapse so one approval persists one rule.
         assert_eq!(
             decision_scopes_for_shell_command("git status; git status"),
             vec!["cmd:git".to_string()]
@@ -4068,15 +3823,12 @@ mod tests {
                     .await
             );
         }
-        // The original compound command is now allowed...
         assert!(matches!(
             checker
                 .check_with_args("bash", None, Some("grep -rn foo src/ | head -20"), None)
                 .await,
             PermissionResult::Allow
         ));
-        // ...and so is a differently-worded pipeline of the same families,
-        // which is what "Allow always" is supposed to mean.
         assert!(matches!(
             checker
                 .check_with_args("bash", None, Some("grep -c foo src/ | head -3"), None)
@@ -4164,7 +3916,6 @@ mod tests {
                 .await,
             PermissionResult::Deny
         ));
-        // `commit` is unaffected by the `push` denial.
         assert!(!matches!(
             checker
                 .check_with_args("git", None, Some("commit -m x"), None)

@@ -1143,7 +1143,7 @@ pub(crate) fn resolve_git_common_dir(root: &std::path::Path) -> Option<std::path
 mod tests {
     use super::*;
 
-    /// Corrective regression: the HTTP destroy/update routes share these
+    /// The HTTP destroy/update routes share these
     /// post-commit hooks with the daemon handlers. A route that skips them
     /// leaves live turns running, parks permission/question waiters with no
     /// UI target, and publishes no event, so WS/TUI clients go stale.

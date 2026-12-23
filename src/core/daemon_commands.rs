@@ -1,18 +1,6 @@
-//! The `commands` request family for `CoreDaemon`.
+//! Daemon command catalog forms and execution.
 //!
-//! ADR-0052 (accepted 2026-10-24) moved command ownership into the daemon:
-//! [`CoreRequest::CommandCatalog`] serves the daemon's catalog, the single
-//! definition of what commands exist, and
-//! [`CoreRequest::CommandExecute`] executes one **daemon-effect** form
-//! under the capability the catalog entry names, audited as a canonical
-//! `Run`. A refusal is typed and produces **no** `Run`; each code is a
-//! `REFUSAL_*` constant.
-//!
-//! A command's effect is served by the daemon's handler for the equivalent
-//! request. That inner request is authorized **again**, on its own
-//! operation and capability, rather than inheriting the command's decision:
-//! `command.execute` is the authority to *run* a command, never a widening
-//! of what it may touch.
+//! Inner requests are reauthorized for their own operation and capability; `command.execute` never widens their authority.
 
 use crate::error::AppError;
 use crate::protocol::core::{
@@ -33,34 +21,22 @@ use codegg_core::run_store::{
     RunInvocation, RunKind, RunOwnership, RunStatus, RunStore,
 };
 
-/// The command identity is not in the catalog.
 pub const REFUSAL_UNKNOWN_COMMAND: &str = "unknown_command";
-/// The command has no such argument form.
 pub const REFUSAL_UNKNOWN_FORM: &str = "unknown_form";
-/// The form is a frontend effect; the daemon does not execute it.
 pub const REFUSAL_NOT_DAEMON_EFFECT: &str = "not_daemon_effect";
-/// The request names a catalog version the daemon no longer serves.
 pub const REFUSAL_STALE_CATALOG: &str = "stale_catalog";
-/// The argument exceeds its bound.
 pub const REFUSAL_ARGUMENT_TOO_LONG: &str = "argument_too_long";
-/// The catalog entry names no `command.execute` capability.
 pub const REFUSAL_CAPABILITY_REQUIRED: &str = "capability_required";
-/// The daemon cannot record the run, so it refuses to execute.
 pub const REFUSAL_RUN_STORE_UNAVAILABLE: &str = "run_store_unavailable";
-/// The daemon's own catalog exceeds its bounds.
 pub const REFUSAL_CATALOG_OVER_BOUND: &str = "catalog_over_bound";
-/// The produced result exceeds its bounds.
 pub const REFUSAL_RESULT_OVER_BOUND: &str = "result_over_bound";
-/// The daemon does not serve this command's effect yet.
 pub const REFUSAL_COMMAND_NOT_SERVED: &str = "command_not_served";
-/// The command acts on a session and the caller named none.
 pub const REFUSAL_NO_SESSION: &str = "no_session";
 /// The daemon serves the form, but the argument is not one it can read.
 ///
 /// This is deliberately not `command_not_served`: that would say the
 /// daemon does not serve the command, which is false.
 pub const REFUSAL_ARGUMENT_UNREADABLE: &str = "argument_unreadable";
-/// The daemon could not resolve a command's workspace binding.
 pub const REFUSAL_WORKSPACE_UNRESOLVED: &str = "workspace_unresolved";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,21 +49,14 @@ enum CommandWorkspaceRoot {
 /// The daemon-side context a command's effect is built from: the project,
 /// the workspace, and the session the caller named.
 pub struct CommandContext<'a> {
-    /// The project the command acts in.
     pub project_id: &'a str,
-    /// The workspace the command acts in.
     pub workspace_id: &'a str,
-    /// The session the command acts on, when the caller named one.
     pub session_id: Option<&'a str>,
-    /// The turn the effect acts on, when the daemon resolved one.
     pub turn_id: Option<&'a str>,
-    /// The command's argument.
     pub argument: &'a str,
-    /// The authority the effect resolves for an identity the caller named.
     pub authority: Option<CommandAuthority<'a>>,
 }
 
-/// The binding the daemon resolved for an identity the caller named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandAuthority<'a> {
     pub project_id: &'a str,
@@ -95,19 +64,12 @@ pub struct CommandAuthority<'a> {
     pub session_id: Option<&'a str>,
 }
 
-/// The identifier the argument names: its first whitespace-separated token.
 fn argument_identifier(argument: &str) -> &str {
     let trimmed = argument.trim_start();
     trimmed.split_whitespace().next().unwrap_or_default()
 }
 
-/// The number in the argument's second token.
-///
-/// `Ok(None)` — the argument carries no second token, so the row reads an
-/// absent value. `Ok(Some(n))` — the second token is the number.
-/// `Err(())` — the argument carries a second token that is not a number,
-/// so the row cannot read it and the call is refused as
-/// `argument_unreadable` rather than as an unserved command.
+/// Parse an optional numeric second token; malformed input is refused as unreadable.
 fn argument_number(rest: &str) -> Result<Option<u64>, ()> {
     if rest.is_empty() {
         return Ok(None);
@@ -115,7 +77,6 @@ fn argument_number(rest: &str) -> Result<Option<u64>, ()> {
     rest.parse::<u64>().map(Some).map_err(|_| ())
 }
 
-/// The revision a write expects: the status read's token, unreadable if not an integer.
 fn advisor_revision(text: &str) -> Result<Option<i64>, ()> {
     match argument_number(text.trim())? {
         Some(revision) => i64::try_from(revision).map(Some).map_err(|_| ()),
@@ -123,13 +84,7 @@ fn advisor_revision(text: &str) -> Result<Option<i64>, ()> {
     }
 }
 
-/// The listing bound in the argument's first token.
-///
-/// `Ok(None)` — the argument names no bound, so the row reads an absent
-/// value and the daemon's own default applies. `Ok(Some(n))` — the first
-/// token is the bound. `Err(())` — the first token is not a number, so
-/// the row cannot read it and the call is refused as
-/// `argument_unreadable` rather than as an unserved command.
+/// Parse an optional numeric listing bound; malformed input is refused as unreadable.
 fn argument_bound(first: &str) -> Result<Option<u32>, ()> {
     if first.is_empty() {
         return Ok(None);
@@ -137,7 +92,6 @@ fn argument_bound(first: &str) -> Result<Option<u32>, ()> {
     first.parse::<u32>().map(Some).map_err(|_| ())
 }
 
-/// Parse the daemon-owned "/research" arguments.
 fn parse_research_argument(
     argument: &str,
 ) -> Result<
@@ -170,13 +124,7 @@ fn parse_research_argument(
     ))
 }
 
-/// Build a daemon request from its wire shape.
-///
-/// The requests are built from JSON rather than from typed constructors so
-/// that one table row is one line, and so that a row which names a shape the
-/// protocol does not have fails *closed* — the deserialisation fails, the
-/// entry yields nothing, and the command is refused with
-/// `command_not_served` instead of dispatching a half-built request.
+/// Invalid wire shapes yield no effect and are refused rather than partially dispatched.
 fn json_request(shape: serde_json::Value) -> Option<CoreRequest> {
     match serde_json::from_value(shape.clone()) {
         Ok(r) => Some(r),
@@ -194,37 +142,18 @@ fn json_request(shape: serde_json::Value) -> Option<CoreRequest> {
 /// What the daemon's effect table yields for one command form.
 #[derive(Debug)]
 pub enum CommandEffect {
-    /// The request that serves the form.
-    ///
-    /// The request is boxed: it is far larger than the other variant, and
-    /// an unboxed pair would make every match on this enum copy a
-    /// `CoreRequest`.
     Ready(Box<CoreRequest>),
-    /// The form acts on a session and the caller named none.
-    ///
-    /// The daemon resolves the project and the workspace from its own durable
-    /// binding, but the session is the caller's selection: the daemon cannot
-    /// guess which session a user is looking at.
+    /// The caller did not name the session the effect requires.
     NeedsSession,
-    /// The form has a row, and the argument the caller gave is not one the
-    /// row can read.
-    ///
-    /// This is its own outcome rather than a missing row. The daemon *does*
-    /// serve the form, so refusing it as `command_not_served` would
-    /// misreport the daemon's capability — and the catalog publishes
-    /// serve-ability from the row's presence, so the form stays dispatchable.
+    /// The form remains served when its argument is unreadable; the refusal names the input error.
     UnreadableArgument,
-    /// Daemon-owned research workflow; its workspace and runtime stay server-side.
     Research {
         question: String,
         mode: crate::research::types::ResearchMode,
         depth: crate::research::types::ResearchDepth,
     },
-    /// Ensure the project's default chat channel and send within the daemon.
     ChatSend,
-    /// Resume a stopped session by submitting its persisted transcript plus the draft.
     StartTurn,
-    /// The command status is produced from daemon-owned config and the shared advisor resolver.
     AdvisorStatus,
     AdvisorSetEnabled {
         enabled: bool,
@@ -236,11 +165,7 @@ pub enum CommandEffect {
     },
 }
 
-/// The command's effect table.
-///
-/// Each row names the daemon request that serves the form, built from the
-/// scope and the argument. A form with no row is refused with
-/// `command_not_served`: the daemon does not guess what a command means.
+/// Map each daemon command form to an explicit effect; missing rows are refused.
 pub fn build_inner_request(
     command_id: &str,
     form: &str,
@@ -254,11 +179,6 @@ pub fn build_inner_request(
     let first = argument_identifier(argument);
     let rest = trimmed[first.len()..].trim_start();
     let shape = match (command_id, form) {
-        // ── advisor ──
-        //
-        // ADR-0079: bare `/advisor` is the frontend's picker, so only the verbs
-        // are rows. Each arm returns its effect so one table serves the closure
-        // test and `scripts/check_command_catalog_ownership.py`.
         ("advisor", "status") => {
             return Some(if argument.trim().is_empty() {
                 CommandEffect::AdvisorStatus
@@ -289,7 +209,6 @@ pub fn build_inner_request(
                 expected_revision,
             });
         }
-        // ── assets and the project ──
         ("reload", "") => json!({
             "type": "asset_refresh",
             "request": {
@@ -304,21 +223,14 @@ pub fn build_inner_request(
             "workspace_id": workspace_id,
         }),
 
-        // ── the effective policy and the preferences ──
-        //
-        // The `policy` row names **no** session.
-        // The effective runtime policy is a global reading, so a
-        // session-scoped read would answer a different question.
+        // Effective policy is global; this row intentionally omits session scope.
         ("policy", "") => json!({
             "type": "execution_policy_get",
             "session_id": null,
         }),
         ("approval", "") => json!({ "type": "approval_preference_get" }),
         ("reasoning", "") => json!({ "type": "reasoning_preference_get" }),
-        // The network intent travels as the argument's first token and
-        // the revision the caller holds as its second. The revision is
-        // the compare-and-swap the policy read published, so dropping it
-        // would turn a checked write into an unchecked one.
+        // Preserve the caller's expected revision for compare-and-swap.
         ("network", "") => {
             let expected_revision = match argument_number(rest) {
                 Ok(revision) => revision,
@@ -334,7 +246,6 @@ pub fn build_inner_request(
                 "expected_revision": expected_revision,
             })
         }
-        // The profile first, then the revision its policy read published.
         ("sandbox", "") => {
             if first.is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
@@ -354,9 +265,6 @@ pub fn build_inner_request(
             })
         }
 
-        // ── the daemon's own catalogues ──
-        //
-        // `Skills`, `worktree` and `tool_contracts` are frontend effects.
         ("models", "refresh") => json!({ "type": "models_refresh" }),
         ("nodes", "") => json!({ "type": "node_telemetry", "node_id": null }),
         ("research", "") => {
@@ -370,10 +278,7 @@ pub fn build_inner_request(
             });
         }
 
-        // ── sessions ──
-        //
-        // A share, an unshare or an export acts on the session the **caller**
-        // named, so the id travels as the argument; naming none is refused.
+        // These forms carry the caller-selected session in the argument.
         ("share", "") => {
             if first.is_empty() {
                 return Some(CommandEffect::NeedsSession);
@@ -392,9 +297,6 @@ pub fn build_inner_request(
             }
             json!({ "type": "session_export", "session_id": first })
         }
-        // The compaction request acts on the session the
-        // **caller** selected, so the session travels in the scope and a
-        // call that names none is refused with `no_session`.
         ("compact", "") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -404,20 +306,10 @@ pub fn build_inner_request(
                 "session_id": session_id,
             })
         }
-        // `Status` is a frontend effect now, so its row is gone.
 
-        // ── goals, tasks and schedules ──
-        //
-        // The task listing's bound travels as the argument's first token.
-        // The bound is a *reading* bound — how many work orders the
-        // caller wants to see — and it belongs to the caller, so the
-        // daemon does not pick one for it.
         ("tasks", "") => {
             let limit = match argument_bound(first) {
                 Ok(Some(limit)) => serde_json::json!(limit),
-                // A caller that names no bound gets the daemon's own
-                // reading bound, which is the one the row carried before
-                // the bound became the caller's to choose.
                 Ok(None) => serde_json::json!(20),
                 Err(()) => return Some(CommandEffect::UnreadableArgument),
             };
@@ -434,7 +326,6 @@ pub fn build_inner_request(
             "workspace_id": workspace_id,
             "include_archived": false,
         }),
-        // The interval and the message are the argument's two tokens.
         ("loop", "") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -467,7 +358,6 @@ pub fn build_inner_request(
             json!({ "type": "active_goal_load", "session_id": session_id })
         }
 
-        // ── memory ──
         ("memory", "") | ("memory", "list") => json!({
             "type": "memory_list",
             "namespace": if argument.is_empty() { "user/preferences".to_string() } else { argument.to_string() },
@@ -510,9 +400,6 @@ pub fn build_inner_request(
             })
         }
 
-        // ── the skill promotion workflow ──
-        //
-        // One daemon-owned request; the **action** is the form's meaning.
         ("skill", "promote") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -583,11 +470,6 @@ pub fn build_inner_request(
             json!({ "type": "skill_promotion", "request": request })
         }
 
-        // ── collaboration ──
-        //
-        // The presence panel's own effect gets its own form. The
-        // panel refreshes a **named** project, so the project travels in the
-        // argument rather than in the scope.
         ("collaborators", "presence") => {
             if first.is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
@@ -609,11 +491,6 @@ pub fn build_inner_request(
             };
             json!({ "type": "session_control_get", "session_id": session_id })
         }
-        // The observation the user asked for names the session it
-        // follows. The scope's session is the *attached* session, and
-        // `/observe <session-id>` names another one, so the session id
-        // travels as the argument — the same place the share rows carry
-        // theirs.
         ("observe", "") => {
             if first.is_empty() {
                 return Some(CommandEffect::NeedsSession);
@@ -651,9 +528,6 @@ pub fn build_inner_request(
                 },
             })
         }
-        // The turn the user wants stopped. The session travels in the scope
-        // and the turn id travels as the argument: the daemon refuses a
-        // turn that does not belong to the session.
         ("stop", "") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -664,16 +538,12 @@ pub fn build_inner_request(
                 "turn_id": first,
             })
         }
-        // The daemon owns the channel: ensure the default, then send.
         ("chat", "send") => {
             if argument.trim().is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
             }
             return Some(CommandEffect::ChatSend);
         }
-        // The structured actions of one channel. The argument carries the
-        // channel and the optional message id, in that order; a channel the
-        // daemon does not know fails closed.
         ("chat", "actions") => {
             let message_id = if rest.is_empty() {
                 serde_json::Value::Null
@@ -687,26 +557,16 @@ pub fn build_inner_request(
                 "limit": null,
             })
         }
-        // The projection subscription the user is following. The daemon
-        // issued the id and the frontend holds the one it owns, so the id
-        // travels as the argument.
         ("stop_observing", "") => json!({
             "type": "projection_unsubscribe",
             "subscription_id": first,
         }),
-        // The newest window of one channel. The channel travels as the
-        // argument and the cursor is unanchored, which is the "newest N"
-        // query the chat window wants.
         ("chat", "history") => json!({
             "type": "chat_history_older",
             "channel_id": first,
             "before_seq": null,
             "limit": null,
         }),
-        // The incremental sync of one channel. The argument carries the
-        // channel and the cursor the frontend holds. The cursor is
-        // required: an argument the daemon cannot read is refused as
-        // `argument_unreadable`, not as an unserved command.
         ("chat", "sync") => {
             let Some(from_seq) = argument_number(rest).ok().flatten() else {
                 return Some(CommandEffect::UnreadableArgument);
@@ -718,8 +578,6 @@ pub fn build_inner_request(
                 "limit": null,
             })
         }
-        // The read marker of one channel. The argument carries the channel
-        // and the sequence the frontend marked. The sequence is required.
         ("chat", "read") => {
             let Some(last_read_seq) = argument_number(rest).ok().flatten() else {
                 return Some(CommandEffect::UnreadableArgument);
@@ -730,10 +588,6 @@ pub fn build_inner_request(
                 "last_read_seq": last_read_seq,
             })
         }
-        // The attachment of one interactive process. The argument carries
-        // the handle and, when the frontend resumes from a retained
-        // cursor, that cursor. The cursor is optional; a cursor the daemon
-        // cannot read is refused.
         ("terminal", "attach") => {
             let from_seq = match argument_number(rest) {
                 Ok(seq) => seq,
@@ -750,9 +604,6 @@ pub fn build_inner_request(
                 "max_bytes": null,
             })
         }
-        // The resume of one interactive process. The argument carries the
-        // attachment and the cursor the frontend resumes from. The cursor
-        // is required.
         ("terminal", "resume") => {
             let Some(from_seq) = argument_number(rest).ok().flatten() else {
                 return Some(CommandEffect::UnreadableArgument);
@@ -764,10 +615,6 @@ pub fn build_inner_request(
                 "max_bytes": null,
             })
         }
-        // The wait for a submitted job. The argument carries the job id
-        // and, when the frontend asked for a bound, that bound in
-        // milliseconds. The bound is optional; a bound the daemon cannot
-        // read is refused.
         ("test", "") => {
             let timeout_ms = match argument_number(rest) {
                 Ok(ms) => ms,
@@ -784,11 +631,6 @@ pub fn build_inner_request(
             })
         }
 
-        // ── the editor's checkpoints ──
-        //
-        // The three operations are `/edit`'s verbs. The form path is
-        // the selector; the argument is the same one the retired spelling
-        // carried.
         ("edit", "undo") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -821,9 +663,6 @@ pub fn build_inner_request(
             })
         }
 
-        // ── the editor and the subagents ──
-        //
-        // `/Open` opens a document; the argument is the path.
         ("open_document", "") => {
             let path = argument.trim();
             if path.is_empty() {
@@ -836,10 +675,6 @@ pub fn build_inner_request(
                 "relative_path": path,
             })
         }
-        // `/Subagent-send` steers the **parent** turn, so the row
-        // names the turn the session is running. A session with no active
-        // turn names none, and the turn handler refuses it — exactly as the
-        // `stop` row refuses a turn it cannot name.
         ("subagent_send", "") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -851,7 +686,6 @@ pub fn build_inner_request(
                 "text": argument,
             })
         }
-        // The read-back is project-scoped like the read (ADR-0089).
         ("review", "") => {
             if first.is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
@@ -921,12 +755,6 @@ pub fn build_inner_request(
                 }
             })
         }
-        // Folded into `/review-change patch`: the read is the working tree
-        // against `HEAD`. The daemon
-        // owns it: it resolves the checkout from its own durable binding and
-        // reads the bytes through the read-only git fact layer. The argument
-        // is the repository-relative path; the **empty** argument is the bare
-        // branch, which diffs the whole tree.
         ("review", "patch") => {
             let path = argument.trim();
             let path = if path.is_empty() {
@@ -944,11 +772,7 @@ pub fn build_inner_request(
                 }
             })
         }
-        // `/Revert` restores paths in the
-        // project's checkout. The daemon owns the write: it resolves the
-        // checkout from its own durable binding, contains every path inside
-        // it, and takes the checkout's writer permit before the first
-        // effect. The argument is the repository-relative path.
+        // Revert resolves and fences the checkout before writing.
         ("revert", "") => {
             let path = argument.trim();
             if path.is_empty() {
@@ -965,9 +789,6 @@ pub fn build_inner_request(
             })
         }
 
-        // ── the human shell ──
-        //
-        // `Shell_list` is a frontend effect now.
         ("shell", "show") | ("shell", "expand") => json!({
             "type": "human_shell_run_read",
             "request": {
@@ -979,8 +800,7 @@ pub fn build_inner_request(
                 "max_bytes": 65536,
             }
         }),
-        // The cancel's authority is the **run's own** binding, not the
-        // caller's scope: the daemon resolved it before this row was built.
+        // Cancellation uses the run's resolved binding, not caller scope.
         ("shell", "kill") => {
             if first.is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
@@ -999,13 +819,6 @@ pub fn build_inner_request(
             })
         }
 
-        // ── the interactive terminal ──
-        //
-        // The listing carries no bound of its own: the daemon's own
-        // default is the bound the caller asked for, and a bound written
-        // into the row would silently change how many terminals it shows.
-        //
-        // `Terminal_show` is a frontend effect now.
         ("terminal", "list") => json!({
             "type": "interactive_process_list",
             "workspace_id": workspace_id,
@@ -1169,13 +982,7 @@ pub fn build_inner_request(
             json!({ "type": "lsp_workflow_execute", "request": request })
         }
 
-        // ── The plugin family ──
-        //
-        // The three read-only plugin forms are frontend effects over the
-        // daemon's published catalogue, so they have no row here. The four
-        // mutating forms are daemon effects, each acting on a session:
-        // the `plugin.manage` grant is checked against that session's
-        // project.
+        // Mutating plugin effects are authorized against the selected session's project.
         ("plugin", "enable") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -1203,9 +1010,7 @@ pub fn build_inner_request(
             }
             plugin_manage_shape(session_id, "remove", first)
         }
-        // The install target is a **path**, and a path may contain
-        // spaces, so the whole trimmed argument is the target here rather
-        // than the argument's first token.
+        // The install target is the full argument because paths may contain spaces.
         ("plugin", "install") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -1452,16 +1257,11 @@ pub fn serves_form(command_id: &str, form: &str) -> bool {
     build_inner_request(command_id, form, &ctx).is_some()
 }
 
-/// The outcome of one command execution, before it becomes a DTO.
 #[derive(Debug, Clone)]
 pub struct CommandOutcome {
-    /// How the execution ended.
     pub status: CommandOutcomeStatusDto,
-    /// A one-line summary.
     pub summary: String,
-    /// The structured output lines.
     pub lines: Vec<String>,
-    /// The structured report, when the command produces one.
     pub report: Option<CommandReportDto>,
 }
 
@@ -1597,7 +1397,6 @@ fn advisor_enable_selection(
     })
 }
 
-/// Remove both advisor keys, so off and never-configured are one state (R2).
 async fn clear_advisor_preferences(
     store: &codegg_core::storage::WorktreePreferences,
     scope: &crate::advisor::AdvisorScope,
@@ -2102,10 +1901,7 @@ impl CoreDaemon {
         }
     }
 
-    /// Build the catalog DTO.
-    ///
-    /// An over-bound catalog is **refused**, never truncated: the daemon
-    /// will not hand a frontend a silently shortened command list.
+    /// Refuse an over-bound catalog rather than returning a shortened list.
     fn command_catalog_dto(
         &self,
         _scope: &crate::protocol::core::CommandCatalogScopeDto,
@@ -2141,11 +1937,7 @@ impl CoreDaemon {
                         kind: command_kind_dto(form.kind),
                         argument_hint: form.argument_hint.to_string(),
                         argument_required: form.argument_required,
-                        // The daemon serves exactly the forms its effect
-                        // table has a row for. A frontend-effect form has no
-                        // row: the frontend owns it.
                         daemon_served: serves_form(command.command_id, form.form),
-                        // The action the frontend performs.
                         action: codegg_core::frontend_action::action_for_form(
                             command.command_id,
                             form.form,
@@ -2161,8 +1953,6 @@ impl CoreDaemon {
         })
     }
 
-    /// Resolve the authority an effect is authorized against, when the effect
-    /// acts on an identity the caller named.
     async fn resolve_command_authority(
         &self,
         command_id: &str,
@@ -2190,9 +1980,7 @@ impl CoreDaemon {
     ) -> Result<CommandExecuteResultDto, AppError> {
         let started_at_ms = chrono::Utc::now().timestamp_millis();
 
-        // The catalog version is checked first: a stale request is refused
-        // with the current version so the frontend refetches rather than
-        // guessing which command it is running.
+        // Reject stale catalog versions before resolving or executing an effect.
         if request.catalog_version != catalog_version() {
             return Ok(refusal(
                 &request.command_id,
@@ -2223,8 +2011,7 @@ impl CoreDaemon {
             ));
         };
 
-        // A frontend effect never reaches the daemon: the frontend owns it,
-        // and this refusal produces no run.
+        // Frontend effects are refused without creating a run.
         if form.kind != CommandKind::DaemonEffect {
             return Ok(refusal(
                 &request.command_id,
@@ -2247,9 +2034,7 @@ impl CoreDaemon {
             ));
         }
 
-        // The capability is a property of the catalog entry, never a
-        // client-supplied widening. The request DTO carries no capability
-        // field at all, so there is nothing for a client to widen.
+        // Capability comes from the catalog entry, never the request.
         match command.capability {
             Some(CommandCapability::CommandExecute) => {}
             _ => {
@@ -2262,11 +2047,7 @@ impl CoreDaemon {
             }
         }
 
-        // The effect table is the daemon's own map from a command form to the
-        // request that serves it. A form with no row is refused: the daemon
-        // does not guess what a command means.
-        //
-        // The daemon resolves the binding before the row is built.
+        // Missing rows are refused; command effects never infer an operation.
         let resolved_authority = self
             .resolve_command_authority(command.command_id, form.form, &request.argument)
             .await;
@@ -2275,7 +2056,6 @@ impl CoreDaemon {
             workspace_id: scope.workspace_id.as_str(),
             session_id: scope.session_id.as_deref(),
         });
-        // A row that steers a turn names the turn the session runs.
         let active_turn_id = match request.scope.session_id.as_deref() {
             Some(session_id) => match self.sessions.get(session_id) {
                 Some(runtime) => runtime
@@ -2288,7 +2068,6 @@ impl CoreDaemon {
             },
             None => None,
         };
-        // The cancel names the review run's turn.
         let turn_id = match request.command_id.as_str() {
             "security_review_cancel" => match request.scope.session_id.as_deref() {
                 Some(session_id) => self.security_reviews.running_turn_id(session_id),
@@ -2326,9 +2105,7 @@ impl CoreDaemon {
                 ))
             }
             Some(CommandEffect::UnreadableArgument) => {
-                // The daemon serves this form. The caller's argument is
-                // what it cannot read, and saying so is the difference
-                // between a fixable call and a missing capability.
+                // Preserve the served form and report the unreadable argument.
                 return Ok(refusal(
                     &request.command_id,
                     REFUSAL_ARGUMENT_UNREADABLE,
@@ -2347,12 +2124,7 @@ impl CoreDaemon {
             ) => {}
         }
 
-        // The daemon audits every daemon-effect command as a
-        // canonical `Run` (ADR-0052), and the run lands in the
-        // **workspace's own** run store — `<workspace_root>/.codegg/runs`.
-        // An absent identity is unbound; malformed or stale identities keep
-        // the resolver's reason. Neither may fall back to daemon cwd or a
-        // daemon-global run store.
+        // Audit daemon effects in the resolved workspace's run store; never fall back to daemon cwd or global storage.
         let workspace_root = match self.command_workspace_root(&request.scope).await {
             CommandWorkspaceRoot::Bound(root) => root,
             CommandWorkspaceRoot::Unbound => {
@@ -2467,11 +2239,6 @@ impl CoreDaemon {
                 )
                 .await
             }
-            // Everything else preflight admits is daemon-owned work that
-            // `dispatch_command_effect` builds and runs: the JSON ready shapes,
-            // plus the three effects main's hierarchy added that carry their own
-            // request. The arm lists them explicitly so the set here and the
-            // preflight set above stay the same set.
             Some(
                 CommandEffect::Ready(_)
                 | CommandEffect::Research { .. }
@@ -2554,16 +2321,11 @@ impl CoreDaemon {
             report: outcome.report,
             started_at_ms,
             completed_at_ms,
-            // The inner response travels verbatim: the daemon owns the
-            // effect and the authoritative data, and the frontend keeps the
-            // formatting by rendering the response it already knows how to
-            // render.
             response: inner.and_then(|response| serde_json::to_value(response).ok()),
         })
     }
 
-    /// Missing identity is distinct from an identity the resolver cannot
-    /// validate. Lookup is catalog-only: it never registers a path.
+    /// Catalog-only lookup; it never registers a path.
     async fn command_workspace_root(
         &self,
         scope: &crate::protocol::core::CommandCatalogScopeDto,
@@ -3091,13 +2853,7 @@ impl CoreDaemon {
         };
 
         let family = super::daemon_family::DaemonRequestFamily::of(&inner);
-        // Chat, Team, Interactive, HumanShell and Work Orders are served by
-        // the dispatch pre-routers, and the family match deliberately treats
-        // them as unreachable. A command effect still has to reach them — the
-        // terminal's `terminal_attach` builds an `InteractiveProcessAttach` —
-        // so it re-enters the one path that runs the pre-routers instead of
-        // falling through to `unimplemented`. The inner request is authorized
-        // there on its own operation, exactly as it would be on the wire.
+        // Route through the shared pre-routers so the inner request receives its own authorization.
         if matches!(
             family,
             super::daemon_family::DaemonRequestFamily::Chat
@@ -3118,9 +2874,7 @@ impl CoreDaemon {
             return (outcome, Some(response));
         }
 
-        // The inner request is authorized on its own operation and
-        // capability. `command.execute` is the authority to run a command,
-        // never a widening of what the command may touch.
+        // The inner request is authorized for its own operation and capability.
         let decision = match self.authorize_request(authority, request_id, &inner).await {
             Ok(decision) => decision,
             Err(error) => {
@@ -3166,13 +2920,7 @@ impl CoreDaemon {
     }
 }
 
-/// Summarize the inner response into the command's bounded result.
-///
-/// The renderer is variant-agnostic on purpose: it reads the response's
-/// wire shape, so one function covers every command family and a new
-/// family needs no new renderer. A frontend that wants richer text reads
-/// the inner response itself and renders it with the presentation code it
-/// already had.
+/// Render a bounded summary from the response wire shape.
 fn summarize(response: &CoreResponse) -> CommandOutcome {
     if let CoreResponse::Error { code, message } = response {
         return CommandOutcome {
@@ -3198,11 +2946,7 @@ fn summarize(response: &CoreResponse) -> CommandOutcome {
     }
 }
 
-/// The bounded lines a response renders to.
-///
-/// A list of records renders as one line per record's naming field; every
-/// other shape renders as its kind. The renderer never renders a payload
-/// that is not already bounded by the protocol.
+/// Render bounded response lines without expanding protocol payloads.
 fn render_lines(value: Option<&serde_json::Value>, kind: &str) -> Vec<String> {
     let Some(object) = value.and_then(|value| value.as_object()) else {
         return vec![kind.to_string()];
@@ -3328,7 +3072,6 @@ fn workspace_binding_refusal(
     )
 }
 
-/// Map the domain kind onto the wire kind.
 fn command_kind_dto(kind: CommandKind) -> CommandKindDto {
     match kind {
         CommandKind::DaemonEffect => CommandKindDto::DaemonEffect,
@@ -3341,11 +3084,6 @@ mod tests {
     use super::*;
     use codegg_core::command_catalog::{the_catalog, CommandKind};
 
-    /// Every row of the effect table.
-    ///
-    /// The list is the table's key set. The `the_effect_table_is_closed` test
-    /// proves it agrees with the match arms in both directions, so a row
-    /// cannot be added to one and forgotten in the other.
     const EFFECT_TABLE: &[(&str, &str, &str)] = &[
         ("reload", "", ""),
         ("project_init", "", ""),
@@ -3400,7 +3138,6 @@ mod tests {
         ("edit", "undo", ""),
         ("edit", "reapply", ""),
         ("edit", "checkpoints", ""),
-        // The editor, the subagents, the review, the shell.
         ("open_document", "", "src/lib.rs"),
         ("subagent_send", "", "probe-agent"),
         ("review", "", "preview-1"),

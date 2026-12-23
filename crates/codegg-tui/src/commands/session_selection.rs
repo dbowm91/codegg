@@ -1,5 +1,4 @@
-//! Provider Connections Milestone 3: TUI command runner for session
-//! connection/model selection.
+//! TUI command runner for session connection/model selection.
 //!
 //! The runner reads from the daemon through the typed selection service
 //! (`CoreRequest::SessionSelectionGet` / `List` / `Models` / `Update`).

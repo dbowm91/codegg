@@ -1,12 +1,6 @@
 //! The render path derives each expensive result once.
 //!
-//! This milestone is a **cost** milestone, so its evidence is a count of
-//! operations rather than a picture of the screen: a frame that wraps the
-//! composer four times and a frame that wraps it once draw the same pixels,
-//! and only the count tells them apart.
-//!
-//! Two things are asserted here, and they are the two halves of the
-//! milestone's contract:
+//! The cost tests count operations rather than pixels and assert both bounded work and output equivalence:
 //!
 //! * **the cost** — the counters in `codegg_tui::render_cost` say how many
 //!   wraps, parses, scans and row copies the work took, and the counts are

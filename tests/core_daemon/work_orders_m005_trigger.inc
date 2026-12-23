@@ -1,7 +1,7 @@
 //! External task-trigger capability and endpoint.
 //!
-//! Closure qualification for the plan: verifier-only trigger records,
-//! one-time secret display, authorized create/list-metadata/revoke,
+//! Verifies verifier-only trigger records, one-time secret display,
+//! authorized create/list-metadata/revoke,
 //! narrow idempotent fire with replay/race/restart safety, repeat
 //! re-arm semantics, privacy-safe failures, trigger-bearer isolation
 //! from principal authority, and secret-free audit/events/errors.
@@ -1138,7 +1138,7 @@ async fn trigger_management_authorization_matrix() {
     assert_eq!(trigger_metadata_dto(&revoked).status, "revoked");
     assert!(trigger_secret(&revoked).is_none());
 
-    // A revoked trigger no longer fires (service-level privacy shape).
+    // A revoked trigger refuses subsequent fire requests (service-level privacy shape).
     let service = WorkOrderService::with_defaults(Some(pool.clone()));
     let after = service
         .fire_task_trigger(&bearer, None, BASE_NOW + 50_000)

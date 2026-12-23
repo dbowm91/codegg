@@ -196,15 +196,9 @@ fn committing_a_panel_never_leaves_it_claiming_nothing_is_loaded() {
 
 /// Every panel in the registry must be able to *act*.
 ///
-/// This is the reachability guard. A row can reach `SidePanelId::ALL` by being
-/// added to the enum, and nothing else stops it: a bespoke-only row, a panel
-/// whose constructor is `#[cfg(test)]`, or a panel whose arm only toasts all
-/// reach the manager identically and can only ever render a placeholder. The
-/// sweep walks the whole registry through the real gesture, so adding one is
-/// no longer enough — committing it has to produce something.
-///
-/// Bespoke panels are skipped because they are not hosted and never show a
-/// placeholder; they own their own live view by definition.
+/// The registry sweep opens each hosted panel through the real gesture and
+/// verifies that it renders content rather than a placeholder. Bespoke panels
+/// are skipped because they own their live view and never show a placeholder.
 #[test]
 fn committing_a_panel_never_leaves_it_in_the_default_empty_state() {
     for id in committed_panels() {

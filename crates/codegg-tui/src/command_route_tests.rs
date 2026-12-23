@@ -1,21 +1,7 @@
-//! The TUI's daemon-effect commands go through the daemon.
+//! TUI command-route tests: daemon effects execute through the daemon, while
+//! frontend effects remain local.
 //!
-//! The milestone's rule is that a **daemon effect** is executed by the
-//! daemon: the frontend asks the daemon to run the command, and the daemon
-//! returns the effect's authoritative response, which the frontend's
-//! existing presentation code then renders. A **frontend effect** never
-//! reaches the daemon at all.
-//!
-//! This file is the regression coverage for the commands the TUI has
-//! migrated, organised by command family. The family is the catalog's
-//! `CommandDomain`: a family's coverage is one test, and a migrated command
-//! with no test fails the family it belongs to.
-//!
-//! The coverage has three parts, each a different claim:
-//!
-//! 1. the command's **route** is a daemon effect the daemon serves;
-//! 2. the TUI issues a `CoreRequest::CommandExecute` carrying that
-//!    command's identity and its argument;
+//! Coverage is grouped by the command catalog's `CommandDomain`.
 //! 3. the response the TUI's presentation receives is the daemon's inner
 //!    response, verbatim.
 
@@ -1040,11 +1026,7 @@ async fn the_agent_family_is_executed_by_the_daemon() {
     );
 }
 
-/// The Provider family: the advisor status read is executed by the daemon.
-///
-/// `/models-refresh` used to be this family's migrated command. Folding it
-/// under `/models` moved that identity into the System family, so the family
-/// is covered by the other Provider-domain daemon effect the TUI dispatches.
+/// The Provider family's daemon route is covered by the advisor status read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_provider_family_is_executed_by_the_daemon() {
     let recorder = Arc::new(RecordingClient::default());

@@ -699,9 +699,7 @@ mod tests {
         assert!(regions.main.height >= panel.height / 2);
     }
 
-    /// The case the slot history exists for: two panels up at once, each on
-    /// its own edge, with the transcript squeezed between them and still
-    /// whole. This is the geometry the refusal used to make impossible.
+    /// Two side panels can occupy both edges while the transcript remains whole.
     #[test]
     fn both_columns_can_be_occupied_at_once() {
         let area = Rect::new(0, 0, 120, 40);

@@ -53,7 +53,7 @@ async fn the_same_model_id_is_storable_under_two_providers() {
     let pool = memory_pool("cached_models_composite_key").await;
     schema::migrate(&pool).await.expect("migrate");
 
-    // This is the exact write that used to abort the entire cache batch.
+    // The same model id can be stored under distinct provider ids.
     insert_row(&pool, "gpt-4o", "openai")
         .await
         .expect("openai advertises gpt-4o");

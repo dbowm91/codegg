@@ -135,7 +135,7 @@ pub struct ProjectPickerState {
     pub project_edit: Option<ProjectEditDraft>,
     /// Per-picker request generation for catalog/detail/registration.
     pub request_id: u64,
-    /// Snapshot of catalog cache generation used to build this picker.
+    /// Catalog cache generation captured for this picker snapshot.
     pub catalog_generation: u64,
     /// Whether archived projects are shown.
     pub show_archived: bool,

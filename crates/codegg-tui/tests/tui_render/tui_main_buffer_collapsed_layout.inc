@@ -1,10 +1,7 @@
 //! The collapsed layout: one row per tool call and per reasoning block.
 //!
-//! A collapsed tool call used to occupy up to ten rows — a word-wrapped
-//! header, eight preview rows of the tool's output, and a "(+N more lines)"
-//! hint — and a reasoning block printed its whole body. A screen of tool
-//! calls could not be skimmed. The collapsed call is now the header alone,
-//! and the reasoning block is one line until the user asks for its body.
+//! A collapsed tool call renders only its header, and a collapsed reasoning
+//! block renders one line until the user asks for its body.
 //!
 //! **What is observable here.**
 //!

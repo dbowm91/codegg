@@ -99,28 +99,8 @@ async fn status_of(store: &UserPromptQueueStore, entry_id: &str) -> UserPromptQu
     store.get(entry_id).await.expect("load entry").status
 }
 
-/// The claim is the at-most-once fence at the store layer: two callers race to
-/// `rows_affected == 1`, and because the UPDATE is guarded on the row still being
-/// `pending`, at most one can win.
-///
-/// **This test used to be flaky**, and its assertion is left exactly as wrote
-/// it. found the cause while repeating the suite — reproduced 4 times in 12
-/// runs — and the maintainer landed without fixing it, filing a corrective
-/// instead. The fix is below; see
-/// `user_prompt_queue_concurrent_claims_never_deadlock_on_lock_upgrade` below for
-/// the repeated form that measures the rate rather than betting on one round.
-///
-/// The failure was `Storage(Database("error returned from database: (code: 6)
-/// database is deadlocked"))` on **both** futures. `claim_next_for_delivery` did
-/// `begin()` (deferred) → `SELECT` → `UPDATE`, and SQLite refuses to upgrade a
-/// shared read lock to a write lock while another connection holds a read lock. It
-/// does not wait, because waiting could deadlock, and `busy_timeout` does not retry
-/// it: this was an upgrade deadlock, not contention.
-///
-/// Two `expect` calls made that fatal here, while the at-most-once property itself
-/// held — neither caller wrote anything, so nothing was double-delivered. The
-/// assertion below is still `winners == 1`, which is what the store actually
-/// guarantees once the write lock is taken at `BEGIN`.
+/// Concurrent claimers complete without storage errors, and exactly one caller
+/// claims the pending entry.
 #[tokio::test]
 async fn user_prompt_queue_concurrent_claims_admit_exactly_one_entry() {
     let pool = isolated_pool().await;
@@ -756,11 +736,8 @@ async fn user_prompt_queue_reconcile_sweep_is_bounded() {
 /// A claim returns **the entry it claimed**, even when a lower-ordinal row is
 /// already stranded in `delivering`.
 ///
-/// This is a regression test for a real defect. With a stranded row at a
-/// lower ordinal, that second read returned the *stranded* entry: the caller
-/// would submit the stranded entry's text while marking the entry it actually
-/// claimed as delivered — running one prompt and recording it against
-/// another.
+/// A claim returns its own entry even when a lower-ordinal row is stranded in
+/// `delivering`; it never substitutes the stranded row's payload.
 #[tokio::test]
 async fn user_prompt_queue_claim_returns_its_own_entry_not_a_stranded_one() {
     let pool = isolated_pool().await;

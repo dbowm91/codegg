@@ -159,9 +159,7 @@ pub enum ChatStatus {
 
 // ── Per-project projection ───────────────────────────────────────────────
 
-/// Bounded chat projection for one project (active channel window only;
-/// multi-channel windows are a future milestone — the channel list is
-/// cached for display and the message window follows the active channel).
+/// Bounded chat projection for one project; messages follow the active channel.
 #[derive(Debug, Clone)]
 pub struct ProjectChat {
     pub project_id: String,

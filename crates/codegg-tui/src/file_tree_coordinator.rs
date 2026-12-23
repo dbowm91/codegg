@@ -83,7 +83,7 @@ struct Inner {
     file_change_refresh: Option<(Instant, FileTreeRefreshTarget)>,
     superseded_count: u64,
     completed_scans: u64,
-    /// Actual blocking workers currently inside the scan closure.
+    /// Actual blocking workers executing scan bodies.
     running: usize,
     /// Highest observed `running`. Reset only by explicit test control.
     peak_running: usize,
@@ -246,8 +246,8 @@ impl FileTreeScanCoordinator {
         inner.file_change_refresh = None;
     }
 
-    /// Number of blocking workers currently inside the scan closure (0 or 1
-    /// by construction; higher proves a bug).
+    /// Number of blocking workers executing scan bodies (0 or 1 by
+    /// construction; higher violates the single-flight contract).
     pub fn running_scan_count(&self) -> usize {
         self.inner
             .lock()
@@ -323,9 +323,9 @@ impl FileTreeScanCoordinator {
     }
 
     /// Track actual blocking-worker entry. Call at the top of the
-    /// `spawn_blocking` closure; the returned guard decrements on exit
+    /// `spawn_blocking` body; the returned guard decrements on exit
     /// (including panic unwind). This is instrumentation, not admission:
-    /// gating already happened via [`Self::try_admit`].
+    /// gating happens via [`Self::try_admit`].
     pub fn track_enter(&self) -> RunningGuard {
         let mut inner = self.inner.lock().expect("file-tree coordinator lock");
         inner.running = inner.running.saturating_add(1);

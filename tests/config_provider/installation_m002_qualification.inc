@@ -1,6 +1,6 @@
 //! Self-contained-installation qualification.
 //!
-//! Covers the plan regression guards in one narrow integration target:
+//! Verifies installed-path resolution for managed siblings and helper assets:
 //! - absent eggsearch command resolves the managed sibling while an
 //!   explicit override stays explicit;
 //! - packaged-path resolution works with `PATH` stripped of eggsearch;
@@ -176,8 +176,8 @@ fn eggsact_is_inprocess_curated_and_pinned() {
             {
                 hits.push(format!("{}:{}: {line}", entry.path().display(), idx + 1));
             }
-            // Direct spawn of a bare `eggsact` binary would be a sidecar
-            // regression; the managed contract has no eggsact executable.
+            // Spawning a bare `eggsact` binary violates the managed contract,
+            // which exposes no eggsact executable.
             if line.contains("\"eggsact\"") && line.contains("Command") {
                 hits.push(format!("{}:{}: {line}", entry.path().display(), idx + 1));
             }
@@ -225,7 +225,7 @@ fn prebuilt_docs_do_not_require_separate_eggsearch_install() {
     // The prebuilt quick start lives in `docs/install.md`; README defers to it
     // until a release is published, because no prebuilt asset exists to
     // download yet. Anchor the contract where the prebuilt path is actually
-    // documented rather than where it used to be.
+    // documented.
     let install = std::fs::read_to_string("docs/install.md").expect("install doc readable");
     // The supported prebuilt quick start must not tell users to install
     // eggsearch separately. Source-build notes may describe the sidecar

@@ -343,8 +343,8 @@ impl Component for PanelManagerDialog {
         let buf = frame.buffer_mut();
         let height = area.height;
         // The verbs ride the list box's bottom edge, so they cost no row and
-        // no longer trade against the filter block: below 13 rows the filter
-        // still moves into the title strip, but the hint survives either way.
+        // do not reduce filter space: below 13 rows the filter moves into the
+        // title strip, but the hint survives either way.
         let filter_rows = if height >= 13 { 3 } else { 0 };
         let chunks = Layout::vertical([
             Constraint::Length(3),           // title (+ the strip on its inner row)

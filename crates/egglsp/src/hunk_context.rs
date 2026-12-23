@@ -173,7 +173,7 @@ impl HunkSourceNavigationResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Bridge to canonical LspContextPacket (Pass 6)
+// Bridge to canonical LspContextPacket
 // ---------------------------------------------------------------------------
 
 /// Convert a [`HunkSourceNavigationResponse`] into a flat

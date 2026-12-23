@@ -100,7 +100,7 @@ pub struct ClientCapabilities {
     pub plugin_ui_code: bool,
     #[serde(default)]
     pub plugin_ui_progress: bool,
-    /// Phase 2: client understands workspace registration requests and the
+    /// client understands workspace registration requests and the
     /// `WorkspaceList`/`WorkspaceSnapshot` response variants.
     #[serde(default)]
     pub workspace_registration: bool,
@@ -108,7 +108,7 @@ pub struct ClientCapabilities {
     /// operations and project-scoped lifecycle/health events.
     #[serde(default)]
     pub project_catalog: bool,
-    /// Session Projections Milestone 1: client understands the
+    /// client understands the
     /// frontend-neutral session projection contract
     /// (`codegg_protocol::projection`).
     #[serde(default)]
@@ -149,20 +149,20 @@ pub struct ServerCapabilities {
     pub event_replay: bool,
     pub session_management: bool,
     pub permission_routing: bool,
-    /// Phase 2: daemon supports workspace registration and snapshots.
+    /// daemon supports workspace registration and snapshots.
     /// Clients without this capability fall back to the legacy
     /// `SnapshotWorkspace { project_dir }` flow.
     #[serde(default)]
     pub workspace_registration: bool,
-    /// Phase 2: daemon emits `WorkspaceSnapshot` records in turn snapshots
+    /// daemon emits `WorkspaceSnapshot` records in turn snapshots
     /// when available.
     #[serde(default)]
     pub workspace_snapshots: bool,
-    /// Phase 4: daemon supports durable job submission, listing, and
+    /// daemon supports durable job submission, listing, and
     /// cancellation through the new protocol variants.
     #[serde(default)]
     pub durable_jobs: bool,
-    /// Phase 4: daemon supports durable schedules.
+    /// daemon supports durable schedules.
     #[serde(default)]
     pub durable_schedules: bool,
     /// Daemon and client understand canonical project/workspace context and
@@ -173,7 +173,7 @@ pub struct ServerCapabilities {
     /// request/response/event family.
     #[serde(default)]
     pub project_catalog: bool,
-    /// Session Projections Milestone 1: daemon exposes the
+    /// daemon exposes the
     /// frontend-neutral session projection contract
     /// (`codegg_protocol::projection`).
     #[serde(default)]

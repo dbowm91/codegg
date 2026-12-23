@@ -2143,11 +2143,7 @@ mod tests {
         assert_eq!(result, GitOperation::RemoteList);
     }
 
-    /// `git remote -v` lists remotes with their URLs — it is a read.
-    ///
-    /// It used to fall through to the conservative `managed_fallback` and be
-    /// classified as a worktree+history mutation, which refused it to every
-    /// read-only agent and prompted the operator for a command that cannot write.
+    /// `git remote -v` lists remote URLs and is read-only.
     #[test]
     fn remote_verbose_lists_and_is_read_only() {
         for flag in ["-v", "--verbose"] {

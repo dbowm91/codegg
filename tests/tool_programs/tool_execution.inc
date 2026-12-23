@@ -426,10 +426,9 @@ async fn test_bash_explicit_deny_wins_and_allow_excuses_heuristic() {
 
 #[tokio::test]
 async fn test_bash_escalation_signals_do_not_block_the_tool() {
-    // The behavior that changed: these used to be terminal denials inside the
-    // tool. The tool now admits them and defers to the permission layer, so
-    // assert the *policy disposition* — not a permission rejection — rather
-    // than the command's own exit status.
+    // Bash admits escalation signals and defers their disposition to the
+    // permission layer; assert that policy outcome, not a permission rejection
+    // or the command's own exit status.
     let (_root, tool) = rooted_bash_tool();
     for cmd in [
         "echo $(whoami)",

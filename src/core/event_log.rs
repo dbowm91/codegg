@@ -1212,7 +1212,7 @@ mod tests {
             .await;
         }
         // current_seq is 5, ring covers 3..=5. Asking for from_event_seq=0
-        // means we need event 1, which the ring no longer has.
+        // means we need event 1, which the ring lacks.
         assert!(!log.covers_from(0).await);
         // Asking for from_event_seq=2 means we need event 3, which the
         // ring still has (front of ring is 3).

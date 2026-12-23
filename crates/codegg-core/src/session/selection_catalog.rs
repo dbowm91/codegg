@@ -114,7 +114,7 @@ pub async fn catalog_revision_for(
 }
 
 /// Fetch the latest health row for a connection. Returns `None` when no
-/// health has been recorded yet. Used to populate redacted health DTOs.
+/// health has been recorded yet. Populates redacted health DTOs.
 pub async fn health_for(
     store: &ProviderConnectionStore,
     connection_id: &ProviderConnectionId,

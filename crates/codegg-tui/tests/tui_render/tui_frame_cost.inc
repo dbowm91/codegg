@@ -296,8 +296,7 @@ fn an_open_subagent_tab_is_not_cloned_per_frame() {
         app.ui_state.subagents.open_task("1"),
         "the fixture must open a tab"
     );
-    // A populated transcript cache is the cost the clone used to copy; the
-    // borrow must render it without one.
+    // Borrowing the populated transcript cache lets the render avoid a copy.
     if let Some(tab) = app.ui_state.subagents.active_tab_mut() {
         let mut cache = codegg_tui::app::state::transcript_cache::TranscriptCache::new(
             "run-1",
