@@ -578,7 +578,7 @@ profile is added; ADR-0030 remains proposed, not authorized:
 
 | Backend | Guarantees | Limits |
 |---|---|---|
-| landlock | deny-first allowlist, ABI 3+ write and truncate rights, ABI 2+ refer rights, `no_new_privs` privilege drop, inherited across `exec`; on an ABI 6 host, signal and abstract-AF_UNIX-socket scoping recorded as an obtained fact | no network isolation; open file descriptors inherited before the profile apply remain usable; filesystem permissions still apply; pathname AF_UNIX sockets are not mediated; the default read set grants `/proc` and `/var/run` as trees |
+| landlock | deny-first allowlist, ABI 3+ write and truncate rights, ABI 2+ refer rights, `no_new_privs` privilege drop, inherited across `exec`; on an ABI 6 host, signal and abstract-AF_UNIX-socket scoping recorded as an obtained fact | no network isolation; open file descriptors inherited before the profile apply remain usable; filesystem permissions still apply; pathname AF_UNIX sockets are not mediated; the default read set grants selected procfs and resolver paths, not the `/proc` or `/run` trees |
 | seatbelt | writes confined to workspace + scratch, credential paths denied, inherited across `exec` | no network isolation; **no `no_new_privs` equivalent**, so a setuid binary in an allowed read root may regain privilege; open file descriptors inherited before the profile apply remain usable; Apple Events / Launch Services are a cross-process channel; reads are broadly allowed — containment is write-confined, not read-allowlisted |
 
 The autonomy runner passes `CODEGG_HARNESS_PRIVATE_ROOT` to the CodeGG process
@@ -744,23 +744,19 @@ the scope, and the in-memory `BackendEnforcement::process_scope_abi` holds the
 same value. That value is never serialized to durable storage, so no wire or
 payload schema changed.
 
+The default read grants no longer include the `/proc`, `/run`, or
+`/var/run` trees. The narrower set preserves self-scoped and selected
+informational procfs entries plus the resolver files needed for developer
+tools. [Native grant qualification on the feature branch](https://github.com/dbowm91/codegg/actions/runs/47043285058)
+obtained Landlock ABI 6 and passed both the toolchain compatibility and
+other-process read denial fixtures. This is filesystem evidence, not a
+claim of private process namespaces or IPC isolation.
+
 **Not obtained, and stated as a limit rather than a guarantee:**
 
 - **Pathname AF_UNIX sockets.** Landlock does not mediate `connect(2)` on a
   pathname socket; only the protected mount view hides those. The descriptor
   never reuses the word "isolated" for this dimension.
-- **`/proc`.** The default read set still grants `/proc` as a tree, so a
-  same-uid process's `/proc/<pid>/environ` remains readable when host
-  permissions admit it. Narrowing is **pending**: the C002 work package A
-  requires a committed toolchain matrix (`/bin/sh -c true`, `git status`,
-  `cargo metadata`, a Python import, a Node import, and a name lookup) run with
-  the current grant set, with `/proc` removed, and with `/var/run` removed,
-  each removal justified by a recorded observation. The macOS authoring host
-  cannot produce that measurement, so no grant was removed on intuition and no
-  grant was widened.
-- **`/var/run`.** Still granted as a tree, so a host service socket remains
-  reachable whenever its mode admits the target's uid. Replacing it with the
-  specific files name lookup needs is pending the same matrix.
 - **Network.** Unchanged: no network isolation is claimed and loopback TCP stays
   reachable.
 

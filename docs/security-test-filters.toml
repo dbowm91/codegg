@@ -99,12 +99,12 @@ security = "The constrained PTY route must keep the owner's TTY and hide the pri
 [[filter]]
 workflow = ".github/workflows/linux-m004-native.yml"
 job = "process-ipc"
-step = "M004 daemon-authorized PTY routing and descendant cleanup"
-command = "cargo test --locked --test interactive_process_attach_resume m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant -- --nocapture"
-filter = "m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant"
+step = "M004 human IDE PTY routing and descendant cleanup"
+command = "cargo test --locked --test interactive_process_attach_resume m004_daemon_human_pty_ignores_agent_profile_and_cancels_descendant -- --nocapture"
+filter = "m004_daemon_human_pty_ignores_agent_profile_and_cancels_descendant"
 gates = ["CODEGG_RUN_M004_PTY_NATIVE"]
-tests = ["m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant"]
-security = "The daemon-authorized PTY route must apply the principal's profile and cancel the descendant; the step self-skips without its opt-in."
+tests = ["m004_daemon_human_pty_ignores_agent_profile_and_cancels_descendant"]
+security = "The human IDE terminal must stay independent of the agent profile and clean up its descendants when closed."
 
 [[filter]]
 workflow = ".github/workflows/linux-m004-native.yml"
@@ -128,12 +128,12 @@ security = "A required process tier must refuse before the target starts when us
 [[filter]]
 workflow = ".github/workflows/linux-m004-native.yml"
 job = "restricted-userns-fails-closed"
-step = "Constrained PTY route refuses before target under host userns policy"
-command = "cargo test --locked --test interactive_process_attach_resume m004_daemon_constrained_pty_fails_closed_when_user_namespaces_restricted -- --nocapture"
-filter = "m004_daemon_constrained_pty_fails_closed_when_user_namespaces_restricted"
+step = "Human IDE PTY remains usable under host userns policy"
+command = "cargo test --locked --test interactive_process_attach_resume m004_daemon_human_pty_starts_when_user_namespaces_restricted -- --nocapture"
+filter = "m004_daemon_human_pty_starts_when_user_namespaces_restricted"
 gates = ["CODEGG_RUN_M004_RESTRICTED_USERNS"]
-tests = ["m004_daemon_constrained_pty_fails_closed_when_user_namespaces_restricted"]
-security = "The constrained PTY route must fail closed before the target when user namespaces are restricted; the step self-skips without its opt-in."
+tests = ["m004_daemon_human_pty_starts_when_user_namespaces_restricted"]
+security = "A stored agent profile must not make a human IDE terminal require user namespaces. Separate managed launch and LSP tests retain refusal-before-target coverage."
 
 [[filter]]
 workflow = ".github/workflows/linux-m004-native.yml"
@@ -343,3 +343,17 @@ tests = [
   "the_qualification_lane_obtains_landlock_abi_six",
 ]
 security = "The default read grants must deny another same-uid process's /proc entry while the command keeps its own, the narrowed set must still run the toolchain, and the lane must obtain Landlock ABI 6 rather than skipping."
+
+[[filter]]
+workflow = ".github/workflows/shared-checkout-macos-qualification.yml"
+job = "macos-qualification"
+step = "Sandbox containment suite"
+command = "cargo test --locked -p codegg --test security_permission sandbox_containment -- --nocapture --test-threads=1"
+filter = "sandbox_containment"
+tests = [
+  "denied_credential_nested_under_workspace_is_not_read_or_written",
+  "rejected_seatbelt_profile_does_not_execute_the_target",
+  "seatbelt_confines_the_worktree_grant_to_its_three_roots",
+  "seatbelt_keeps_read_only_developer_tool_probes_operational",
+]
+security = "Real Seatbelt write confinement, credential denial, setup refusal, and tool compatibility must execute; a green filter is not evidence by itself."
