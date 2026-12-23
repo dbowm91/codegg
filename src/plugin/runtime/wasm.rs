@@ -586,6 +586,7 @@ fn invoke_legacy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::plugin::PLUGIN_PROTOCOL_VERSION;
 
     #[test]
     fn wasm_spec_from_manifest_relative_path() {
@@ -647,6 +648,38 @@ mod tests {
             assert!(result.is_err());
             assert!(matches!(result.unwrap_err(), RuntimeError::Unsupported(_)));
         }
+    }
+
+    #[cfg(feature = "plugins")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn valid_empty_module_is_compiled_and_rejected_for_missing_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let module_path = dir.path().join("empty.wasm");
+        let empty_wasm_v1 = b"\0asm\x01\0\0\0";
+        std::fs::write(&module_path, empty_wasm_v1).unwrap();
+        let runtime = WasmRuntime::with_defaults(WasmRuntimeSpec {
+            module_path,
+            timeout_ms: Some(10_000),
+            memory_max_mb: None,
+            fuel_per_call: None,
+            entrypoint: None,
+        });
+        let invocation = PluginInvocation {
+            protocol_version: PLUGIN_PROTOCOL_VERSION,
+            invocation_id: "test-empty-module".into(),
+            plugin_id: "test".into(),
+            capability: crate::protocol::plugin::PluginCapabilityInvocation::Command {
+                name: "test".into(),
+            },
+            args: Vec::new(),
+            input: serde_json::Value::Null,
+            context: Default::default(),
+        };
+
+        assert!(matches!(
+            runtime.invoke(invocation).await,
+            Err(RuntimeError::Spawn(message)) if message == "WASM module has no memory export"
+        ));
     }
 
     #[test]
