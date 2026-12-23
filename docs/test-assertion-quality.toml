@@ -658,20 +658,20 @@ line = 996
 name = "constrained_profile_refuses_before_pty_spawn"
 class = "opt-in-gated"
 condition = "CODEGG_RUN_M004_PTY_NATIVE=1, or the host can probe the Landlock process scopes"
-satisfied-by = ".github/workflows/linux-m004-native.yml sets CODEGG_RUN_M004_PTY_NATIVE=1, which self-skips this half; the qualified half is covered by m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant"
+satisfied-by = ".github/workflows/linux-m004-native.yml sets CODEGG_RUN_M004_PTY_NATIVE=1, which self-skips this half; the qualified half is covered by m004_live_owner_preserves_tty_and_private_process_view"
 
 [[skip-exceptions]]
 file = "tests/interactive_process_attach_resume/interactive_process_attach_resume.inc"
-line = 1035
-name = "m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant"
+line = 1025
+name = "m004_daemon_human_pty_ignores_agent_profile_and_cancels_descendant"
 class = "opt-in-gated"
-condition = "CODEGG_RUN_M004_PTY_NATIVE=1, and the host can probe the Landlock process scopes"
+condition = "CODEGG_RUN_M004_PTY_NATIVE=1"
 satisfied-by = ".github/workflows/linux-m004-native.yml sets CODEGG_RUN_M004_PTY_NATIVE=1 on a qualified Linux runner"
 
 [[skip-exceptions]]
 file = "tests/interactive_process_attach_resume/interactive_process_attach_resume.inc"
-line = 1182
-name = "m004_daemon_constrained_pty_fails_closed_when_user_namespaces_restricted"
+line = 1168
+name = "m004_daemon_human_pty_starts_when_user_namespaces_restricted"
 class = "opt-in-gated"
 condition = "CODEGG_RUN_M004_RESTRICTED_USERNS=1"
 satisfied-by = ".github/workflows/linux-m004-native.yml sets CODEGG_RUN_M004_RESTRICTED_USERNS=1 on a restricted-userns runner"

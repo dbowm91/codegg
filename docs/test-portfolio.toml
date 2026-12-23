@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20291
+ceiling = 20292
 banked_on = "2026-12-23"
-banked_at = "fef668d4411cdc2327d54d0ebde38404d755e1a6"
-reason = "Workorder 9 Goal 4: regression tests for 27 corrected bugs across H001-H005 and the TUI workspace dashboard refresh race"
+banked_at = "aadb303684c69c2665c51d560b3dee1a54842c7e"
+reason = "Merge origin/main (Wasmtime update and plugin runtime work) adds one Wasm plugin runtime test in src/plugin/runtime/wasm.rs: 20,291 -> 20,292"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
