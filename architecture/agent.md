@@ -439,6 +439,16 @@ class, and content hash. The compiler emits a versioned fingerprint used
 by `ContextPlan` for context identity. There is no production
 post-compaction system-string mutation.
 
+`CompiledPrompt::prompt_cache_layout` optionally returns a `PromptCacheLayout`
+when `CacheClass::StablePrefix` blocks are contiguous; it does not alter the
+canonical text, block identities, hashes, or fingerprint.
+`DefaultTurnRuntime::run_turn` uses the adapter-declared cache capability and
+resolved model-profile placement policy to split the layout only when safe.
+Otherwise it keeps the legacy system prompt. A permitted suffix is placed once
+through the profile-approved late-system or user-control path. This is request
+assembly, not context-packer reordering or activation, and it does not change
+prompt content or precedence.
+
 Turn construction adds one bounded required capability block for the
 canonical session's private scratch path. It is compiled with the normal
 runtime blocks and does not change on each tool call; other sessions receive
@@ -1882,3 +1892,9 @@ warning used by `task get`.
 `src/core/session_runtime.rs::SessionRuntime`,
 `src/agent/worker.rs::SubAgentRequest.remote_execution` and remote
 registry/refusal paths, and the unconditional `set_cancel_receiver` wiring.
+
+## Source verification
+
+2026-12-24 — checked `src/agent/prompt.rs::{CompiledPrompt::prompt_cache_layout,
+PromptCacheLayout}` and `src/agent/turn_runtime.rs::assemble_prompt_cache_request`
+against the profile placement and legacy-fallback paths.

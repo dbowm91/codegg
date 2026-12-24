@@ -218,6 +218,33 @@ pub fn build_session_tool_registry_with_run_store_root(
     session_context: SessionToolContext,
     run_store_root: Option<std::path::PathBuf>,
 ) -> (ToolRegistry, Arc<dyn ContextArtifactStore>) {
+    build_session_tool_registry_with_run_store_root_and_search_session(
+        config,
+        pool,
+        session_id,
+        task_tool_runtime,
+        task_state_policy,
+        parent_model,
+        execution,
+        session_context,
+        run_store_root,
+        crate::tool::tool_search::ToolSearchSession::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_session_tool_registry_with_run_store_root_and_search_session(
+    config: &Config,
+    pool: Option<SqlitePool>,
+    session_id: &str,
+    task_tool_runtime: Option<&crate::agent::task_tool_runtime::TaskToolRuntime>,
+    task_state_policy: TaskStatePolicy,
+    parent_model: Option<String>,
+    execution: Arc<ExecutionContext>,
+    session_context: SessionToolContext,
+    run_store_root: Option<std::path::PathBuf>,
+    tool_search_session: crate::tool::tool_search::ToolSearchSession,
+) -> (ToolRegistry, Arc<dyn ContextArtifactStore>) {
     let SessionToolContext {
         working_directory,
         submission,
@@ -310,74 +337,77 @@ pub fn build_session_tool_registry_with_run_store_root(
             (_, None) => None,
         };
 
-    let mut tool_registry = ToolRegistry::with_options(ToolRegistryOptions {
-        git_read_only: None,
-        tool_advisor: config.tool_advisor.clone(),
-        decision_engine: config.decision_engine.clone(),
-        todo_state: Some(todo_state),
-        todo_policy: Some(task_state_policy),
-        pool: pool.clone(),
-        session_id: Some(session_id.to_string()),
-        lsp_service,
-        document_service: document_service.clone(),
-        lsp_preview_registry: None,
-        tool_backends: crate::tool::ToolBackendConfig::from_config(config),
-        browser: config.browser.clone(),
-        context_artifact_store: if context_read_enabled {
-            Some(artifact_store.clone())
-        } else {
-            None
-        },
-        context_session_id: if context_read_enabled {
-            Some(session_id.to_string())
-        } else {
-            None
-        },
-        context_read_enabled,
-        lsp_cache_config: crate::tool::convert_lsp_cache_config(&config.lsp_semantic_cache),
-        evidence_config: integrated.evidence,
-        deterministic_config: integrated.deterministic,
-        preflight_config: integrated.preflight,
-        run_store,
-        publication,
-        submission: submission.clone(),
-        command_intent: config.command_intent.clone(),
-        windows_shell: config.shell.as_ref().and_then(|shell| shell.windows_shell),
-        workspace_root: Some(execution.workspace_root.clone()),
-        working_directory: working_directory.clone(),
-        child_git_policy: None,
-        asset_snapshot: asset_context.snapshot,
-        asset_pin: asset_context.pin,
-        notification_service,
-        job_notification_service: job_notification_service.clone(),
-        ci_watch_service,
-        search_runtime,
-        research_provider,
-        research_model,
-        sandbox_profile,
-        memory_store,
-        memory_read_scope: Some(
-            if is_remote {
-                codegg_core::memory::MemoryReadScope::resolve(project_id.as_ref(), None)
+    let mut tool_registry = ToolRegistry::with_options_and_tool_search_session(
+        ToolRegistryOptions {
+            git_read_only: None,
+            tool_advisor: config.tool_advisor.clone(),
+            decision_engine: config.decision_engine.clone(),
+            todo_state: Some(todo_state),
+            todo_policy: Some(task_state_policy),
+            pool: pool.clone(),
+            session_id: Some(session_id.to_string()),
+            lsp_service,
+            document_service: document_service.clone(),
+            lsp_preview_registry: None,
+            tool_backends: crate::tool::ToolBackendConfig::from_config(config),
+            browser: config.browser.clone(),
+            context_artifact_store: if context_read_enabled {
+                Some(artifact_store.clone())
             } else {
-                codegg_core::memory::MemoryReadScope::resolve(
-                    project_id.as_ref(),
-                    Some(&execution.workspace_root),
-                )
-            }
-            .with_session_id(session_id),
-        ),
-        project_identity,
-        extension_catalog,
-        // Carry the process admission policy into the
-        // registry so the broker's final dispatch and every tool's
-        // pre-spawn check see the same authority.
-        process_admission: if is_remote {
-            None
-        } else {
-            process_admission.clone()
+                None
+            },
+            context_session_id: if context_read_enabled {
+                Some(session_id.to_string())
+            } else {
+                None
+            },
+            context_read_enabled,
+            lsp_cache_config: crate::tool::convert_lsp_cache_config(&config.lsp_semantic_cache),
+            evidence_config: integrated.evidence,
+            deterministic_config: integrated.deterministic,
+            preflight_config: integrated.preflight,
+            run_store,
+            publication,
+            submission: submission.clone(),
+            command_intent: config.command_intent.clone(),
+            windows_shell: config.shell.as_ref().and_then(|shell| shell.windows_shell),
+            workspace_root: Some(execution.workspace_root.clone()),
+            working_directory: working_directory.clone(),
+            child_git_policy: None,
+            asset_snapshot: asset_context.snapshot,
+            asset_pin: asset_context.pin,
+            notification_service,
+            job_notification_service: job_notification_service.clone(),
+            ci_watch_service,
+            search_runtime,
+            research_provider,
+            research_model,
+            sandbox_profile,
+            memory_store,
+            memory_read_scope: Some(
+                if is_remote {
+                    codegg_core::memory::MemoryReadScope::resolve(project_id.as_ref(), None)
+                } else {
+                    codegg_core::memory::MemoryReadScope::resolve(
+                        project_id.as_ref(),
+                        Some(&execution.workspace_root),
+                    )
+                }
+                .with_session_id(session_id),
+            ),
+            project_identity,
+            extension_catalog,
+            // Carry the process admission policy into the
+            // registry so the broker's final dispatch and every tool's
+            // pre-spawn check see the same authority.
+            process_admission: if is_remote {
+                None
+            } else {
+                process_admission.clone()
+            },
         },
-    });
+        tool_search_session,
+    );
     // This refusing stub is installed only on the owning session registry.
     // Delegated loops build an independent narrowed registry and cannot advertise it.
     tool_registry.register(crate::advisor::AdvisorTool);

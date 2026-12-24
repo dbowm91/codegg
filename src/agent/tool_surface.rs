@@ -329,15 +329,11 @@ impl ResolvedToolSurface {
                 continue;
             }
 
-            if let Some(existing) = canonical_to_wire.get(&canonical_name) {
-                if existing != &wire_name {
-                    return Err(SurfaceError::AliasCollision(canonical_name));
-                }
+            if canonical_to_wire.contains_key(&canonical_name) {
+                return Err(SurfaceError::AliasCollision(canonical_name));
             }
-            if let Some(existing) = wire_to_canonical.get(&wire_name) {
-                if existing != &canonical_name {
-                    return Err(SurfaceError::AmbiguousReverseAlias(wire_name));
-                }
+            if wire_to_canonical.contains_key(&wire_name) {
+                return Err(SurfaceError::AmbiguousReverseAlias(wire_name));
             }
             canonical_to_wire.insert(canonical_name.clone(), wire_name.clone());
             wire_to_canonical.insert(wire_name.clone(), canonical_name.clone());
@@ -547,6 +543,19 @@ mod tests {
             parameters: serde_json::json!({"type":"object"}),
             defer_loading: None,
         }
+    }
+
+    #[test]
+    fn duplicate_wire_definitions_fail_closed() {
+        let result = ResolvedToolSurface::resolve(
+            [def("same"), def("same")],
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+            false,
+            None,
+        );
+        assert!(matches!(result, Err(SurfaceError::AliasCollision(name)) if name == "same"));
     }
 
     #[test]

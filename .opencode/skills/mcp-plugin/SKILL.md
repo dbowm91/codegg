@@ -62,6 +62,17 @@ to violate.
    an explicit local-required request must fail closed when that root is absent
    or has no matching repository. Standalone Eggsearch configuration and
    explicit remote MCP connections retain their unscoped behavior.
+9. **MCP tools enter discovery as a bounded view, never as catalog entries.**
+   `AgentLoop::build_tool_definitions` merges
+   `McpService::list_filtered_tools` with native definitions before
+   `apply_tool_exposure_filter` and
+   `ResolvedToolSurface::resolve_with_categories`; `discovery_metadata_for_surface`
+   bounds descriptions/schemas and uses the conservative external category and
+   actual deferral state. `ToolSearchTool`/`ToolSearchSession`
+   (`src/tool/tool_search.rs`) serve native and policy-allowed MCP tools, and
+   only exact `name` + `detail=schema` queues a session-local activation applied
+   on the next request. `ToolBroker`, permission, and `McpExposurePolicy`
+   authority are unchanged. See `architecture/agent-tool-surface.md`.
 
 ## Testing
 
@@ -94,4 +105,4 @@ Docs: `docs/MCP.md` and `docs/PLUGINS.md` are user integration notes;
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-24 against `src/mcp/mod.rs::{McpExposurePolicy,McpService::list_filtered_tools}`, `src/mcp/protocol.rs::bounded_schema`, `src/tool/tool_search.rs::{ToolSearchTool,ToolSearchSession}`, and `src/agent/request_preparation.rs::{build_tool_definitions,discovery_metadata_for_surface}`.

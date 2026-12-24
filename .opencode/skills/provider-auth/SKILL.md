@@ -277,6 +277,14 @@ to violate.
     malformed arguments, invalid tool-call state and post-terminal errors stay
     permanent `provider_stream` API errors.
 
+## Prompt-cache adapter contract
+
+Cache mode and breakpoint limit are adapter-declared. Keep
+`PromptCacheMode::None`; never infer support from model names or opt in without
+wire evidence. `wire::apply_prompt_cache_hints` emits markers only for
+`ExplicitBreakpoints`, within the bound. Cache-write usage stays optional;
+preserve missing versus zero and do not combine ambiguous counters.
+
 ## Model addressing and the registration key
 
 - A model string names exactly one connection. `KIND:NAME/MODEL` is the named
@@ -348,4 +356,4 @@ endpoint override to make a test pass.
 
 ## Source verification
 
-Verified 2026-12-16: setup-catalog OAuth entries/flow fields (`crates/codegg-providers/src/{setup_catalog,oauth,chatgpt,auth_types}.rs`), daemon flows (`src/auth/oauth.rs`, `src/core/{daemon_providers,eggpool}.rs`), protocol DTOs/policy (`crates/codegg-protocol/src/provider.rs`, `crates/codegg-core/src/authorization/policy.rs`), connection/rotation/import contracts (`src/core/eggpool.rs`, `crates/codegg-core/src/{provider_connections.rs,session/qualified_model.rs}`, `src/core/{session_selection,daemon_turns}.rs`, `crates/codegg-providers/src/provider_core.rs`); live interactive OAuth sign-in not exercised. Verified 2026-12-17 for canonical stream-error retry against `wire.rs::push_event` and `provider_turn.rs::stream_with_retry_inner`.
+Verified 2026-12-24 against `ProviderCapabilities::for_provider`, `PromptCacheMode`, `ProviderPromptCacheHints`, `wire::apply_prompt_cache_hints`, and `wire::token_usage` in `crates/codegg-providers/src/{provider_core,wire}.rs`, plus `src/context/usage_normalize.rs::normalize_from_finish`.

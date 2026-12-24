@@ -1446,6 +1446,7 @@ impl ResponsesTransport {
                                                 reasoning_tokens: u.reasoning_tokens.unwrap_or(0)
                                                     as usize,
                                                 cached_tokens: None,
+                                                cache_write_tokens: None,
                                                 provider_allowance_micros: u
                                                     .opencode
                                                     .as_ref()

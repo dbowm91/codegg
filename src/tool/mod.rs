@@ -289,6 +289,7 @@ pub struct ToolRegistry {
     tools: HashMap<String, Box<dyn Tool>>,
     todo_state: Arc<tokio::sync::Mutex<crate::task_state::TodoState>>,
     catalog: catalog::ToolCatalog,
+    tool_search_session: tool_search::ToolSearchSession,
     tool_backends: ToolBackendConfig,
     integrated_config: integrated_config::IntegratedToolRuntimeConfig,
     search_runtime: crate::search_backend::SearchRuntimeContext,
@@ -436,6 +437,7 @@ impl ToolRegistry {
             tools: HashMap::new(),
             todo_state: Arc::new(tokio::sync::Mutex::new(crate::task_state::TodoState::new())),
             catalog: catalog::ToolCatalog::new(),
+            tool_search_session: tool_search::ToolSearchSession::new(),
             tool_backends: ToolBackendConfig::default(),
             integrated_config: integrated_config::IntegratedToolRuntimeConfig::default(),
             search_runtime: crate::search_backend::SearchRuntimeContext::default(),
@@ -461,7 +463,15 @@ impl ToolRegistry {
 
     /// Single authoritative registration sequence; other constructors build options and call this.
     pub fn with_options(options: ToolRegistryOptions) -> Self {
+        Self::with_options_and_tool_search_session(options, tool_search::ToolSearchSession::new())
+    }
+
+    pub fn with_options_and_tool_search_session(
+        options: ToolRegistryOptions,
+        tool_search_session: tool_search::ToolSearchSession,
+    ) -> Self {
         let mut registry = Self::new();
+        registry.tool_search_session = tool_search_session;
         let todo_state = options
             .todo_state
             .clone()
@@ -1176,8 +1186,10 @@ impl ToolRegistry {
 
         registry.register(crate::tool::invalid::InvalidTool);
 
-        let mut search_tool =
-            crate::tool::tool_search::ToolSearchTool::new(Arc::new(registry.catalog().clone()));
+        let mut search_tool = crate::tool::tool_search::ToolSearchTool::with_session(
+            Arc::new(registry.catalog().clone()),
+            registry.tool_search_session.clone(),
+        );
         if let Some(config) = options.tool_advisor.as_ref() {
             let mode = registry.advisor_mode;
             let timeout =
@@ -1392,6 +1404,10 @@ impl ToolRegistry {
 
     pub fn catalog(&self) -> &catalog::ToolCatalog {
         &self.catalog
+    }
+
+    pub fn tool_search_session(&self) -> tool_search::ToolSearchSession {
+        self.tool_search_session.clone()
     }
 
     pub fn catalog_mut(&mut self) -> &mut catalog::ToolCatalog {

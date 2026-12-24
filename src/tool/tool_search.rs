@@ -147,9 +147,150 @@ fn concise_listing_description(description: &str) -> String {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct ToolSearchSession {
+    inner: Arc<std::sync::Mutex<ToolSearchSessionState>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolActivationResult {
+    Queued,
+    AlreadyPending,
+    AlreadyActive,
+    NotDeferred,
+    ProviderLimit,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolActivationSnapshot {
+    pub active: Vec<String>,
+    pub pending: Vec<String>,
+    pub revision: u64,
+    pub capacity: Option<usize>,
+}
+
+#[derive(Default)]
+struct ToolSearchSessionState {
+    metadata: Option<Vec<crate::tool::catalog::ToolMetadata>>,
+    active: Vec<String>,
+    pending: std::collections::BTreeSet<String>,
+    revision: u64,
+    capacity: Option<usize>,
+}
+
+impl ToolSearchSession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ToolSearchSessionState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn replace_surface(&self, metadata: Vec<crate::tool::catalog::ToolMetadata>) {
+        let mut state = self.lock();
+        let deferred: std::collections::HashSet<_> = metadata
+            .iter()
+            .filter(|entry| entry.defer_load)
+            .map(|entry| entry.name.as_str())
+            .collect();
+        let old_active = state.active.clone();
+        let old_pending = state.pending.clone();
+        state.active.retain(|name| deferred.contains(name.as_str()));
+        state
+            .pending
+            .retain(|name| deferred.contains(name.as_str()));
+        let pending = std::mem::take(&mut state.pending);
+        for name in pending {
+            if !state.active.iter().any(|active| active == &name) {
+                state.active.push(name);
+            }
+        }
+        if old_active != state.active || old_pending != state.pending {
+            state.revision = state.revision.wrapping_add(1);
+        }
+        state.metadata = Some(metadata);
+    }
+
+    pub fn set_activation_capacity(&self, capacity: Option<usize>) {
+        let mut state = self.lock();
+        let old_active = state.active.clone();
+        let old_pending = state.pending.clone();
+        if let Some(capacity) = capacity {
+            state.active.truncate(capacity);
+            let remaining = capacity.saturating_sub(state.active.len());
+            state.pending = state.pending.iter().take(remaining).cloned().collect();
+        }
+        if state.capacity != capacity || old_active != state.active || old_pending != state.pending
+        {
+            state.capacity = capacity;
+            state.revision = state.revision.wrapping_add(1);
+        }
+    }
+
+    pub fn activate_exact(&self, canonical_name: &str) -> ToolActivationResult {
+        let mut state = self.lock();
+        let Some(is_deferred) = state
+            .metadata
+            .as_ref()
+            .and_then(|entries| entries.iter().find(|entry| entry.name == canonical_name))
+            .map(|metadata| metadata.defer_load)
+        else {
+            return ToolActivationResult::Unknown;
+        };
+        if !is_deferred {
+            return ToolActivationResult::NotDeferred;
+        }
+        if state.active.iter().any(|name| name == canonical_name) {
+            return ToolActivationResult::AlreadyActive;
+        }
+        if state.pending.contains(canonical_name) {
+            return ToolActivationResult::AlreadyPending;
+        }
+        if state
+            .capacity
+            .is_some_and(|capacity| state.active.len() + state.pending.len() >= capacity)
+        {
+            return ToolActivationResult::ProviderLimit;
+        }
+        state.pending.insert(canonical_name.to_string());
+        state.revision = state.revision.wrapping_add(1);
+        ToolActivationResult::Queued
+    }
+
+    pub fn metadata(&self) -> Option<Vec<crate::tool::catalog::ToolMetadata>> {
+        self.lock().metadata.clone()
+    }
+
+    pub fn snapshot(&self) -> ToolActivationSnapshot {
+        let state = self.lock();
+        ToolActivationSnapshot {
+            active: state.active.clone(),
+            pending: state.pending.iter().cloned().collect(),
+            revision: state.revision,
+            capacity: state.capacity,
+        }
+    }
+
+    pub fn cache_identity(&self) -> String {
+        let snapshot = self.snapshot();
+        serde_json::to_string(&(
+            snapshot.revision,
+            snapshot.active,
+            snapshot.pending,
+            snapshot.capacity,
+        ))
+        .unwrap_or_default()
+    }
+}
+
 #[derive(Clone)]
 pub struct ToolSearchTool {
     catalog: Arc<ToolCatalog>,
+    session: ToolSearchSession,
     available_tools: Option<Vec<String>>,
     decision_engine: Arc<dyn codegg_core::decision::DecisionEngine>,
     decision_timeout: std::time::Duration,
@@ -163,8 +304,13 @@ pub struct ToolSearchTool {
 impl ToolSearchTool {
     /// Create a new ToolSearchTool with the given catalog.
     pub fn new(catalog: Arc<ToolCatalog>) -> Self {
+        Self::with_session(catalog, ToolSearchSession::new())
+    }
+
+    pub fn with_session(catalog: Arc<ToolCatalog>, session: ToolSearchSession) -> Self {
         Self {
             catalog,
+            session,
             available_tools: None,
             decision_engine: Arc::new(codegg_core::decision::NoopDecisionEngine),
             decision_timeout: std::time::Duration::from_millis(25),
@@ -176,12 +322,85 @@ impl ToolSearchTool {
         }
     }
 
+    pub fn session(&self) -> ToolSearchSession {
+        self.session.clone()
+    }
+
     /// Set the list of tool names that are currently available (after filtering).
     /// When set, search results are restricted to these tools.
     pub fn set_available_tools(&mut self, tools: Vec<String>) {
         self.available_tools = Some(tools);
     }
 
+    fn query_results(
+        &self,
+        exact_name: Option<&str>,
+        query: &str,
+    ) -> Vec<crate::tool::catalog::ToolMetadata> {
+        let Some(view) = self.session.metadata() else {
+            return match exact_name {
+                Some(name) => self.catalog.get(name).into_iter().collect(),
+                None if query.trim().is_empty() => self.catalog.list(),
+                None => self.catalog.search(query),
+            };
+        };
+        let by_name: std::collections::HashMap<_, _> = view
+            .iter()
+            .map(|metadata| (metadata.name.as_str(), metadata))
+            .collect();
+        if let Some(name) = exact_name {
+            return by_name
+                .get(name)
+                .map(|entry| (**entry).clone())
+                .into_iter()
+                .collect();
+        }
+        let native_catalog = self.catalog.list();
+        let native_names: std::collections::HashSet<_> = native_catalog
+            .iter()
+            .map(|metadata| metadata.name.clone())
+            .collect();
+        let native_ranked = if query.trim().is_empty() {
+            native_catalog
+        } else {
+            self.catalog.search(query)
+        };
+        let mut results: Vec<_> = native_ranked
+            .into_iter()
+            .filter_map(|metadata| {
+                by_name
+                    .get(metadata.name.as_str())
+                    .map(|entry| (**entry).clone())
+            })
+            .filter(|metadata| self.policy_allows(metadata))
+            .collect();
+        let supplemental: Vec<_> = view
+            .into_iter()
+            .filter(|metadata| !native_names.contains(&metadata.name))
+            .filter(|metadata| self.policy_allows(metadata))
+            .collect();
+        let mut supplemental = if query.trim().is_empty() {
+            let mut entries = supplemental;
+            entries.sort_by(|left, right| left.name.cmp(&right.name));
+            entries
+        } else {
+            ToolCatalog::rank_descriptors(query, &supplemental, self.catalog.search_mode())
+        };
+        results.append(&mut supplemental);
+        results
+    }
+
+    fn deferred_metadata(&self) -> Vec<crate::tool::catalog::ToolMetadata> {
+        self.session
+            .metadata()
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .filter(|entry| entry.defer_load)
+                    .collect()
+            })
+            .unwrap_or_else(|| self.catalog.deferred_tools())
+    }
     /// Configure the optional advisory projection. The caller is responsible
     /// for constructing the advisor only after the normal policy surface is
     /// known; this method never changes that surface itself.
@@ -215,6 +434,9 @@ impl ToolSearchTool {
         if crate::tool::disclosure::is_hidden(&metadata.name) {
             return false;
         }
+        if let Some(view) = self.session.metadata() {
+            return view.iter().any(|allowed| allowed.name == metadata.name);
+        }
         self.available_tools
             .as_ref()
             .map(|available| available.iter().any(|name| name == &metadata.name))
@@ -239,7 +461,7 @@ impl ToolSearchTool {
         ];
         let mut grouped: std::collections::BTreeMap<&str, Vec<String>> =
             std::collections::BTreeMap::new();
-        for metadata in self.catalog.deferred_tools() {
+        for metadata in self.deferred_metadata() {
             if !self.policy_allows(&metadata) {
                 continue;
             }
@@ -441,11 +663,7 @@ impl Tool for ToolSearchTool {
             ));
         }
 
-        let results = match &exact_name {
-            Some(name) => self.catalog.get(name.as_str()).into_iter().collect(),
-            None if query.trim().is_empty() => self.catalog.list(),
-            None => self.catalog.search(query),
-        };
+        let results = self.query_results(exact_name.as_deref(), query);
 
         // Policy filtering first: only tools the current agent/session
         // policy allows are discoverable. When no allow-list is installed
@@ -471,7 +689,10 @@ impl Tool for ToolSearchTool {
                 filtered
             };
 
-        if thresholded.is_empty() && self.advisor_mode != AdvisorMode::Promote {
+        if thresholded.is_empty()
+            && (self.advisor_mode != AdvisorMode::Promote
+                || (exact_name.is_some() && detail == "schema"))
+        {
             // R20: math/calc/units queries without a registered math tool
             // still get an actionable fallback instead of a bare no_results.
             let lower = query.to_lowercase();
@@ -545,11 +766,19 @@ impl Tool for ToolSearchTool {
         }
 
         if exact_name.is_some() && detail == "schema" {
-            // Exact expansion is intentionally policy-gated by the same
-            // allow-list and hidden-tool filter as broad discovery. The
-            // catalog is live, so the schema is the current registration,
-            // not a stale request-time snapshot.
             let metadata = &filtered[0];
+            let activation = if metadata.defer_load && self.session.metadata().is_some() {
+                Some(match self.session.activate_exact(&metadata.name) {
+                    ToolActivationResult::Queued => "queued_for_next_request",
+                    ToolActivationResult::AlreadyPending => "already_queued",
+                    ToolActivationResult::AlreadyActive => "already_active",
+                    ToolActivationResult::ProviderLimit => "provider_limit",
+                    ToolActivationResult::NotDeferred => "not_deferred",
+                    ToolActivationResult::Unknown => "unavailable",
+                })
+            } else {
+                None
+            };
             let risk =
                 crate::tool::risk::classify_tool_risk(&metadata.name, &serde_json::json!({}));
             let tool = json!({
@@ -563,7 +792,7 @@ impl Tool for ToolSearchTool {
                 "disclosure": metadata.disclosure,
                 "schema_truncated": false
             });
-            return Ok(json!({
+            let mut result = json!({
                 "status": "success",
                 "query": query,
                 "name": metadata.name,
@@ -571,8 +800,11 @@ impl Tool for ToolSearchTool {
                 "count": 1,
                 "total_matches": 1,
                 "tools": [tool]
-            })
-            .to_string());
+            });
+            if let Some(activation) = activation {
+                result["activation"] = json!(activation);
+            }
+            return Ok(result.to_string());
         }
 
         // Cap the current shortlist before advice so reranking cannot expand
@@ -582,8 +814,7 @@ impl Tool for ToolSearchTool {
         let page_limit = limit.min(MAX_SEARCH_RESULTS);
         let current: Vec<_> = filtered.into_iter().skip(offset).take(page_limit).collect();
         let deferred_allowed: Vec<_> = if self.advisor_mode == AdvisorMode::Promote {
-            self.catalog
-                .deferred_tools()
+            self.deferred_metadata()
                 .into_iter()
                 .filter(|metadata| self.policy_allows(metadata))
                 .collect()
@@ -854,6 +1085,100 @@ mod tests {
         assert_eq!(denied["status"], "no_results");
     }
 
+    fn search_metadata(name: &str, deferred: bool) -> crate::tool::catalog::ToolMetadata {
+        crate::tool::catalog::ToolMetadata {
+            name: name.to_string(),
+            description: "Documentation search".to_string(),
+            parameters: json!({"type": "object", "properties": {"query": {"type": "string"}}}),
+            defer_load: deferred,
+            category: "Mutating".to_string(),
+            disclosure: if deferred { "deferred" } else { "core" }.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_exact_deferred_schema_lookup_queues_activation() {
+        let session = ToolSearchSession::new();
+        session.replace_surface(vec![search_metadata("mcp__docs__search", true)]);
+        session.set_activation_capacity(Some(1));
+        let search = ToolSearchTool::with_session(Arc::new(ToolCatalog::new()), session.clone());
+
+        search
+            .execute(json!({"query": "docs"}))
+            .await
+            .expect("broad discovery");
+        search
+            .execute(json!({"query": "docs", "name": "mcp__docs__search", "detail": "summary"}))
+            .await
+            .expect("summary lookup");
+        assert!(session.snapshot().pending.is_empty());
+
+        let exact = search
+            .execute(json!({"name": "mcp__docs__search", "detail": "schema"}))
+            .await
+            .expect("exact schema lookup");
+        let exact: serde_json::Value = serde_json::from_str(&exact).expect("json");
+        assert_eq!(exact["activation"], "queued_for_next_request");
+        assert_eq!(session.snapshot().pending, vec!["mcp__docs__search"]);
+    }
+
+    #[tokio::test]
+    async fn unknown_schema_lookup_in_promote_mode_is_safe_and_does_not_activate() {
+        let session = ToolSearchSession::new();
+        session.replace_surface(vec![search_metadata("mcp__docs__search", true)]);
+        let mut search =
+            ToolSearchTool::with_session(Arc::new(ToolCatalog::new()), session.clone());
+        search.set_advisor(Arc::new(FixedSearchAdvisor), AdvisorMode::Promote);
+        let result = search
+            .execute(json!({"name": "mcp__docs__missing", "detail": "schema"}))
+            .await
+            .expect("unknown lookup response");
+        let result: serde_json::Value = serde_json::from_str(&result).expect("json");
+        assert_eq!(result["status"], "no_results");
+        assert!(session.snapshot().pending.is_empty());
+    }
+
+    #[test]
+    fn activation_is_ordered_pruned_and_session_local() {
+        let session = ToolSearchSession::new();
+        session.replace_surface(vec![
+            search_metadata("mcp__docs__a", true),
+            search_metadata("mcp__docs__b", true),
+        ]);
+        session.set_activation_capacity(Some(1));
+        assert_eq!(
+            session.activate_exact("mcp__docs__b"),
+            ToolActivationResult::Queued
+        );
+        assert_eq!(
+            session.activate_exact("mcp__docs__b"),
+            ToolActivationResult::AlreadyPending
+        );
+        assert_eq!(
+            session.activate_exact("mcp__docs__a"),
+            ToolActivationResult::ProviderLimit
+        );
+        session.replace_surface(vec![
+            search_metadata("mcp__docs__a", true),
+            search_metadata("mcp__docs__b", true),
+        ]);
+        assert_eq!(session.snapshot().active, vec!["mcp__docs__b"]);
+
+        let identity = session.cache_identity();
+        session.replace_surface(vec![search_metadata("mcp__docs__a", true)]);
+        assert!(session.snapshot().active.is_empty());
+        assert_ne!(identity, session.cache_identity());
+        session.replace_surface(vec![
+            search_metadata("mcp__docs__a", true),
+            search_metadata("mcp__docs__b", true),
+        ]);
+        assert!(session.snapshot().active.is_empty());
+
+        let isolated = ToolSearchSession::new();
+        assert!(isolated.snapshot().active.is_empty());
+        assert!(isolated.snapshot().pending.is_empty());
+    }
+
     #[tokio::test]
     async fn empty_query_lists_only_allowed_tools_in_bounded_pages() {
         let search = test_search();
@@ -1080,5 +1405,195 @@ mod tests {
             value["tools"].as_array().unwrap().is_empty(),
             "no_results must carry no tools"
         );
+    }
+
+    #[tokio::test]
+    async fn merged_discovery_covers_mcp_and_hides_denied_like_unknown() {
+        let mut catalog = ToolCatalog::new();
+        catalog.register(&MockTool {
+            name: "git_query",
+            hidden: false,
+            deferred: false,
+        });
+        catalog.register(&MockTool {
+            name: "git_read",
+            hidden: true,
+            deferred: false,
+        });
+        let session = ToolSearchSession::new();
+        let mcp_schema = json!({
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+        });
+        let mut mcp_metadata = search_metadata("mcp__docs__search", true);
+        mcp_metadata.parameters = mcp_schema.clone();
+        session.replace_surface(vec![
+            search_metadata("git_query", false),
+            search_metadata("git_read", false),
+            mcp_metadata,
+        ]);
+        let search = ToolSearchTool::with_session(Arc::new(catalog), session.clone());
+
+        let broad = search
+            .execute(json!({"query": "docs"}))
+            .await
+            .expect("broad mcp search");
+        let broad: serde_json::Value = serde_json::from_str(&broad).expect("json");
+        assert_eq!(broad["tools"][0]["name"], "mcp__docs__search");
+        assert!(broad["tools"][0].get("parameters").is_none());
+        assert!(session.snapshot().pending.is_empty());
+
+        let browse = search.execute(json!({"query": ""})).await.expect("browse");
+        let browse: serde_json::Value = serde_json::from_str(&browse).expect("json");
+        let browse_names: Vec<_> = browse["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(browse_names.contains(&"git_query".to_string()));
+        assert!(browse_names.contains(&"mcp__docs__search".to_string()));
+        assert!(!browse_names.contains(&"git_read".to_string()));
+
+        let exact = search
+            .execute(json!({"name": "mcp__docs__search", "detail": "schema"}))
+            .await
+            .expect("exact mcp schema");
+        let exact: serde_json::Value = serde_json::from_str(&exact).expect("json");
+        assert_eq!(exact["tools"][0]["parameters"], mcp_schema);
+        assert_eq!(exact["activation"], "queued_for_next_request");
+        assert_eq!(session.snapshot().pending, vec!["mcp__docs__search"]);
+
+        let hidden = search
+            .execute(json!({"name": "git_read", "detail": "schema"}))
+            .await
+            .expect("hidden exact lookup");
+        let hidden: serde_json::Value = serde_json::from_str(&hidden).expect("json");
+        let unknown = search
+            .execute(json!({"name": "mcp__docs__missing", "detail": "schema"}))
+            .await
+            .expect("unknown exact lookup");
+        let unknown: serde_json::Value = serde_json::from_str(&unknown).expect("json");
+        assert_eq!(hidden["status"], "no_results");
+        assert_eq!(unknown["status"], "no_results");
+        assert!(hidden["tools"].as_array().expect("tools").is_empty());
+        assert!(unknown["tools"].as_array().expect("tools").is_empty());
+        assert!(hidden.get("activation").is_none());
+        assert!(unknown.get("activation").is_none());
+        assert_eq!(session.snapshot().pending, vec!["mcp__docs__search"]);
+    }
+
+    #[tokio::test]
+    async fn exact_schema_lookup_reports_provider_limit_without_queueing() {
+        let session = ToolSearchSession::new();
+        session.replace_surface(vec![
+            search_metadata("mcp__docs__a", true),
+            search_metadata("mcp__docs__b", true),
+        ]);
+        session.set_activation_capacity(Some(1));
+        let search = ToolSearchTool::with_session(Arc::new(ToolCatalog::new()), session.clone());
+
+        let first = search
+            .execute(json!({"name": "mcp__docs__a", "detail": "schema"}))
+            .await
+            .expect("first exact schema");
+        let first: serde_json::Value = serde_json::from_str(&first).expect("json");
+        assert_eq!(first["activation"], "queued_for_next_request");
+
+        let second = search
+            .execute(json!({"name": "mcp__docs__b", "detail": "schema"}))
+            .await
+            .expect("over-capacity exact schema");
+        let second: serde_json::Value = serde_json::from_str(&second).expect("json");
+        assert_eq!(second["activation"], "provider_limit");
+        assert_eq!(session.snapshot().pending, vec!["mcp__docs__a"]);
+    }
+
+    #[test]
+    fn pending_activations_apply_sorted_after_existing_active_order() {
+        let session = ToolSearchSession::new();
+        let surface = vec![
+            search_metadata("mcp__docs__a", true),
+            search_metadata("mcp__docs__b", true),
+            search_metadata("mcp__docs__c", true),
+        ];
+        session.replace_surface(surface.clone());
+        assert_eq!(
+            session.activate_exact("mcp__docs__b"),
+            ToolActivationResult::Queued
+        );
+        session.replace_surface(surface.clone());
+        assert_eq!(session.snapshot().active, vec!["mcp__docs__b"]);
+
+        assert_eq!(
+            session.activate_exact("mcp__docs__c"),
+            ToolActivationResult::Queued
+        );
+        assert_eq!(
+            session.activate_exact("mcp__docs__a"),
+            ToolActivationResult::Queued
+        );
+        assert_eq!(
+            session.snapshot().pending,
+            vec!["mcp__docs__a", "mcp__docs__c"]
+        );
+        session.replace_surface(surface);
+        assert_eq!(
+            session.snapshot().active,
+            vec!["mcp__docs__b", "mcp__docs__a", "mcp__docs__c"]
+        );
+        assert!(session.snapshot().pending.is_empty());
+        assert_eq!(
+            session.activate_exact("mcp__docs__b"),
+            ToolActivationResult::AlreadyActive
+        );
+    }
+
+    #[test]
+    fn concurrent_exact_lookups_deduplicate_within_one_session() {
+        let session = ToolSearchSession::new();
+        session.replace_surface(vec![
+            search_metadata("mcp__docs__a", true),
+            search_metadata("mcp__docs__b", true),
+        ]);
+        let results = Arc::new(std::sync::Mutex::new(Vec::new()));
+        std::thread::scope(|scope| {
+            for name in [
+                "mcp__docs__a",
+                "mcp__docs__b",
+                "mcp__docs__a",
+                "mcp__docs__b",
+            ] {
+                let session = session.clone();
+                let results = Arc::clone(&results);
+                scope.spawn(move || {
+                    let outcome = session.activate_exact(name);
+                    results.lock().expect("results lock").push(outcome);
+                });
+            }
+        });
+        let results = results.lock().expect("results lock").clone();
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| **result == ToolActivationResult::Queued)
+                .count(),
+            2
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| **result == ToolActivationResult::AlreadyPending)
+                .count(),
+            2
+        );
+        assert_eq!(
+            session.snapshot().pending,
+            vec!["mcp__docs__a", "mcp__docs__b"]
+        );
+        let isolated = ToolSearchSession::new();
+        assert!(isolated.snapshot().pending.is_empty());
+        assert!(isolated.snapshot().active.is_empty());
     }
 }

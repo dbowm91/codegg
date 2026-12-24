@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "group_id": "synthetic-efficiency",
+      "task_id": "objective-pass",
+      "case_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "expected_terminal": "passed",
+      "repeats": [0]
+    },
+    {
+      "group_id": "synthetic-efficiency",
+      "task_id": "protected-control",
+      "case_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "expected_terminal": "assertion_failed",
+      "repeats": [0]
+    }
+  ]
+}

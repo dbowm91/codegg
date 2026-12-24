@@ -15,6 +15,59 @@ const IMAGE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "tiff",
 ];
 const PDF_EXTENSIONS: &[&str] = &["pdf"];
+const INLINE_BYTE_BUDGET: usize = 7500;
+
+#[derive(Clone, Copy)]
+struct RenderedLine {
+    number: usize,
+    start: usize,
+    end: usize,
+}
+
+fn read_more_lines_hint(total_lines: usize, end: usize, total_bytes: usize) -> String {
+    if total_lines <= end {
+        return String::new();
+    }
+    format!(
+        "\n... [{} more lines of {} total; truncated: true, total_bytes: {}; use offset={} to continue] ...\n",
+        total_lines - end,
+        total_lines,
+        total_bytes,
+        end + 1
+    )
+}
+
+fn line_page_is_reachable(line: RenderedLine, total_lines: usize, total_bytes: usize) -> bool {
+    let page_bytes =
+        line.end - line.start + read_more_lines_hint(total_lines, line.number, total_bytes).len();
+    page_bytes <= INLINE_BYTE_BUDGET
+}
+
+fn continuation_after_byte_cut(
+    lines: &[RenderedLine],
+    total_lines: usize,
+    total_bytes: usize,
+    end: usize,
+    head_end: usize,
+    tail_start: usize,
+) -> (Option<usize>, bool) {
+    let mut unreachable_line = false;
+    for line in lines {
+        let fully_visible = line.end <= head_end || line.start >= tail_start;
+        if fully_visible {
+            continue;
+        }
+        if line_page_is_reachable(*line, total_lines, total_bytes) {
+            return (Some(line.number), unreachable_line);
+        }
+        unreachable_line = true;
+    }
+    if total_lines > end {
+        (Some(end + 1), unreachable_line)
+    } else {
+        (None, unreachable_line)
+    }
+}
 
 fn is_image_extension(ext: &str) -> bool {
     IMAGE_EXTENSIONS.contains(&ext)
@@ -415,7 +468,7 @@ impl Tool for ReadTool {
             Some(value) => value as usize,
             None => 1,
         };
-        // A1: the default limit reflects the transport's ~167-line cutoff.
+        // Keep the established 300-line default.
         let limit = input["limit"]
             .as_f64()
             .map(|v| v.max(1.0) as usize)
@@ -528,71 +581,70 @@ impl Tool for ReadTool {
             let selected = &lines[start..end];
 
             let mut result = String::new();
+            let mut rendered_lines = Vec::with_capacity(selected.len());
             for (i, line) in selected.iter().enumerate() {
                 // A3: neuter ESC/OSC in third-party file bytes before they
                 // reach the transcript; CodeGG-generated SGR survives.
                 let clean = crate::tool::util::sanitize_tool_output(line);
+                let line_start = result.len();
                 result.push_str(&format!("{:>6}: {}\n", start + i + 1, clean));
+                rendered_lines.push(RenderedLine {
+                    number: start + i + 1,
+                    start: line_start,
+                    end: result.len(),
+                });
             }
 
-            // A1/A17: honest truncation — line continuation always names
-            // the resume offset; byte-budget cuts carry total_bytes so the
-            // inline total (not transport recount) is authoritative.
             let total_lines = lines.len();
             let total_bytes = content.len();
-            if total_lines > end {
-                result.push_str(&format!(
-                    "\n... [{} more lines of {} total; truncated: true, total_bytes: {}; use offset={} to continue] ...\n",
-                    total_lines - end,
-                    total_lines,
+            let footer = read_more_lines_hint(total_lines, end, total_bytes);
+            if result.len().saturating_add(footer.len()) <= INLINE_BYTE_BUDGET {
+                result.push_str(&footer);
+            } else {
+                let cut_source = result;
+                let notice_reserve = format!(
+                    "... [omitted {} bytes of {} total; truncated: true; use offset={} and limit=1 to continue; single-line file: line paging cannot expose omitted bytes inside this over-budget line] ...",
+                    usize::MAX,
                     total_bytes,
-                    end + 1
-                ));
-            }
-            // Coherent byte cap before transport: head+tail with elision,
-            // never a mid-line cut that shifts totals.
-            const INLINE_BYTE_BUDGET: usize = 7500;
-            if result.len() > INLINE_BYTE_BUDGET {
-                let head_len = INLINE_BYTE_BUDGET / 2;
-                let mut head_end = head_len.min(result.len());
-                while head_end > 0 && !result.is_char_boundary(head_end) {
+                    usize::MAX,
+                )
+                .len();
+                let content_budget = INLINE_BYTE_BUDGET.saturating_sub(notice_reserve);
+                let visible_budget = content_budget.min(cut_source.len());
+                let head_len = visible_budget / 2;
+                let tail_len = visible_budget - head_len;
+                let mut head_end = head_len;
+                while head_end > 0 && !cut_source.is_char_boundary(head_end) {
                     head_end -= 1;
                 }
-                let tail_len = INLINE_BYTE_BUDGET - head_end;
-                let mut tail_start = result.len().saturating_sub(tail_len);
-                while tail_start < result.len() && !result.is_char_boundary(tail_start) {
+                let mut tail_start = cut_source.len().saturating_sub(tail_len);
+                while tail_start < cut_source.len() && !cut_source.is_char_boundary(tail_start) {
                     tail_start += 1;
                 }
-                let omitted = result.len().saturating_sub(head_end + (result.len() - tail_start));
-                // A7: a single-line file cannot page by line (`offset` has no
-                // next line), so a byte-cap cut must carry a byte-anchored
-                // resume hint alongside the line hint. Line paging stays the
-                // only mechanism; this hint names the byte offset to keep.
-                let single_line_hint = if total_lines == 1 {
-                    format!(
-                        " single-line file: resume with byte_offset={head_end} \
-                        (offset_bytes path; line offset cannot advance)"
-                    )
-                } else {
-                    String::new()
-                };
-                result = format!(
-                    "{}... [omitted {} bytes of {} total; truncated: true; use offset={} to continue;{single_line_hint}] ...{}",
-                    &result[..head_end],
-                    omitted,
+                let omitted = tail_start.saturating_sub(head_end);
+                let (next_offset, unreachable_line) = continuation_after_byte_cut(
+                    &rendered_lines,
+                    total_lines,
                     total_bytes,
-                    end + 1,
-                    &result[tail_start..]
+                    end,
+                    head_end,
+                    tail_start,
                 );
-            } else if total_lines == 1 && total_bytes > INLINE_BYTE_BUDGET {
-                // Defensive: a single rendered line that somehow fit the
-                // result budget but exceeds the file budget still names its
-                // byte anchor so the caller does not loop on `offset=2`.
-                result.push_str(&format!(
-                    "\n... [single-line file, {} total bytes; truncated: true; resume with byte_offset={} (offset_bytes path)] ...\n",
-                    total_bytes,
-                    INLINE_BYTE_BUDGET.min(result.len()),
-                ));
+                let continuation = next_offset
+                    .map(|offset| format!("; use offset={offset} and limit=1 to continue"))
+                    .unwrap_or_default();
+                let limitation = if unreachable_line && total_lines == 1 {
+                    "; single-line file: line paging cannot expose omitted bytes inside this over-budget line"
+                } else if unreachable_line {
+                    "; line paging cannot expose omitted bytes inside an over-budget line"
+                } else {
+                    ""
+                };
+                let head = &cut_source[..head_end];
+                let tail = &cut_source[tail_start..];
+                result = format!(
+                    "{head}... [omitted {omitted} bytes of {total_bytes} total; truncated: true{continuation}{limitation}] ...{tail}"
+                );
             }
 
             Ok(result)
@@ -680,6 +732,7 @@ impl Tool for ReadTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[tokio::test]
     async fn non_utf8_read_error_names_byte_offset_and_binary_remedy() {
@@ -863,28 +916,267 @@ mod tests {
         }
     }
 
-    /// A7: a single-line file over the byte budget carries a byte-anchored
-    /// resume hint (`byte_offset` / `offset_bytes` path); line paging alone
-    /// cannot advance (`offset=2` is past end-of-file).
+    fn continuation_offsets(output: &str) -> Vec<usize> {
+        output
+            .split("use offset=")
+            .skip(1)
+            .filter_map(|tail| {
+                let digits: String = tail.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+                digits.parse().ok()
+            })
+            .collect()
+    }
+
+    fn assert_schema_hint_agreement(output: &str) {
+        let schema = ReadTool::new().parameters();
+        let properties = schema["properties"].as_object().expect("read properties");
+        let declared: BTreeSet<_> = properties.keys().map(String::as_str).collect();
+        assert_eq!(declared, BTreeSet::from(["limit", "offset", "path"]));
+        assert_eq!(schema["required"], serde_json::json!(["path"]));
+        assert!(
+            !output.contains("byte_offset"),
+            "undeclared byte field: {output}"
+        );
+        assert!(
+            !output.contains("offset_bytes"),
+            "undeclared byte field: {output}"
+        );
+
+        for clause in output.split("use ").skip(1) {
+            let clause = clause.split(" to continue").next().unwrap_or(clause);
+            for token in clause.split_whitespace() {
+                let token = token.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_');
+                if let Some((field, _)) = token.split_once('=') {
+                    assert!(
+                        properties.contains_key(field),
+                        "continuation names undeclared field {field:?}: {output}"
+                    );
+                }
+            }
+        }
+    }
+
     #[tokio::test]
-    async fn single_line_over_budget_carries_byte_anchored_hint() {
-        let dir = tempfile::tempdir().expect("read fixture");
-        std::fs::write(dir.path().join("long.txt"), "x".repeat(9000)).expect("single long line");
-        let tool = ReadTool::new().with_allowed_root(dir.path().to_path_buf());
-        let out = tool
+    async fn read_schema_default_limit_and_non_cut_continuation_are_unchanged() {
+        let root = tempfile::tempdir().expect("read fixture");
+        let content = (1..=301)
+            .map(|line| format!("line-{line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("lines.txt"), &content).expect("write lines");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+
+        let output = tool
+            .execute(serde_json::json!({"path": "lines.txt"}))
+            .await
+            .expect("read default page");
+        assert!(output.contains("     1: line-1\n"));
+        assert!(output.contains("   300: line-300\n"));
+        assert!(!output.contains("line-301"));
+        assert_eq!(continuation_offsets(&output), vec![301]);
+        assert_schema_hint_agreement(&output);
+
+        let next = tool
+            .execute(serde_json::json!({"path": "lines.txt", "offset": 301, "limit": 1}))
+            .await
+            .expect("read suggested line");
+        assert!(next.contains("   301: line-301\n"));
+        assert!(continuation_offsets(&next).is_empty());
+        assert_schema_hint_agreement(&next);
+
+        let cut_content = (1..=301)
+            .map(|line| format!("line-{line:03}-{}", "x".repeat(100)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("cut-lines.txt"), &cut_content).expect("write cut lines");
+        let cut_output = tool
+            .execute(serde_json::json!({"path": "cut-lines.txt"}))
+            .await
+            .expect("read byte-cut default page");
+        assert!(
+            cut_output.len() <= INLINE_BYTE_BUDGET,
+            "{} bytes",
+            cut_output.len()
+        );
+        assert_eq!(
+            cut_output.matches("truncated: true").count(),
+            1,
+            "{cut_output}"
+        );
+        assert!(!cut_output.contains("more lines of"), "{cut_output}");
+        assert!(!cut_output.contains("total_bytes:"), "{cut_output}");
+        assert_eq!(continuation_offsets(&cut_output).len(), 1);
+        assert_schema_hint_agreement(&cut_output);
+    }
+
+    #[tokio::test]
+    async fn byte_cut_continuation_walks_unshown_lines_without_looping() {
+        let root = tempfile::tempdir().expect("read fixture");
+        let source_lines: Vec<_> = (1..=32)
+            .map(|line| format!("row-{line:02}-{}", "x".repeat(390)))
+            .collect();
+        let content = source_lines.join("\n");
+        std::fs::write(root.path().join("many.txt"), &content).expect("write lines");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+        let output = tool
+            .execute(serde_json::json!({"path": "many.txt", "limit": 32}))
+            .await
+            .expect("read byte-cut page");
+
+        let offsets = continuation_offsets(&output);
+        assert_eq!(offsets.len(), 1, "expected one continuation: {output}");
+        let first = offsets[0];
+        assert!((1..=source_lines.len()).contains(&first));
+        assert!(output.contains(&format!("of {} total", content.len())));
+        assert_schema_hint_agreement(&output);
+        assert!(
+            !output.contains(&format!("{:>6}: {}\n", first, source_lines[first - 1])),
+            "the target line must not already be fully visible"
+        );
+
+        let mut visited = Vec::new();
+        for line in first..=source_lines.len() {
+            assert!(visited.last().map_or(true, |previous| line > *previous));
+            visited.push(line);
+            let page = tool
+                .execute(serde_json::json!({"path": "many.txt", "offset": line, "limit": 1}))
+                .await
+                .expect("read continuation page");
+            assert!(
+                page.contains(&format!("{:>6}: {}\n", line, source_lines[line - 1])),
+                "continuation did not reveal line {line}"
+            );
+            assert_schema_hint_agreement(&page);
+            let next = continuation_offsets(&page);
+            if line < source_lines.len() {
+                assert_eq!(
+                    next,
+                    vec![line + 1],
+                    "continuation skipped or looped at {line}"
+                );
+            } else {
+                assert!(next.is_empty(), "EOF must not emit a continuation: {page}");
+            }
+        }
+        assert_eq!(visited, (first..=source_lines.len()).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn single_line_over_budget_reports_line_paging_limit_without_hint() {
+        let root = tempfile::tempdir().expect("read fixture");
+        let content = "🙂".repeat(3_000);
+        std::fs::write(root.path().join("long.txt"), &content).expect("single long line");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+        let output = tool
             .execute(serde_json::json!({"path": "long.txt"}))
             .await
             .expect("read must succeed");
+
+        assert!(output.len() <= INLINE_BYTE_BUDGET, "{} bytes", output.len());
+        assert!(output.contains("single-line file"));
+        assert!(output.contains("line paging cannot expose omitted bytes"));
+        assert!(output.contains(&format!("of {} total", content.len())));
+        assert!(output.contains("🙂"), "UTF-8 boundary cut lost all content");
+        assert!(!output.contains("byte_offset"));
+        assert!(!output.contains("offset_bytes"));
+        assert!(continuation_offsets(&output).is_empty());
+        assert_schema_hint_agreement(&output);
+
+        let sanitized_content = format!("\u{1b}]0;{}\u{7}visible", "x".repeat(8_000));
+        std::fs::write(root.path().join("sanitized-long.txt"), &sanitized_content)
+            .expect("write sanitization fixture");
+        let sanitized = tool
+            .execute(serde_json::json!({"path": "sanitized-long.txt"}))
+            .await
+            .expect("read sanitized single line");
+        assert_eq!(sanitized, "     1: visible\n");
+        assert!(!sanitized.contains("truncated: true"));
+        assert!(!sanitized.contains("line paging cannot expose omitted bytes"));
+    }
+
+    #[tokio::test]
+    async fn over_budget_line_in_multi_line_file_continues_at_next_reachable_line() {
+        let root = tempfile::tempdir().expect("read fixture");
+        let mut source_lines = vec!["H".repeat(9_000)];
+        source_lines.extend((2..=40).map(|line| format!("row-{line:02}-{}", "y".repeat(220))));
+        let content = source_lines.join("\n");
+        std::fs::write(root.path().join("mixed.txt"), &content).expect("write lines");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+        let output = tool
+            .execute(serde_json::json!({"path": "mixed.txt"}))
+            .await
+            .expect("read byte-cut page");
+
+        assert!(output.len() <= INLINE_BYTE_BUDGET, "{} bytes", output.len());
         assert!(
-            out.contains("single-line"),
-            "single-line case must be labelled, got: {}",
-            &out[..out.len().min(400)]
+            output.contains("line paging cannot expose omitted bytes inside an over-budget line")
         );
-        assert!(
-            out.contains("byte_offset"),
-            "single-line cut must name a byte offset, got: {}",
-            &out[..out.len().min(600)]
-        );
+        assert_eq!(continuation_offsets(&output), vec![2]);
+        assert_schema_hint_agreement(&output);
+        let next = tool
+            .execute(serde_json::json!({"path": "mixed.txt", "offset": 2, "limit": 1}))
+            .await
+            .expect("read next reachable line");
+        assert!(next.contains("     2: row-02-"));
+        assert_eq!(continuation_offsets(&next), vec![3]);
+        assert_schema_hint_agreement(&next);
+    }
+
+    #[tokio::test]
+    async fn eof_and_visible_tail_do_not_emit_noop_hints() {
+        let root = tempfile::tempdir().expect("read fixture");
+        std::fs::write(root.path().join("short.txt"), "first\nsecond\nthird")
+            .expect("write short file");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+
+        for input in [
+            serde_json::json!({"path": "short.txt", "offset": 3, "limit": 1}),
+            serde_json::json!({"path": "short.txt", "offset": 4, "limit": 1}),
+        ] {
+            let output = tool.execute(input).await.expect("read EOF case");
+            assert!(continuation_offsets(&output).is_empty(), "{output}");
+            assert_schema_hint_agreement(&output);
+        }
+        std::fs::write(root.path().join("empty.txt"), "").expect("write empty file");
+        let empty = tool
+            .execute(serde_json::json!({"path": "empty.txt"}))
+            .await
+            .expect("read empty file");
+        assert_eq!(empty, "(empty file)");
+        assert!(continuation_offsets(&empty).is_empty());
+
+        let mut content = "H".repeat(9_000);
+        content.push_str("\ntail-2\ntail-3\ntail-4");
+        std::fs::write(root.path().join("tail-visible.txt"), &content).expect("write tail file");
+        let cut = tool
+            .execute(serde_json::json!({"path": "tail-visible.txt"}))
+            .await
+            .expect("read tail-visible cut");
+        assert!(cut.contains("     2: tail-2\n"));
+        assert!(cut.contains("     4: tail-4\n"));
+        assert!(cut.contains("line paging cannot expose omitted bytes"));
+        assert!(continuation_offsets(&cut).is_empty());
+        assert_schema_hint_agreement(&cut);
+    }
+
+    #[tokio::test]
+    async fn read_output_keeps_line_numbers_and_sanitizes_file_text() {
+        let root = tempfile::tempdir().expect("read fixture");
+        std::fs::write(
+            root.path().join("controls.txt"),
+            "plain\n\u{1b}]0;title\u{7}safe\n",
+        )
+        .expect("write controls");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+        let output = tool
+            .execute(serde_json::json!({"path": "controls.txt"}))
+            .await
+            .expect("read text");
+
+        assert!(output.contains("     1: plain\n"));
+        assert!(output.contains("     2: ") && output.contains("safe\n"));
+        assert!(!output.contains('\u{1b}') && !output.contains('\u{7}'));
+        assert_schema_hint_agreement(&output);
     }
 
     #[tokio::test]

@@ -18,8 +18,10 @@ from . import autonomy as autonomy_module
 from . import autonomy_run as autonomy_run_module
 from . import budget
 from . import campaign_authorization
+from . import efficiency
 from . import ledger
 from . import improve
+from . import scoring
 from . import pilot as pilot_module
 from . import sustained as sustained_module
 
@@ -216,6 +218,15 @@ def _parser() -> argparse.ArgumentParser:
     compare.add_argument("--ledger", type=Path, required=True)
     compare.add_argument("--left", required=True)
     compare.add_argument("--right", required=True)
+    efficiency_validate = commands.add_parser(
+        "efficiency-validate", help="validate a content-free efficiency pre-registration offline")
+    efficiency_validate.add_argument("--manifest", type=Path, required=True)
+    efficiency_compare = commands.add_parser(
+        "efficiency-compare", help="compare manifest-bound immutable ledger rows offline")
+    efficiency_compare.add_argument("--manifest", type=Path, required=True)
+    efficiency_compare.add_argument("--ledger", type=Path, required=True)
+    efficiency_compare.add_argument("--output", type=Path,
+                                    help="atomically write the comparison receipt instead of printing it")
     improve_cmd = commands.add_parser("improve", help="run a bounded manual dry-run or one scoped OpenCode proposal")
     improve_cmd.add_argument("--proposer", choices=("manual", "opencode"), required=True)
     improve_cmd.add_argument("--max-iterations", type=int, default=1)
@@ -457,6 +468,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "compare":
             print(json.dumps(ledger.compare(args.ledger, args.left, args.right), sort_keys=True))
             return 0
+        if args.command == "efficiency-validate":
+            manifest = efficiency.load_manifest(args.manifest)
+            print(json.dumps(efficiency.validation_receipt(manifest), sort_keys=True))
+            return 0
+        if args.command == "efficiency-compare":
+            result = efficiency.compare_ledger(args.ledger, args.manifest)
+            if args.output is None:
+                print(json.dumps(result, sort_keys=True))
+            else:
+                ledger._atomic_json(args.output, result)
+                print(json.dumps({"ok": True, "output": str(args.output),
+                                  "decision": result["outcome"]["decision"]}, sort_keys=True))
+            return 0 if result["outcome"]["decision"] == scoring.DECISION_ACCEPTED else 2
         if args.command == "improve":
             if args.proposer == "manual" and args.dry_run:
                 result = improve.manual_dry_run(args.checkpoint, args.max_iterations, args.max_candidate_retries)

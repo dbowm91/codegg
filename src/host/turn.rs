@@ -435,6 +435,7 @@ mod tests {
                 total_tokens: 908,
                 reasoning_tokens: 0,
                 cached_tokens: Some(640),
+                cache_write_tokens: None,
                 provider_allowance_micros: None,
             },
         }];

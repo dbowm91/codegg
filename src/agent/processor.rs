@@ -11,6 +11,7 @@ pub struct EventProcessor {
     input_tokens: usize,
     output_tokens: usize,
     cached_tokens: Option<usize>,
+    cache_write_tokens: Option<usize>,
     is_complete: bool,
 }
 
@@ -25,6 +26,7 @@ impl EventProcessor {
             input_tokens: 0,
             output_tokens: 0,
             cached_tokens: None,
+            cache_write_tokens: None,
             is_complete: false,
         }
     }
@@ -66,6 +68,7 @@ impl EventProcessor {
                 self.input_tokens = usage.input_tokens;
                 self.output_tokens = usage.output_tokens;
                 self.cached_tokens = usage.cached_tokens;
+                self.cache_write_tokens = usage.cache_write_tokens;
                 self.is_complete = true;
             }
             ChatEvent::StreamActivity => {}
@@ -84,6 +87,7 @@ impl EventProcessor {
         self.input_tokens = 0;
         self.output_tokens = 0;
         self.cached_tokens = None;
+        self.cache_write_tokens = None;
         self.is_complete = false;
     }
 
@@ -117,6 +121,10 @@ impl EventProcessor {
 
     pub fn cached_tokens(&self) -> Option<usize> {
         self.cached_tokens
+    }
+
+    pub fn cache_write_tokens(&self) -> Option<usize> {
+        self.cache_write_tokens
     }
 
     pub fn is_complete(&self) -> bool {

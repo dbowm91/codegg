@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "experiment": {
+    "id": "efficiency-synthetic-v1",
+    "title": "Synthetic paired token efficiency",
+    "classification": "synthetic_fixture",
+    "campaign_eligible": false
+  },
+  "arms": {
+    "baseline": {
+      "candidate_id": "fixture-baseline",
+      "revision": "fixture-revision-baseline",
+      "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "binary_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "candidate": {
+      "candidate_id": "fixture-candidate",
+      "revision": "fixture-revision-candidate",
+      "source_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "binary_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  },
+  "suite": {
+    "path": "dev/harness_lab/fixtures/efficiency_synthetic_cases.json",
+    "sha256": "14d8488ab6db3c75e12ed470362c5eb68365406856587f58c3376595b71d797d",
+    "verifier_path": "dev/harness_lab/fixtures/efficiency_synthetic_verifier.txt",
+    "verifier_sha256": "14d8488ab6db3c75e12ed470362c5eb68365406856587f58c3376595b71d797d",
+    "cases": [
+      {
+        "group_id": "synthetic-efficiency",
+        "task_id": "objective-pass",
+        "case_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "expected_terminal": "passed",
+        "repeats": [0]
+      },
+      {
+        "group_id": "synthetic-efficiency",
+        "task_id": "protected-control",
+        "case_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "expected_terminal": "assertion_failed",
+        "repeats": [0]
+      }
+    ]
+  },
+  "provider": {
+    "route": "synthetic-fixture",
+    "model": "fixture-model",
+    "request_settings_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  },
+  "score_contract": {
+    "version": 2,
+    "minimum_evidence_pairs": 2,
+    "criteria": [
+      {
+        "id": "correctness.pass_rate",
+        "kind": "correctness",
+        "direction": "higher_is_better",
+        "weight": 1.0,
+        "protected": false,
+        "required": true,
+        "regression_blocks": true,
+        "improvement_accepts": false
+      },
+      {
+        "id": "control.no_regression",
+        "kind": "correctness",
+        "direction": "higher_is_better",
+        "weight": 1.0,
+        "protected": true,
+        "required": true,
+        "regression_blocks": true,
+        "improvement_accepts": false
+      },
+      {
+        "id": "efficiency.duration_ms",
+        "kind": "efficiency",
+        "direction": "lower_is_better",
+        "weight": 1.0,
+        "protected": false,
+        "required": false,
+        "regression_blocks": false,
+        "improvement_accepts": false
+      },
+      {
+        "id": "token.total",
+        "kind": "efficiency",
+        "direction": "lower_is_better",
+        "weight": 1.0,
+        "protected": false,
+        "required": true,
+        "regression_blocks": true,
+        "improvement_accepts": true
+      }
+    ]
+  },
+  "token_metrics": [
+    {
+      "id": "total",
+      "formula": "sum(input_tokens + output_tokens)",
+      "fields": ["input_tokens", "output_tokens"],
+      "direction": "lower_is_better",
+      "required": true
+    }
+  ],
+  "authorization": null,
+  "budget_policy": null
+}

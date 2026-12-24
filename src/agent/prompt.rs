@@ -410,6 +410,32 @@ pub struct CompiledPrompt {
     pub diagnostics: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptCacheLayout {
+    pub stable_prefix: String,
+    pub suffix: String,
+}
+
+impl CompiledPrompt {
+    pub fn prompt_cache_layout(&self) -> Option<PromptCacheLayout> {
+        let split_at = self
+            .blocks
+            .iter()
+            .position(|block| block.cache_class != crate::context::CacheClass::StablePrefix)
+            .unwrap_or(self.blocks.len());
+        if self.blocks[split_at..]
+            .iter()
+            .any(|block| block.cache_class == crate::context::CacheClass::StablePrefix)
+        {
+            return None;
+        }
+        Some(PromptCacheLayout {
+            stable_prefix: flatten_prompt_blocks(&self.blocks[..split_at]),
+            suffix: flatten_prompt_blocks(&self.blocks[split_at..]),
+        })
+    }
+}
+
 pub struct PromptCompilerInput<'a> {
     /// Which subject these instructions are for. See [`PromptSubject`].
     pub subject: PromptSubject,
@@ -727,6 +753,62 @@ fn profile_contract(profile: &ResolvedModelProfile) -> &'static str {
 mod tests {
     use super::*;
     use crate::agent::definition::AgentCapability;
+
+    #[test]
+    fn prompt_cache_layout_preserves_content_order_hashes_and_fingerprint() {
+        let blocks = vec![
+            PromptBlock::required(
+                PromptBlockKind::HarnessContract,
+                "stable:first",
+                "stable one",
+            ),
+            PromptBlock::optional(PromptBlockKind::ModelAdapter, "stable:second", "stable two"),
+            PromptBlock::optional(PromptBlockKind::MemorySummary, "slow", "slow context"),
+            PromptBlock::optional(
+                PromptBlockKind::ControlInstruction,
+                "never",
+                "latest control",
+            ),
+        ];
+        let compiled = CompiledPrompt {
+            compiler_version: PromptCompiler::VERSION,
+            text: flatten_prompt_blocks(&blocks),
+            blocks,
+            fingerprint: "unchanged-fingerprint".to_owned(),
+            diagnostics: Vec::new(),
+        };
+        let before = compiled.clone();
+
+        let layout = compiled
+            .prompt_cache_layout()
+            .expect("compiler block classes form a contiguous stable prefix");
+
+        assert_eq!(layout.stable_prefix, "stable one\n\nstable two");
+        assert_eq!(layout.suffix, "slow context\n\nlatest control");
+        assert_eq!(
+            format!("{}\n\n{}", layout.stable_prefix, layout.suffix),
+            compiled.text
+        );
+        assert_eq!(compiled, before);
+    }
+
+    #[test]
+    fn prompt_cache_layout_refuses_noncontiguous_stable_blocks() {
+        let blocks = vec![
+            PromptBlock::required(PromptBlockKind::HarnessContract, "stable", "stable"),
+            PromptBlock::optional(PromptBlockKind::MemorySummary, "slow", "slow"),
+            PromptBlock::optional(PromptBlockKind::RoleContract, "late-stable", "late stable"),
+        ];
+        let compiled = CompiledPrompt {
+            compiler_version: PromptCompiler::VERSION,
+            text: flatten_prompt_blocks(&blocks),
+            blocks,
+            fingerprint: "test".to_owned(),
+            diagnostics: Vec::new(),
+        };
+
+        assert!(compiled.prompt_cache_layout().is_none());
+    }
 
     #[test]
     fn the_verifier_role_contract_describes_verification_not_implementation() {

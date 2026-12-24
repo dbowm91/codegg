@@ -53,6 +53,93 @@ fn assign_turn_media_capabilities(
     );
 }
 
+fn assemble_prompt_cache_request(
+    compiled_prompt: &crate::agent::prompt::CompiledPrompt,
+    mode: crate::provider::PromptCacheMode,
+    max_breakpoints: Option<usize>,
+    profile: &crate::model_profile::types::ResolvedModelProfile,
+    messages: &mut Vec<crate::provider::Message>,
+) -> (Option<String>, crate::provider::ProviderPromptCacheHints) {
+    let legacy = || (Some(compiled_prompt.text.clone()), Default::default());
+    if mode == crate::provider::PromptCacheMode::None {
+        return legacy();
+    }
+    if mode == crate::provider::PromptCacheMode::ExplicitBreakpoints && max_breakpoints.is_none() {
+        return legacy();
+    }
+    if messages
+        .iter()
+        .any(|message| matches!(message, crate::provider::Message::System { .. }))
+    {
+        return legacy();
+    }
+    let Some(layout) = compiled_prompt.prompt_cache_layout() else {
+        return legacy();
+    };
+    if layout.stable_prefix.is_empty() {
+        return legacy();
+    }
+
+    let has_suffix = !layout.suffix.is_empty();
+    let uses_user_control = has_suffix && profile.prefers_user_control_messages;
+    let uses_late_system =
+        has_suffix && !crate::model_profile::policy::should_avoid_late_system_messages(profile);
+    if has_suffix && !uses_user_control && !uses_late_system {
+        return legacy();
+    }
+
+    let hints = crate::provider::ProviderPromptCacheHints {
+        mode,
+        max_breakpoints: max_breakpoints.unwrap_or_default(),
+        system_breakpoint: !layout.stable_prefix.is_empty(),
+    };
+
+    if uses_user_control {
+        let mut control_messages = Vec::new();
+        crate::model_profile::policy::push_control_instruction(
+            &mut control_messages,
+            profile,
+            &layout.suffix,
+        );
+        if control_messages.is_empty() {
+            return legacy();
+        }
+        let position = messages
+            .iter()
+            .rposition(|message| matches!(message, crate::provider::Message::User { .. }))
+            .unwrap_or(messages.len());
+        for message in control_messages.into_iter().rev() {
+            messages.insert(position, message);
+        }
+        return (
+            (!layout.stable_prefix.is_empty()).then_some(layout.stable_prefix),
+            hints,
+        );
+    }
+
+    if !layout.suffix.is_empty() {
+        let position = messages
+            .iter()
+            .rposition(|message| matches!(message, crate::provider::Message::User { .. }))
+            .unwrap_or(messages.len());
+        messages.insert(
+            position,
+            crate::provider::Message::System {
+                content: Arc::new(layout.suffix),
+            },
+        );
+    }
+    if !layout.stable_prefix.is_empty() {
+        messages.insert(
+            0,
+            crate::provider::Message::System {
+                content: Arc::new(layout.stable_prefix),
+            },
+        );
+    }
+    (None, hints)
+}
+
 fn build_memory_prompt_block(
     store: &codegg_core::memory::MemoryStore,
     scope: &codegg_core::memory::MemoryReadScope,
@@ -183,6 +270,7 @@ pub struct TurnRunInput {
     pub session_id: String,
     /// Shared compaction signal, including requests arriving mid-turn.
     pub compaction_requested: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub tool_search_session: crate::tool::tool_search::ToolSearchSession,
     pub agents_dto: Vec<codegg_protocol::dto::Agent>,
     /// Index of the active agent in `agents_dto`.
     pub current_agent_idx: usize,
@@ -413,6 +501,7 @@ impl TurnRuntime for DefaultTurnRuntime {
         let TurnRunInput {
             session_id,
             compaction_requested,
+            tool_search_session,
             agents_dto,
             current_agent_idx,
             model,
@@ -634,6 +723,8 @@ impl TurnRuntime for DefaultTurnRuntime {
             )))
         })?;
         let provider = base_provider.clone_box();
+        let prompt_cache_capabilities =
+            crate::provider::ProviderCapabilities::for_provider(provider.id());
 
         let resolved_adapter = crate::model_profile::ModelProfileResolver::new(&config)
             .resolve_adapter(Some(&provider_kind), &model_name);
@@ -739,7 +830,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             (Arc::clone(&execution), None)
         };
         let (mut tool_registry, artifact_store) =
-            crate::tool::factory::build_session_tool_registry_with_run_store_root(
+            crate::tool::factory::build_session_tool_registry_with_run_store_root_and_search_session(
                 &config,
                 pool.clone(),
                 &session_id,
@@ -785,6 +876,7 @@ impl TurnRuntime for DefaultTurnRuntime {
                     remote_execution: remote_execution.clone(),
                 },
                 remote_run_store_root,
+                tool_search_session,
             );
 
         if let Some(plugin_svc) = plugin_service.as_ref() {
@@ -1096,7 +1188,22 @@ impl TurnRuntime for DefaultTurnRuntime {
                 runtime_blocks: &runtime_blocks,
             },
         );
-        let system = compiled_prompt.text.clone();
+        let mut request_messages =
+            crate::protocol_conversions::dtos_to_provider_messages(messages_dto.clone())
+                .unwrap_or_else(|error| {
+                    tracing::error!(error = %error, "dtos_to_provider_messages conversion failed");
+                    Default::default()
+                });
+        let (system, prompt_cache_hints) = assemble_prompt_cache_request(
+            &compiled_prompt,
+            prompt_cache_capabilities.prompt_cache_mode,
+            prompt_cache_capabilities.max_prompt_cache_breakpoints,
+            &model_profile,
+            &mut request_messages,
+        );
+        if let Some(wire_policy) = provider_context.wire_policy.as_mut() {
+            Arc::make_mut(wire_policy).prompt_cache = prompt_cache_hints;
+        }
 
         // The background title task reuses this turn's provider/model without subagent dispatch.
         let title_provider = provider.clone_box();
@@ -1192,14 +1299,10 @@ impl TurnRuntime for DefaultTurnRuntime {
                 .unwrap_or_default();
         agent_loop.set_incoming_prefix_identities(incoming_prefix_identities);
         let request = ChatRequest {
-            messages: crate::protocol_conversions::dtos_to_provider_messages(messages_dto)
-                .unwrap_or_else(|e| {
-                    tracing::error!(error = %e, "dtos_to_provider_messages conversion failed");
-                    Default::default()
-                }),
+            messages: request_messages,
             model: if is_semantic_model { model } else { model_name },
             tools: None,
-            system: Some(system),
+            system,
             temperature: None,
             top_p: None,
             max_tokens: None,
@@ -2306,6 +2409,211 @@ mod media_capability_turn_tests {
             resolved_image(Some(&selected_model_info)),
             crate::provider::MediaSupport::Unknown
         );
+    }
+
+    fn prompt_with_git_context(git_context: &str) -> crate::agent::prompt::CompiledPrompt {
+        let blocks = vec![
+            crate::agent::prompt::PromptBlock::required(
+                crate::agent::prompt::PromptBlockKind::HarnessContract,
+                "stable:harness",
+                "stable harness instructions",
+            ),
+            crate::agent::prompt::PromptBlock::optional(
+                crate::agent::prompt::PromptBlockKind::GitContext,
+                "git:repository-context",
+                git_context,
+            ),
+        ];
+        crate::agent::prompt::CompiledPrompt {
+            compiler_version: crate::agent::prompt::PromptCompiler::VERSION,
+            text: ["stable harness instructions", git_context].join("\n\n"),
+            blocks,
+            fingerprint: "stable-test-fingerprint".into(),
+            diagnostics: Vec::new(),
+        }
+    }
+
+    fn current_messages() -> Vec<crate::provider::Message> {
+        ["prior user turn", "current user turn"]
+            .into_iter()
+            .map(|text| crate::provider::Message::User {
+                content: vec![crate::provider::ContentPart::Text {
+                    text: Arc::new(text.to_owned()),
+                }],
+            })
+            .collect()
+    }
+
+    fn message_text(message: &crate::provider::Message) -> Option<&str> {
+        match message {
+            crate::provider::Message::System { content } => Some(content.as_str()),
+            crate::provider::Message::User { content } => {
+                content.iter().find_map(|part| match part {
+                    crate::provider::ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn prompt_cache_layout_keeps_stable_prefix_and_places_late_system_suffix() {
+        let profile = crate::model_profile::resolve::infer_builtin_profile("openai/gpt-5");
+        assert!(!crate::model_profile::policy::should_avoid_late_system_messages(&profile));
+        let first_prompt = prompt_with_git_context("git context one");
+        let second_prompt = prompt_with_git_context("git context two");
+        let mut first_messages = current_messages();
+        let mut second_messages = current_messages();
+
+        let (first_system, hints) = assemble_prompt_cache_request(
+            &first_prompt,
+            crate::provider::PromptCacheMode::ExplicitBreakpoints,
+            Some(2),
+            &profile,
+            &mut first_messages,
+        );
+        let (second_system, _) = assemble_prompt_cache_request(
+            &second_prompt,
+            crate::provider::PromptCacheMode::ExplicitBreakpoints,
+            Some(2),
+            &profile,
+            &mut second_messages,
+        );
+
+        assert_eq!(first_system, None);
+        assert_eq!(second_system, None);
+        assert!(hints.system_breakpoint);
+        assert_eq!(
+            message_text(&first_messages[0]),
+            Some("stable harness instructions")
+        );
+        assert_eq!(
+            message_text(&second_messages[0]),
+            Some("stable harness instructions")
+        );
+        assert_eq!(message_text(&first_messages[2]), Some("git context one"));
+        assert_eq!(message_text(&second_messages[2]), Some("git context two"));
+        assert_eq!(message_text(&first_messages[3]), Some("current user turn"));
+        assert_eq!(message_text(&second_messages[3]), Some("current user turn"));
+    }
+
+    #[test]
+    fn prompt_cache_layout_uses_user_control_policy_or_falls_back_safely() {
+        let mut user_control_profile =
+            crate::model_profile::resolve::infer_builtin_profile("openai/gpt-5");
+        user_control_profile.prefers_user_control_messages = true;
+        let prompt = prompt_with_git_context("git context for user control");
+        let mut messages = current_messages();
+        let (system, hints) = assemble_prompt_cache_request(
+            &prompt,
+            crate::provider::PromptCacheMode::AutomaticPrefix,
+            None,
+            &user_control_profile,
+            &mut messages,
+        );
+        assert_eq!(system.as_deref(), Some("stable harness instructions"));
+        assert_eq!(
+            hints.mode,
+            crate::provider::PromptCacheMode::AutomaticPrefix
+        );
+        assert!(hints.system_breakpoint);
+        assert_eq!(
+            message_text(&messages[1]),
+            Some("Instruction: git context for user control")
+        );
+        assert_eq!(message_text(&messages[2]), Some("current user turn"));
+
+        let mut unsupported_profile =
+            crate::model_profile::resolve::infer_builtin_profile("openai/gpt-5");
+        unsupported_profile.supports_late_system_messages = false;
+        let mut unchanged_messages = current_messages();
+        let (legacy_system, no_hints) = assemble_prompt_cache_request(
+            &prompt,
+            crate::provider::PromptCacheMode::ExplicitBreakpoints,
+            Some(2),
+            &unsupported_profile,
+            &mut unchanged_messages,
+        );
+        assert_eq!(legacy_system.as_deref(), Some(prompt.text.as_str()));
+        assert_eq!(
+            no_hints,
+            crate::provider::ProviderPromptCacheHints::default()
+        );
+        assert_eq!(unchanged_messages.len(), 2);
+        assert_eq!(
+            message_text(&unchanged_messages[1]),
+            Some("current user turn")
+        );
+    }
+
+    #[test]
+    fn prompt_cache_layout_without_stable_prefix_uses_legacy_assembly() {
+        let profile = crate::model_profile::resolve::infer_builtin_profile("openai/gpt-5");
+        let blocks = vec![crate::agent::prompt::PromptBlock::optional(
+            crate::agent::prompt::PromptBlockKind::GitContext,
+            "git:repository-context",
+            "context without a stable prefix",
+        )];
+        let prompt = crate::agent::prompt::CompiledPrompt {
+            compiler_version: crate::agent::prompt::PromptCompiler::VERSION,
+            text: "context without a stable prefix".into(),
+            blocks,
+            fingerprint: "no-stable-prefix-test".into(),
+            diagnostics: Vec::new(),
+        };
+        let mut messages = current_messages();
+
+        let (system, hints) = assemble_prompt_cache_request(
+            &prompt,
+            crate::provider::PromptCacheMode::ExplicitBreakpoints,
+            Some(2),
+            &profile,
+            &mut messages,
+        );
+
+        assert_eq!(system.as_deref(), Some(prompt.text.as_str()));
+        assert_eq!(hints, crate::provider::ProviderPromptCacheHints::default());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(message_text(&messages[0]), Some("prior user turn"));
+        assert_eq!(message_text(&messages[1]), Some("current user turn"));
+    }
+
+    #[test]
+    fn prompt_cache_layout_preserves_stable_prefix_only_assembly() {
+        let profile = crate::model_profile::resolve::infer_builtin_profile("openai/gpt-5");
+        let blocks = vec![crate::agent::prompt::PromptBlock::required(
+            crate::agent::prompt::PromptBlockKind::HarnessContract,
+            "stable:harness",
+            "stable-only prompt",
+        )];
+        let prompt = crate::agent::prompt::CompiledPrompt {
+            compiler_version: crate::agent::prompt::PromptCompiler::VERSION,
+            text: "stable-only prompt".into(),
+            blocks,
+            fingerprint: "stable-only-test".into(),
+            diagnostics: Vec::new(),
+        };
+        let mut messages = current_messages();
+
+        let (system, hints) = assemble_prompt_cache_request(
+            &prompt,
+            crate::provider::PromptCacheMode::AutomaticPrefix,
+            None,
+            &profile,
+            &mut messages,
+        );
+
+        assert_eq!(system, None);
+        assert_eq!(
+            hints.mode,
+            crate::provider::PromptCacheMode::AutomaticPrefix
+        );
+        assert!(hints.system_breakpoint);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(message_text(&messages[0]), Some("stable-only prompt"));
+        assert_eq!(message_text(&messages[1]), Some("prior user turn"));
+        assert_eq!(message_text(&messages[2]), Some("current user turn"));
     }
 }
 

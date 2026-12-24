@@ -2,15 +2,18 @@
 
 ## Progressive discovery and semantic read surfaces
 
-`tool_search` uses a two-stage contract. Broad queries return bounded,
-schema-free descriptors so selecting among large tools does not inflate the
-context window. An exact selected name can request `detail: "schema"`; the
-response is resolved from the live catalog after the current policy and
-hidden-tool checks. Multiword queries are token-ranked with stable name
+`tool_search` uses a two-stage contract over one merged, query-time view.
+Broad queries return bounded, schema-free descriptors for native catalog
+metadata plus bounded metadata for policy-allowed MCP tools, so selecting among
+large tools does not inflate the context window. An exact selected name can
+request `detail: "schema"`; the response is resolved from the current merged
+view after policy and hidden-tool checks, and a successful exact lookup of an
+allowed deferred tool queues a session-local activation that appears on the
+next provider request. Multiword queries are token-ranked with stable name
 tie-breaks. An empty query lists only policy-allowed descriptors in bounded
 `offset`/`limit` pages (default 10, maximum 50); no schemas are included until
 one exact name is selected. The expanded schema is descriptive only; calls
-still enter through `ToolBroker`.
+still enter through `ToolBroker`, and activation changes advertisement only.
 
 `git_query` is the model-facing deferred read facade for bounded status, diff,
 log, and branch inspection. It delegates to `GitReadTool`, while `git` retains
@@ -427,8 +430,8 @@ Four questions have four different owners; do not conflate them.
 | Question | Owner | Notes |
 |---|---|---|
 | Registered? | `ToolRegistry::with_options` | Full capability set; includes deferred + hidden stubs. The live `ToolCatalog` shares this lifecycle. |
-| Advertised now? | Resolved surface + provider deferral | Immediate definitions for this turn; deferred flagged via `defer_loading`. See `src/tool/disclosure.rs`. |
-| Discoverable? | `ToolCatalog` + `tool_search` | Policy-allowed tools with canonical name, category, risk, disclosure metadata. The catalog is live for late registration, results are deterministic, searches return at most 10 by default, and empty-query browsing is paged at up to 50. |
+| Advertised now? | Resolved surface + provider deferral | Immediate definitions for this provider request; deferred flagged via `defer_loading` for native providers, or omitted until session-activated for providers without native deferral. Rebuilt when the surface token changes. See `src/tool/disclosure.rs`. |
+| Discoverable? | merged `tool_search` view | Policy-allowed native and MCP tools with canonical name, category, risk, disclosure metadata. `ToolSearchSession` holds the resolved projection; exact schema lookup activates deferred tools session-locally. Results are deterministic, searches return at most 10 by default, and empty-query browsing is paged at up to 50. |
 | Callable? | `ToolBroker` + permission + contracts | Disclosure never widens authority; denied/hidden tools stay non-callable. |
 
 Operator views (`/tool-backends`, diagnostics) report registered
@@ -522,7 +525,7 @@ advertised):
 | **plan_enter** | Core | `plan.rs` | Enter plan mode (reduced toolset). |
 | **plan_exit** | Core | `plan.rs` | Exit plan mode. |
 | **invalid** | Hidden | `invalid.rs` | Catch-all for malformed tool calls. Registered but never in definitions/discovery. |
-| **tool_search** | Core | `tool_search.rs` | On-demand discovery via multiword catalog ranking. Returns compact authorized descriptors, capped at 10 by default; empty queries browse authorized results in bounded pages. Exact names can request one schema. |
+| **tool_search** | Core | `tool_search.rs` | On-demand discovery over native and policy-allowed MCP metadata. Returns compact authorized descriptors, capped at 10 by default; empty queries browse authorized results in bounded pages. Exact `name` + `detail=schema` returns one schema and queues session-local activation of an allowed deferred tool for the next request. |
 | **job** | Core | `job.rs` | Inspect and control the session's own background jobs (`status`/`wait`/`cancel`/`output`). Category: `ShellExec`. |
 | **ci_watch** | Core | `ci_watch.rs` | Watch one GitHub Actions workflow run to completion (`create`/`status`/`cancel`/`list`). Category: `ShellExec`. |
 
@@ -944,7 +947,11 @@ struct ToolCatalogState {
 
 `ToolCatalog::register()` takes `&dyn Tool` (not `Box<dyn Tool>`).
 The catalog is cheaply cloneable: a clone shares the same
-`Arc<RwLock<ToolCatalogState>>`.
+`Arc<RwLock<ToolCatalogState>>`. MCP tools are not registered here;
+`AgentLoop::build_tool_definitions` projects the resolved surface through
+`discovery_metadata_for_surface` into the session's `ToolSearchSession`, and
+`ToolSearchTool` merges native catalog ranking with those policy-allowed MCP
+entries.
 
 Search supports keyword (case-insensitive substring) and BM25 ranking
 modes. BM25 caches are recomputed on each registration when active.
@@ -1363,3 +1370,5 @@ the method and the correction history are in
 2026-12-17 — checked the WP C iteration-5 tool correctives. `src/python_script/tool.rs::python_submission_key` and `build_python_request` thread the session id and per-invocation key, `crates/codegg-core/src/jobs/mod.rs::JobPayload::Python` carries the optional `submission_key`, `src/scheduler/submission.rs::payload_matches_submission_key` matches it with the legacy fallback, and `src/tool/mod.rs` wires `options.session_id`; `src/workspace_cache.rs::ensure_codegg_gitignore` writes the self-ignoring `.codegg/.gitignore` from `gc_workspace_caches`, and `src/tool/broker.rs::register_artifacts` redacts artifacts before persistence. `src/test_runner/resolve.rs` resolves Python tests to `python3 -m pytest`, `src/test_runner/custom.rs::CUSTOM_COMMAND_ALLOWLIST` accepts the module forms, and `src/tool/verify.rs` names its Cargo-only resolver. `src/tool/deterministic.rs` applies the noise filter to `text_inspect`, drops ASCII-only single-character confusables, and returns `config_yaml_unsupported_result` as `success:true`/`ok:true`. `src/tool/apply_patch.rs`, `src/tool/edit.rs`, `src/tool/write.rs` and `src/tool/util.rs::directory_target_error` reject empty `old_string` and directory targets with actionable errors before any write. `src/tool/disclosure.rs::PLAN_ALLOWED` includes `git_query`, `src/tool/bash.rs::BashTool::description` states POSIX `sh`, `src/tool/bash/policy.rs::outside_workspace_warning` skips interpreter paths and quoted literal text, and `src/tool/bash/process.rs::partial_timeout_report` emits `timed_out` plus stdout/stderr truncation labels. `src/tool/session_working_directory.rs` returns `applies_to: later_turns` with a note, and `src/tool/repo_map.rs::local_tree_fallback` leads with a fallback line and reports `fallback: local` and `remote_status: no_native_tree`.
 
 2026-12-20 — checked R005 remote tool classification and proxy registries against `src/tool/mod.rs::Tool::remote_class` and `ToolRegistry::into_remote_registry`, `src/tool/remote.rs::{RemoteToolClass,RemoteProxyTool,RemoteRefusalTool}`, `src/tool/broker.rs` remote-registry cwd check, and `scripts/check_remote_tool_classification.py`.
+
+2026-12-24 — checked EFF004 merged discovery and local activation against `src/tool/tool_search.rs::{ToolSearchTool,ToolSearchSession,activate_exact,replace_surface,policy_allows,query_results,deferred_by_task}`, `src/agent/request_preparation.rs::{build_tool_definitions,refresh_tool_definitions_for_request,discovery_metadata_for_surface,immediate_mandates,append_active_definitions}`, `src/agent/tool_surface.rs::ResolvedToolSurface::resolve_with_categories`, and `src/mcp/protocol.rs::bounded_schema`.

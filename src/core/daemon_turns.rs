@@ -1270,6 +1270,7 @@ impl CoreDaemon {
                     session_id: session_id.clone(),
                     // The turn honors the session's pending compaction request.
                     compaction_requested: Some(runtime.compaction_requested.clone()),
+                    tool_search_session: runtime.tool_search_session.clone(),
                     agents_dto: agents,
                     current_agent_idx,
                     model,

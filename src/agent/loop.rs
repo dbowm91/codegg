@@ -494,6 +494,7 @@ impl AgentLoop {
                 context_plan_cache_key: None,
                 prompt_compiler_fingerprint: None,
                 base_request_tools: Vec::new(),
+                tool_definition_refresh_token: None,
                 context_policy_runtime: ContextPolicyRuntimeState::default(),
                 decision_engine,
                 tool_advisor_mode,
@@ -1347,12 +1348,8 @@ impl AgentLoop {
             );
         }
         self.recent_findings.clear();
-        let filtered = crate::agent::policy::filter_tool_definitions_for_profile(
-            self.build_tool_definitions().await,
-            &model_profile,
-        );
-        request.tools = Some(filtered.clone());
-        self.services.base_request_tools = filtered;
+        self.rebuild_tool_definitions(&mut request, &model_profile)
+            .await;
         // Reset per-run policy runtime (defensive; new AgentLoop instances also start defaulted).
         self.services.context_policy_runtime = ContextPolicyRuntimeState::default();
         self.services.progress_recovery = RecoveryController::default();
@@ -1461,6 +1458,9 @@ impl AgentLoop {
                     tracing::info!("Turn steer received: {}", text);
                 }
             }
+
+            self.refresh_tool_definitions_for_request(&mut request, &model_profile)
+                .await;
 
             self.inject_peer_observations(&mut request.messages);
 

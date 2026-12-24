@@ -37,6 +37,31 @@ The list can vary with enabled tools, provider and server configuration, and the
 - Use `repo_search`, `repo_fetch`, and `repo_map` for repository search. CodeGG uses the Eggsearch sidecar for search; check `codegg doctor search` if it is unavailable.
 - Use configured MCP servers and installed plugins for their contributed tools. See [docs/MCP.md](MCP.md) and [docs/PLUGINS.md](PLUGINS.md).
 
+## Tool discovery and deferred tools
+
+`tool_search` searches native tools and tools exposed by configured MCP servers,
+subject to the same permission, exposure, and disabled-tool filters. Broad
+queries return compact descriptors; an exact `name` with `detail: "schema"`
+returns that tool's input schema. On providers that do not support deferred tool
+loading, a deferred tool is omitted from provider requests until its exact
+schema is looked up, which activates it for later requests in the same session.
+Activation is in-memory only: it is dropped when the tool is no longer allowed
+and requires a fresh lookup if it becomes allowed again, and a new session or
+restart starts with no activated tools. Set `tool_deferral.defer_loading = false`
+to send all authorized tools immediately without unsupported deferral flags. See
+[MCP](MCP.md) for MCP server exposure and transport configuration.
+
+## Read paging and truncation
+
+`read` pages text by 1-indexed `offset` and line-count `limit` (default 300).
+Large inline text responses use a head-and-tail cut around the 7500-byte budget,
+so middle content can be omitted. Follow an emitted line offset to continue;
+cut-specific hints may set `limit=1` to retrieve the next reachable line. If an
+over-budget line has omitted interior bytes, line paging cannot expose them; use
+a byte-oriented reader instead. If a later omitted line is reachable, `read` can
+still emit one offset to that line while stating that the over-budget line's
+interior remains unavailable.
+
 ## Image and PDF reads
 
 The `read` tool returns supported image and PDF files as typed attachments
@@ -67,6 +92,16 @@ remain blocked. A timed-out command keeps its captured output tail and labels th
 result with `timed_out`, `stdout_truncated` and `stderr_truncated`.
 
 ## Source verification
+
+2026-12-24 — checked EFF004 tool discovery and activation against
+`src/tool/tool_search.rs::{ToolSearchTool,ToolSearchSession,activate_exact}`,
+`src/agent/request_preparation.rs::{build_tool_definitions,refresh_tool_definitions_for_request,immediate_mandates}`,
+and `crates/codegg-config/src/schema.rs::ToolDeferralConfig`.
+
+2026-12-24 — checked `src/tool/read.rs::ReadTool::parameters` and
+`ReadTool::execute`, `INLINE_BYTE_BUDGET`, `continuation_after_byte_cut`, and
+`line_page_is_reachable` for the line-only schema, bounded byte-cut notice, and
+reachable continuation behavior.
 
 2026-12-17 — checked `src/tool/bash.rs::BashTool::description` (POSIX `sh` on Unix),
 `src/tool/disclosure.rs::PLAN_ALLOWED` (`git_query`), and

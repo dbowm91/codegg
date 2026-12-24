@@ -1158,10 +1158,11 @@ to `models()`, so an implementation only has to override them when
 discovery is materially different from the listing (or to make a cheap
 health check).
 
-### ProviderCapabilities (`provider_core.rs:132`)
+### ProviderCapabilities (`crates/codegg-providers/src/provider_core.rs`)
 
-Per-provider capability flags for tool deferral, request limits, and hosted
-programmatic tool calling. Full field set (15 fields):
+Per-provider capability flags for tool deferral, request limits, hosted
+programmatic tool calling, and adapter-declared prompt-cache behavior. Relevant
+fields are shown below:
 
 ```rust
 pub struct ProviderCapabilities {
@@ -1179,9 +1180,37 @@ pub struct ProviderCapabilities {
     pub supports_output_schema: bool,
     pub max_result_size: Option<usize>,
     pub max_tool_calls_per_program: Option<usize>,
+    pub prompt_cache_mode: PromptCacheMode,
+    pub max_prompt_cache_breakpoints: Option<usize>,
     pub strips_reasoning_effort: bool,
 }
 ```
+
+#### Prompt-cache capability and usage
+
+`prompt_cache_mode` is declared by the adapter, not inferred from a model id.
+`PromptCacheMode` distinguishes `None`, `AutomaticPrefix`, and
+`ExplicitBreakpoints`; the conservative default is `None`, and production
+routes remain there until they have wire-qualified evidence.
+`max_prompt_cache_breakpoints` bounds explicit-marker requests.
+`ProviderPromptCacheHints` is per-request policy passed to the canonical
+bridge.
+
+`wire::apply_prompt_cache_hints` emits markers only for
+`ExplicitBreakpoints`, bounded by the request hint and the canonical maximum:
+`cache_control: {"type":"ephemeral"}` for the final tool and
+`prompt_cache_breakpoint: {"mode":"explicit"}` for eligible final system
+text. Other modes do not receive these explicit markers. The mapping is not
+evidence to opt a production adapter in; keep the default conservative without
+route-specific evidence.
+
+`TokenUsage::cache_write_tokens` and
+`NormalizedProviderUsage::cache_write_tokens` are optional. The wire adapter
+reports a write count only when its canonical usage semantics are reported and
+unambiguous; when a distinct cache-creation count is also present it leaves the
+normalized write count unavailable rather than summing counters. Missing
+remains `None`, reported zero remains `Some(0)`, and
+`NormalizedProviderUsage::total_tokens()` excludes cache writes.
 
 Helper predicates: `can_host_programs()` (responses API **and** hosted
 programs) and `full_hosted_support()` (adds client-owned nested calls and
@@ -1334,7 +1363,7 @@ scans by `id()`, refusing when several instances share one because the
 credential lives inside the instance. `get_any_of_kind(kind)` is the
 capability-only accessor and must never select a credential for a request.
 
-### ProviderCapabilities::for_provider (`provider_core.rs:217`)
+### ProviderCapabilities::for_provider (`crates/codegg-providers/src/provider_core.rs`)
 
 Returns provider-specific capabilities. Anthropic: `supports_defer_loading`,
 `supports_tool_references`, `max_tools_per_request: None`. The direct OpenAI
@@ -2930,7 +2959,7 @@ Corrections made in this pass:
 
 Confirmed correct as written: the 15 env-var providers in
 `register_builtin` (`provider_core.rs:632`) and the 17 in
-`builtin_registration_order()` (`:726`); the `ProviderCapabilities` 15-field
+`builtin_registration_order()` (`:726`); the `ProviderCapabilities` field
 set and its helper predicates
 `can_host_programs()` / `full_hosted_support()`; the `ChatRequest`,
 `ProviderRequestContext` (2 fields), `ProviderWirePolicy` (7 fields),
@@ -3018,3 +3047,8 @@ Checked 2026-12-22 the allowlist contract against `effective_disabled_providers`
 and `register_builtin_with_config_for_turn` in
 `crates/codegg-providers/src/provider_core.rs`, and the `Config` provider lists
 in `crates/codegg-config/src/schema.rs`.
+
+Verified 2026-12-24 against `PromptCacheMode`, `ProviderPromptCacheHints`,
+`ProviderCapabilities::for_provider`, `TokenUsage`, and `wire::apply_prompt_cache_hints`
+in `crates/codegg-providers/src/{provider_core,wire}.rs`, plus
+`src/context/usage_normalize.rs::normalize_from_finish`.

@@ -98,6 +98,7 @@ pub(super) struct AgentLoopServices {
     pub(super) context_plan_cache_key: Option<String>,
     pub(super) prompt_compiler_fingerprint: Option<String>,
     pub(super) base_request_tools: Vec<ToolDefinition>,
+    pub(super) tool_definition_refresh_token: Option<String>,
     pub(super) context_policy_runtime: ContextPolicyRuntimeState,
     pub(super) decision_engine: Arc<dyn codegg_core::decision::DecisionEngine>,
     pub(super) tool_advisor_mode: crate::tool_advisor::AdvisorMode,

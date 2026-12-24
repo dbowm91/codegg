@@ -57,6 +57,7 @@ pub struct SessionRuntime {
     /// Shared with the turn's loop, so a request that arrives mid-turn
     /// reaches it; spent when the daemon attempts the compaction.
     pub compaction_requested: std::sync::Arc<AtomicBool>,
+    pub tool_search_session: crate::tool::tool_search::ToolSearchSession,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,6 +232,7 @@ impl SessionRuntimeRegistry {
             subagents: RwLock::new(std::collections::HashMap::new()),
             subagent_overflow: AtomicUsize::new(0),
             compaction_requested: std::sync::Arc::new(AtomicBool::new(false)),
+            tool_search_session: crate::tool::tool_search::ToolSearchSession::new(),
         });
         self.sessions.insert(key, arc.clone());
         arc

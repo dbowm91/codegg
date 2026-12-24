@@ -19,8 +19,8 @@ use std::{
 
 use crate::openai_compatible::ToolChoice;
 use crate::{
-    ChatEvent, ChatRequest, ContentPart, Message, ProviderError, ResponseFormat, TokenUsage,
-    ToolCall,
+    ChatEvent, ChatRequest, ContentPart, Message, ProviderError, ProviderPromptCacheHints,
+    ResponseFormat, TokenUsage, ToolCall,
 };
 
 /// The explicit reasoning vocabulary this bridge projects onto the kernel's
@@ -127,7 +127,67 @@ pub fn canonical_request(
         response_format: presence(canonical.response_format.clone()),
         parallel_tool_calls: presence(canonical.parallel_tool_calls),
     };
+    if let Some(policy) = request.context.wire_policy.as_deref() {
+        apply_prompt_cache_hints(
+            &mut canonical,
+            &policy.prompt_cache,
+            request.system.as_deref(),
+        );
+    }
     canonical
+}
+
+const MAX_CANONICAL_PROMPT_CACHE_BREAKPOINTS: usize = 4;
+
+fn apply_prompt_cache_hints(
+    request: &mut CanonicalRequest,
+    hints: &ProviderPromptCacheHints,
+    system: Option<&str>,
+) {
+    if hints.mode != crate::provider_core::PromptCacheMode::ExplicitBreakpoints {
+        return;
+    }
+
+    let mut remaining = hints
+        .max_breakpoints
+        .min(MAX_CANONICAL_PROMPT_CACHE_BREAKPOINTS);
+    if let Some(tool) = request.tools.last_mut().filter(|_| remaining > 0) {
+        tool.cache_control = Some(serde_json::json!({"type":"ephemeral"}));
+        remaining -= 1;
+    }
+    if hints.system_breakpoint && remaining > 0 {
+        if !request
+            .messages
+            .iter()
+            .any(|message| message.role == CanonicalRole::System)
+        {
+            if let Some(system) = system.filter(|system| !system.trim().is_empty()) {
+                request.messages.insert(
+                    0,
+                    canonical_message(
+                        &Message::System {
+                            content: std::sync::Arc::new(system.to_owned()),
+                        },
+                        false,
+                    ),
+                );
+            }
+        }
+        if let Some(block) = request
+            .messages
+            .iter_mut()
+            .find(|message| message.role == CanonicalRole::System)
+            .and_then(|message| {
+                message
+                    .content
+                    .iter_mut()
+                    .rev()
+                    .find(|block| block.kind == CanonicalBlockKind::Text)
+            })
+        {
+            block.prompt_cache_breakpoint = Some(serde_json::json!({"mode":"explicit"}));
+        }
+    }
 }
 
 /// Project CodeGG's reasoning intent onto the kernel's canonical intent.
@@ -1463,6 +1523,7 @@ fn observed_token_usage(usage: &serde_json::Value) -> Option<TokenUsage> {
                 .get("prompt_tokens_details")
                 .and_then(|details| details.get("cached_tokens")),
         ),
+        cache_write_tokens: None,
         provider_allowance_micros: None,
     })
 }
@@ -1472,6 +1533,21 @@ fn token_usage(
     provider_allowance_micros: Option<u64>,
 ) -> TokenUsage {
     let bounded = |value: Option<u64>| value.unwrap_or_default().min(usize::MAX as u64) as usize;
+    let cache_write_tokens =
+        if usage.cache_counter_status != eggpool_wire::ir::CacheCounterStatus::Reported {
+            None
+        } else {
+            match (
+                usage.cache_creation_input_tokens,
+                usage.cache_write_input_tokens,
+            ) {
+                (Some(creation), Some(write)) if creation == write => Some(creation),
+                (Some(_), Some(_)) => None,
+                (Some(value), None) | (None, Some(value)) => Some(value),
+                (None, None) => None,
+            }
+            .map(|value| value.min(usize::MAX as u64) as usize)
+        };
     TokenUsage {
         input_tokens: bounded(usage.input_tokens),
         output_tokens: bounded(usage.output_tokens),
@@ -1480,6 +1556,7 @@ fn token_usage(
         cached_tokens: usage
             .cached_input_tokens
             .map(|value| value.min(usize::MAX as u64) as usize),
+        cache_write_tokens,
         provider_allowance_micros,
     }
 }
@@ -1538,6 +1615,95 @@ mod tests {
         assert_eq!(usage.cached_tokens, Some(4), "the cache split is carried");
     }
     use std::sync::Arc;
+
+    #[test]
+    fn explicit_prompt_cache_markers_follow_bound_and_stable_system_hint() {
+        let request_for = |mode, max_breakpoints, system_breakpoint| ChatRequest {
+            messages: vec![Message::User {
+                content: vec![ContentPart::Text {
+                    text: Arc::new("current question".into()),
+                }],
+            }],
+            model: "cache-test-model".into(),
+            tools: Some(vec![crate::ToolDefinition {
+                name: "lookup".into(),
+                description: "look up a record".into(),
+                parameters: serde_json::json!({"type":"object"}),
+                defer_loading: None,
+            }]),
+            system: Some("stable system prefix".into()),
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
+            response_format: None,
+            thinking_budget: None,
+            reasoning_effort: None,
+            context: crate::ProviderRequestContext {
+                wire_policy: Some(Arc::new(crate::ProviderWirePolicy {
+                    prompt_cache: ProviderPromptCacheHints {
+                        mode,
+                        max_breakpoints,
+                        system_breakpoint,
+                    },
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        };
+        let system_marker = |canonical: &CanonicalRequest| {
+            canonical
+                .messages
+                .iter()
+                .find(|message| message.role == CanonicalRole::System)
+                .and_then(|message| message.content.last())
+                .and_then(|block| block.prompt_cache_breakpoint.clone())
+        };
+
+        let two = canonical_request(
+            &request_for(crate::PromptCacheMode::ExplicitBreakpoints, 2, true),
+            None,
+        );
+        assert_eq!(
+            two.tools[0].cache_control,
+            Some(serde_json::json!({"type":"ephemeral"}))
+        );
+        assert_eq!(
+            system_marker(&two),
+            Some(serde_json::json!({"mode":"explicit"}))
+        );
+        assert_eq!(
+            two.messages[0].content[0].text.as_deref(),
+            Some("stable system prefix")
+        );
+
+        let one = canonical_request(
+            &request_for(crate::PromptCacheMode::ExplicitBreakpoints, 1, true),
+            None,
+        );
+        assert!(
+            one.tools[0].cache_control.is_some(),
+            "tools have first priority"
+        );
+        assert!(
+            system_marker(&one).is_none(),
+            "system hint stays within the bound"
+        );
+
+        let volatile_system = canonical_request(
+            &request_for(crate::PromptCacheMode::ExplicitBreakpoints, 2, false),
+            None,
+        );
+        assert!(system_marker(&volatile_system).is_none());
+
+        for mode in [
+            crate::PromptCacheMode::None,
+            crate::PromptCacheMode::AutomaticPrefix,
+        ] {
+            let canonical = canonical_request(&request_for(mode, 2, true), None);
+            assert!(canonical.tools[0].cache_control.is_none());
+            assert!(system_marker(&canonical).is_none());
+        }
+    }
 
     #[test]
     fn canonical_request_preserves_semantics_and_drops_private_reasoning_by_default() {
@@ -2130,6 +2296,71 @@ mod tests {
         assert_eq!(mapped.cached_tokens, Some(3));
         assert_eq!(mapped.reasoning_tokens, 2);
         assert_eq!(mapped.provider_allowance_micros, Some(1_250_000));
+    }
+
+    #[test]
+    fn cache_write_usage_preserves_missing_zero_and_ambiguous_counts() {
+        let usage_for = |creation, write, status| eggpool_wire::ir::CanonicalUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(5),
+            total_tokens: Some(105),
+            cached_input_tokens: None,
+            cache_read_input_tokens: None,
+            cache_creation_input_tokens: creation,
+            cache_write_input_tokens: write,
+            reasoning_tokens: None,
+            cache_counter_status: status,
+        };
+        let reported = eggpool_wire::ir::CacheCounterStatus::Reported;
+
+        assert_eq!(
+            token_usage(&usage_for(None, None, reported), None).cache_write_tokens,
+            None
+        );
+        assert_eq!(
+            token_usage(&usage_for(Some(0), None, reported), None).cache_write_tokens,
+            Some(0),
+            "creation-only zero is still a reported count"
+        );
+        assert_eq!(
+            token_usage(&usage_for(None, Some(0), reported), None).cache_write_tokens,
+            Some(0)
+        );
+        assert_eq!(
+            token_usage(&usage_for(Some(17), None, reported), None).cache_write_tokens,
+            Some(17)
+        );
+        assert_eq!(
+            token_usage(&usage_for(None, Some(17), reported), None).cache_write_tokens,
+            Some(17)
+        );
+        assert_eq!(
+            token_usage(&usage_for(Some(17), Some(17), reported), None).cache_write_tokens,
+            Some(17),
+            "equal creation and write counters represent one count"
+        );
+        assert_eq!(
+            token_usage(&usage_for(Some(0), Some(0), reported), None).cache_write_tokens,
+            Some(0),
+            "equal zero counters preserve reported zero"
+        );
+        assert_eq!(
+            token_usage(&usage_for(Some(12), Some(17), reported), None).cache_write_tokens,
+            None,
+            "distinct creation and write counters are ambiguous without an adapter contract"
+        );
+        assert_eq!(
+            token_usage(
+                &usage_for(
+                    None,
+                    Some(17),
+                    eggpool_wire::ir::CacheCounterStatus::NotReported
+                ),
+                None
+            )
+            .cache_write_tokens,
+            None
+        );
     }
 
     /// Byte-exact shape OpenCode Go returns on its Anthropic-compatible

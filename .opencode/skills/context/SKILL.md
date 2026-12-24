@@ -57,7 +57,15 @@ budgets, continuation/rollover/epochs, volatile tail).
 
 ## Usage Normalization
 
-`NormalizedProviderUsage` (in `usage_normalize.rs`) normalizes raw provider token counts into a provider-agnostic form. This allows cache stats and effective-cost analysis to work uniformly across providers that report tokens differently.
+`normalize_from_finish` (`src/context/usage_normalize.rs`) keeps `None` vs
+`Some(0)`, clamps cached input, and excludes cache writes from totals.
+
+## Provider Prompt-Cache Layout
+
+`src/agent/prompt.rs::CompiledPrompt::prompt_cache_layout` splits contiguous
+stable blocks (separate from observation-only packing).
+`src/agent/turn_runtime.rs::assemble_prompt_cache_request` uses adapter
+mode/profile placement and otherwise falls back to legacy assembly.
 
 ## Effective-Cost Analysis
 
@@ -186,4 +194,4 @@ cargo test -p codegg --test command_git -- context_projection_adversarial
 
 ## Source verification
 
-Checked 2026-12-18: `[context_policy]` defaults in `crates/codegg-config/src/schema.rs`, including `compact_tool_results_only_first`; `src/workspace_cache.rs::gc_workspace_caches` and `src/context/artifact.rs::gc_context_artifacts_dir`.
+Verified 2026-12-24 against `src/agent/prompt.rs::CompiledPrompt::prompt_cache_layout`, `src/agent/turn_runtime.rs::assemble_prompt_cache_request`, and `src/context/usage_normalize.rs::normalize_from_finish`.

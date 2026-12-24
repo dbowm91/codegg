@@ -2,12 +2,16 @@
 
 ## Purpose
 
-Each agent turn resolves one immutable `ResolvedToolSurface` that
-determines the exact set of tools advertised to the LLM. The surface
-is built from registered tool definitions after native plan/model
-exposure filtering and before provider deferral. It makes the
-advertised surface deterministic and provides one auditable input for
-prompt and schema construction.
+Each provider request within an agent turn resolves one immutable
+`ResolvedToolSurface` that determines the exact set of tools advertised to the
+LLM. The surface is built from registered native tool definitions plus
+policy-filtered MCP definitions after exposure/palette filtering and before
+provider deferral. `AgentLoop::refresh_tool_definitions_for_request` rebuilds it
+between requests in the same turn when the surface token changes (see
+[Progressive disclosure and provider-independent serialization](#progressive-disclosure-and-provider-independent-serialization));
+each resolved snapshot is immutable and is never widened. It makes the
+advertised surface deterministic and provides one auditable input for prompt
+and schema construction.
 
 **Which tools exist is not enumerated here.** That enumeration is generated
 from the registry into [tool-catalog.md](tool-catalog.md) — four declared
@@ -23,7 +27,8 @@ the catalog is stale.
 |------|------|
 | `src/agent/tool_surface.rs` | `ResolvedToolSurface`, `Capability`, `AgentCapabilitySet`, resolver logic |
 | `src/agent/policy.rs` | `ToolExposureMode`, `ExecutionPolicy` — drives which tools enter the surface |
-| `src/agent/request_preparation.rs` | `apply_tool_exposure_filter()` — applies the exposure mode and the model profile's disabled-tool list (palettes owned by disclosure) |
+| `src/agent/request_preparation.rs` | `apply_tool_exposure_filter()`, `build_tool_definitions()`, `refresh_tool_definitions_for_request()` — merges native and MCP definitions, applies the exposure mode and disabled-tool list (palettes owned by disclosure), partitions by provider deferral, and applies local activations |
+| `src/tool/tool_search.rs` | `ToolSearchTool`, `ToolSearchSession` — merged query-time discovery view and session-local exact-lookup activation |
 | `src/tool/disclosure.rs` | **Canonical disclosure source (M002)**: `ToolDisclosure`, the palettes, and the plan-mode allowlist |
 | `src/tool/mod.rs` | `ToolRegistry` — canonical tool definitions |
 | `src/tool/catalog.rs` | Live shared registration metadata, including native category/disclosure semantics |
@@ -36,16 +41,19 @@ the catalog is stale.
 ```
 ToolRegistry::list()
   → filter by expose_in_definitions()
-  → ToolDefinition { name, description, parameters, defer_loading }
-  → ResolvedToolSurface::from_registry_with_aliases(
-        registry, denied, disabled, plan_mode,
-        parent_ceiling, wire_to_canonical_aliases)
+  → filter_tools_for_model() (model/plan/LSP gate)
+  → append McpService::list_filtered_tools(McpExposurePolicy)
+  → apply_tool_exposure_filter() (palette + disabled_tools)
+  → ResolvedToolSurface::resolve_with_categories(
+        definitions, denied, disabled, plan_mode,
+        has_functional_spawner, parent_ceiling, aliases, native_categories)
     → for each definition:
         → resolve canonical name (alias map or identity)
-        → use the registered Tool::category() for native tools (external/MCP names use a conservative fallback)
+        → use the registered Tool::category() for native tools
+          (MCP and other external names use the conservative fallback)
         → determine backend (Native/Mcp/Shell)
         → check omission: Denied | PlanMode | DisabledByModel |
-          NonCallable (task without spawner) | ParentCeiling
+          NonCallable (task without spawner)
         → add capabilities from tool name + category
         → build canonical↔wire alias maps
     → intersect capabilities with parent ceiling
@@ -158,13 +166,18 @@ discoverable, but is not guessed from prompt wording or conflated with
 live-child `task` delegation. Context artifact recovery is actionable only when
 the session registry has admitted the recovery tool.
 
-`tool_search` is a two-stage discovery contract. Broad queries return compact
-selection descriptors (canonical name, purpose, category, risk, disclosure, and
-whether a schema is available) rather than embedding every matching input schema.
-After selection, the model requests an exact current schema with
-`{query, name, detail: "schema"}`. Both stages use the live catalog and the
-same policy allow-list and hidden-tool filter, so discovery does not grant
-authority or replace broker invocation.
+`tool_search` is a two-stage discovery contract over one merged, query-time
+view. Broad queries return compact selection descriptors (canonical name,
+purpose, category, risk, disclosure, and whether a schema is available) from
+native catalog metadata plus bounded metadata for policy-allowed MCP tools; no
+input schema is embedded. After selection, the model requests an exact current
+schema with `{query, name, detail: "schema"}`. Both stages are filtered against
+the current resolved surface and hidden-tool rules, so denied, blocked and
+hidden entries are indistinguishable from unknown names and discovery never
+grants authority or replaces broker invocation. An exact schema lookup of an
+allowed deferred tool also queues a session-local activation that is applied on
+the next provider request; broad, summary, browse, paginated, task-group and
+advisor paths never activate.
 
 M003 adds the deferred `git_query` for bounded status, diff, log, and branch
 inspection. It delegates to the existing Git reader and cannot name mutation,
@@ -195,8 +208,72 @@ definitions without reconstructing registry state.
 ### MCP Tools
 
 MCP tool names are namespaced (`mcp__<server>__<tool>`) and therefore cannot
-shadow native tools. They are added by `AgentLoop` after the native
-surface is resolved, before provider dispatch.
+shadow native tools. `AgentLoop::build_tool_definitions()` appends the
+policy-filtered MCP definitions (`McpService::list_filtered_tools` under
+`McpExposurePolicy`) to the native definitions before
+`apply_tool_exposure_filter()` and
+`ResolvedToolSurface::resolve_with_categories()`, so MCP tools obey the same
+palette, disabled-model and authority filtering as native tools. They are
+never registered into the native callable `ToolCatalog`.
+
+For discovery, `discovery_metadata_for_surface()` projects the resolved
+surface into bounded metadata (descriptions truncated to 1,024 characters, MCP
+schemas passed through `mcp::protocol::bounded_schema`, conservative external
+category and actual deferral state) and installs it into the session's
+`ToolSearchSession`. Broker invocation, permission checks and MCP exposure
+filtering remain owned by `ToolBroker`/`ToolBatch` and `McpService`;
+activation only changes which authorized definitions are advertised.
+
+## Progressive disclosure and provider-independent serialization
+
+Session-local activation lives in `ToolSearchSession`
+(`src/tool/tool_search.rs`): an ordered active list, a pending set for
+activations since the last request, a revision, and an optional provider
+capacity. `ToolSearchTool::execute` calls `ToolSearchSession::activate_exact`
+only for an allowed exact name plus `detail: "schema"` lookup of a deferred
+tool; the response carries an activation status. The state is in-memory and
+per session: new sessions and restarts start empty, and two sessions never
+share state.
+
+`AgentLoop::build_tool_definitions()` re-resolves the surface and calls
+`ToolSearchSession::replace_surface()`, which prunes active and pending names
+no longer in the deferred allowed set, then applies pending activations in
+sorted canonical-name order after the existing active order. Revoked tools are
+dropped and re-allowing them requires a fresh exact lookup; the session's
+`cache_identity()` changes on every activation, prune, or capacity change and
+is part of the tool-definition cache key.
+
+The provider serialization branch is explicit:
+
+- `tool_deferral.defer_loading = false`: all authorized tools are sent
+  immediately with unsupported `ToolDefinition.defer_loading` flags stripped; activation state
+  does not hide tools.
+- Deferral enabled with a provider declaring native `ToolDefinition.defer_loading`: native
+  partition and wire flags are preserved; MCP tools follow the same palette and
+  deferral partition.
+- Deferral enabled with a provider lacking native `ToolDefinition.defer_loading`: only the
+  immediate set plus currently allowed activated tools are serialized, with
+  every `ToolDefinition.defer_loading` removed. Unactivated deferred tools stay in the
+  resolved surface and discovery view but are omitted from the provider's
+  provider's tools array. `config.tool_deferral.always_loaded`, role-immediate, required (`read`,
+  `tool_search`) and advisor-promoted tools stay immediate; `config.tool_deferral.max_initial_tools`
+  applies to the initial palette; activations append without evicting immediate
+  tools. `append_active_definitions()` resolves wire names through
+  `ResolvedToolSurface.canonical_to_wire` and alias collisions fail closed
+  during resolution. A provider `ProviderCapabilities::max_tools_per_request` capacity is installed
+  via `ToolSearchSession::set_activation_capacity`; an over-capacity lookup returns
+  a provider-limit status and queues nothing, and an over-limit final array is refused
+  rather than sent.
+
+`AgentLoop::refresh_tool_definitions_for_request()` runs at the top of each
+provider-request iteration and rebuilds definitions only when the surface token
+changes: model, agent, plan mode, LSP flag, MCP catalog fingerprint, permission
+version, `ToolSearchSession::cache_identity()`, deferral config and raw-MCP
+exposure. A newly activated or revoked tool therefore appears or disappears on
+the very next request within the turn. `AgentLoopServices::tool_def_cache` also includes the MCP
+surface revision, permission version, plan mode, contextual revision and
+deferral config. The resolved surface for each request remains immutable and
+`ResolvedToolSurface` remains the sole advertisement authority.
 
 ## Key Types & APIs
 
@@ -288,8 +365,20 @@ pub enum SurfaceError {
 
 ## Invariants & Gotchas
 
-- **Surface is immutable per turn**: Built once, not reconstructed.
-  Later configuration refreshes affect later turns only.
+- **Surface is immutable per provider request**: Each request uses one resolved
+  snapshot. `refresh_tool_definitions_for_request()` re-resolves between
+  requests only when the surface token changes; it never widens authority and
+  never mutates a snapshot in flight.
+- **Discovery is a view, activation is advertisement**: Only an exact
+  name plus `detail=schema` lookup of a policy-allowed deferred tool activates;
+  activation is session-local memory and pruned on every surface resolution.
+- **Non-native providers never receive `ToolDefinition.defer_loading`**: They get only
+  immediate plus activated definitions; disabling deferral restores the legacy
+  all-immediate list.
+- **Ordering and limits are deterministic**: Existing immediate/active order is
+  preserved, new activations sort by canonical name, wire names come from
+  `ResolvedToolSurface.canonical_to_wire`, and provider tool limits are never
+  exceeded.
 - **Resolution is monotonic**: Registered definitions are narrowed by
   explicit denies, model disables, plan mode, callable-backend
   availability, and parent ceiling. Never widened.
@@ -348,3 +437,11 @@ were hand-maintained, they drifted, and they now live in the generated
 the registry. What remains is prose, and the anchors in the code blocks above
 were last checked statically against `src/agent/tool_surface.rs`; a moved anchor
 is a stale pointer, not a stale fact.
+
+2026-12-24 — checked EFF004 progressive disclosure against
+`src/agent/request_preparation.rs::{build_tool_definitions,refresh_tool_definitions_for_request,tool_definition_surface_token,discovery_metadata_for_surface,apply_tool_exposure_filter,append_active_definitions}`,
+`src/agent/request_preparation.rs::{immediate_mandates,apply_initial_tool_limit}`,
+`src/agent/tool_surface.rs::ResolvedToolSurface::resolve_with_categories`,
+`src/agent/coordinator.rs::AgentLoopServices`, `src/agent/loop.rs`,
+`src/tool/tool_search.rs::{ToolSearchSession,ToolSearchTool,activate_exact,replace_surface,set_activation_capacity,cache_identity}`,
+and `src/mcp/protocol.rs::bounded_schema`.

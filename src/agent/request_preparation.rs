@@ -49,6 +49,129 @@ fn strip_unsupported_defer_flags(
         .collect()
 }
 
+fn discovery_metadata_for_surface(
+    surface: &crate::agent::tool_surface::ResolvedToolSurface,
+    catalog: &crate::tool::catalog::ToolCatalog,
+    deferred_names: &std::collections::BTreeSet<String>,
+) -> Vec<crate::tool::catalog::ToolMetadata> {
+    surface
+        .tools
+        .iter()
+        .filter(|tool| !crate::tool::disclosure::is_hidden(&tool.canonical_name))
+        .map(|tool| {
+            let description = tool
+                .definition
+                .description
+                .chars()
+                .take(1024)
+                .collect::<String>();
+            let parameters = if tool.backend == crate::tool::ToolBackendKind::Mcp {
+                crate::mcp::protocol::bounded_schema(tool.definition.parameters.clone())
+            } else {
+                tool.definition.parameters.clone()
+            };
+            let category = match tool.category {
+                crate::tool::ToolCategory::ReadOnly => "ReadOnly",
+                crate::tool::ToolCategory::SafeMutating => "SafeMutating",
+                crate::tool::ToolCategory::Mutating => "Mutating",
+                crate::tool::ToolCategory::ShellExec => "ShellExec",
+            };
+            let native_metadata = catalog.get(&tool.canonical_name);
+            let deferred = deferred_names.contains(&tool.canonical_name);
+            let disclosure = if tool.backend == crate::tool::ToolBackendKind::Mcp {
+                if deferred {
+                    "deferred"
+                } else {
+                    "core"
+                }
+            } else {
+                crate::tool::disclosure::disclosure_for(&tool.canonical_name).as_str()
+            };
+            crate::tool::catalog::ToolMetadata {
+                name: tool.canonical_name.clone(),
+                description: if description.is_empty() {
+                    native_metadata
+                        .as_ref()
+                        .map(|metadata| metadata.description.chars().take(1024).collect())
+                        .unwrap_or_default()
+                } else {
+                    description
+                },
+                parameters,
+                defer_load: deferred,
+                category: category.to_string(),
+                disclosure: disclosure.to_string(),
+            }
+        })
+        .collect()
+}
+
+fn canonical_for_definition<'a>(
+    surface: &'a crate::agent::tool_surface::ResolvedToolSurface,
+    wire_name: &'a str,
+) -> &'a str {
+    surface
+        .wire_to_canonical
+        .get(wire_name)
+        .map(String::as_str)
+        .unwrap_or(wire_name)
+}
+
+fn immediate_mandates(
+    surface: &crate::agent::tool_surface::ResolvedToolSurface,
+    always_loaded: &[String],
+    promoted: &std::collections::BTreeSet<String>,
+    agent_name: &str,
+) -> std::collections::BTreeSet<String> {
+    surface
+        .tools
+        .iter()
+        .filter(|tool| {
+            tool.required
+                || always_loaded
+                    .iter()
+                    .any(|name| name == &tool.canonical_name || name == &tool.wire_name)
+                || crate::tool::disclosure::immediate_for_agent(&tool.canonical_name, agent_name)
+                || promoted.contains(&tool.canonical_name)
+        })
+        .map(|tool| tool.canonical_name.clone())
+        .collect()
+}
+
+fn apply_initial_tool_limit(
+    immediate: Vec<crate::provider::ToolDefinition>,
+    deferred: &mut Vec<crate::provider::ToolDefinition>,
+    max_initial: Option<usize>,
+    mandatory: &std::collections::BTreeSet<String>,
+    surface: &crate::agent::tool_surface::ResolvedToolSurface,
+) -> Vec<crate::provider::ToolDefinition> {
+    let Some(max_initial) = max_initial else {
+        return immediate;
+    };
+    let required_count = immediate
+        .iter()
+        .filter(|definition| {
+            mandatory.contains(canonical_for_definition(surface, &definition.name))
+        })
+        .count();
+    let optional_budget = max_initial.saturating_sub(required_count);
+    let mut optional_kept = 0;
+    let mut kept = Vec::new();
+    for mut definition in immediate {
+        let required = mandatory.contains(canonical_for_definition(surface, &definition.name));
+        if required || optional_kept < optional_budget {
+            if !required {
+                optional_kept += 1;
+            }
+            kept.push(definition);
+        } else {
+            definition.defer_loading = Some(true);
+            deferred.push(definition);
+        }
+    }
+    kept
+}
+
 fn contextual_tool_names(
     context_read_available: bool,
     active_goal: bool,
@@ -1026,6 +1149,70 @@ impl AgentLoop {
         ))
     }
 
+    fn tool_definition_surface_token(&self) -> String {
+        let model = self
+            .services
+            .agents
+            .get(&self.state.current_agent)
+            .and_then(|agent| agent.model.clone());
+        let lsp_enabled = self
+            .services
+            .config
+            .experimental
+            .as_ref()
+            .and_then(|experimental| experimental.lsp_tool)
+            .unwrap_or(false);
+        let mcp_fingerprint = self
+            .services
+            .mcp_service
+            .as_ref()
+            .map(|service| match service.try_read() {
+                Ok(mcp) => mcp.catalog_fingerprint(),
+                Err(_) => "locked".to_string(),
+            })
+            .unwrap_or_else(|| "none".to_string());
+        format!(
+            "{model:?}\n{}\n{}\n{lsp_enabled}\n{mcp_fingerprint}\n{}\n{}\n{:?}\n{}",
+            self.state.current_agent,
+            self.state.plan_mode,
+            self.permission_version(),
+            self.services
+                .tool_registry
+                .tool_search_session()
+                .cache_identity(),
+            self.services.config.tool_deferral,
+            self.services.search_runtime.config().expose_raw_mcp_tools(),
+        )
+    }
+
+    pub(super) async fn rebuild_tool_definitions(
+        &mut self,
+        request: &mut ChatRequest,
+        model_profile: &crate::model_profile::types::ResolvedModelProfile,
+    ) {
+        let filtered = crate::agent::policy::filter_tool_definitions_for_profile(
+            self.build_tool_definitions().await,
+            model_profile,
+        );
+        request.tools = Some(filtered.clone());
+        self.services.base_request_tools = filtered;
+        self.services.tool_definition_refresh_token = Some(self.tool_definition_surface_token());
+    }
+
+    /// Re-run request preparation before the next provider request when
+    /// activation state, authority or the MCP inventory changed mid-turn.
+    pub(super) async fn refresh_tool_definitions_for_request(
+        &mut self,
+        request: &mut ChatRequest,
+        model_profile: &crate::model_profile::types::ResolvedModelProfile,
+    ) {
+        let token = self.tool_definition_surface_token();
+        if self.services.tool_definition_refresh_token.as_deref() == Some(token.as_str()) {
+            return;
+        }
+        self.rebuild_tool_definitions(request, model_profile).await;
+    }
+
     pub(super) async fn build_tool_definitions(&mut self) -> Vec<crate::provider::ToolDefinition> {
         let advisor_available = self.advisor_tool_available().await;
         let model = self
@@ -1103,23 +1290,10 @@ impl AgentLoop {
         } else {
             Vec::new()
         };
-        // Set defer_loading on MCP tools based on the catalog
-        let catalog = self.services.tool_registry.catalog();
-        let mcp_tools: Vec<_> = mcp_tools
-            .into_iter()
-            .map(|mut t| {
-                if catalog.is_deferred(&t.name) {
-                    t.defer_loading = Some(true);
-                }
-                t
-            })
-            .collect();
-
-        // Cache identity is based on the complete provider-visible MCP
-        // surface, not its cardinality. Sorting makes this stable across the
-        // HashMap-backed service and the digest contains no credentials or
-        // transport configuration.
+        // MCP definitions remain query-time metadata; they are not registered
+        // into the native callable catalog.
         let mcp_tool_revision = mcp_tool_surface_revision(&mcp_tools);
+        let catalog = self.services.tool_registry.catalog();
         let contextual_immediate = self.contextual_immediate_tools().await;
         let contextual_revision = contextual_immediate
             .iter()
@@ -1128,6 +1302,18 @@ impl AgentLoop {
             .join(",");
 
         let permission_version = self.permission_version();
+        let search_session = self.services.tool_registry.tool_search_session();
+        let provider_id = self.services.provider.id();
+        let caps = crate::provider::ProviderCapabilities::for_provider(provider_id);
+        let deferral_enabled = self
+            .services
+            .config
+            .tool_deferral
+            .as_ref()
+            .and_then(|td| td.defer_loading)
+            .unwrap_or(true);
+        let surface_cache_identity =
+            format!("{mcp_tool_revision}\n{}", search_session.cache_identity());
 
         if let Some((
             ref cache_model,
@@ -1145,7 +1331,7 @@ impl AgentLoop {
             if cache_model.as_ref().map(|s| s.as_str()) == model.map(|s| s.as_str())
                 && cache_plan == self.state.plan_mode
                 && cache_lsp == lsp_enabled
-                && cache_mcp_count == &mcp_tool_revision
+                && cache_mcp_count == &surface_cache_identity
                 && cache_perm_ver == permission_version
                 && cache_contextual_revision == &contextual_revision
                 && cache_expose_raw == expose_raw_search
@@ -1212,12 +1398,10 @@ impl AgentLoop {
             })
             .collect();
 
-        let all_definitions =
-            self.apply_tool_exposure_filter(&contextual_immediate, all_definitions);
-
-        // Include MCP tools in the definitions for deferral partitioning
         let mut all_definitions = all_definitions;
         all_definitions.extend(mcp_tools);
+        let all_definitions =
+            self.apply_tool_exposure_filter(&contextual_immediate, all_definitions);
 
         // Resolve the complete model-facing surface once.  Prompt assembly,
         // provider schemas, palette reduction, and diagnostics all consume
@@ -1388,120 +1572,120 @@ impl AgentLoop {
             );
         }
 
-        // Partition tools into immediate vs deferred based on provider capabilities
-        let provider_id = self.services.provider.id();
-        let caps = crate::provider::ProviderCapabilities::for_provider(provider_id);
-        let deferral_enabled = self
-            .services
-            .config
-            .tool_deferral
-            .as_ref()
-            .and_then(|td| td.defer_loading)
-            .unwrap_or(true);
-
-        let always_loaded: Vec<String> = self
+        let always_loaded = self
             .services
             .config
             .tool_deferral
             .as_ref()
             .and_then(|td| td.always_loaded.clone())
             .unwrap_or_default();
-
         let max_initial = self
             .services
             .config
             .tool_deferral
             .as_ref()
             .and_then(|td| td.max_initial_tools);
-
-        let (definitions, deferred) = if deferral_enabled && caps.supports_defer_loading {
-            let mut immediate = Vec::new();
-            let mut deferred_tools = Vec::new();
-
-            // Specialist roles receive their role-appropriate deferred tools
-            // immediately. This never
-            // widens authority: deny/plan/disable/backend/ceiling filtering
-            // already ran in the resolved surface above.
-            let agent_name = self.state.current_agent.clone();
-            for def in all_definitions {
-                let is_always_loaded = always_loaded.iter().any(|n| n == &def.name)
-                    || crate::tool::disclosure::immediate_for_agent(&def.name, &agent_name);
-                let canonical_name = surface
-                    .wire_to_canonical
-                    .get(&def.name)
-                    .map(String::as_str)
-                    .unwrap_or(&def.name);
-                let is_advisor_promoted = promoted_names.contains(canonical_name);
-                let should_defer =
-                    !is_always_loaded && !is_advisor_promoted && def.defer_loading == Some(true);
-
-                if should_defer {
-                    deferred_tools.push(def);
-                } else {
-                    immediate.push(def);
-                }
-            }
-
-            if !promoted_names.is_empty() {
-                immediate.sort_by_key(|definition| {
-                    let canonical_name = surface
-                        .wire_to_canonical
-                        .get(&definition.name)
-                        .map(String::as_str)
-                        .unwrap_or(&definition.name);
-                    (
-                        !promoted_names.contains(canonical_name),
-                        definition.name.clone(),
-                    )
-                });
-            }
-
-            // Apply max_initial_tools cap if configured
-            let immediate = if let Some(max) = max_initial {
-                if immediate.len() > max {
-                    // Move excess tools to deferred
-                    let (kept, excess) = immediate.split_at(max);
-                    let mut deferred_tools = deferred_tools;
-                    deferred_tools.extend(excess.iter().cloned());
-                    self.services.deferred_tool_definitions = deferred_tools;
-                    kept.to_vec()
-                } else {
-                    self.services.deferred_tool_definitions = deferred_tools;
-                    immediate
-                }
+        let agent_name = self.state.current_agent.clone();
+        let mandatory = immediate_mandates(&surface, &always_loaded, &promoted_names, &agent_name);
+        let mut immediate = Vec::new();
+        let mut deferred_tools = Vec::new();
+        for mut definition in all_definitions {
+            let canonical_name = canonical_for_definition(&surface, &definition.name);
+            let should_defer = deferral_enabled
+                && !mandatory.contains(canonical_name)
+                && definition.defer_loading == Some(true);
+            if should_defer {
+                deferred_tools.push(definition);
             } else {
+                definition.defer_loading = None;
+                immediate.push(definition);
+            }
+        }
+        if !promoted_names.is_empty() {
+            immediate.sort_by_key(|definition| {
+                let canonical_name = canonical_for_definition(&surface, &definition.name);
+                (
+                    !promoted_names.contains(canonical_name),
+                    definition.name.clone(),
+                )
+            });
+        }
+        if deferral_enabled {
+            immediate = apply_initial_tool_limit(
+                immediate,
+                &mut deferred_tools,
+                max_initial,
+                &mandatory,
+                &surface,
+            );
+        }
+
+        let deferred_names = deferred_tools
+            .iter()
+            .map(|definition| canonical_for_definition(&surface, &definition.name).to_string())
+            .collect();
+        search_session.replace_surface(discovery_metadata_for_surface(
+            &surface,
+            catalog,
+            &deferred_names,
+        ));
+
+        let mut definitions = if !deferral_enabled || caps.supports_defer_loading {
+            search_session.set_activation_capacity(None);
+            if caps.supports_defer_loading && deferral_enabled {
                 self.services.deferred_tool_definitions = deferred_tools;
                 immediate
-            };
-
-            (immediate, self.services.deferred_tool_definitions.clone())
+            } else {
+                self.services.deferred_tool_definitions.clear();
+                strip_unsupported_defer_flags(immediate)
+            }
         } else {
-            // Provider doesn't support defer_loading or deferral is disabled: all tools immediate.
-            // Providers like deepseek, qwen, cerebras, groq, etc. go through OpenAiCompatibleProvider
-            // with provider_ids not matching "openai" or "anthropic", so they get default capabilities
-            // (supports_defer_loading: false). All tools are sent in the single `tools` array.
+            let advisor_slot = usize::from(
+                advisor_available
+                    && !immediate
+                        .iter()
+                        .any(|definition| definition.name == crate::advisor::ADVISOR_TOOL_NAME),
+            );
+            let reserved = immediate.len().saturating_add(advisor_slot);
+            if caps
+                .max_tools_per_request
+                .is_some_and(|maximum| reserved > maximum)
+            {
+                tracing::error!(
+                    immediate_count = immediate.len(),
+                    advisor_slot,
+                    maximum = ?caps.max_tools_per_request,
+                    "required immediate tool surface exceeds provider limit"
+                );
+                return Vec::new();
+            }
+            search_session.set_activation_capacity(
+                caps.max_tools_per_request
+                    .map(|maximum| maximum.saturating_sub(reserved)),
+            );
+            let active = search_session.snapshot().active;
+            let selected = append_active_definitions(&surface, immediate, &deferred_tools, &active);
             self.services.deferred_tool_definitions.clear();
-            // Palette projection marks omitted tools with a provider
-            // extension. If this endpoint cannot honor deferral (or it is
-            // disabled), all authorized tools are sent directly and the
-            // unsupported marker must not survive into the final request.
-            (strip_unsupported_defer_flags(all_definitions), Vec::new())
+            strip_unsupported_defer_flags(selected)
         };
+        let deferred = self.services.deferred_tool_definitions.clone();
 
-        // Update tool_search with available tool names so search results
-        // only include tools the LLM can actually call
-        let mut available_names: Vec<String> = definitions.iter().map(|t| t.name.clone()).collect();
-        // Also include deferred tool names so they can be found via search
-        available_names.extend(deferred.iter().map(|t| t.name.clone()));
+        let available_names = surface
+            .tools
+            .iter()
+            .map(|tool| tool.wire_name.clone())
+            .collect();
         self.services
             .tool_registry
             .set_search_tool_available_tools(available_names);
 
+        let surface_cache_identity =
+            format!("{mcp_tool_revision}\n{}", search_session.cache_identity());
         self.services.tool_def_cache = Some((
             model.map(|s| s.to_string()),
             self.state.plan_mode,
             lsp_enabled,
-            mcp_tool_revision,
+            surface_cache_identity,
             permission_version,
             contextual_revision,
             expose_raw_search,
@@ -1510,9 +1694,20 @@ impl AgentLoop {
             deferred,
         ));
 
-        let mut result = definitions;
+        let mut result = std::mem::take(&mut definitions);
         result.extend(self.services.deferred_tool_definitions.iter().cloned());
         append_advisor_definition(&mut result, advisor_available);
+        if caps
+            .max_tools_per_request
+            .is_some_and(|maximum| result.len() > maximum)
+        {
+            tracing::error!(
+                definition_count = result.len(),
+                maximum = ?caps.max_tools_per_request,
+                "resolved tool surface exceeds provider limit"
+            );
+            return Vec::new();
+        }
 
         if let Some(ref plugin_svc) = self.plugin_service {
             let input = serde_json::json!({
@@ -1564,10 +1759,40 @@ impl AgentLoop {
     }
 }
 
+fn append_active_definitions(
+    surface: &crate::agent::tool_surface::ResolvedToolSurface,
+    mut immediate: Vec<crate::provider::ToolDefinition>,
+    deferred: &[crate::provider::ToolDefinition],
+    active: &[String],
+) -> Vec<crate::provider::ToolDefinition> {
+    for canonical_name in active {
+        if immediate
+            .iter()
+            .any(|definition| canonical_for_definition(surface, &definition.name) == canonical_name)
+        {
+            continue;
+        }
+        let Some(wire_name) = surface.canonical_to_wire.get(canonical_name) else {
+            continue;
+        };
+        if let Some(mut definition) = deferred
+            .iter()
+            .find(|definition| &definition.name == wire_name)
+            .cloned()
+        {
+            definition.defer_loading = None;
+            immediate.push(definition);
+        }
+    }
+    immediate
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::schema::{Config, ResearchAutoTriggerConfig, ResearchConfig};
+    use crate::config::schema::{
+        Config, ResearchAutoTriggerConfig, ResearchConfig, ToolDeferralConfig,
+    };
     use std::sync::Arc;
 
     fn config_with_trigger(enabled: bool, min_confidence: f32) -> Config {
@@ -1800,6 +2025,107 @@ mod tests {
             .into_iter()
             .filter(|definition| definition.defer_loading == Some(true))
             .collect()
+    }
+
+    #[test]
+    fn active_deferred_definitions_append_in_canonical_order_using_surface_aliases() {
+        let aliases = std::collections::BTreeMap::from([
+            ("mcp__wire_b".to_string(), "mcp__docs__b".to_string()),
+            ("mcp__wire_a".to_string(), "mcp__docs__a".to_string()),
+        ]);
+        let surface = crate::agent::tool_surface::ResolvedToolSurface::resolve_with_aliases(
+            vec![
+                tool_definition("read", "read files", false),
+                tool_definition("mcp__wire_b", "search b", true),
+                tool_definition("mcp__wire_a", "search a", true),
+            ],
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
+            false,
+            true,
+            None,
+            &aliases,
+        )
+        .expect("valid aliases");
+        let deferred = deferred_from_surface(&surface);
+        let selected = append_active_definitions(
+            &surface,
+            vec![tool_definition("read", "read files", false)],
+            &deferred,
+            &["mcp__docs__b".into(), "mcp__docs__a".into()],
+        );
+        assert_eq!(
+            selected
+                .iter()
+                .map(|definition| definition.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["read", "mcp__wire_b", "mcp__wire_a"]
+        );
+        assert!(selected
+            .iter()
+            .all(|definition| definition.defer_loading.is_none()));
+    }
+
+    #[test]
+    fn initial_limit_keeps_required_and_moves_other_tools_to_discovery() {
+        let surface = crate::agent::tool_surface::ResolvedToolSurface::resolve(
+            vec![
+                tool_definition("read", "read files", false),
+                tool_definition("tool_search", "find tools", false),
+                tool_definition("extra", "extra capability", false),
+            ],
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
+            false,
+            true,
+            None,
+        )
+        .expect("valid surface");
+        let mandatory =
+            immediate_mandates(&surface, &[], &std::collections::BTreeSet::new(), "coder");
+        let mut deferred = Vec::new();
+        let immediate = apply_initial_tool_limit(
+            surface.definitions(),
+            &mut deferred,
+            Some(0),
+            &mandatory,
+            &surface,
+        );
+        assert_eq!(
+            immediate
+                .iter()
+                .map(|definition| definition.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["read", "tool_search"]
+        );
+        assert_eq!(deferred.len(), 1);
+        assert_eq!(deferred[0].name, "extra");
+    }
+
+    #[test]
+    fn discovery_metadata_bounds_mcp_description_and_uses_resolved_deferral() {
+        let long_description = "d".repeat(2_000);
+        let surface = crate::agent::tool_surface::ResolvedToolSurface::resolve(
+            [crate::provider::ToolDefinition {
+                name: "mcp__docs__search".into(),
+                description: long_description,
+                parameters: serde_json::json!({"type": "object"}),
+                defer_loading: Some(true),
+            }],
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
+            false,
+            true,
+            None,
+        )
+        .expect("valid MCP surface");
+        let catalog = crate::tool::catalog::ToolCatalog::new();
+        let deferred = std::collections::BTreeSet::from(["mcp__docs__search".to_string()]);
+        let metadata = discovery_metadata_for_surface(&surface, &catalog, &deferred);
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0].description.chars().count(), 1_024);
+        assert!(metadata[0].defer_load);
+        assert_eq!(metadata[0].disclosure, "deferred");
     }
 
     fn promote_config<'a>(
@@ -2579,5 +2905,601 @@ mod tests {
             ReasoningControl::Unspecified,
             "a concrete selection is not an explicit disable"
         );
+    }
+
+    struct LoopTestProvider(&'static str);
+
+    #[async_trait::async_trait]
+    impl crate::provider::Provider for LoopTestProvider {
+        fn id(&self) -> &str {
+            self.0
+        }
+
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn clone_box(&self) -> Box<dyn crate::provider::Provider> {
+            Box::new(Self(self.0))
+        }
+
+        async fn stream(
+            &self,
+            _request: &crate::provider::ChatRequest,
+        ) -> Result<crate::provider::EventStream, crate::provider::ProviderError> {
+            Ok(Box::pin(futures_util::stream::empty()))
+        }
+
+        async fn models(
+            &self,
+        ) -> Result<Vec<crate::provider::ModelInfo>, crate::provider::ProviderError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn deferral_config(defer_loading: bool, max_initial_tools: Option<usize>) -> Config {
+        Config {
+            tool_deferral: Some(ToolDeferralConfig {
+                defer_loading: Some(defer_loading),
+                always_loaded: None,
+                search_mode: None,
+                max_initial_tools,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn mock_mcp_with_docs_search() -> Arc<tokio::sync::RwLock<crate::mcp::McpService>> {
+        let mut service = crate::mcp::McpService::new();
+        service.register_mock_server(
+            "docs",
+            vec![crate::mcp::McpTool {
+                name: "search".to_string(),
+                description: "Search documentation pages".to_string(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"]
+                }),
+                server: "docs".to_string(),
+                ..Default::default()
+            }],
+            Box::new(
+                |_tool: &str, _args: serde_json::Value| -> Result<String, crate::error::McpError> {
+                    Ok("ok".to_string())
+                },
+            ),
+        );
+        Arc::new(tokio::sync::RwLock::new(service))
+    }
+
+    fn test_loop(
+        provider_id: &'static str,
+        config: Config,
+        mcp: Option<Arc<tokio::sync::RwLock<crate::mcp::McpService>>>,
+    ) -> AgentLoop {
+        let workspace_root = std::env::current_dir().expect("test workspace root");
+        let registry = crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
+            workspace_root: Some(workspace_root.clone()),
+            working_directory: Some(workspace_root.clone()),
+            ..Default::default()
+        });
+        let permission_checker = crate::permission::PermissionChecker::new(Some(&config), None);
+        AgentLoop::new(
+            Vec::new(),
+            Box::new(LoopTestProvider(provider_id)),
+            permission_checker,
+            registry,
+            config,
+            mcp,
+            None,
+            Arc::new(crate::context::InMemoryArtifactStore::new()),
+            workspace_root,
+            "progressive-disclosure-test".to_string(),
+            None,
+            None,
+        )
+    }
+
+    fn test_profile() -> crate::model_profile::types::ResolvedModelProfile {
+        crate::model_profile::resolve::infer_builtin_profile("openai/gpt-5")
+    }
+
+    fn configure_curated(agent_loop: &mut AgentLoop, config: &Config) {
+        let profile = test_profile();
+        let mut policy = crate::agent::policy::ExecutionPolicy::from_profile(&profile, config);
+        policy.initial_tool_mode = crate::agent::policy::ToolExposureMode::Curated;
+        policy.disabled_tools = None;
+        agent_loop.set_execution_policy(policy);
+    }
+
+    fn empty_request() -> ChatRequest {
+        ChatRequest {
+            messages: Vec::new(),
+            model: "openai/gpt-5".to_string(),
+            tools: None,
+            system: None,
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
+            response_format: None,
+            thinking_budget: None,
+            reasoning_effort: None,
+            context: Default::default(),
+        }
+    }
+
+    async fn tool_search_output(
+        agent_loop: &AgentLoop,
+        input: serde_json::Value,
+    ) -> serde_json::Value {
+        let search = agent_loop
+            .services
+            .tool_registry
+            .get("tool_search")
+            .expect("tool_search registered");
+        let output = search.execute(input).await.expect("tool_search execution");
+        serde_json::from_str(&output).expect("tool_search json")
+    }
+
+    fn cache_identity(agent_loop: &AgentLoop) -> String {
+        agent_loop
+            .services
+            .tool_def_cache
+            .as_ref()
+            .expect("tool definition cache populated")
+            .3
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn non_native_provider_applies_exact_lookup_on_the_next_request() {
+        let config = deferral_config(true, None);
+        let mut agent_loop = test_loop("openai", config.clone(), Some(mock_mcp_with_docs_search()));
+        configure_curated(&mut agent_loop, &config);
+        let profile = test_profile();
+        let mut request = empty_request();
+
+        agent_loop
+            .rebuild_tool_definitions(&mut request, &profile)
+            .await;
+        let initial = request.tools.clone().expect("initial tools");
+        assert!(initial.iter().any(|definition| definition.name == "read"));
+        assert!(initial
+            .iter()
+            .any(|definition| definition.name == "tool_search"));
+        assert!(!initial
+            .iter()
+            .any(|definition| definition.name == "mcp__docs__search"));
+        assert!(initial
+            .iter()
+            .all(|definition| definition.defer_loading.is_none()));
+
+        let deferred_native: Vec<String> = agent_loop
+            .services
+            .tool_registry
+            .catalog()
+            .deferred_tools()
+            .into_iter()
+            .map(|metadata| metadata.name)
+            .filter(|name| name != "tool_search" && name != "read")
+            .collect();
+        assert!(
+            !deferred_native.is_empty(),
+            "default registry should carry deferred native tools"
+        );
+        for name in &deferred_native {
+            assert!(
+                !initial.iter().any(|definition| &definition.name == name),
+                "{name} must remain omitted on a non-native provider until activated"
+            );
+        }
+
+        let broad =
+            tool_search_output(&agent_loop, serde_json::json!({"query": "documentation"})).await;
+        assert!(broad["tools"]
+            .as_array()
+            .expect("broad tools")
+            .iter()
+            .any(|tool| tool["name"] == "mcp__docs__search"));
+        assert!(agent_loop
+            .services
+            .tool_registry
+            .tool_search_session()
+            .snapshot()
+            .pending
+            .is_empty());
+        agent_loop
+            .refresh_tool_definitions_for_request(&mut request, &profile)
+            .await;
+        let after_broad = request.tools.clone().expect("tools after broad search");
+        assert!(!after_broad
+            .iter()
+            .any(|definition| definition.name == "mcp__docs__search"));
+
+        let exact = tool_search_output(
+            &agent_loop,
+            serde_json::json!({"name": "mcp__docs__search", "detail": "schema"}),
+        )
+        .await;
+        assert_eq!(exact["activation"], "queued_for_next_request");
+        assert_eq!(
+            exact["tools"][0]["parameters"]["properties"]["query"]["type"],
+            "string"
+        );
+        let native_deferred = agent_loop
+            .services
+            .tool_registry
+            .tool_search_session()
+            .metadata()
+            .expect("discovery view")
+            .into_iter()
+            .find(|metadata| metadata.defer_load && !metadata.name.starts_with("mcp__"))
+            .map(|metadata| metadata.name)
+            .expect("a native deferred tool in the discovery view");
+        let native_exact = tool_search_output(
+            &agent_loop,
+            serde_json::json!({"name": native_deferred, "detail": "schema"}),
+        )
+        .await;
+        assert_eq!(native_exact["activation"], "queued_for_next_request");
+
+        agent_loop
+            .refresh_tool_definitions_for_request(&mut request, &profile)
+            .await;
+        let after_exact = request.tools.clone().expect("tools after activation");
+        let mcp_definition = after_exact
+            .iter()
+            .find(|definition| definition.name == "mcp__docs__search")
+            .expect("activated MCP definition present");
+        assert_eq!(mcp_definition.defer_loading, None);
+        assert!(after_exact
+            .iter()
+            .any(|definition| definition.name == native_deferred
+                && definition.defer_loading.is_none()));
+        assert!(after_exact
+            .iter()
+            .all(|definition| definition.defer_loading.is_none()));
+        assert_eq!(
+            after_exact
+                .iter()
+                .filter(|definition| definition.name == "mcp__docs__search")
+                .count(),
+            1
+        );
+        let active = agent_loop
+            .services
+            .tool_registry
+            .tool_search_session()
+            .snapshot()
+            .active;
+        assert!(active.contains(&"mcp__docs__search".to_string()));
+        assert!(active.contains(&native_deferred));
+
+        agent_loop
+            .refresh_tool_definitions_for_request(&mut request, &profile)
+            .await;
+        let repeated = request.tools.clone().expect("repeated tools");
+        assert_eq!(
+            repeated
+                .iter()
+                .filter(|definition| definition.name == "mcp__docs__search")
+                .count(),
+            1
+        );
+        let other = test_loop(
+            "openai",
+            deferral_config(true, None),
+            Some(mock_mcp_with_docs_search()),
+        );
+        assert!(other
+            .services
+            .tool_registry
+            .tool_search_session()
+            .snapshot()
+            .active
+            .is_empty());
+        assert!(other
+            .services
+            .tool_registry
+            .tool_search_session()
+            .snapshot()
+            .pending
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn activated_mcp_tool_executes_through_existing_permission_boundary() {
+        let mut config = deferral_config(true, None);
+        config.permission = Some(crate::config::schema::PermissionConfig {
+            tools: Some(std::collections::HashMap::from([(
+                "mcp__docs__search".to_string(),
+                "allow".to_string(),
+            )])),
+            ..Default::default()
+        });
+        let mut agent_loop = test_loop("openai", config.clone(), Some(mock_mcp_with_docs_search()));
+        configure_curated(&mut agent_loop, &config);
+        let profile = test_profile();
+        let mut request = empty_request();
+        agent_loop
+            .rebuild_tool_definitions(&mut request, &profile)
+            .await;
+
+        let exact = tool_search_output(
+            &agent_loop,
+            serde_json::json!({"name": "mcp__docs__search", "detail": "schema"}),
+        )
+        .await;
+        assert_eq!(exact["activation"], "queued_for_next_request");
+        agent_loop
+            .refresh_tool_definitions_for_request(&mut request, &profile)
+            .await;
+        assert!(request
+            .tools
+            .as_ref()
+            .expect("tools")
+            .iter()
+            .any(|definition| definition.name == "mcp__docs__search"));
+
+        let results = crate::agent::tool_batch::ToolBatchExecutor::new(&mut agent_loop, None)
+            .execute(&[crate::provider::ToolCall {
+                id: std::sync::Arc::new("call-1".to_string()),
+                name: std::sync::Arc::new("mcp__docs__search".to_string()),
+                arguments: serde_json::json!({"query": "page"}),
+            }])
+            .await
+            .expect("tool batch execution");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].0, "call-1");
+        assert_eq!(
+            results[0].1.status,
+            crate::agent::progress_recovery::ToolExecutionStatus::Success
+        );
+        assert_eq!(results[0].1.model_text, "ok");
+    }
+
+    #[tokio::test]
+    async fn native_provider_preserves_deferral_flags_and_rollback_restores_immediate_surface() {
+        let config = deferral_config(true, None);
+        let mut native = test_loop(
+            "anthropic",
+            config.clone(),
+            Some(mock_mcp_with_docs_search()),
+        );
+        configure_curated(&mut native, &config);
+        let definitions = native.test_build_tool_definitions().await;
+        let mcp_definition = definitions
+            .iter()
+            .find(|definition| definition.name == "mcp__docs__search")
+            .expect("native provider keeps deferred MCP definitions on the wire");
+        assert_eq!(mcp_definition.defer_loading, Some(true));
+        assert_eq!(
+            definitions
+                .iter()
+                .find(|definition| definition.name == "read")
+                .expect("read present")
+                .defer_loading,
+            None
+        );
+
+        native.services.config.tool_deferral = Some(ToolDeferralConfig {
+            defer_loading: Some(false),
+            always_loaded: None,
+            search_mode: None,
+            max_initial_tools: None,
+        });
+        let rollback = native.test_build_tool_definitions().await;
+        let mcp_rollback = rollback
+            .iter()
+            .find(|definition| definition.name == "mcp__docs__search")
+            .expect("rollback sends all authorized tools");
+        assert_eq!(mcp_rollback.defer_loading, None);
+        assert!(rollback
+            .iter()
+            .all(|definition| definition.defer_loading.is_none()));
+
+        let non_native_config = deferral_config(false, None);
+        let mut non_native = test_loop(
+            "openai",
+            non_native_config.clone(),
+            Some(mock_mcp_with_docs_search()),
+        );
+        configure_curated(&mut non_native, &non_native_config);
+        let non_native_rollback = non_native.test_build_tool_definitions().await;
+        assert!(non_native_rollback
+            .iter()
+            .any(|definition| definition.name == "mcp__docs__search"));
+        assert!(non_native_rollback
+            .iter()
+            .all(|definition| definition.defer_loading.is_none()));
+    }
+
+    #[tokio::test]
+    async fn plan_mode_revokes_activation_and_requires_a_fresh_lookup() {
+        let config = deferral_config(true, None);
+        let mut agent_loop = test_loop("openai", config.clone(), Some(mock_mcp_with_docs_search()));
+        configure_curated(&mut agent_loop, &config);
+        let profile = test_profile();
+        let mut request = empty_request();
+
+        agent_loop
+            .rebuild_tool_definitions(&mut request, &profile)
+            .await;
+        let initial_cache = cache_identity(&agent_loop);
+        let exact = tool_search_output(
+            &agent_loop,
+            serde_json::json!({"name": "mcp__docs__search", "detail": "schema"}),
+        )
+        .await;
+        assert_eq!(exact["activation"], "queued_for_next_request");
+        agent_loop
+            .refresh_tool_definitions_for_request(&mut request, &profile)
+            .await;
+        assert!(request
+            .tools
+            .as_ref()
+            .expect("tools")
+            .iter()
+            .any(|definition| definition.name == "mcp__docs__search"));
+        let active_cache = cache_identity(&agent_loop);
+        assert_ne!(initial_cache, active_cache);
+        assert_eq!(
+            agent_loop
+                .services
+                .tool_registry
+                .tool_search_session()
+                .snapshot()
+                .active,
+            vec!["mcp__docs__search"]
+        );
+
+        agent_loop.state.plan_mode = true;
+        agent_loop
+            .refresh_tool_definitions_for_request(&mut request, &profile)
+            .await;
+        assert!(!request
+            .tools
+            .as_ref()
+            .expect("tools")
+            .iter()
+            .any(|definition| definition.name == "mcp__docs__search"));
+        assert!(agent_loop
+            .services
+            .tool_registry
+            .tool_search_session()
+            .snapshot()
+            .active
+            .is_empty());
+        let revoked_cache = cache_identity(&agent_loop);
+        assert_ne!(active_cache, revoked_cache);
+
+        agent_loop.state.plan_mode = false;
+        agent_loop
+            .refresh_tool_definitions_for_request(&mut request, &profile)
+            .await;
+        assert!(!request
+            .tools
+            .as_ref()
+            .expect("tools")
+            .iter()
+            .any(|definition| definition.name == "mcp__docs__search"));
+        assert!(agent_loop
+            .services
+            .tool_registry
+            .tool_search_session()
+            .snapshot()
+            .active
+            .is_empty());
+
+        let fresh = tool_search_output(
+            &agent_loop,
+            serde_json::json!({"name": "mcp__docs__search", "detail": "schema"}),
+        )
+        .await;
+        assert_eq!(fresh["activation"], "queued_for_next_request");
+        agent_loop
+            .refresh_tool_definitions_for_request(&mut request, &profile)
+            .await;
+        assert!(request
+            .tools
+            .as_ref()
+            .expect("tools")
+            .iter()
+            .any(|definition| definition.name == "mcp__docs__search"));
+    }
+
+    #[tokio::test]
+    async fn max_initial_tools_keeps_required_tools_and_appends_activations() {
+        let config = deferral_config(true, Some(2));
+        let mut agent_loop = test_loop("openai", config.clone(), Some(mock_mcp_with_docs_search()));
+        configure_curated(&mut agent_loop, &config);
+        let profile = test_profile();
+        let mut request = empty_request();
+
+        agent_loop
+            .rebuild_tool_definitions(&mut request, &profile)
+            .await;
+        let initial = request.tools.clone().expect("initial tools");
+        let initial_names: Vec<&str> = initial
+            .iter()
+            .map(|definition| definition.name.as_str())
+            .collect();
+        assert_eq!(initial_names, vec!["read", "tool_search"]);
+
+        let exact = tool_search_output(
+            &agent_loop,
+            serde_json::json!({"name": "mcp__docs__search", "detail": "schema"}),
+        )
+        .await;
+        assert_eq!(exact["activation"], "queued_for_next_request");
+        agent_loop
+            .refresh_tool_definitions_for_request(&mut request, &profile)
+            .await;
+        let activated = request.tools.clone().expect("activated tools");
+        let names: Vec<&str> = activated
+            .iter()
+            .map(|definition| definition.name.as_str())
+            .collect();
+        assert!(names.contains(&"read"));
+        assert!(names.contains(&"tool_search"));
+        assert!(names.contains(&"mcp__docs__search"));
+        assert_eq!(names.len(), 3);
+    }
+
+    #[test]
+    fn mcp_definitions_obey_palette_projection_and_disabled_filter() {
+        let config = deferral_config(true, None);
+        let mut agent_loop = test_loop("openai", config.clone(), Some(mock_mcp_with_docs_search()));
+        let profile = test_profile();
+        let mut policy = crate::agent::policy::ExecutionPolicy::from_profile(&profile, &config);
+        policy.initial_tool_mode = crate::agent::policy::ToolExposureMode::Curated;
+        policy.disabled_tools = None;
+        agent_loop.set_execution_policy(policy);
+        let mcp_definition = crate::provider::ToolDefinition {
+            name: "mcp__docs__search".to_string(),
+            description: "Search documentation pages".to_string(),
+            parameters: serde_json::json!({"type": "object"}),
+            defer_loading: None,
+        };
+        let projected = agent_loop.apply_tool_exposure_filter(
+            &std::collections::BTreeSet::new(),
+            vec![mcp_definition.clone()],
+        );
+        assert_eq!(projected[0].defer_loading, Some(true));
+
+        let mut disabled_policy =
+            crate::agent::policy::ExecutionPolicy::from_profile(&profile, &config);
+        disabled_policy.initial_tool_mode = crate::agent::policy::ToolExposureMode::Curated;
+        disabled_policy.disabled_tools = Some(vec!["mcp__docs__search".to_string()]);
+        agent_loop.set_execution_policy(disabled_policy);
+        let filtered = agent_loop
+            .apply_tool_exposure_filter(&std::collections::BTreeSet::new(), vec![mcp_definition]);
+        assert!(filtered.is_empty());
+    }
+
+    #[test]
+    fn immediate_mandates_include_required_always_loaded_role_and_promoted_tools() {
+        let surface = crate::agent::tool_surface::ResolvedToolSurface::resolve(
+            vec![
+                tool_definition("read", "read files", false),
+                tool_definition("security", "security analysis", true),
+                tool_definition("research", "research task", true),
+                tool_definition("review", "review changes", true),
+            ],
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
+            false,
+            true,
+            None,
+        )
+        .expect("resolved surface");
+        let always_loaded = vec!["security".to_string()];
+        let promoted = std::collections::BTreeSet::from(["review".to_string()]);
+        let mandates = immediate_mandates(&surface, &always_loaded, &promoted, "research");
+        assert!(mandates.contains("read"));
+        assert!(mandates.contains("security"));
+        assert!(mandates.contains("research"));
+        assert!(mandates.contains("review"));
     }
 }

@@ -571,7 +571,11 @@ impl AgentLoop {
         let output_tokens = processor.output_tokens();
 
         // Do not record a fake provider call if usage is completely absent.
-        if input_tokens == 0 && output_tokens == 0 && processor.cached_tokens().is_none() {
+        if input_tokens == 0
+            && output_tokens == 0
+            && processor.cached_tokens().is_none()
+            && processor.cache_write_tokens().is_none()
+        {
             return None;
         }
 
@@ -579,6 +583,7 @@ impl AgentLoop {
             input_tokens,
             output_tokens,
             processor.cached_tokens(),
+            processor.cache_write_tokens(),
         );
 
         let cache_key = self
@@ -2609,10 +2614,19 @@ Current session context: [old frame here that would have been clobbered]";
         }
         let input = processor.input_tokens();
         let output = processor.output_tokens();
-        if input == 0 && output == 0 && processor.cached_tokens().is_none() {
+        if input == 0
+            && output == 0
+            && processor.cached_tokens().is_none()
+            && processor.cache_write_tokens().is_none()
+        {
             return None;
         }
-        let usage = crate::context::normalize_from_finish(input, output, processor.cached_tokens());
+        let usage = crate::context::normalize_from_finish(
+            input,
+            output,
+            processor.cached_tokens(),
+            processor.cache_write_tokens(),
+        );
         stats.record_usage(
             model,
             usage.input_tokens,

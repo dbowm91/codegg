@@ -118,6 +118,28 @@ instructions into the candidate. See `architecture/agent.md`.
    non-durable turn cancellation reaches remote proxy invocations. See
    `architecture/remote-workspace.md`.
 
+## Prompt-cache request layout
+
+`PromptCompiler::compile` returns a `CompiledPrompt`; its
+`prompt_cache_layout` splits only contiguous stable-prefix blocks.
+`DefaultTurnRuntime::run_turn` uses adapter mode and model-profile placement,
+keeping legacy assembly when either disallows splitting. A permitted suffix is
+placed once; this does not activate context packing or change prompt precedence.
+
+## Progressive tool disclosure
+
+`AgentLoop::build_tool_definitions` merges policy-filtered MCP definitions with
+native definitions before `apply_tool_exposure_filter`, then resolves one
+`ResolvedToolSurface` per provider request. `tool_definition_surface_token`
+and `refresh_tool_definitions_for_request` rebuild the request tool list only
+when activation state, permission version, plan mode, MCP inventory,
+model/agent, LSP flag, or deferral settings change. On providers without native
+`defer_loading`, only immediate plus session-activated tools are sent;
+`ToolSearchSession` (`src/tool/tool_search.rs`) records activation only on an
+exact `name` + `detail=schema` lookup and prunes revoked names on the next
+`replace_surface`. Never add durable activation or bypass
+`ResolvedToolSurface`.
+
 ## Orientation Facts
 
 - **A turn is one `AgentLoop` instance.** `DefaultTurnRuntime::run_turn`
@@ -178,4 +200,4 @@ no target, selects zero tests, and still exits 0. The correct form is
 
 ## Source verification
 
-Checked 2026-12-20 for R005 remote execution propagation against `src/core/remote_execution.rs::RemoteExecutionBinding`, `src/core/daemon_turns.rs` remote binding admission, `src/core/session_runtime.rs::SessionRuntime`, `src/agent/worker.rs::SubAgentRequest.remote_execution` and remote registry/refusal paths, and unconditional `set_cancel_receiver`; earlier 2026-12-18 check covered `TurnPhase` six variants, `DEFAULT_PROVIDER_RETRY_ATTEMPTS`/`MAX_PROVIDER_RETRY_ATTEMPTS` and `retry_attempts` bounds, `src/agent/provider_turn.rs::{stream_with_retry_inner,backoff_cap}`, and the `agent_loop`/`tool_programs` test members — re-verify symbols before relying on a line number.
+Verified 2026-12-24 against `src/agent/prompt.rs::CompiledPrompt::prompt_cache_layout`, `src/agent/turn_runtime.rs::assemble_prompt_cache_request`, `src/agent/request_preparation.rs::{build_tool_definitions,refresh_tool_definitions_for_request,tool_definition_surface_token}`, `src/agent/loop.rs::AgentLoop::run_inner`, and `src/tool/tool_search.rs::{ToolSearchSession,ToolSearchTool,activate_exact}`.

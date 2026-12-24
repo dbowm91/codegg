@@ -118,6 +118,27 @@ impl Provider for Box<dyn Provider> {
     }
 }
 
+/// Prompt-cache support declared by a concrete provider adapter.
+///
+/// This is intentionally not inferred from model names. Routes without
+/// wire-qualified evidence keep the default `None` mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PromptCacheMode {
+    #[default]
+    None,
+    AutomaticPrefix,
+    ExplicitBreakpoints,
+}
+
+/// Bounded, per-request cache hints consumed only by canonical wire mapping.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderPromptCacheHints {
+    pub mode: PromptCacheMode,
+    pub max_breakpoints: usize,
+    /// Whether the request's system content ends at a stable-prefix boundary.
+    pub system_breakpoint: bool,
+}
+
 /// Provider capabilities for tool deferral, request limits, and
 /// hosted programmatic tool calling.
 ///
@@ -154,6 +175,10 @@ pub struct ProviderCapabilities {
     pub max_result_size: Option<usize>,
     /// Maximum number of tool calls per hosted program execution.
     pub max_tool_calls_per_program: Option<usize>,
+    /// Adapter-owned prompt-cache behavior; no route is opted in by default.
+    pub prompt_cache_mode: PromptCacheMode,
+    /// Maximum explicit cache breakpoints for routes that declare them.
+    pub max_prompt_cache_breakpoints: Option<usize>,
     /// Whether this provider's request adapter *removes* `reasoning_effort`
     /// from the outgoing body.
     ///
@@ -249,6 +274,8 @@ impl ProviderCapabilities {
                 supports_output_schema: true,
                 max_result_size: Some(1024 * 1024), // 1 MB
                 max_tool_calls_per_program: Some(50),
+                prompt_cache_mode: PromptCacheMode::None,
+                max_prompt_cache_breakpoints: None,
                 // Passes `reasoning_effort` through to the wire.
                 strips_reasoning_effort: false,
             },
@@ -341,6 +368,8 @@ pub struct ProviderWirePolicy {
     pub enable_thinking: Option<bool>,
     pub tool_choice: Option<String>,
     pub max_parallel_tools: Option<usize>,
+    /// Internal, bounded hints for canonical prompt-cache fields.
+    pub prompt_cache: ProviderPromptCacheHints,
 }
 
 #[derive(Debug, Clone)]
@@ -552,6 +581,8 @@ pub struct TokenUsage {
     pub total_tokens: usize,
     pub reasoning_tokens: usize,
     pub cached_tokens: Option<usize>,
+    /// Provider-reported prompt-cache writes, when the wire semantics are clear.
+    pub cache_write_tokens: Option<usize>,
     pub provider_allowance_micros: Option<u64>,
 }
 
@@ -2035,6 +2066,30 @@ mod tests {
     use super::*;
 
     use std::io::{Read, Write};
+
+    #[test]
+    fn prompt_cache_capabilities_remain_none_without_route_evidence() {
+        for provider_id in ["anthropic", "openai", "unknown", "vendor-cache-model"] {
+            let capabilities = ProviderCapabilities::for_provider(provider_id);
+            assert_eq!(capabilities.prompt_cache_mode, PromptCacheMode::None);
+            assert_eq!(capabilities.max_prompt_cache_breakpoints, None);
+        }
+    }
+
+    #[test]
+    fn explicit_prompt_cache_capability_keeps_its_declared_bound() {
+        let capabilities = ProviderCapabilities {
+            prompt_cache_mode: PromptCacheMode::ExplicitBreakpoints,
+            max_prompt_cache_breakpoints: Some(2),
+            ..ProviderCapabilities::default()
+        };
+        assert_eq!(
+            capabilities.prompt_cache_mode,
+            PromptCacheMode::ExplicitBreakpoints
+        );
+        assert_eq!(capabilities.max_prompt_cache_breakpoints, Some(2));
+    }
+
     use std::net::{TcpListener, TcpStream};
     use std::thread;
 

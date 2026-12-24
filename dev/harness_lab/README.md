@@ -339,6 +339,56 @@ A missing measurement is never read as zero: an unmeasured criterion yields
 decision semantics change, so an older contract is refused rather than
 reinterpreted.
 
+## EFF002 offline paired efficiency pre-registration
+
+The EFF002 extension is a separate, content-free path; it does not change the
+existing `compare` command or the default score contract. Validate a versioned
+pre-registration and compare its declared arms against immutable ledger rows
+without provider calls:
+
+```bash
+python3 -m dev.harness_lab efficiency-validate \
+  --manifest dev/harness_lab/fixtures/efficiency_synthetic_manifest.json
+python3 -m dev.harness_lab efficiency-compare \
+  --manifest /path/to/pre-registration.json \
+  --ledger /path/to/immutable-ledger \
+  --output /path/to/comparison-receipt.json
+python3 -m unittest dev.harness_lab.tests.test_efficiency -v
+```
+
+A manifest binds both arm revisions/source/binary digests, suite and verifier
+bytes by SHA-256, unique group/case/repeat pairs, route/model and request-settings
+digest, a version-2 score contract, and allowlisted token formulas. The validator
+reads only the referenced repo-root-relative suite and verifier files, parses
+their v1 case metadata, and requires normalized group/task/case/terminal/repeat
+records to match the inline manifest exactly. Ledger rows must carry matching
+source, route, model, settings, and verifier attestations. Unknown fields and
+mismatched identities are refused. The included
+`efficiency_synthetic_manifest.json` is explicitly `synthetic_fixture` and
+`campaign_eligible: false`; it proves mechanics only and is not a real baseline
+or live quality evidence.
+
+Correctness and `control.no_regression` are required gates; at least one
+predeclared token metric may carry acceptance. `efficiency.duration_ms` is
+reported but is non-accepting and non-blocking, so faster duration alone cannot
+accept a candidate and slower duration does not erase a qualifying token gain.
+A token metric is measured only when all of its required fields are present on
+every expected pair. Reported zero remains zero; missing counts remain null
+with availability reasons and required missing evidence yields
+`insufficient_evidence`. `cache_write_tokens` is not persisted by the current
+ledger and can only be declared as an optional metric.
+
+A live manifest must name fresh explicit authorization and a budget-policy
+digest. Validation of that manifest is not authorization or budget admission;
+any live baseline must still use the existing Harness Lab campaign and budget
+gates. Without fresh authorization and admitted budget, the live baseline step
+remains blocked—never replace it with the synthetic fixture.
+
+`efficiency-validate` exits 0 only on successful validation. `efficiency-compare`
+exits 0 only when the score decision is accepted; rejected, insufficient-evidence,
+and error outcomes exit 2. A successful offline validation or synthetic
+comparison grants no live authorization or admission.
+
 ## Live pilot and sustained scenarios
 
 `pilot` runs one live ACP turn against a real provider route and records the
@@ -735,3 +785,13 @@ Full-host execution remains the OS user's authority. Do not run untrusted
 candidate code in this harness. The controller owns only the subprocesses and
 temporary roots it creates, and it refuses to infer daemon identity from PID
 or stale metadata alone.
+
+## Source verification
+
+**2026-12-24** — checked EFF002 byte-digest and parsed case-metadata binding,
+terminal restrictions, CLI verdict exits and the synthetic/non-eligible boundary
+against `dev/harness_lab/efficiency.py`, `dev/harness_lab/__main__.py`,
+`dev/harness_lab/ledger.py`, `dev/harness_lab/tests/test_efficiency.py`, and the
+synthetic manifest/suite/verifier under `dev/harness_lab/fixtures/`; ran
+`python3 -m unittest dev.harness_lab.tests.test_efficiency -v`,
+`python3 -m compileall -q dev/harness_lab`, and `git diff --check`.

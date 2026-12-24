@@ -2,9 +2,31 @@
 
 ## Overview
 
-The cache-aware context packer orders context blocks for stable provider prompt caching. LLM providers (Anthropic, OpenAI) reward requests with stable, repeated prefixes by caching the prefix and billing cached tokens at a fraction of the full rate. The packer ensures that the most cacheable content appears first and consistently, maximizing cache hit rates across turns.
+Context tiers and the packer support diagnostics about stable provider
+prefixes. The production `context_packer` integration is observation-only: it
+does not reorder or mutate provider requests, and it does not activate
+prompt-cache markers. Stable-prefix request layout is a separate
+`PromptCompiler`/request-assembly contract described below; it is not performed
+by this packer.
 
-This is distinct from **artifact projection** (`projection.rs`), which compresses individual tool outputs inline. Projection reduces token count per tool result; packing orders *all* context blocks (system prompt, tool definitions, goal context, session frame, messages) for cache stability across the full request.
+This is distinct from **artifact projection** (`projection.rs`), which
+compresses individual tool outputs inline. Projection reduces token count per
+tool result. Packer tier ordering is diagnostic; `ContextPlan` preserves the
+provider message chronology and does not reorder the request to match those
+tiers.
+
+## Provider Prompt-Cache Layout
+
+`PromptCompiler::compile` retains canonical prompt text, blocks, hashes, and
+fingerprint. `CompiledPrompt::prompt_cache_layout` can expose a
+`PromptCacheLayout` by splitting a contiguous `CacheClass::StablePrefix` prefix
+from the remaining blocks; it returns no layout if stable blocks are interleaved
+after the split. `DefaultTurnRuntime::run_turn` uses the adapter-declared cache
+mode and existing model-profile placement policy to either preserve legacy
+assembly or place the suffix once in an allowed late-system or user-control
+message. This request layout does not activate context packing, compaction, or a
+config switch. Production adapter modes remain `None` without wire-qualified
+evidence.
 
 ## Module Structure
 
@@ -281,7 +303,12 @@ Key properties:
 
 ### Usage Normalization (`usage_normalize.rs`)
 
-`NormalizedProviderUsage` normalizes raw provider token counts (input, output, cached) into a provider-agnostic representation. This allows cache stats and effective-cost analysis to work uniformly across providers that report tokens differently (e.g., some providers count cached tokens as a subset of input, others report them separately).
+`NormalizedProviderUsage` carries input, output, optional cached-input, and
+optional cache-write counts. `normalize_from_finish` clamps cached-input values
+above input, preserves missing (`None`) versus reported zero (`Some(0)`) for
+both cache counters, and excludes cache-write tokens from `total_tokens()`.
+
+
 
 ### Gated Context Policy for Tool-Palette Reduction (policy.rs)
 
@@ -602,3 +629,12 @@ only; no build or test run):
   `src/agent/context_runtime.rs:79-80`); the five
   `ContextPackObservationPhase` variants (`context_runtime.rs:631-637`); and
   the `context_packer` defaults (32000/24000).
+
+## Source verification
+
+2026-12-24 — checked the observation-only request boundary against
+`observe_context_pack` in `src/agent/context_runtime.rs`; prompt-layout and
+profile fallback behavior against `CompiledPrompt::prompt_cache_layout` in
+`src/agent/prompt.rs` and `assemble_prompt_cache_request` in
+`src/agent/turn_runtime.rs`; and cache-write normalization against
+`src/context/usage_normalize.rs::normalize_from_finish`.

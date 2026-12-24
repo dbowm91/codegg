@@ -86,10 +86,11 @@ pub use provider_core::{
     credential_capability_for, openai_tool_arguments_value, project_tool_call_history,
     register_builtin, register_builtin_with_config, register_builtin_with_config_connections,
     register_builtin_with_config_for_turn, ChatEvent, ChatRequest, ContentPart, EventStream,
-    ImageUrl, Message, ModelInfo, ModelVariant, Provider, ProviderCapabilities,
-    ProviderCredentialCapability, ProviderRegistry, ProviderRequestContext, ProviderWirePolicy,
-    ReasoningVisibility, ResponseFormat, TokenUsage, ToolCall, ToolDefinition, TurnConnectionRoute,
-    TurnCredentialError, TurnCredentialLocator, MAX_BUFFER_SIZE, MAX_REASONING_BYTES,
+    ImageUrl, Message, ModelInfo, ModelVariant, PromptCacheMode, Provider, ProviderCapabilities,
+    ProviderCredentialCapability, ProviderPromptCacheHints, ProviderRegistry,
+    ProviderRequestContext, ProviderWirePolicy, ReasoningVisibility, ResponseFormat, TokenUsage,
+    ToolCall, ToolDefinition, TurnConnectionRoute, TurnCredentialError, TurnCredentialLocator,
+    MAX_BUFFER_SIZE, MAX_REASONING_BYTES,
 };
 pub use provider_profile::{
     adapted_provider_ids, is_wire_resolved, resolve_route, shared_base_url, shared_provider_id,
